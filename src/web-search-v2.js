@@ -41,6 +41,10 @@ function limits(env) {
 export function webSearchUserAllowed(env, userId) {
   const pilot = env.BOR_WEB_SEARCH_PILOT_USER_IDS;
   const perUser = env.BOR_WEB_SEARCH_USER_DAILY_CALLS;
+  // Public rollout is opt-in, signed-in only, and still requires atomic per-account and global reservations.
+  if (env.BOR_WEB_SEARCH_PUBLIC_ENABLED === "true") {
+    return typeof userId === "string" && Boolean(userId) && Boolean(amount(perUser, 1000));
+  }
   if (pilot === undefined && perUser === undefined) return true;
   if (typeof userId !== "string" || !userId || !amount(perUser, 1000)) return false;
   return pilot === undefined ||
