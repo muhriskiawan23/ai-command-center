@@ -1777,7 +1777,8 @@ async function handleWorkerRequest(request, env, onSearch) {
         !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
       const useSearchV2 = !capabilityOverview && configuredSearchMode === "v2" &&
-        typeof env.BOR_WEB_SEARCH_PILOT_USER_IDS === "string" && webSearchUserAllowed(env, user?.id);
+        (env.BOR_WEB_SEARCH_PUBLIC_ENABLED === "true" || typeof env.BOR_WEB_SEARCH_PILOT_USER_IDS === "string") &&
+        webSearchUserAllowed(env, user?.id);
       const researchMode = !capabilityOverview && configuredSearchMode !== "off" && !useSearchV2 ? detectResearchMode(message) : null;
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
