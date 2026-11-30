@@ -35,7 +35,7 @@ export function createD1() {
     first: async () => sqlite.prepare(sql).get(...parameters(sql, values)) ?? null,
     all: async () => ({ results: sqlite.prepare(sql).all(...parameters(sql, values)) }),
     run: async () => { const r = sqlite.prepare(sql).run(...parameters(sql, values)); return { meta: { changes: Number(r.changes) } }; },
-    _run: () => sqlite.prepare(sql).run(...parameters(sql, values))
+    _run: () => { const st=sqlite.prepare(sql); if(st.columns().length) return {rows:st.all(...parameters(sql,values)),changes:0}; return st.run(...parameters(sql,values)); }
   });
   return {
     sqlite,
@@ -45,7 +45,7 @@ export function createD1() {
       try {
         const results = statements.map((statement) => {
           const result = statement._run();
-          return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
+          return { success: true, results: result.rows ?? [], meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid ?? 0) } };
         });
         sqlite.exec("COMMIT");
         return results;
