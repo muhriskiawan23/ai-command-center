@@ -36,3 +36,6 @@ wrangler.billing-staging.generated.jsonc
 # The enabled-shaped candidate contains FAKE identifiers only and is never deployed.
 wrangler.chat-private-backup.generated.jsonc
 wrangler.chat-private-backup.candidate.generated.jsonc
+
+# Generated isolated BOR AI V3 staging config; never commit environment overrides.
+wrangler.v3-app-staging.generated.jsonc
