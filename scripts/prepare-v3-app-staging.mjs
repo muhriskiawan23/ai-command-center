@@ -9,7 +9,8 @@ const OUTPUT_URL = new URL('../wrangler.v3-app-staging.generated.jsonc', import.
 const PROD_WORKER = 'ai-command-center';
 const PROD_DB = 'd71231a9-9a04-471c-b904-d1bc843940aa';
 const STAGE_WORKER = 'bor-ai-v3-app-staging';
-const STAGE_DB = '9a95595b-4e69-422f-89f5-58fed3a4e07f';
+const SHARED_STAGING_DB = '9a95595b-4e69-422f-89f5-58fed3a4e07f';
+const STAGE_DB = 'b3df3d18-d572-428d-bce5-c1442a71f90f';
 
 export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
   if (!source || source.name !== PROD_WORKER || source.main !== 'src/index.js' ||
@@ -21,7 +22,7 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
       !source.ai || source.ai.binding !== 'AI') {
     throw new Error('unexpected_source_config: review source config before generating staging');
   }
-  if (stageDatabaseId !== STAGE_DB || stageDatabaseId === PROD_DB) {
+  if (stageDatabaseId !== STAGE_DB || stageDatabaseId === PROD_DB || stageDatabaseId === SHARED_STAGING_DB) {
     throw new Error('unapproved_staging_database: refuse to target arbitrary or production D1');
   }
   const cfg = {
@@ -30,14 +31,20 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
     main: 'src/index.js',
     compatibility_date: source.compatibility_date,
     compatibility_flags: [...(source.compatibility_flags || [])],
-    workers_dev: true,
+    workers_dev: false,
     preview_urls: false,
     ai: {binding: 'AI'},
     ratelimits: [{name: 'CHAT_LIMITER', namespace_id: '947231030', simple: {limit: 12, period: 60}}],
     assets: structuredClone(source.assets),
-    d1_databases: [{binding: 'DB', database_name: 'bor-ai-luna-staging', database_id: STAGE_DB, migrations_dir: 'migrations'}],
+    d1_databases: [{binding: 'DB', database_name: 'bor-ai-v3-isolated-staging-20261130', database_id: STAGE_DB, migrations_dir: 'migrations'}],
     vars: {
       BOR_WEB_SEARCH_MODE: 'off',
+      SEARCH_PROVIDER: 'disabled',
+      BOR_WEB_SEARCH_DAILY_CALLS: '0',
+      BOR_WEB_SEARCH_USER_DAILY_CALLS: '0',
+      BOR_WEB_SEARCH_DAILY_MICRO_USD: '0',
+      BOR_WEB_SEARCH_MONTHLY_MICRO_USD: '0',
+      BOR_PLUGIN_TOOL_DAILY_USD_LIMIT: '0',
       BOR_WEB_SEARCH_KILL_SWITCH: 'true',
       BOR_WEB_SEARCH_GOOGLE_ELIGIBILITY_APPROVED: 'false',
       BOR_WEB_SEARCH_PILOT_USER_IDS: '',
@@ -53,7 +60,7 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
       SEARCH_SHARED_BUDGET_ENABLED: 'true'
     }
   };
-  if (cfg.name === PROD_WORKER || cfg.d1_databases.some(db=>db.database_id===PROD_DB) ||
+  if (cfg.name === PROD_WORKER || cfg.workers_dev !== false || cfg.d1_databases.some(db=>[PROD_DB,SHARED_STAGING_DB].includes(db.database_id)) ||
       cfg.routes || cfg.route || cfg.triggers || cfg.services ||
       Object.values(cfg.vars).some(v=>typeof v !== 'string')) {
     throw new Error('staging_isolation_invariant_failed');
