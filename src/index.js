@@ -3,6 +3,7 @@ import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
+import { runTieredSearch } from "./search-tier-router.js";
 import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
 import { chatCapabilityOverview } from "./chat-capability-overview.js";
@@ -1894,7 +1895,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       const useSearchV2 = !arithmeticRequest && !capabilityOverview && configuredSearchMode === "v2" &&
         (env.BOR_WEB_SEARCH_PUBLIC_ENABLED === "true" || typeof env.BOR_WEB_SEARCH_PILOT_USER_IDS === "string") &&
         webSearchUserAllowed(env, user?.id);
-      const researchMode = !arithmeticRequest && !capabilityOverview && configuredSearchMode !== "off" && !useSearchV2 ? detectResearchMode(message) : null;
+      const useTieredSearch = !arithmeticRequest && !capabilityOverview && configuredSearchMode === "tiered";
+      // Tiered mode never falls back to the unmetered legacy selection path.
+      const researchMode = !arithmeticRequest && !capabilityOverview && configuredSearchMode !== "off" && configuredSearchMode !== "tiered" && !useSearchV2 ? detectResearchMode(message) : null;
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
@@ -2023,21 +2026,40 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       try {
         let grounded;
         let searchRequired = false;
+        let tieredEvidence = false;
         let searchPlan = null;
         let searchOutcome;
         const allowGoogle = Boolean(onSearch && sameOrigin(request) && googleGroundingAllowed(env, user));
         if (agentId === "coordinator" && !githubToolRequest && !found.urls.length &&
             !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision &&
-            rememberText === null && useSearchV2) {
-          pages = [pages, "Web search has not supplied evidence to this model. If the request depends on live facts, explain that those facts could not be checked. Do not invent recent names, prices, events, citations or availability."].filter(Boolean).join("\n\n");
+            rememberText === null && (useSearchV2 || useTieredSearch)) {
+          const noEvidence = "Web search has not supplied evidence to this model. If the request depends on live facts, explain that those facts could not be checked. Do not invent recent names, prices, events, citations or availability.";
+          if (!useTieredSearch) pages = [pages, noEvidence].filter(Boolean).join("\n\n");
           const routerSignal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
           // Keep classification on Workers AI; it must never fall through to billed OpenAI text inference.
           const router = withAiDeadline({ AI: searchClassifierAI }, Math.min(deadline, Date.now() + 5000), routerSignal).AI;
-          const plan = searchV2Configured(env, allowGoogle) ? await planWebSearch(router, message, history, routerSignal) : null;
+          const plan = (useTieredSearch || searchV2Configured(env, allowGoogle)) ? await planWebSearch(router, message, history, routerSignal) : null;
+          if (useTieredSearch && !plan) pages = [pages, noEvidence].filter(Boolean).join("\n\n");
           if (plan) {
             searchPlan = plan;
             searchRequired = true;
             const searchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
+            if (useTieredSearch) {
+              const search = await runTieredSearch(env, request, user, plan, { signal: searchSignal, onSearch: provider => { onSearch?.(provider); onActivity?.("web_search", "running", provider); } });
+              throwIfCancelled(request.signal);
+              const provider = search.provider === "exa" ? "Exa" : search.provider === "tavily" ? "Tavily" : undefined;
+              const count = search.results.filter(item => item.ok).length;
+              tieredEvidence = count > 0;
+              if (tieredEvidence) {
+                const evidence = buildResearchContext(search, links.length + 1);
+                pages = [pages, evidence.context].filter(Boolean).join("\n\n");
+                links.push(...evidence.sources);
+              } else {
+                searchOutcome = /quota|pool|budget|forbidden|disabled/.test(search.reason || "") ? "admission_unavailable" : "no_usable_evidence";
+              }
+              onActivity?.("web_search", tieredEvidence ? "completed" : "unavailable", provider);
+              toolActivity.push({ tool: "web_search", status: tieredEvidence ? "completed" : "unavailable", provider, count, version: 2 });
+            } else {
             grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id, onOutcome: value => { searchOutcome = value; } });
             onActivity?.("web_search", grounded?.partial ? "partial" : grounded ? "completed" : "unavailable", grounded?.provider);
             if (grounded?.links.length) links = grounded.links;
@@ -2045,6 +2067,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
               provider: grounded?.provider, count: grounded?.links.length || 0, version: 2,
               ...(!grounded && ["admission_unavailable","no_usable_evidence","not_eligible","cancelled"].includes(searchOutcome) ? { reason: searchOutcome } : {}),
               corroboration: grounded?.provider === "OpenAI" && !grounded.corroborated ? "limited" : undefined });
+            }
           }
         }
         let visionObservation = "";
@@ -2083,6 +2106,12 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
           onActivity?.("calculator", "completed");
         } else if (capabilityOverview) {
           result = { agent: AGENTS[agentId].name, workflow: "capability-overview", response: capabilityOverview };
+        } else if (tieredEvidence) {
+          onActivity?.("compose", "running");
+          // Retrieved snippets are evidence, not a provider-generated answer.
+          const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, {});
+          onActivity?.("compose", "completed");
+          result = { agent: AGENTS.coordinator.name, workflow: "web-search-tiered", response };
         } else if (searchRequired && !grounded) {
           // Never retry search through another provider after an admission failure. A text
           // overview is separately metered by the existing text budget and cannot run tools.
