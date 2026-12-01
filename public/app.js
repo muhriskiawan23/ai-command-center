@@ -831,6 +831,10 @@ async function loadUsage(){
     if(d.capacity==="shared_limit"){error.textContent="Kapasitas AI bersama tidak mencukupi saat ini. Kuota akun yang tersisa belum tentu dapat digunakan sebelum kapasitas tersedia.";error.hidden=false;}
     else if(d.capacity==="unknown"||!d.capacity){error.textContent="Kapasitas AI bersama belum dapat dipastikan.";error.hidden=false;}
     else if(d.capacity==="account_limit"){error.textContent="Kuota akun harian sudah mencapai batas.";error.hidden=false;}
+    if(d.scope==="user"&&d.features?.multiAgent){
+      const feature=d.features.multiAgent;
+      $("usageRemaining").textContent+=" Multi-agent: "+feature.used+" / "+feature.limit+" giliran; mode standar tetap mengikuti kuota akun dan kapasitas layanan.";
+    }
     if(d.scope==="guest"){summary.textContent="Akses tanpa login";fill.style.width="0%";$("usageRemaining").textContent="Masuk untuk melihat kuota akun dan menyimpan riwayat.";} 
     reset.textContent="Reset "+new Date(d.resetsAt).toLocaleString("id-ID",{timeZone:"Asia/Jakarta",hour:"2-digit",minute:"2-digit",day:"numeric",month:"short"})+" WIB";
   }catch(e){
