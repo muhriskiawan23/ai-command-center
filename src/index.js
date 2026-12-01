@@ -7,6 +7,7 @@ import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallb
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
 import { chatCapabilityOverview } from "./chat-capability-overview.js";
 import { TextInferenceBudgetError, withTextInferenceBudget } from "./text-inference-budget.js";
+import { chatCapacityStatus } from "./chat-capacity-status.js";
 import { handleImageRoute, imageConfig, consumeImageQueue, cleanupImageJobs, listChatImageJobs } from "./image-jobs.js";
 import { imageIntent } from "../public/image-intent.js";
 import { safeError, safeAiBindingFailure } from "./safe-error.js";
@@ -1652,7 +1653,9 @@ async function handleUsageRoute(request, env) {
     const now = new Date();
     const resetsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
     const used = Math.max(0, Number(row?.units || 0));
-    return json({ scope, day, used, limit, remaining: Math.max(0, limit - used), resetsAt, unit: "unit penggunaan" });
+    const remaining = Math.max(0, limit - used);
+    const capacity = await chatCapacityStatus(env, day, remaining);
+    return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan" });
   } catch (error) {
     if (/no such table/i.test(String(error?.message))) return json({ error: "Data penggunaan belum tersedia. Migrasi database perlu diterapkan saat rilis.", code: "usage_unavailable" }, 503);
     console.error("Usage lookup failed:", safeError(error));
@@ -2249,7 +2252,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         if (error instanceof TextInferenceBudgetError) {
           const exhausted = error.reason === "exhausted";
           return json({
-            error: exhausted ? "Kapasitas chat hari ini sudah penuh. Coba lagi setelah pukul 07.00 WIB."
+            error: exhausted ? "Kapasitas AI bersama saat ini tidak mencukupi, meskipun kuota akun Anda mungkin masih tersedia. Kuota akun tidak berkurang untuk permintaan yang gagal. Reset kapasitas harian pukul 07.00 WIB."
               : "Kapasitas chat belum bisa diperiksa. Silakan coba lagi beberapa saat.",
             code: exhausted ? "ai_text_budget_exhausted" : "ai_text_budget_unavailable",
             stage: "ai_generation", links
