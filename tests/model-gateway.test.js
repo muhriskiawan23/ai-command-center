@@ -336,3 +336,13 @@ test("summarizes actual per-agent model selections without inventing a multi-mod
   assert.equal(empty.model, DEFAULT_MODEL_ID);
   assert.deepEqual(empty.modelsUsed, []);
 });
+
+
+test("model trace reports only known Luna fallback categories and never raw provider details",()=>{
+ const entry={agentId:"coordinator",modelId:DEFAULT_MODEL_ID,provider:"cloudflare-workers-ai",adapter:"workers-ai",outcome:"success"};
+ const trace=summarizeModelTrace([{...entry,lunaFallbackReason:"provider_timeout"},{...entry,lunaFallbackReason:"private error content"},{...entry}]);
+ assert.equal(trace.agentModels[0].lunaFallbackReason,"provider_timeout");
+ assert.equal(trace.agentModels[1].lunaFallbackReason,undefined);
+ assert.equal(trace.agentModels[2].lunaFallbackReason,undefined);
+ assert.doesNotMatch(JSON.stringify(trace),/private error content/);
+});

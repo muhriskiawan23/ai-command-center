@@ -79,7 +79,8 @@ export function withTextProviderFailover(env, fetcher = fetch) {
       const enhancedReasoning = env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
         env.BOR_TEXT_LUNA_REASONING_LOW_ENABLED === "true" && payload.max_tokens >= 1800 && !tools &&
         !messages.some(message => message.role === "tool" || message.tool_calls);
-      const timeout = AbortSignal.timeout(enhancedReasoning ? 20000 : 8000);
+      // Allow a bounded connection/response window while preserving the outer request deadline.
+      const timeout = AbortSignal.timeout(enhancedReasoning ? 20000 : 15000);
       const response = await fetcher(ENDPOINT, {
         method: "POST",
         redirect: "manual",

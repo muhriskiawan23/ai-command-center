@@ -313,7 +313,11 @@ export function summarizeModelTrace(trace = []) {
       calls: item.calls,
       durationMs: Number.isFinite(item.durationMs) ? item.durationMs : null,
       retryCount: Number.isSafeInteger(item.retryCount) ? item.retryCount : 0,
-      outcome: ["success", "partial", "error", "policy-blocked"].includes(item.outcome) ? item.outcome : "unknown"
+      outcome: ["success", "partial", "error", "policy-blocked"].includes(item.outcome) ? item.outcome : "unknown",
+      // Fixed, non-sensitive availability categories only; never return provider error bodies.
+      ...(["unsupported_input","unsupported_tools","input_limit","cancelled","budget_limit","budget_error","provider_access","provider_limit","provider_unavailable","provider_request","provider_other","provider_timeout","provider_transport","invalid_response","empty_response","unknown"].includes(item.lunaFallbackReason) ? {
+        lunaFallbackReason: item.lunaFallbackReason
+      } : {})
     }))
   };
 }
