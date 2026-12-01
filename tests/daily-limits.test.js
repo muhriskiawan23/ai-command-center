@@ -275,3 +275,23 @@ test("signed guest sessions separate four browsers sharing one network",async t=
   const network=app.db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject LIKE 'guest-network:%'").get();
   assert.equal(network.units,8);
 });
+
+
+test("separate file allowance does not drain standard chat and another account",async t=>{
+  const {app,usage}=await setup({BOR_SEPARATE_ATTACHMENT_QUOTA:"true",BOR_FILE_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"1",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const alice=seedSession(app.db,ALICE),bob=seedSession(app.db,{id:"sub-bob-files",email:"bob-files@example.com"});
+  const post=(token,attachment)=>fetch(app.url+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json",Origin:app.url,Cookie:"__Host-borai_session="+token},body:JSON.stringify({message:"Ringkas laporan ini.",...(attachment?{document:{name:"report.pdf",content:"A synthetic report."}}:{})})});
+  assert.equal((await post(alice,true)).status,200);
+  assert.equal(usage()["user:sub-alice"]??0,0);
+  assert.equal(usage()["feature:files:user:sub-alice"],1);
+  const denied=await post(alice,true);
+  assert.equal(denied.status,429);assert.equal((await denied.json()).code,"file_daily_limit");
+  assert.equal((await post(alice,false)).status,200);
+  assert.equal((await post(bob,true)).status,200);
+  assert.equal(usage().global,3);
+  const response=await fetch(app.url+"/api/usage",{headers:{Cookie:"__Host-borai_session="+alice}});
+  const data=await response.json();
+  assert.deepEqual(data.features.files,{used:1,limit:1,remaining:0});
+  assert.equal(data.used,1);
+});
