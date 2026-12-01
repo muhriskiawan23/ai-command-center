@@ -245,3 +245,33 @@ test("opt-in fair admission refuses invalid configuration without charging accou
   assert.equal(usage().guest,0);
   assert.equal(app.aiCalls.length,0);
 });
+
+
+test("signed guest sessions separate four browsers sharing one network",async t=>{
+  const {app}=await setup({BOR_SIGNED_GUEST_ENABLED:"true",BOR_GUEST_SESSION_SECRET:"synthetic-test-only-not-a-real-production-secret",BOR_GUEST_NETWORK_DAILY_SESSIONS:"4",BOR_GUEST_NETWORK_DAILY_UNITS:"8",DAILY_LIMIT_GUEST:"2"});
+  t.after(()=>app.close());
+  const headers={"Content-Type":"application/json",Origin:app.url,"CF-Connecting-IP":"10.0.0.5"};
+  const mint=(cookie)=>fetch(app.url+"/api/guest/session",{method:"POST",headers:{...headers,...(cookie?{Cookie:cookie}:{})}});
+  const post=cookie=>fetch(app.url+"/api/chat",{method:"POST",headers:{...headers,...(cookie?{Cookie:cookie}:{})},body:JSON.stringify({message:"halo"})});
+  const cookies=[];
+  assert.equal((await post()).status,409);
+  for(let i=0;i<4;i++){
+    const r=await mint();assert.equal(r.status,200);
+    const header=r.headers.get("set-cookie");assert.match(header,/Secure; HttpOnly; SameSite=Lax/);
+    cookies.push(header.split(";")[0]);
+  }
+  assert.equal(new Set(cookies).size,4);
+  assert.equal((await mint(cookies[0])).headers.get("set-cookie"),null);
+  assert.equal((await mint()).status,429);
+  const forged=cookies[0].slice(0,-1)+(cookies[0].endsWith("0")?"1":"0");
+  assert.equal((await post(forged)).status,409);
+  for(const cookie of cookies){
+    assert.equal((await post(cookie)).status,200);
+    assert.equal((await post(cookie)).status,200);
+    assert.equal((await post(cookie)).status,429);
+  }
+  const rows=app.db.sqlite.prepare("SELECT subject,units FROM daily_usage WHERE subject LIKE 'guest:%'").all();
+  assert.equal(rows.length,4);assert.ok(rows.every(r=>r.units===2));
+  const network=app.db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject LIKE 'guest-network:%'").get();
+  assert.equal(network.units,8);
+});
