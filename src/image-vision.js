@@ -168,15 +168,17 @@ export function buildImageVisionContext(visionAnswer) {
  * This uses the already-migrated daily_usage D1 table, no schema change.
  */
 const VISION_LIMITS = { guest: 2, user: 8, global: 40 };
+export function visionDailyLimit(env,scope){
+  const number=Number(env["VISION_DAILY_LIMIT_"+scope.toUpperCase()]);
+  return Number.isSafeInteger(number)&&number>0?number:VISION_LIMITS[scope];
+}
 export async function reserveVisionDailyUsage(env, request, user, usage) {
   if (!env.DB) return { ok: true }; // local development without persistent quota storage
   const day = usage.day || usageDay();
   const type = user ? "user" : "guest";
-  const configured = (scope) => {
-    const number = Number(env["VISION_DAILY_LIMIT_" + scope.toUpperCase()]);
-    return Number.isSafeInteger(number) && number > 0 ? number : VISION_LIMITS[scope];
-  };
-  const guestSubject=env.BOR_SIGNED_GUEST_ENABLED==="true"&&!user?usage.charges.find(c=>/^guest:[a-f0-9]{64}$/.test(c.subject))?.subject:null;
+  const configured = scope=>visionDailyLimit(env,scope);
+  const guestSubject=env.BOR_SIGNED_GUEST_ENABLED==="true"&&!user
+    ? usage.identitySubject || usage.charges.find(c=>/^guest:[a-f0-9]{64}$/.test(c.subject))?.subject:null;
   const subject = user ? "vision-user:" + user.id : guestSubject ? "vision-"+guestSubject :
     "vision-guest:" + (await sha256Hex(day + "|" +
       (request.headers.get("CF-Connecting-IP") || "unknown-client") + "|" + (env.USAGE_SALT || ""))).slice(0,32);
