@@ -48,6 +48,7 @@ export function calculateExpression(input) {
 export function routeArithmetic(message) {
   const m=/^(?:hitung(?:kan)?|calculate|compute|berapa(?:\s+hasil(?:nya)?)?)\s*[: ]\s*(.*?)\s*[?=]?\s*$/i.exec(String(message||"").trim());
   if(!m||!/[+*×÷/]/.test(m[1])&&!/\d\s*-\s*\d/.test(m[1]))return null;
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(m[1]) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(m[1])) return null;
   const result=calculateExpression(m[1]);
   return result?{expression:m[1],...result}:null;
 }
@@ -58,6 +59,7 @@ export function inspectArithmeticClaims(answer) {
   for(const line of String(answer||"").slice(0,24000).split("\n").slice(0,250)){
     const m=/^\s*([0-9+\-*/×÷() \t]{1,180})\s*=\s*(-?\d{1,18})\s*$/.exec(line);
     if(!m||!/[+*×÷/]/.test(m[1])&&!/\d\s*-\s*\d/.test(m[1]))continue;
+    if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(m[1].trim())) continue;
     const a=calculateExpression(m[1]);
     if(!a||a.denominator!=="1")continue;
     checked++;
