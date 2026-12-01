@@ -181,3 +181,39 @@ test("error database lain: gagal tertutup (503 tanpa detail internal) dan AI tid
 });
 
 function usageDayUtc(offsetDays = 0) { return new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10); }
+
+
+test("separate multi-agent quota falls back to standard without draining other accounts", async t => {
+  const {app,post,usage}=await setup({BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",BOR_MULTI_AGENT_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"4",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const alice=seedSession(app.db,ALICE);
+  const bob=seedSession(app.db,{id:"sub-bob-feature",email:"bob-feature@example.com"});
+  const first=await post(MULTI,{cookie:alice});
+  assert.equal(first.status,200);
+  assert.equal(usage()["user:sub-alice"],1);
+  assert.equal(usage()["feature:multi-agent:user:sub-alice"],1);
+  assert.equal(usage().global,3);
+  const second=await post(MULTI,{cookie:alice});
+  assert.equal(second.status,200);
+  const answer=await second.json();
+  assert.equal(answer.workflow,"single-agent");
+  assert.equal(answer.multiAgentFallback,true);
+  assert.equal(usage()["user:sub-alice"],2);
+  assert.equal(usage().global,4);
+  assert.equal((await post(MULTI,{cookie:bob})).status,200);
+  assert.equal(usage()["feature:multi-agent:user:sub-bob-feature"],1);
+  assert.equal(usage().global,7);
+  const u=await fetch(app.url+"/api/usage",{headers:{Cookie:"__Host-borai_session="+alice}});
+  assert.deepEqual((await u.json()).features.multiAgent,{used:1,limit:1,remaining:0});
+});
+
+test("separate multi-agent quota preserves base chat when weighted global extra is unavailable",async t=>{
+  const {app,post,usage}=await setup({BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",BOR_MULTI_AGENT_DAILY_LIMIT_GUEST:"1",DAILY_LIMIT_GLOBAL:"1"});
+  t.after(()=>app.close());
+  const res=await post(MULTI);
+  assert.equal(res.status,200);
+  assert.equal((await res.json()).multiAgentFallback,true);
+  assert.equal(usage().global,1);
+  assert.equal(usage().guest,1);
+  assert.equal(Object.entries(usage()).find(([k])=>k.startsWith("feature:multi-agent:guest:"))?.[1],0);
+});
