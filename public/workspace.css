@@ -425,3 +425,47 @@ html[dir="rtl"] .composer-bottom{flex-direction:row}
  .composer-menu-panel .agent-field{min-width:0}
  .composer-menu-panel select{width:100%;min-width:0;max-width:100%}
 }
+
+/* Plugin catalog refresh: distinct tool identities, neutral status labels, responsive cards. */
+.plugins-dialog{width:min(860px,calc(100% - 32px));max-width:860px;max-height:88dvh;border-radius:24px}
+.plugins-inner{padding:26px}
+.plugins-header{padding-bottom:18px;align-items:center}
+.plugins-header h2{font-size:24px;letter-spacing:-.6px;font-weight:700}
+.plugins-header p{font-size:13px;max-width:54ch}
+.plugin-search{min-height:46px;font-size:14px;border-radius:12px;background:var(--panel);padding-inline:14px}
+.plugin-section{margin-top:24px}
+.plugin-section h3{font-size:14px;font-weight:700;margin-bottom:12px}
+.plugin-grid{gap:12px}
+.plugin-card{background:var(--surface);border-radius:17px;padding:16px;gap:14px;transition:border-color .16s,box-shadow .16s}
+.plugin-card:hover,.plugin-card:focus-within{border-color:var(--muted);box-shadow:var(--shadow)}
+.plugin-card-heading{display:grid;grid-template-columns:44px minmax(0,1fr);gap:10px 12px;align-items:start}
+.plugin-card-heading>div{min-width:0}
+.plugin-card-heading>.plugin-state{grid-column:2;justify-self:start;max-width:100%;white-space:normal;overflow-wrap:anywhere;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:3px 9px;color:var(--text);font-size:11px;line-height:1.35}
+.plugin-card-heading>.github-status-dot{grid-column:2;margin:0}
+.plugin-card h4{font-size:15px;font-weight:700;letter-spacing:-.15px;margin:1px 0 5px}
+.plugin-card p{font-size:13px;line-height:1.55}
+.plugin-card .plugin-card-meta{font-size:12px;padding-top:10px;border-top:1px solid var(--line)}
+.plugin-card .plugin-icon,.plugin-card .github-mark{width:44px;height:44px;flex-basis:44px;border:0;border-radius:14px;background:var(--plugin-icon-bg,#e9efff);color:var(--plugin-icon-fg,#2349a3)}
+.plugin-card .plugin-icon .ui-icon,.plugin-card .github-mark .ui-icon{width:23px;height:23px}
+.plugin-card[data-plugin-kind="reader"]{--plugin-icon-bg:#e0f5ef;--plugin-icon-fg:#11664f}
+.plugin-card[data-plugin-kind="actions"]{--plugin-icon-bg:#fcebcf;--plugin-icon-fg:#855010}
+.plugin-card[data-plugin-kind="files"]{--plugin-icon-bg:#e4edff;--plugin-icon-fg:#234c9a}
+.plugin-card[data-plugin-kind="images"]{--plugin-icon-bg:#f1e7ff;--plugin-icon-fg:#6e37ab}
+.plugin-card[data-plugin-kind="email"],.plugin-card[data-plugin-kind="gmail"]{--plugin-icon-bg:#ffe8e6;--plugin-icon-fg:#a72f29}
+.plugin-card[data-plugin-kind="github"],.plugin-card[data-plugin-kind="notion"]{--plugin-icon-bg:#242833;--plugin-icon-fg:#fff}
+.plugin-card[data-plugin-kind="drive"]{--plugin-icon-bg:#e2f4e6;--plugin-icon-fg:#226a3b}
+.plugin-card[data-plugin-kind="calendar"]{--plugin-icon-bg:#e3edff;--plugin-icon-fg:#2458ad}
+.plugin-card[data-plugin-kind="slack"]{--plugin-icon-bg:#f6e4f0;--plugin-icon-fg:#842a68}
+.plugin-action{min-height:44px;padding:9px 14px;font-size:13px;border-radius:11px}
+.plugin-action:disabled{background:var(--panel2);color:var(--muted);border-color:var(--line);cursor:not-allowed}
+.plugin-section[hidden]{display:none!important}
+@media(max-width:560px){
+ .plugins-dialog{width:100%;max-width:100%;max-height:92dvh;border-radius:22px 22px 0 0}
+ .plugins-inner{padding:18px 14px max(20px,env(safe-area-inset-bottom))}
+ .plugins-header h2{font-size:21px}
+ .plugin-card{padding:14px}
+ .plugin-card-heading{grid-template-columns:44px minmax(0,1fr)}
+ .plugin-actions{gap:8px}
+ .plugin-action{max-width:100%;white-space:normal}
+}
+@media(prefers-reduced-motion:reduce){.plugin-card{transition:none}}
