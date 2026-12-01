@@ -120,3 +120,50 @@ export async function reserveMultiAgentUsage(env, user, usage) {
     return false;
   }
 }
+
+
+// Candidate web-chat attempt admission. Default off; never replaces provider
+// cost guards. Retain attempts on uncertain failures. Existing daily cleanup
+// applies to these pseudonymous keys too.
+export async function reserveFairChatAttempt(env, user, usage, requestId) {
+  if (env.BOR_FAIR_CHAT_ADMISSION !== "true") return {ok:true};
+  const scopes = ["guest","user"];
+  const read = name => {
+    const raw = env[name];
+    if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 0 && n <= 10000 ? n : null;
+  };
+  const pools = scopes.map(scope => ({
+    ceiling:read("BOR_FAIR_"+scope.toUpperCase()+"_ATTEMPTS"),
+    protected:read("BOR_FAIR_"+scope.toUpperCase()+"_FIRST")
+  }));
+  if (!env.DB?.prepare || !usage.day || !env.USAGE_SALT ||
+      pools.some(p=>p.ceiling===null||p.protected===null||p.protected>p.ceiling) ||
+      pools[0].ceiling+pools[1].ceiling>dailyLimit(env,"global")) return {ok:false,unavailable:true};
+  const scope = user ? "user" : "guest";
+  const pool = pools[scopes.indexOf(scope)];
+  const subject = usage.charges.find(c=>c.subject.startsWith(scope+":"))?.subject;
+  if (!subject) return {ok:false,unavailable:true};
+  try {
+    const identity = await sha256Hex(JSON.stringify([usage.day,subject,env.USAGE_SALT]));
+    const prefix = "fair-attempt:"+scope+":";
+    const id = await sha256Hex(requestId || crypto.randomUUID());
+    const key = prefix+identity+":"+id;
+    const row = await env.DB.prepare(`WITH stats AS (
+      SELECT COUNT(*) AS spent, COUNT(DISTINCT substr(subject,?3,64)) AS seen,
+      COALESCE(MAX(CASE WHEN substr(subject,?3,64)=?4 THEN 1 ELSE 0 END),0) AS repeated
+      FROM daily_usage WHERE day=?1 AND subject LIKE ?2
+    )
+    INSERT INTO daily_usage(day,subject,units,updated_at)
+    SELECT ?1,?5,1,?6 FROM stats
+    WHERE spent<?7 AND ((repeated=0 AND seen<?8)
+      OR (repeated=1 AND spent<?7-(?8-seen)))
+    ON CONFLICT(day,subject) DO NOTHING RETURNING units`)
+      .bind(usage.day,prefix+"%",prefix.length+1,identity,key,Math.floor(Date.now()/1000),pool.ceiling,pool.protected).first();
+    return {ok:Boolean(row)};
+  } catch (error) {
+    console.error("Fair admission unavailable:",safeError(error));
+    return {ok:false,unavailable:true};
+  }
+}
