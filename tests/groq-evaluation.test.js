@@ -40,3 +40,21 @@ test("attachments, oversized token cap and unlisted models never dispatch",async
  for(const value of [{...input,profile:"unlisted"},{...input,maxCompletionTokens:1025},{...input,messages:[{role:"user",content:[{type:"image_url"}]}]}])assert.equal((await run(value)).reason,"unsupported_input");
  assert.equal(calls.length,0);
 });
+
+
+test("minute rejection leaves all daily counters unchanged",async t=>{
+ const {run,calls,DB}=setup(t,{BOR_GROQ_DAILY_REQUESTS:"5",BOR_GROQ_MINUTE_REQUESTS:"1"});
+ assert.equal((await run(input)).ok,true);
+ const snapshot=()=>DB.sqlite.prepare("SELECT subject,units FROM daily_usage ORDER BY subject").all();
+ const before=snapshot();
+ for(let i=0;i<10;i++)assert.equal((await run(input)).reason,"local_limit");
+ assert.deepEqual(snapshot(),before);
+ assert.equal(calls.length,1);
+});
+test("concurrent reservations admit at most the configured shared cap",async t=>{
+ const {run,calls,DB}=setup(t);
+ const results=await Promise.all(Array.from({length:12},()=>run(input)));
+ assert.equal(results.filter(x=>x.ok).length,2);
+ assert.equal(calls.length,2);
+ assert.equal(DB.sqlite.prepare("SELECT units FROM daily_usage WHERE subject=?").get("provider:groq:evaluation:requests").units,2);
+});
