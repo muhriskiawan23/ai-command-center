@@ -492,7 +492,8 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         pluginToolSpendReservedMicroUsd: traceEntry.pluginToolSpendReservedMicroUsd,
         retryCount: traceEntry.retryCount,
         attemptOutcomes: traceEntry.attempts.map((attempt) => attempt.outcome),
-        failureType: traceEntry.failureType || null
+        failureType: traceEntry.failureType || null,
+        lunaFallbackReason: traceEntry.lunaFallbackReason || null
       });
     } catch {
       // Observability is best-effort and must never change the model result.
@@ -500,6 +501,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
   };
 
   const trackBackup = (result) => {
+    if (["unsupported_input","unsupported_tools","input_limit","cancelled","budget_limit","budget_error","provider_access","provider_limit","provider_unavailable","provider_request","provider_other","provider_timeout","provider_transport","invalid_response","empty_response","unknown"].includes(result?.borLunaFallbackReason)) traceEntry.lunaFallbackReason = result.borLunaFallbackReason;
     if (result?.borTextBackupModel === BACKUP_MODEL) {
       traceEntry.modelId = BACKUP_MODEL;
       traceEntry.provider = "openai";

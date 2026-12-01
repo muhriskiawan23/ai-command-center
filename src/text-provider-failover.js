@@ -31,7 +31,7 @@ export function withTextProviderFailover(env, fetcher = fetch) {
   const preferLuna = env.BOR_TEXT_LUNA_PRIMARY === "true";
   let attempted = false;
 
-  async function tryLuna(payload, signal) {
+  async function tryLuna(payload, signal, report = () => {}) {
     if (signal?.aborted || !Array.isArray(payload?.messages) ||
       !payload.messages.length || !payload.messages.every(message =>
         ["system", "assistant", "user", "tool"].includes(message?.role) &&
@@ -42,7 +42,7 @@ export function withTextProviderFailover(env, fetcher = fetch) {
             typeof call?.id === "string" && call?.type === "function" &&
             typeof call?.function?.name === "string" && typeof call?.function?.arguments === "string")))) ||
       !Number.isSafeInteger(payload.max_tokens) || payload.max_tokens < 1 ||
-      payload.max_tokens > 2200) return null;
+      payload.max_tokens > 2200) { report("unsupported_input"); return null; }
 
     const messages = payload.messages.map(message => {
       if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
@@ -60,18 +60,20 @@ export function withTextProviderFailover(env, fetcher = fetch) {
         }))
       : undefined;
     if (tools?.some(tool => !/^[a-zA-Z0-9_-]{1,64}$/.test(tool?.function?.name || "") ||
-      !tool.function.parameters || typeof tool.function.parameters !== "object")) return null;
+      !tool.function.parameters || typeof tool.function.parameters !== "object")) { report("unsupported_tools"); return null; }
     const bytes = new TextEncoder().encode(JSON.stringify({ messages, tools })).length;
-    if (bytes > 64_000) return null;
+    if (bytes > 64_000) { report("input_limit"); return null; }
     const reserved = Number(calculateProviderCostMicroUsd({
       inputTokens: bytes + 8192,
       outputTokens: payload.max_tokens,
       inputRateMicroUsdPerMillion: 100_000n,
       outputRateMicroUsdPerMillion: 500_000n
     }));
+    let stage = "budget";
     try {
       const total = await consumeUsage(env, usageDay(), COUNTER, reserved, limit);
-      if (total === null || signal?.aborted) return null;
+      if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
+      stage = "provider";
       // Opt-in reasoning only on longer, tool-free requests. The existing metered
       // completion cap includes reasoning tokens; no extra provider call is added.
       const enhancedReasoning = env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
@@ -92,14 +94,22 @@ export function withTextProviderFailover(env, fetcher = fetch) {
         }),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        const status = response.status;
+        report(status === 401 || status === 403 ? "provider_access" : status === 429 ? "provider_limit" : status >= 500 ? "provider_unavailable" : status === 400 || status === 404 || status === 422 ? "provider_request" : "provider_other");
+        return null;
+      }
+      stage = "response";
       const result = await response.json();
       const message = result.choices?.[0]?.message;
       const answer = message?.content;
       if ((typeof answer === "string" && answer.trim()) || (Array.isArray(message?.tool_calls) && message.tool_calls.length)) {
         return { choices: [{ message, ...(result.choices[0].finish_reason === "length" ? { finish_reason: "length" } : {}) }], response: typeof answer === "string" ? answer : "", borTextBackupModel: BACKUP_MODEL, borTextLunaPrimary: preferLuna };
       }
-    } catch {
+      report("empty_response");
+    } catch (error) {
+      // Only report fixed categories; never log the error body, key or request.
+      report(stage === "budget" ? "budget_error" : signal?.aborted ? "cancelled" : error?.name === "TimeoutError" || error?.name === "AbortError" ? "provider_timeout" : stage === "response" ? "invalid_response" : "provider_transport");
       // Paid attempts remain reserved even if their outcome is ambiguous.
     }
     return null;
@@ -113,10 +123,13 @@ export function withTextProviderFailover(env, fetcher = fetch) {
         if (model !== DEFAULT_MODEL_ID) return env.AI.run(model, payload, options);
         if (preferLuna) {
           signal?.throwIfAborted();
-          const answer = await tryLuna(payload, signal);
+          let reason = "unknown";
+          const answer = await tryLuna(payload, signal, value => { reason = value; });
           if (answer) return answer;
           signal?.throwIfAborted();
-          return env.AI.run(model, payload, options);
+          const fallback = await env.AI.run(model, payload, options);
+          try { console.log({ event: "BOR_AI_LUNA_FALLBACK", reason }); } catch {}
+          return fallback && typeof fallback === "object" && !Array.isArray(fallback) && typeof fallback.getReader !== "function" ? { ...fallback, borLunaFallbackReason: reason } : fallback;
         }
         try {
           return await env.AI.run(model, payload, options);
