@@ -2005,7 +2005,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         !researchMode && !found.urls.length;
       const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
       const pooledEnv = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
-        ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket),fetch,textBucket) : env;
+        ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject) : env;
       const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
       const memoryContext = buildMemoryBlock(memoryItems);
       const memoryEnv = withSystemExtra(requestEnv, memoryContext);
