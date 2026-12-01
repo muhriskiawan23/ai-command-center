@@ -24,7 +24,7 @@ import { handleGitHubOAuthRoute } from "./github-oauth.js";
 import { pluginCapabilities } from "./plugin-capabilities.js";
 import { handleFeedbackReport } from "./feedback-report.js";
 import { availableGitHubTools, executeGitHubChatTool, extractGitHubToolCalls, pluginBudgetMessage, reserveGitHubToolInferenceBudget, shouldOfferGitHubTools } from "./plugin-runtime.js";
-import { boundedGitHubToolMessage, githubToolFollowupFitsReservation } from "./plugin-result-budget.js";
+import { boundedGitHubToolMessage, githubToolFollowupFitsReservation, GITHUB_TOOL_EXECUTION_LIMIT, githubFollowupDefinitions, githubToolLimitResponse } from "./plugin-result-budget.js";
 import { selectModel, taskProfileForAgent, summarizeModelTrace } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID, mayUseGptOss, reserveGptOssCall, extractModelAnswer, isOutputTokenLimited } from "./gpt-oss.js";
 import { planFeedbackForm, generateFormsScript } from "./form-draft.js";
@@ -552,8 +552,8 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       generated=await env.AI.run(modelId,payload);
       let toolMessages = modelMessages.map((message) => ({ ...message }));
       let toolExecutions = 0;
-      while (toolDefinitions.length && extractGitHubToolCalls(generated).length && toolExecutions < 2) {
-        const calls = extractGitHubToolCalls(generated).slice(0, 2 - toolExecutions);
+      while (toolDefinitions.length && extractGitHubToolCalls(generated).length && toolExecutions < GITHUB_TOOL_EXECUTION_LIMIT) {
+        const calls = extractGitHubToolCalls(generated).slice(0, GITHUB_TOOL_EXECUTION_LIMIT - toolExecutions);
         const reservation = await reserveGitHubToolInferenceBudget(env, toolMessages, maxTokens, calls.length);
         if (!reservation.allowed) {
           generated = { response: pluginBudgetMessage(env.BOR_RESPONSE_LANGUAGE) };
@@ -587,7 +587,8 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
           toolExecutions++;
           traceEntry.toolCalls++;
         }
-        if (!githubToolFollowupFitsReservation(toolMessages, toolDefinitions, reservation.inputByteCeiling)) {
+        const followupDefinitions = githubFollowupDefinitions(toolDefinitions, toolExecutions);
+        if (!githubToolFollowupFitsReservation(toolMessages, followupDefinitions, reservation.inputByteCeiling)) {
           generated = { response: env.BOR_RESPONSE_LANGUAGE === "id"
             ? "Hasil plugin melebihi batas input yang dialokasikan. Persempit permintaan agar dapat diproses."
             : "The plugin results exceed the reserved input limit. Please narrow your request." };
@@ -596,7 +597,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         traceEntry.calls++;
         const toolInferenceStarted = Date.now();
         try {
-          generated = await env.AI.run(modelId, { ...payload, messages: toolMessages });
+          generated = await env.AI.run(modelId, { ...payload, messages: toolMessages, tools: followupDefinitions });
           traceEntry.attempts.push({ outcome: "success", durationMs: Math.max(0, Date.now() - toolInferenceStarted) });
         } catch (error) {
           traceEntry.attempts.push({ outcome: "error", durationMs: Math.max(0, Date.now() - toolInferenceStarted) });
@@ -604,22 +605,9 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         }
       }
       if (toolDefinitions.length && extractGitHubToolCalls(generated).length) {
-        const reservation = await reserveGitHubToolInferenceBudget(env, toolMessages, maxTokens, 1);
-        if (!reservation.allowed) {
-          generated = { response: pluginBudgetMessage(env.BOR_RESPONSE_LANGUAGE) };
-        } else {
-          traceEntry.pluginToolSpendReservedMicroUsd += reservation.reservedMicroUsd;
-          toolMessages.push({ role: "user", content: "Tool call limit reached. Answer using only the results already returned. Do not request or claim additional tool access." });
-          traceEntry.calls++;
-          const finalInferenceStarted = Date.now();
-          try {
-            generated = await env.AI.run(modelId, { ...payload, messages: toolMessages, tools: [] });
-            traceEntry.attempts.push({ outcome: "success", durationMs: Math.max(0, Date.now() - finalInferenceStarted) });
-          } catch (error) {
-            traceEntry.attempts.push({ outcome: "error", durationMs: Math.max(0, Date.now() - finalInferenceStarted) });
-            throw error;
-          }
-        }
+        // A provider can disregard tools: []. Never execute or pay for another
+        // follow-up after reaching the per-turn read limit.
+        generated = githubToolLimitResponse(env.BOR_RESPONSE_LANGUAGE);
       }
     } catch(error) {
       primaryError=error;
