@@ -1,4 +1,4 @@
-import {consumeUsage,usageDay} from "./daily-limits.js";
+import {usageDay} from "./daily-limits.js";
 
 export const GROQ_MODELS=Object.freeze({standard:"openai/gpt-oss-20b",reasoning:"openai/gpt-oss-120b"});
 const endpoint="https://api.groq.com/openai/v1/chat/completions";
@@ -36,18 +36,31 @@ export function createGroqEvaluationAdapter(env,{fetcher=fetch,now=()=>new Date(
     if(signal?.aborted)return unavailable("cancelled");
     const date=now(), day=usageDay(date), minute=Math.floor(date.getTime()/60000);
     // Shared caps across both model IDs until account-specific independence is proven.
-    // Retain all reservations on refusal/timeout. Partial reservations may reduce
-    // availability, but cannot grant an unreserved call. Fixed-minute buckets are
-    // local guards, not a guarantee of provider rolling-window availability.
+    // Reserve all four counters atomically; a local rejection must not
+    // consume the daily allowance. After dispatch retain uncertain usage.
+    // Fixed-minute buckets do not guarantee provider rolling-window capacity.
     try{
-      for(const [key,units,limit] of [
+      const counters=[
         ["provider:groq:evaluation:requests",1,requests],
         ["provider:groq:evaluation:tokens",reservation,tokens],
         ["provider:groq:evaluation:minute:"+minute+":requests",1,rpm],
         ["provider:groq:evaluation:minute:"+minute+":tokens",reservation,tpm]
-      ]){
-        if(await consumeUsage(env,day,key,units,limit)===null)return unavailable("local_limit");
-      }
+      ];
+      const result=await env.DB.prepare(`WITH requested(subject,units,cap) AS
+        (VALUES (?,?,?),(?,?,?),(?,?,?),(?,?,?)),
+        blocked AS (
+          SELECT 1 FROM requested r LEFT JOIN daily_usage d
+          ON d.day=? AND d.subject=r.subject
+          WHERE COALESCE(d.units,0)+r.units>r.cap
+        )
+        INSERT INTO daily_usage(day,subject,units,updated_at)
+        SELECT ?,subject,units,? FROM requested
+        WHERE NOT EXISTS (SELECT 1 FROM blocked)
+        ON CONFLICT(day,subject) DO UPDATE SET
+          units=daily_usage.units+excluded.units,updated_at=excluded.updated_at
+        RETURNING subject`).bind(...counters.flat(),day,day,Math.floor(date.getTime()/1000)).all();
+      if(!Array.isArray(result?.results))return unavailable("quota_unavailable");
+      if(result.results.length!==4)return unavailable(result.results.length===0?"local_limit":"quota_unavailable");
     }catch{return unavailable("quota_unavailable");}
     if(signal?.aborted)return unavailable("cancelled");
     try{
