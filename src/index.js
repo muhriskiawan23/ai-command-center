@@ -35,7 +35,7 @@ import { COMMUNICATION_NOTICE, CAPABILITY_NOTICE, AGENTS } from "./prompts.js";
 import { voiceAdmissionStatus } from "./voice-admission.mjs";
 import { json, sha256Hex } from "./http.js";
 import { handleBillingShadowAccountRequest } from "./billing-account-shadow.js";
-import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage } from "./daily-limits.js";
+import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage, reserveFairChatAttempt } from "./daily-limits.js";
 import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -1943,6 +1943,15 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       if (isConfidentialityRequest(message, history)) {
         await refundUsage(env, usage.day, usage.charges);
         return policyReply();
+      }
+      const fairAdmission = await reserveFairChatAttempt(env, user, usage, body.requestId);
+      if (!fairAdmission.ok) {
+        await refundUsage(env, usage.day, usage.charges);
+        return json({
+          error: fairAdmission.unavailable ? "Kapasitas chat belum dapat diperiksa." :
+            "Kapasitas chat untuk giliran ini tidak tersedia. Kuota akun tidak dipotong.",
+          code: fairAdmission.unavailable ? "fair_capacity_unavailable" : "fair_capacity_limit"
+        }, fairAdmission.unavailable ? 503 : 429);
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
       const perCallMs = positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
