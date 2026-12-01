@@ -451,7 +451,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     ? (env.MODEL_TRACE.requestId ||= crypto.randomUUID())
     : crypto.randomUUID();
   const traceEntry = {
-    agentId,
+    agentId: options.reviewDraft ? "vision_critic" : agentId,
     taskProfile,
     provider: selection.model.provider,
     adapter: selection.model.adapter,
@@ -2088,7 +2088,7 @@ async function handleWorkerRequest(request, env, onSearch) {
               history, pages, { user, visionObservation, reviewDraft: true });
             throwIfCancelled(request.signal);
             const reviewTrace = modelTrace.at(-1);
-            const usable = reviewTrace?.outcome === "success" && reviewed.length >= Math.min(original.length, 300) &&
+            const usable = reviewTrace?.outcome === "success" && reviewed.length >= Math.min(original.length, Math.max(300, Math.floor(original.length * 0.7))) &&
               !containsProtectedOutput(reviewed, env, TRUSTED_PROMPT_TEXT) &&
               inspectArithmeticClaims(reviewed).issues.length <= inspectArithmeticClaims(original).issues.length;
             if (usable) {
