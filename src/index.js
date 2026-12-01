@@ -519,7 +519,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       ? [...messages, { role: "user", content: extraInstruction }]
       : messages;
     const standardMaxTokens = Math.min(2200, (tokenLimits[agentId] || 950) +
-      (/\b(mendalam|detail|lengkap|komprehensif|thorough|in.depth|step.by.step|detailed|comprehensive)\b/i.test(userMessage) ? 300 : 0));
+      (answerDepth(userMessage, env.BOR_CUSTOMIZATION?.length) !== "compact" && /\b(mendalam|detail|lengkap|komprehensif|thorough|in.depth|step.by.step|detailed|comprehensive)\b/i.test(userMessage) ? 300 : 0));
     const baselineMaxTokens = visualAnswerOutputLimit(qualityOutputLimit(standardMaxTokens, agentId, userMessage, env), agentId, userMessage, options.visionObservation, env.BOR_CUSTOMIZATION?.length);
     let maxTokens = baselineMaxTokens;
     let modelId = selection.model.id;
