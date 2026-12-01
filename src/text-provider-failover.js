@@ -5,7 +5,12 @@ import { safeAiBindingFailure } from "./safe-error.js";
 
 export const BACKUP_MODEL = "gpt-6-luna";
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
-const COUNTER = "provider:openai:backup:text:global:micro-usd";
+export const LUNA_TEXT_BUDGET_COUNTER = "provider:openai:backup:text:global:micro-usd";
+const COUNTER = LUNA_TEXT_BUDGET_COUNTER;
+const TEMPLATE_ALLOWANCE = 8192;
+const INPUT_RATE = 100_000n;
+const OUTPUT_RATE = 500_000n;
+export const LUNA_TEXT_MIN_RESERVATION = Number(calculateProviderCostMicroUsd({inputTokens:TEMPLATE_ALLOWANCE,outputTokens:1,inputRateMicroUsdPerMillion:INPUT_RATE,outputRateMicroUsdPerMillion:OUTPUT_RATE}));
 
 function mayFailOver(error) {
   const failure = safeAiBindingFailure(error);
@@ -67,10 +72,10 @@ export function withTextProviderFailover(env, fetcher = fetch) {
     const bytes = new TextEncoder().encode(JSON.stringify({ messages, tools })).length;
     if (bytes > 64_000) { report("input_limit"); return null; }
     const reserved = Number(calculateProviderCostMicroUsd({
-      inputTokens: bytes + 8192,
+      inputTokens: bytes + TEMPLATE_ALLOWANCE,
       outputTokens: payload.max_tokens,
-      inputRateMicroUsdPerMillion: 100_000n,
-      outputRateMicroUsdPerMillion: 500_000n
+      inputRateMicroUsdPerMillion: INPUT_RATE,
+      outputRateMicroUsdPerMillion: OUTPUT_RATE
     }));
     let stage = "budget";
     try {
