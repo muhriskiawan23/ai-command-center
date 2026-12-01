@@ -3,6 +3,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { preserveActiveVars } from './active-binding-config.mjs';
 
 const ORIGINAL = new URL('../wrangler.jsonc', import.meta.url);
 const OUTPUT = new URL('../wrangler.v3-production.generated.jsonc', import.meta.url);
@@ -51,6 +52,35 @@ export function prepareV3ProductionReleaseConfig(source) {
     throw new Error('production_release_invariants_failed');
   }
   return cfg;
+}
+
+// Active-baseline inventory for the reviewed 49-binding release. No values here.
+export const REQUIRED_ACTIVE_VARS = Object.freeze([
+  'BOR_ACCOUNT_RECOVERY_ENABLED', 'BOR_FEEDBACK_REPORT_OWNER_ID',
+  'BOR_GITHUB_CHAT_TOOLS_ENABLED', 'BOR_GPT_OSS_DAILY_USD_LIMIT', 'BOR_GPT_OSS_ENABLED',
+  'BOR_IMAGES_ENABLED', 'BOR_PLUGIN_TOOL_DAILY_USD_LIMIT', 'BOR_TEXT_AI_DAILY_USD_LIMIT',
+  'BOR_TEXT_BACKUP_DAILY_USD_LIMIT', 'BOR_TEXT_BACKUP_ENABLED', 'BOR_TEXT_LUNA_PRIMARY',
+  'BOR_VISION_ENABLED', 'BOR_VOICE_ENABLED', 'BOR_WEB_SEARCH_DAILY_CALLS',
+  'BOR_WEB_SEARCH_DAILY_MICRO_USD', 'BOR_WEB_SEARCH_GOOGLE_ELIGIBILITY_APPROVED',
+  'BOR_WEB_SEARCH_KILL_SWITCH', 'BOR_WEB_SEARCH_MODE', 'BOR_WEB_SEARCH_MONTHLY_MICRO_USD',
+  'BOR_WEB_SEARCH_OPENAI_CALL_MICRO_USD', 'BOR_WEB_SEARCH_OPENAI_MODEL',
+  'BOR_WEB_SEARCH_PILOT_USER_IDS', 'BOR_WEB_SEARCH_USER_DAILY_CALLS',
+  'SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY', 'SEARCH_PROVIDER', 'SEARCH_SHARED_BUDGET_ENABLED',
+  'TAVILY_EXTRACT_DAILY_URL_LIMIT', 'URL_READER_ENABLED', 'URL_READER_PROVIDER',
+  'VISION_DAILY_LIMIT_GLOBAL', 'VISION_DAILY_LIMIT_GUEST', 'VISION_DAILY_LIMIT_USER'
+]);
+const REQUIRED_INFRA = Object.freeze(['AI:ai','ASSETS:assets','DB:d1','CHAT_LIMITER:ratelimit','BOR_VOICE_STATUS:service']);
+
+// Pure, review-only integration. A caller must supply a freshly verified active
+// snapshot. The returned config contains private plain-text settings; never log
+// or commit it. Resource identity and full uploaded-version parity still require
+// independent verification. This function does not authorize or perform upload.
+export function prepareActiveBaselineReleaseConfig(source, active) {
+  const config = prepareV3ProductionReleaseConfig(source);
+  const {vars, bindingCount} = preserveActiveVars(active, REQUIRED_SECRET_NAMES,
+    REQUIRED_INFRA, REQUIRED_ACTIVE_VARS);
+  if (bindingCount !== 49) throw new Error('Unexpected binding count');
+  return {...config, vars};
 }
 
 export const PRODUCTION_UPLOAD_ARGS = Object.freeze([
