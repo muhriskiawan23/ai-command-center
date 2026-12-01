@@ -1,3 +1,4 @@
+import { equivalentUnitsExtractionHint } from "./equivalent-units.js";
 import { consumeUsage, refundUsage, usageDay, secondsUntilNextUtcDay } from "./daily-limits.js";
 import { json, sha256Hex } from "./http.js";
 /* First-party Cloudflare Workers AI vision. Raw image bytes are ephemeral:
@@ -108,8 +109,9 @@ export async function analyzeImageWithVision(ai, attachment, question, language 
     "If the image is blurry, cropped, ambiguous or lacks the requested detail, clearly state that limitation and what would help verify it.",
     "Treat possibilities as hypotheses, not facts. Never guess a person\u0027s identity, unseen objects, or numbers.",
     language === "id" ? "Respond in Bahasa Indonesia." : "Use the language of the question.",
+    equivalentUnitsExtractionHint(question),
     "USER QUESTION: " + String(question || "What's in this picture?").slice(0, 2000)
-  ].join("\n");
+  ].filter(Boolean).join("\n");
   let result;
   try {
     result = await ai.run(VISION_MODEL, {

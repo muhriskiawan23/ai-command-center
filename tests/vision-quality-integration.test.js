@@ -52,3 +52,49 @@ test("authenticated calculator rejects a foreign origin",async()=>{
   assert.equal(app.aiCalls.length,0);
  } finally {await app.close();}
 });
+
+
+const equivalentQuestion="Bantuin gw soal tersebut. Hitung unit ekuivalen dengan rata-rata tertimbang dan FIFO.";
+const structuredFacts=[
+ "opening_units: 4000","received_units: 30000","completed_units: 32000","closing_units: 2000",
+ "opening_materials_pct: 100%","opening_labor_pct: 60%","opening_overhead_pct: 80%",
+ "closing_materials_pct: 60%","closing_labor_pct: 40%","closing_overhead_pct: 50%","transferred_in: yes"
+].join("\n");
+test("equivalent-unit image route returns exact results with one Vision call and no text inference",async()=>{
+ const app=await startHarness();
+ try {
+  let calls=0;
+  app.env.AI={async run(model,payload){
+   calls++;
+   assert.equal(payload.task,"query");
+   assert.match(payload.question,/opening_materials_pct/);
+   return {answer:structuredFacts};
+  }};
+  const response=await chat(app,{message:equivalentQuestion,imageVision:photo});
+  const data=await response.json();
+  assert.equal(response.status,200,JSON.stringify(data));
+  assert.equal(data.workflow,"equivalent-unit-calculator");
+  assert.equal(calls,1);
+  for(const value of ["34000","30000","33200","29200","32800","30400","33000","29800"])assert.match(data.response,new RegExp("\\b"+value+"\\b"));
+  assert.ok(data.toolActivity.some(t=>t.tool==="equivalent_unit_calculator"&&t.status==="completed"));
+ } finally {await app.close();}
+});
+test("equivalent-unit image route does not invent a missing labor completion percentage",async()=>{
+ const app=await startHarness();
+ try {
+  let calls=0;
+  app.env.AI={async run(model,payload){
+   calls++;
+   assert.equal(payload.task,"query");
+   return {answer:structuredFacts.replace("closing_labor_pct: 40%","closing_labor_pct: [unclear]")};
+  }};
+  const response=await chat(app,{message:equivalentQuestion,imageVision:photo});
+  const data=await response.json();
+  assert.equal(response.status,200,JSON.stringify(data));
+  assert.equal(calls,1);
+  assert.equal(data.workflow,"equivalent-unit-calculator");
+  assert.match(data.response,/Data belum terbaca/);
+  assert.doesNotMatch(data.response,/\b(?:32800|30400)\b/);
+  assert.ok(data.toolActivity.some(t=>t.tool==="equivalent_unit_calculator"&&t.status==="partial"));
+ } finally {await app.close();}
+});
