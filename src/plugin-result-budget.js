@@ -35,3 +35,11 @@ export function boundedGitHubToolMessage(call, result) {
   } catch { /* malformed provider result must never escape as model input */ }
   return wrap({ error: "Plugin result exceeded the safe input limit or could not be serialized. No full result is available.", truncated: true });
 }
+
+export function githubToolFollowupFitsReservation(messages, definitions, inputByteCeiling) {
+  if (!Number.isSafeInteger(inputByteCeiling) || inputByteCeiling < 1 ||
+      !Array.isArray(messages) || !Array.isArray(definitions)) return false;
+  try {
+    return bytes(messages) + bytes(definitions) <= inputByteCeiling;
+  } catch { return false; }
+}
