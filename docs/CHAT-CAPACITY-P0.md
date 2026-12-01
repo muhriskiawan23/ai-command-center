@@ -25,3 +25,8 @@ A new signed-in account showed 0/150 daily units but could not chat because both
 ## Current candidate boundary
 
 The usage endpoint provides a coarse, read-only capacity status from the existing counters and conservative minimum reservation floors. It does not guarantee that a particular prompt can be admitted, nor implement fairness, metered settlement or new capacity. Guest numeric display is hidden in the usage panel, not a removal of server-side quotas. Existing global safeguards and provider routing are unchanged. No production deployment is included.
+
+
+## Owner-approved feature isolation
+
+Keep distinct per-user/per-feature counters for normal chat, advanced reasoning, web search, image generation, vision/file analysis and voice. A feature ceiling must not independently block an ordinary chat turn. Guest sees no numeric allowance; signed-in users see truthful limits. A fallback must use a supported, authorized mode and cannot bypass budget exhaustion, safety, or provider denial. The initial opt-in multi-agent pilot uses BOR_SEPARATE_MULTI_AGENT_QUOTA=true with explicit BOR_MULTI_AGENT_DAILY_LIMIT_USER/GUEST; absent/invalid caps disable multi-agent in that mode. It keeps the weighted global charge, does not change the default path, and is not yet the complete reasoning quota or the full feature isolation system. Existing Guest identity is still IP-based until a signed-session design is implemented. No cap values are approved for release yet.
