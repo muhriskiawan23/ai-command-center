@@ -3,6 +3,7 @@ import { usageDay } from "./daily-limits.js";
 import { reserveProviderBudget } from "./provider-budget-pools.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { safeAiBindingFailure } from "./safe-error.js";
+import { TextInferenceBudgetError } from "./text-inference-budget.js";
 
 export const BACKUP_MODEL = "gpt-6-luna";
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
@@ -14,6 +15,9 @@ const OUTPUT_RATE = 500_000n;
 export const LUNA_TEXT_MIN_RESERVATION = Number(calculateProviderCostMicroUsd({inputTokens:TEMPLATE_ALLOWANCE,outputTokens:1,inputRateMicroUsdPerMillion:INPUT_RATE,outputRateMicroUsdPerMillion:OUTPUT_RATE}));
 
 function mayFailOver(error) {
+  // A legitimate exhausted local reservation can use the independently
+  // metered alternate provider. Invalid configuration/storage is not a bypass.
+  if (error instanceof TextInferenceBudgetError) return error.reason === "exhausted";
   const failure = safeAiBindingFailure(error);
   if (["daily_ai_allocation_exhausted", "provider_capacity_exceeded", "upstream_timeout"].includes(failure.category)) return true;
   if (failure.httpStatus === 429 || failure.httpStatus >= 500) return true;
