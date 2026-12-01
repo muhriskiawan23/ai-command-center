@@ -517,6 +517,32 @@ jobs:
           NODE
           )"
           read -r version_id candidate_url <<< "$candidate"
+          # Routine releases cannot promote a candidate that lost any active configuration.
+          # Explicit feature/schema change workflows retain their existing independent gates.
+          if [[ "$BOR_IMAGES_ENABLED" != "true" &&
+                "$BOR_BILLING_SHADOW_ENABLED" != "true" &&
+                "${{ inputs.apply_db_migrations }}" != "true" &&
+                "${{ inputs.allow_reader_shutdown }}" != "true" ]]; then
+            BOR_RELEASE_CANDIDATE_VERSION="$version_id" node --input-type=module <<'NODE'
+          import { assertRoutineBindingParity } from "./scripts/routine-release-binding-parity.mjs";
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID, token=process.env.CLOUDFLARE_API_TOKEN;
+          const activeId=process.env.BOR_EXPECTED_ACTIVE_VERSION, candidateId=process.env.BOR_RELEASE_CANDIDATE_VERSION;
+          const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+          if(!uuid.test(activeId||"")||!uuid.test(candidateId||"")||activeId===candidateId)
+            throw Error("Candidate and active version attestations required");
+          const base="https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/ai-command-center";
+          async function getVersion(id){
+            const response=await fetch(base+"/versions/"+encodeURIComponent(id),{headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(20000)});
+            if(!response.ok)throw Error("Cannot attest binding parity: HTTP "+response.status);
+            const json=await response.json();
+            if(json.success!==true||json.result?.id!==id)throw Error("Version binding attestation failed");
+            return json.result;
+          }
+          const [activeVersion,candidateVersion]=await Promise.all([getVersion(activeId),getVersion(candidateId)]);
+          const result=assertRoutineBindingParity(activeVersion,candidateVersion);
+          console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
+          NODE
+          fi
           smoke_media() {
             local base_url="$1"
             curl --fail --silent --show-error --max-time 20 "$base_url/media-lab.html" |
