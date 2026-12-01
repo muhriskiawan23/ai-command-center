@@ -8,6 +8,7 @@ import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.
 import { consumeUsage, usageDay } from "./daily-limits.js";
 
 import { hasGitHubRepositoryIntent, validatedGitHubToolArguments } from "./plugin-request-guard.js";
+import { GITHUB_TOOL_RESULT_MAX_BYTES } from "./plugin-result-budget.js";
 const GITHUB_TOOL_BUDGET_COUNTER = "provider:workers-ai:github-tools:global:micro-usd";
 const GITHUB_TOOL_INPUT_RATE_MICRO_USD = 293_000n;
 const GITHUB_TOOL_OUTPUT_RATE_MICRO_USD = 2_253_000n;
@@ -68,7 +69,7 @@ export async function reserveGitHubToolInferenceBudget(env, messages, maxOutputT
   if (limitMicroUsd <= 0n || limitMicroUsd > 1_000_000n) return { allowed: false, reason: "invalid_limit" };
   const inputBytes = new TextEncoder().encode(JSON.stringify(messages)).length;
   const schemaBytes = new TextEncoder().encode(JSON.stringify(GITHUB_CHAT_TOOLS)).length;
-  const estimatedInputTokens = inputBytes + schemaBytes + 8192 + plannedActions * 36_000;
+  const estimatedInputTokens = inputBytes + schemaBytes + 8192 + plannedActions * GITHUB_TOOL_RESULT_MAX_BYTES;
   if (estimatedInputTokens > 80_000) return { allowed: false, reason: "input_limit" };
   const reservedMicroUsd = calculateProviderCostMicroUsd({
     inputTokens: estimatedInputTokens,
@@ -81,7 +82,7 @@ export async function reserveGitHubToolInferenceBudget(env, messages, maxOutputT
     const total = await consumeUsage(env, usageDay(), GITHUB_TOOL_BUDGET_COUNTER, Number(reservedMicroUsd), Number(limitMicroUsd));
     return total === null
       ? { allowed: false, reason: "daily_budget" }
-      : { allowed: true, reservedMicroUsd: Number(reservedMicroUsd) };
+      : { allowed: true, reservedMicroUsd: Number(reservedMicroUsd), inputByteCeiling: estimatedInputTokens };
   } catch {
     return { allowed: false, reason: "budget_unavailable" };
   }
