@@ -176,7 +176,8 @@ export async function reserveVisionDailyUsage(env, request, user, usage) {
     const number = Number(env["VISION_DAILY_LIMIT_" + scope.toUpperCase()]);
     return Number.isSafeInteger(number) && number > 0 ? number : VISION_LIMITS[scope];
   };
-  const subject = user ? "vision-user:" + user.id :
+  const guestSubject=env.BOR_SIGNED_GUEST_ENABLED==="true"&&!user?usage.charges.find(c=>/^guest:[a-f0-9]{64}$/.test(c.subject))?.subject:null;
+  const subject = user ? "vision-user:" + user.id : guestSubject ? "vision-"+guestSubject :
     "vision-guest:" + (await sha256Hex(day + "|" +
       (request.headers.get("CF-Connecting-IP") || "unknown-client") + "|" + (env.USAGE_SALT || ""))).slice(0,32);
   const provisional = [];
