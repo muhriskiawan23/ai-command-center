@@ -1,5 +1,6 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
-import { consumeUsage, usageDay } from "./daily-limits.js";
+import { usageDay } from "./daily-limits.js";
+import { reserveProviderBudget } from "./provider-budget-pools.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID } from "./gpt-oss.js";
 import { NUMERIC_VISION_MODEL, validateImageVision } from "./image-vision.js";
@@ -23,9 +24,9 @@ export class TextInferenceBudgetError extends Error {
   }
 }
 
-export function withTextInferenceBudget(env) {
+export function withTextInferenceBudget(env, bucket = "other") {
   const configured = env.BOR_TEXT_AI_DAILY_USD_LIMIT;
-  if (configured === undefined || !env.AI?.run) return env;
+  if (!env.AI?.run || (configured === undefined && env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true")) return env;
 
   let limit = null;
   try {
@@ -70,7 +71,7 @@ export function withTextInferenceBudget(env) {
         }));
         let total;
         try {
-          total = await consumeUsage(env, usageDay(), COUNTER, reserved, limit);
+          total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other");
         } catch {
           throw new TextInferenceBudgetError("unavailable");
         }
