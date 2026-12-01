@@ -35,7 +35,7 @@ import { COMMUNICATION_NOTICE, CAPABILITY_NOTICE, AGENTS } from "./prompts.js";
 import { voiceAdmissionStatus } from "./voice-admission.mjs";
 import { json, sha256Hex } from "./http.js";
 import { handleBillingShadowAccountRequest } from "./billing-account-shadow.js";
-import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS } from "./daily-limits.js";
+import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage } from "./daily-limits.js";
 import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -1655,7 +1655,14 @@ async function handleUsageRoute(request, env) {
     const used = Math.max(0, Number(row?.units || 0));
     const remaining = Math.max(0, limit - used);
     const capacity = await chatCapacityStatus(env, day, remaining);
-    return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan" });
+    let features;
+    if (user && env.BOR_SEPARATE_MULTI_AGENT_QUOTA === "true") {
+      const featureLimit = multiAgentDailyLimit(env, scope);
+      const featureRow = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, multiAgentSubject(subject)).first();
+      const featureUsed = Math.max(0, Number(featureRow?.units || 0));
+      features = { multiAgent: { used: featureUsed, limit: featureLimit, remaining: Math.max(0, featureLimit-featureUsed) } };
+    }
+    return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan", ...(features ? { features } : {}) });
   } catch (error) {
     if (/no such table/i.test(String(error?.message))) return json({ error: "Data penggunaan belum tersedia. Migrasi database perlu diterapkan saat rilis.", code: "usage_unavailable" }, 503);
     console.error("Usage lookup failed:", safeError(error));
@@ -1889,7 +1896,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       }
       const arithmeticRequest = !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision && agentId === "coordinator" ? routeArithmetic(message) : null;
       const githubToolRequest = !arithmeticRequest && shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
-      const useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
+      let useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
       const found = extractUrls(message);
       const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
         !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
@@ -1901,8 +1908,14 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
-      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge);
+      const independentReasoning = env.BOR_SEPARATE_MULTI_AGENT_QUOTA === "true";
+      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge);
       if (!usage.ok) return usage.response;
+      let multiAgentFallback = false;
+      if (independentReasoning && useMultiAgent && !await reserveMultiAgentUsage(env, user, usage)) {
+        useMultiAgent = false;
+        multiAgentFallback = true;
+      }
       if (imageVision) {
         const photoQuota = await reserveVisionDailyUsage(env, request, user, usage);
         if (!photoQuota.ok) { await refundUsage(env, usage.day, usage.charges); return photoQuota.response; }
@@ -2203,6 +2216,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         }
         // Deterministic confirmation is appended only after the save outcome is known.
         if (memoryNote && typeof result.response === "string") result.response = `${result.response}\n\n${memoryNote}`;
+        if (multiAgentFallback && typeof result.response === "string") {
+          result.response += language === "id" ? "\n\n_Mode multi-agent tidak tersedia untuk giliran ini; jawaban dilanjutkan dalam mode standar._" : "\n\n_Multi-agent mode is unavailable for this turn; the answer continued in standard mode._";
+          result.multiAgentFallback = true;
+        }
         if (user) {
           try {
             const persisted = await persistConversation(env, user, body.conversationId || null, message, result.response, replaceRows, body.requestId || null, links);
