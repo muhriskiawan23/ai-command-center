@@ -1,0 +1,44 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { startHarness, seedSession } from "./e2e/harness.js";
+const photo={name:"numeric.jpg",dataUrl:"data:image/jpeg;base64,"+Buffer.concat([Buffer.from([255,216,255,224]),Buffer.alloc(252),Buffer.from([255,217])]).toString("base64")};
+const question="Bantuin gw soal tersebut";
+const observation="BDP awal 4000; masuk 30000; selesai 32000; akhir 2000; BBL 60%; TKL 40%.";
+const draft="Data produksi menunjukkan jumlah unit yang perlu diperiksa sebelum menyusun laporan biaya produksi.\n4000+30000 = 33000";
+const corrected="Data produksi menunjukkan jumlah unit yang perlu diperiksa sebelum menyusun laporan biaya produksi.\n4000+30000 = 34000";
+async function chat(app, body, token){
+ return fetch(app.url+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json",...(body.imageVision?{"X-BOR-Vision":"1"}:{}),...(token?{Cookie:"__Host-borai_session="+token}:{})},body:JSON.stringify({agent:"coordinator",language:"id",...body})});
+}
+test("calculator HTTP route produces an exact answer without inference",async()=>{
+ const app=await startHarness();
+ try {
+  const response=await chat(app,{message:"Hitung 4000+30000"});
+  assert.equal(response.status,200);
+  const data=await response.json();
+  assert.equal(data.response,"4000+30000 = 34000");
+  assert.equal(data.workflow,"arithmetic-calculator");
+  assert.equal(app.aiCalls.length,0);
+ } finally {await app.close();}
+});
+for(const enabled of [false,true]){
+ test("numeric image review is "+(enabled?"opt-in and bounded":"off by default"),async()=>{
+  const app=await startHarness({extraEnv:{BOR_TEXT_AI_DAILY_USD_LIMIT:"1",...(enabled?{BOR_VISION_CRITIC_ENABLED:"true"}:{})}});
+  try {
+   const calls=[];
+   app.env.AI={async run(model,payload){
+    calls.push(payload);
+    if(payload.task==="query")return {answer:observation};
+    return {response:payload.messages.some(m=>m.role==="system"&&m.content.includes("INDEPENDENT REVIEW PASS"))?corrected:draft};
+   }};
+   const token=seedSession(app.db,{id:"review-user",email:"review@example.com"});
+   const response=await chat(app,{message:question,imageVision:photo},token);
+   assert.equal(response.status,200);
+   const data=await response.json();
+   assert.equal(calls.length,enabled?3:2);
+   assert.equal(data.arithmeticVerification.mismatches,enabled?0:1);
+   assert.match(data.response,/34000/);
+   if(enabled){assert.equal(data.workflow,"vision-reviewed");assert.ok(data.toolActivity.some(t=>t.tool==="answer_review"&&t.status==="completed"));}
+   else assert.match(data.response,/Catatan pemeriksaan aritmetika/);
+  } finally {await app.close();}
+ });
+}
