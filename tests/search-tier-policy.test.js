@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { searchTierPolicy, exaTierAttemptCaps, searchProviderAllowed } from "../src/search-tier-policy.js";
 
 test("guest and authenticated free have no paid search provider access", () => {
-  assert.deepEqual(searchTierPolicy(null, "pro"), {tier:"guest",providers:["exa"],dailySearches:1});
+  assert.deepEqual(searchTierPolicy(null, "pro"), {tier:"guest",providers:["exa"],dailySearches:3});
   for (const unknown of [undefined, null, "expired", "under_review", "blocked", "PRO"]) {
     const policy = searchTierPolicy({id:"fake-user", plan:"pro"}, unknown);
-    assert.deepEqual(policy, {tier:"free",providers:["exa","tavily"],dailySearches:3});
+    assert.deepEqual(policy, {tier:"free",providers:["exa","tavily"],dailySearches:10});
     assert.equal(searchProviderAllowed(policy,"openai"),false);
     assert.equal(searchProviderAllowed(policy,"google"),false);
   }
@@ -15,7 +15,7 @@ test("guest and authenticated free have no paid search provider access", () => {
 
 test("verified paid plans get approved providers only and ascending limits", () => {
   const user={id:"fake-user"};
-  for (const [tier, dailySearches] of [["basic",10],["pro",30]]) {
+  for (const [tier, dailySearches] of [["basic",30],["pro",100]]) {
     const policy=searchTierPolicy(user,tier);
     assert.deepEqual(policy,{tier,providers:["tavily","openai","google"],dailySearches});
     assert.equal(searchProviderAllowed(policy,"exa"),false);
