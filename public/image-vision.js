@@ -52,20 +52,23 @@ export async function prepareImageForVision(file, {
   const canvas = createCanvas();
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) throw new Error("Browser tidak mendukung pemrosesan gambar lokal.");
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
   // Keep screenshot text reasonably legible, then shrink progressively if needed.
-  for (const maxSide of [1280, 1024, 800, 640]) {
+  for (const maxSide of [1920, 1600, 1280, 1024, 800, 640]) {
     const scale = Math.min(1, maxSide / Math.max(width, height));
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
+    // Resizing the canvas resets its drawing state.
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    for (const quality of [0.82, 0.7, 0.58]) {
+    for (const quality of [0.92, 0.82, 0.7, 0.58]) {
       const dataUrl = canvas.toDataURL("image/jpeg", quality);
       if (dataUrl.startsWith("data:image/jpeg;base64,") && dataUrl.length <= MAX_DATA_URL_CHARS) {
-        onProgress("Foto siap dianalisis saat dikirim.");
+        onProgress(canvas.width < width || canvas.height < height
+          ? "Foto siap dianalisis; detail kecil mungkin berkurang karena kompresi."
+          : "Foto siap dianalisis saat dikirim.");
         return {
           kind: "image-vision",
           name: String(file.name).replace(/[\/\\\x00-\x1f\x7f]/g, "_").replace(/\.(?:jpe?g|png|webp)$/i, ".jpg").slice(0, 120),
