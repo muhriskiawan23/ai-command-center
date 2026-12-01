@@ -46,3 +46,26 @@ test("missing rates still preserve supported physical counts; no fabricated resu
  assert.equal(r.rows[0].wa,"100");assert.equal(r.rows[0].fifo,"80");
  assert.ok(r.rows.slice(1).every(x=>x.wa===null&&x.fifo===null));
 });
+
+
+test("accept explicitly labeled localized transcription without assuming amounts from cost rows",()=>{
+ const observed=["Departemen Kedua — Juli","BDP awal 4.000 unit; masuk 30.000 unit","Selesai 32.000 unit; BDP akhir 2.000 unit","BDP awal: BBL 100%; TKL 60%; BOP 80%","BDP akhir: BBL 60%, TKL 40%, BOP 50%","Biaya BDP awal: transfer $5.000; BBL $4.000; TKL $6.000; BOP $3.000","Biaya transfer masuk Juli belum diketahui"].join("\n");
+ const result=calculateEquivalentUnits(extractEquivalentUnitFacts(observed));
+ assert.equal(result.status,"complete");
+ assert.deepEqual(result.rows.map(r=>[r.key,r.wa,r.fifo]),[
+ ["transferred","34000","30000"],["materials","33200","29200"],["labor","32800","30400"],["overhead","33000","29800"]
+ ]);
+});
+test("markdown-labeled prose keeps conflicting facts unknown and does not read a cost row as completion",()=>{
+ const observed=["- **Barang Dalam Proses (BDP) Awal**: 4.000 unit","- **Masuk**: 30.000 unit","- **Selesai**: 32.000 unit","- **BDP Akhir**: 2.000 unit","- BDP Awal: BBL 100%, TKL 60%, BOP 80%","- BDP Akhir: BBL 60%, TKL 40%, BOP [unclear]","Biaya BDP akhir: BOP 50%","closing_labor_pct: 45%"].join("\n");
+ const result=calculateEquivalentUnits(extractEquivalentUnitFacts(observed));
+ assert.equal(result.status,"partial");
+ assert.equal(result.rows.find(x=>x.key==="materials").wa,"33200");
+ assert.equal(result.rows.find(x=>x.key==="labor").wa,null);
+ assert.equal(result.rows.find(x=>x.key==="overhead").wa,null);
+ assert.ok(!result.rows.some(x=>x.key==="transferred"));
+});
+test("no physical count inferred from an unlabelled number or monetary row",()=>{
+ const observed="BDP awal: $4.000\nMasuk 30.000 unit\nSelesai 32.000 unit\nBDP akhir 2.000 unit\n4000\nBiaya BDP awal: 4000 unit";
+ assert.equal(calculateEquivalentUnits(extractEquivalentUnitFacts(observed)).status,"missing-flow");
+});
