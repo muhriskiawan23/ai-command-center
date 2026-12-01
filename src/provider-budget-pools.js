@@ -62,7 +62,8 @@ export async function reserveProviderBudget(env,day,provider,counter,units,total
       ), stats AS (
         SELECT COUNT(*) AS seen,
           COALESCE(MAX(CASE WHEN subject=?6 THEN 1 ELSE 0 END),0) AS repeated
-        FROM daily_usage WHERE day=?9 AND subject LIKE ?10 AND units>0
+        FROM daily_usage WHERE day=?9 AND subject>=?10
+          AND subject<(substr(?10,1,length(?10)-1)||';') AND units>0
       ), blocked AS (
         SELECT 1 FROM requested r LEFT JOIN daily_usage d
         ON d.day=?9 AND d.subject=r.subject
@@ -80,7 +81,7 @@ export async function reserveProviderBudget(env,day,provider,counter,units,total
       WHERE NOT EXISTS(SELECT 1 FROM blocked)
       ON CONFLICT(day,subject) DO UPDATE SET
         units=daily_usage.units+excluded.units,updated_at=excluded.updated_at
-      RETURNING subject,units`).bind(counter,units,total,pool,cap,accountKey,account?.account||0,protect?1:0,day,accountPrefix+"%",account?.count||0,account?.first||0,Math.floor(Date.now()/1000),receipt?.marker||"",receipt?1:0).all();
+      RETURNING subject,units`).bind(counter,units,total,pool,cap,accountKey,account?.account||0,protect?1:0,day,accountPrefix,account?.count||0,account?.first||0,Math.floor(Date.now()/1000),receipt?.marker||"",receipt?1:0).all();
   if(!Array.isArray(r?.results))throw Error("provider_pool_unavailable");
   if(r.results.length===0)return null;
   if(r.results.length!==(keys.length+(receipt?1:0))||!r.results.some(row=>row.subject===pool)||
