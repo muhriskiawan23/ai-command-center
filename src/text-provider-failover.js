@@ -1,6 +1,7 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
 import { usageDay } from "./daily-limits.js";
 import { reserveProviderBudget } from "./provider-budget-pools.js";
+import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { safeAiBindingFailure } from "./safe-error.js";
 import { TextInferenceBudgetError } from "./text-inference-budget.js";
@@ -82,9 +83,10 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       inputRateMicroUsdPerMillion: INPUT_RATE,
       outputRateMicroUsdPerMillion: OUTPUT_RATE
     }));
+    const trackReceipt = env.BOR_LUNA_TEXT_SETTLEMENT_ENABLED === "true" && !tools && (bucket === "guest" || bucket === "user") && messages.every(m => typeof m.content === "string" && !m.tool_calls && m.role !== "tool");
     let stage = "budget";
     try {
-      const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket, identity);
+      const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket, identity, trackReceipt);
       if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
       stage = "provider";
       // Opt-in reasoning only on longer, tool-free requests. The existing metered
@@ -123,6 +125,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       const message = result.choices?.[0]?.message;
       const answer = message?.content;
       if ((typeof answer === "string" && answer.trim()) || (Array.isArray(message?.tool_calls) && message.tool_calls.length)) {
+        if (trackReceipt && !signal?.aborted && typeof answer === "string" && answer.trim() && !message.tool_calls?.length) {
+          await settleMeasuredTextUsage(env, total, result, BACKUP_MODEL, bytes + TEMPLATE_ALLOWANCE, payload.max_tokens, [INPUT_RATE, OUTPUT_RATE]);
+        }
         return { choices: [{ message, ...(result.choices[0].finish_reason === "length" ? { finish_reason: "length" } : {}) }], response: typeof answer === "string" ? answer : "", borTextBackupModel: BACKUP_MODEL, borTextLunaPrimary: preferLuna };
       }
       report("empty_response");
