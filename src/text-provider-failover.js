@@ -30,8 +30,11 @@ export function withTextProviderFailover(env, fetcher = fetch) {
 
   const preferLuna = env.BOR_TEXT_LUNA_PRIMARY === "true";
   let attempted = false;
+  // A confirmed access denial is terminal for this request; do not retry with the same credentials.
+  let accessDenied = false;
 
   async function tryLuna(payload, signal, report = () => {}) {
+    if (accessDenied) { report("provider_access"); return null; }
     if (signal?.aborted || !Array.isArray(payload?.messages) ||
       !payload.messages.length || !payload.messages.every(message =>
         ["system", "assistant", "user", "tool"].includes(message?.role) &&
@@ -97,6 +100,11 @@ export function withTextProviderFailover(env, fetcher = fetch) {
       });
       if (!response.ok) {
         const status = response.status;
+        if (status === 401 || status === 403) {
+          accessDenied = true;
+          // Operational diagnostic: numeric status only, never the response body or credentials.
+          try { console.log({ event: "BOR_AI_LUNA_ACCESS_DENIED", status }); } catch {}
+        }
         report(status === 401 || status === 403 ? "provider_access" : status === 429 ? "provider_limit" : status >= 500 ? "provider_unavailable" : status === 400 || status === 404 || status === 422 ? "provider_request" : "provider_other");
         return null;
       }
