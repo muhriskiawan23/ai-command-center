@@ -12,7 +12,7 @@ export function canGiveUnverifiedOverview(plan, message = "") {
     !/\b(?:20\d{2}|19\d{2})\b/.test(request);
 }
 
-export const UNVERIFIED_OVERVIEW_RULES = "SEARCH UNAVAILABLE: No usable live external sources were returned for this turn. Give a genuinely helpful overview of stable, widely established background only, using general model knowledge. Say when a detail is uncertain; omit dates, statistics, exact addresses, named current officials, current programs, prices, accreditation status, admissions, deadlines, and other changeable facts unless supplied by the user as context. Do not pretend to have browsed, cite sources, give links, claim verification, or invent details. Answer the original request directly in the user's language; do not merely ask them to rephrase. If you lack reliable background, say so and offer a specific verification path. Do not call tools.";
+export const UNVERIFIED_OVERVIEW_RULES = "SEARCH UNAVAILABLE: No usable live external sources were returned for this turn. Give a genuinely helpful overview of stable, widely established background only, using general model knowledge. Say when a detail is uncertain; omit dates, statistics, exact addresses, named current officials, current programs, prices, accreditation status, admissions, deadlines, and other changeable facts unless supplied by the user as context. Do not pretend to have browsed, cite sources, give links, claim verification, or invent details. Lead with the subject and the substantive answer, not the tool failure. Cover the most useful aspects at a natural depth, with specific reliable background, meaningful distinctions and practical context. Use headings only when useful. Respect explicit length, format and tone. The server appends a short verification note: do not repeat a search disclaimer, add boilerplate, or end with a generic follow-up question. If the requested facts cannot be responsibly answered, identify the particular gap rather than guessing. Do not call tools.";
 
 const advice = {
   education: ["Untuk informasi pendidikan, periksa situs resmi institusi dan direktori pendidikan pemerintah. Cocokkan program, status akreditasi, biaya, dan persyaratan langsung pada sumber resmi.", "For education information, consult the institution and official education directories. Verify programs, accreditation, fees and entry requirements directly."],
@@ -45,4 +45,21 @@ export function usableUnverifiedOverview(value) {
   if (/https?:\/\/|www\.|\]\s*\(|⟦\d+⟧|\[\d+\]|【[^】]+】/iu.test(value)) return false;
   if (/^\s*(?:\x60{3}(?:json)?\s*)?\{/i.test(value)) return false;
   return true;
+}
+
+export function formatSearchFallback(plan, language, overview, outcome) {
+  const id = language === "id";
+  const unavailable = outcome === "admission_unavailable";
+  if (usableUnverifiedOverview(overview)) {
+    // The answer comes first; there is just one server-owned caveat.
+    const note = id
+      ? "Catatan: Gambaran umum ini belum diverifikasi melalui pencarian web."
+      : "Note: This general background has not been verified through web search.";
+    return overview.trim() + "\n\n" + note;
+  }
+  const notice = unavailable
+    ? (id ? "Pencarian web belum dapat dijalankan karena batas penggunaan atau pemeriksaan akses. Informasi terkini belum dapat diverifikasi."
+      : "Web search is not currently admitted due to usage limits or access checks. Current information could not be verified.")
+    : unavailableSearchNotice(language);
+  return notice + "\n\n" + searchVerificationGuidance(plan, language);
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canGiveUnverifiedOverview, unavailableSearchNotice, searchVerificationGuidance, usableUnverifiedOverview } from "../src/search-answer-fallback.js";
+import { canGiveUnverifiedOverview, unavailableSearchNotice, searchVerificationGuidance, usableUnverifiedOverview, formatSearchFallback } from "../src/search-answer-fallback.js";
 
 test("stable overview works across ordinary education, technology and public entity questions", () => {
   for (const [category, query] of [["education","Caritau terkait universitas Pamulang"],["technology","Explain what cloud computing is"],["company","Jelaskan gambaran umum perusahaan Microsoft"],["general","Apa itu revolusi industri"]]) {
@@ -21,4 +21,17 @@ test("verification guidance is localized and no fake source is generated",()=>{
   assert.match(unavailableSearchNotice("en"),/could not find a citable answer/);
   assert.match(searchVerificationGuidance({category:"education"},"id"),/akreditasi/);
   assert.match(searchVerificationGuidance({category:"jobs"},"en"),/vacancy/);
+});
+
+test("stable background leads with the answer and contains one server caveat",()=>{
+  const overview="Universitas Trisakti adalah sebuah perguruan tinggi. Ini merupakan gambaran latar belakang umum.";
+  const answer=formatSearchFallback({category:"education"},"id",overview,"admission_unavailable");
+  assert.ok(answer.startsWith(overview));
+  assert.equal((answer.match(/belum diverifikasi/g)||[]).length,1);
+  assert.doesNotMatch(answer,/Cocokkan program|Pencarian web belum menemukan|Gambaran umum \(belum diverifikasi\)/);
+});
+test("unknown admission reason is not presented as a provider search failure or confirmed exhausted quota",()=>{
+  const answer=formatSearchFallback({category:"news"},"en","","admission_unavailable");
+  assert.match(answer,/usage limits or access checks/);
+  assert.doesNotMatch(answer,/could not find a citable answer/);
 });
