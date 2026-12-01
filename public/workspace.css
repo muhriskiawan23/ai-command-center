@@ -380,3 +380,21 @@ html[dir="rtl"] .composer-bottom{flex-direction:row}
 .file-picker-label{display:block;cursor:pointer}
 .file-picker-label:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .file-picker-label[aria-disabled="true"]{opacity:.5;cursor:wait}
+
+/* Keep composer disclosures inside the available row, not the opening button.
+   Narrow Android screens and enlarged system text can place either button near
+   the viewport edge; an element-relative width cap alone cannot prevent clipping. */
+@media(max-width:1024px){
+ .composer-bottom{position:relative}
+ .composer-tools .composer-menu{position:static}
+ .composer-tools .composer-menu-panel,
+ .composer-tools .model-picker-panel{
+  left:auto;right:auto;inset-inline-start:0;inset-inline-end:auto;
+  bottom:calc(100% + 10px);width:100%;max-width:360px;
+  min-width:0;max-height:45vh;max-height:45dvh;overflow:auto;
+  overscroll-behavior:contain;overflow-wrap:anywhere;
+ }
+ .composer-tools .composer-menu-panel{grid-template-columns:minmax(0,1fr)}
+ .composer-menu-panel .agent-field{min-width:0}
+ .composer-menu-panel select{width:100%;min-width:0;max-width:100%}
+}
