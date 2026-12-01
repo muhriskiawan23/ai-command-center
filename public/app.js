@@ -836,6 +836,12 @@ async function loadUsage(){
       const feature=d.features.multiAgent;
       $("usageRemaining").textContent+=" Multi-agent: "+feature.used+" / "+feature.limit+" giliran; mode standar tetap mengikuti kuota akun dan kapasitas layanan.";
     }
+    if(d.scope==="user"){
+      for(const [key,label] of [["files","Analisis file"],["vision","Analisis foto"]]){
+        const feature=d.features?.[key];
+        if(feature)$( "usageRemaining").textContent+=" "+label+": "+feature.used+" / "+feature.limit+" giliran.";
+      }
+    }
     if(d.scope==="guest"){summary.textContent="Akses tanpa login";fill.style.width="0%";$("usageRemaining").textContent="Masuk untuk melihat kuota akun dan menyimpan riwayat.";} 
     reset.textContent="Reset "+new Date(d.resetsAt).toLocaleString("id-ID",{timeZone:"Asia/Jakarta",hour:"2-digit",minute:"2-digit",day:"numeric",month:"short"})+" WIB";
   }catch(e){
