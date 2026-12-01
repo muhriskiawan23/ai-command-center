@@ -61,13 +61,15 @@ const structuredFacts=[
  "closing_materials_pct: 60%","closing_labor_pct: 40%","closing_overhead_pct: 50%","transferred_in: yes"
 ].join("\n");
 test("equivalent-unit image route returns exact results with one Vision call and no text inference",async()=>{
- const app=await startHarness();
+ const app=await startHarness({extraEnv:{BOR_TEXT_AI_DAILY_USD_LIMIT:"0.10"}});
  try {
   let calls=0;
   app.env.AI={async run(model,payload){
    calls++;
-   assert.equal(payload.task,"query");
-   assert.match(payload.question,/opening_materials_pct/);
+   assert.equal(model,"@cf/google/gemma-4-26b-a4b-it");
+   assert.equal(payload.messages[0].content[1].image_url.url,photo.dataUrl);
+   assert.equal(payload.max_completion_tokens,650);
+   assert.match(payload.messages[0].content[0].text,/opening_materials_pct/);
    return {answer:structuredFacts};
   }};
   const response=await chat(app,{message:equivalentQuestion,imageVision:photo});
@@ -85,7 +87,9 @@ test("equivalent-unit image route does not invent a missing labor completion per
   let calls=0;
   app.env.AI={async run(model,payload){
    calls++;
-   assert.equal(payload.task,"query");
+   assert.equal(model,"@cf/google/gemma-4-26b-a4b-it");
+   assert.equal(payload.messages[0].content[1].image_url.url,photo.dataUrl);
+   assert.equal(payload.max_completion_tokens,650);
    return {answer:structuredFacts.replace("closing_labor_pct: 40%","closing_labor_pct: [unclear]")};
   }};
   const response=await chat(app,{message:equivalentQuestion,imageVision:photo});
@@ -106,7 +110,9 @@ test("equivalent-unit image route accepts source-labeled natural-language Vision
   let calls=0;
   app.env.AI={async run(model,payload){
    calls++;
-   assert.equal(payload.task,"query");
+   assert.equal(model,"@cf/google/gemma-4-26b-a4b-it");
+   assert.equal(payload.messages[0].content[1].image_url.url,photo.dataUrl);
+   assert.equal(payload.max_completion_tokens,650);
    return {answer:["Departemen Kedua — Juli","BDP awal 4.000 unit; masuk 30.000 unit","Selesai 32.000 unit; BDP akhir 2.000 unit","BDP awal: BBL 100%; TKL 60%; BOP 80%","BDP akhir: BBL 60%; TKL 40%; BOP 50%","Biaya transfer masuk Juli belum diketahui"].join("\n")};
   }};
   const response=await chat(app,{message:equivalentQuestion,imageVision:photo});

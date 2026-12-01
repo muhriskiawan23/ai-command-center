@@ -5,6 +5,10 @@ import { json, sha256Hex } from "./http.js";
  * never log, persist to D1, or include in a text-model context.
  */
 export const VISION_MODEL = "@cf/moondream/moondream3.1-9B-A2B";
+export const NUMERIC_VISION_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+export function selectVisionModel(question) {
+  return equivalentUnitsOnly(question) ? NUMERIC_VISION_MODEL : VISION_MODEL;
+}
 export const VISION_MAX_DATA_URL_CHARS = 760_000; // ~557 KiB compressed JPEG
 export const VISION_MAX_REQUEST_BYTES = 900 * 1024;
 
@@ -118,14 +122,16 @@ export async function analyzeImageWithVision(ai, attachment, question, language 
   ].filter(Boolean).join("\n");
   let result;
   try {
-    result = await ai.run(VISION_MODEL, {
-      task: "query",
-      image: attachment.dataUrl,
-      question: prompt,
-      reasoning: false,
-      stream: false,
-      max_tokens: 650
-    });
+    const model = selectVisionModel(question);
+    const payload = model === NUMERIC_VISION_MODEL ? {
+      messages: [{role: "user", content: [{type: "text", text: prompt}, {type: "image_url", image_url: {url: attachment.dataUrl}}]}],
+      chat_template_kwargs: {enable_thinking: false}, max_completion_tokens: 650,
+      temperature: 0, stream: false, store: false
+    } : {
+      task: "query", image: attachment.dataUrl, question: prompt,
+      reasoning: false, stream: false, max_tokens: 650
+    };
+    result = await ai.run(model, payload);
   } catch (error) {
     // Preserve the existing cancellation and timeout response semantics.
     if (error?.name === "AiTimeoutError" || error?.name === "AiCancelledError") throw error;

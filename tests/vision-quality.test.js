@@ -38,7 +38,7 @@ test("vision context discourages inventing detail absent from model observation"
 
 test("actual vision call is included in model trace, not attributed solely to Llama",()=>{
   assert.match(workerSource,/modelTrace\.push\(\{/);
-  assert.match(workerSource,/modelId: VISION_MODEL/);
+  assert.match(workerSource,/modelId: selectVisionModel\(message\)/);
   const summary=summarizeModelTrace([
     {agentId:"vision",taskProfile:"multimodal_vision",provider:"cloudflare-workers-ai",
       modelId:VISION_MODEL,adapter:"workers-ai",policyVersion:"vision-v1",calls:1,durationMs:130,
