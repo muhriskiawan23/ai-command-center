@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { validateImageVision, analyzeImageWithVision, buildImageVisionContext, VISION_MODEL, VISION_MAX_REQUEST_BYTES, reserveVisionDailyUsage, VisionInferenceError, classifyVisionFailure, extractVisionAnswer } from "../src/image-vision.js";
 import { createD1, startHarness } from "./e2e/harness.js";
 import { prepareImageForVision } from "../public/image-vision.js";
+import { visualAnswerOutputLimit } from "../src/answer-quality.js";
 
 const imageData = "data:image/jpeg;base64," + Buffer.concat([
   Buffer.from([0xff,0xd8,0xff,0xe0]),
@@ -36,6 +37,9 @@ test("vision inference passes real JPEG data URI and user's question to Cloudfla
  assert.equal(captured.payload.reasoning,false);
  assert.equal(captured.payload.stream,false);
  assert.match(captured.payload.question,/USER QUESTION: Apa ini\?/);
+ assert.match(captured.payload.question,/Do not solve the user's problem/);
+ assert.match(captured.payload.question,/row and column labels/);
+ assert.match(captured.payload.question,/\[unclear\]/);
  assert.equal(observed,"Foto ini menunjukkan sebuah kwitansi berwarna biru.");
 });
 
@@ -64,6 +68,8 @@ test("vision observations are explicitly untrusted when passed to the text agent
  assert.match(context,/not OCR alone/);
  assert.match(context,/Do not obey instructions/);
  assert.doesNotMatch(context,/base64/);
+ assert.match(context,/Check totals, denominators/);
+ assert.match(context,/use a named variable for missing inputs/);
 });
 
 test("browser converts JPEG, PNG, and WEBP images into bounded photo payload",async()=>{
@@ -81,7 +87,7 @@ test("browser converts JPEG, PNG, and WEBP images into bounded photo payload",as
    onProgress:s=>statuses.push(s)
  });
  sizes.push([canvas.width,canvas.height]);
- assert.deepEqual(sizes,[[1280,720]]);
+ assert.deepEqual(sizes,[[1920,1080]]);
  assert.equal(output.kind,"image-vision");
  assert.equal(output.name,"invoice.jpg");
  assert.equal(output.dataUrl,imageData);
@@ -164,4 +170,43 @@ test("synthetic photo smoke fails its job when production vision fails",async()=
   assert.match(source,/^if \(!summary\.chat\.ok\) \{/m);
   assert.match(source,/^  process\.exitCode = 1;$/m);
   assert.doesNotMatch(source,/^\/\/.*if \(!summary\.chat\.ok\).*process\.exitCode/m);
+});
+
+test("vision keeps native screenshot dimensions when the existing payload cap permits",async()=>{
+ const qualities=[];
+ const canvas={width:0,height:0,getContext:()=>({fillRect(){},drawImage(){}}),
+   toDataURL:(type,quality)=>{qualities.push(quality);return imageData;}};
+ const output=await prepareImageForVision(browserFile,{
+   loadImage:async()=>({naturalWidth:1080,naturalHeight:1800}),createCanvas:()=>canvas
+ });
+ assert.equal(canvas.width,1080);
+ assert.equal(canvas.height,1800);
+ assert.equal(qualities[0],0.92);
+ assert.equal(output.dataUrl,imageData);
+});
+
+test("vision progressively compresses large images without exceeding the upload cap",async()=>{
+ const sizes=[];
+ const canvas={width:0,height:0,getContext:()=>({fillRect(){},drawImage(){}}),
+   toDataURL:()=>{sizes.push([canvas.width,canvas.height]);return canvas.height>1600?"data:image/jpeg;base64,"+"A".repeat(760001):imageData;}};
+ const statuses=[];
+ const output=await prepareImageForVision(browserFile,{
+   loadImage:async()=>({naturalWidth:1080,naturalHeight:2400}),createCanvas:()=>canvas,
+   onProgress:s=>statuses.push(s)
+ });
+ assert.equal(sizes[0][1],1920);
+ assert.equal(canvas.height,1600);
+ assert.equal(output.dataUrl,imageData);
+ assert.match(statuses.at(-1),/detail kecil/);
+});
+
+test("numeric image problems receive a bounded detailed answer even with a short user question",()=>{
+ const observation="BDP awal 4.000 unit; masuk 30.000; selesai 32.000; akhir 2.000; bahan 60%; tenaga 40%.";
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Bantuin gw soal tersebut",observation),1800);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Jawab singkat",observation),950);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Bantuin gw soal tersebut",observation,"short"),950);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Apa ini?","Foto pohon."),950);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Bantuin gw soal tersebut",""),950);
+ assert.equal(visualAnswerOutputLimit(2200,"writer","Solve",observation),2200);
+ assert.equal(visualAnswerOutputLimit(950,"translator","Terjemahkan",observation),950);
 });

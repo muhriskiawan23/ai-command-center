@@ -19,6 +19,9 @@
         return save('<a href="' + esc(parsed.href) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>");
       } catch { return full; }
     });
+    // Escaped emphasis markers are literal text, not formatting.
+    // Preserve code and links already saved above, and leave LaTeX commands alone.
+    text = text.replace(/\\([*~_])/g, (_, marker) => save(esc(marker)));
     text = esc(text);
     text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
       .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "<em>$1</em>")

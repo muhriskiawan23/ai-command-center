@@ -17,3 +17,15 @@ export function qualityOutputLimit(base, agentId, message, env = {}) {
   // Preserve the adapter's existing ceiling. All metering uses the chosen limit.
   return Math.min(2200, Math.max(base, agentId === "writer" ? 2200 : 1800));
 }
+
+// Vision requests may have a short typed question but a dense attached problem.
+// Use only the already-extracted observation; do not introduce a model call.
+export function visualAnswerOutputLimit(base, agentId, message, observation, preference) {
+  if (!["coordinator", "writer", "analyst"].includes(agentId) || typeof observation !== "string" || !observation.trim()) return base;
+  if (answerDepth(message, preference) === "compact") return base;
+  const source = observation.slice(0, 4500);
+  const numericFields = source.match(/\d+(?:[.,]\d+)*/g) || [];
+  const explicitProblem = /\b(?:soal|hitung|perhitungan|selesaikan|calculate|solve|compute|exercise|problem|equation|analisis|analy[sz]e)\b/i.test(String(message || ""));
+  const denseProblem = numericFields.length >= 6 || (explicitProblem && numericFields.length >= 2);
+  return denseProblem ? Math.min(2200, Math.max(base, 1800)) : base;
+}
