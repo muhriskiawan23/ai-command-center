@@ -112,8 +112,23 @@ function normalizeArguments(value) {
 }
 
 export async function executeGitHubChatTool(user, env, name, rawArguments) {
+  // Recheck authorization at execution time, not only when the tool was offered.
+  // Model-produced tool calls are untrusted: disabled/revoked accounts must fail closed.
+  if (!GITHUB_CHAT_TOOLS.some((tool) => tool.name === name)) {
+    return { error: "That plugin action is not available." };
+  }
+  if (env?.BOR_GITHUB_CHAT_TOOLS_ENABLED !== "true" || !user?.id || !env?.DB?.prepare) {
+    return { error: "The GitHub tool is disabled or the user is not signed in." };
+  }
   const args = normalizeArguments(rawArguments);
   if (!args) return { error: "The plugin call had invalid arguments." };
+  try {
+    if (!(await hasGitHubChatConnection(user, env))) {
+      return { error: "The GitHub connection is unavailable or has expired." };
+    }
+  } catch {
+    return { error: "The GitHub connection could not be verified." };
+  }
   if (name === "list_github_repositories") return listGitHubRepositoriesForChat(user, env);
   if (name === "list_github_issues") return listGitHubIssuesForChat(user, env, args.repository);
   if (name === "read_github_file") return readGitHubFileForChat(user, env, args.repository, args.path);

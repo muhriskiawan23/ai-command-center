@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  executeGitHubChatTool,
   extractGitHubToolCalls,
   pluginBudgetMessage,
   reserveGitHubToolInferenceBudget,
@@ -65,4 +66,33 @@ test("plugin budget notices follow BOR AI's selected response language", () => {
   assert.match(pluginBudgetMessage("id"), /batas biaya plugin harian/);
   assert.match(pluginBudgetMessage("en"), /daily plugin budget/);
   assert.match(pluginBudgetMessage("unsupported"), /daily plugin budget/);
+});
+
+
+test("GitHub tool execution rejects unsupported, disabled, and unsigned requests without I/O", async () => {
+  const user = { id: "user-1" };
+  assert.deepEqual(await executeGitHubChatTool(user, {}, "unknown_tool", {}),
+    { error: "That plugin action is not available." });
+  assert.match((await executeGitHubChatTool(user, {}, "list_github_repositories", {})).error,
+    /disabled/);
+  assert.match((await executeGitHubChatTool(null, { BOR_GITHUB_CHAT_TOOLS_ENABLED: "true" },
+    "list_github_repositories", {})).error, /not signed in/);
+  assert.match((await executeGitHubChatTool(user, { BOR_GITHUB_CHAT_TOOLS_ENABLED: "true" },
+    "read_github_file", { repository: "example/project", path: "README.md" })).error, /disabled/);
+});
+
+test("GitHub tool execution fails closed when the user's connection was removed", async () => {
+  let reads = 0;
+  const env = {
+    BOR_GITHUB_CHAT_TOOLS_ENABLED: "true",
+    DB: { prepare() {
+      return { bind() {
+        return { async first() { reads += 1; return null; } };
+      } };
+    } }
+  };
+  const result = await executeGitHubChatTool({ id: "signed-in-user" }, env,
+    "list_github_repositories", {});
+  assert.match(result.error, /connection is unavailable/);
+  assert.equal(reads, 1);
 });
