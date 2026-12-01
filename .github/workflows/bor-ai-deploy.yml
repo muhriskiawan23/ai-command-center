@@ -545,7 +545,8 @@ jobs:
           fi
           smoke_media() {
             local base_url="$1"
-            curl --fail --silent --show-error --max-time 20 "$base_url/media-lab.html" |
+            # Cloudflare static assets canonicalize /media-lab.html to /media-lab.
+            curl --fail --silent --show-error --max-time 20 "$base_url/media-lab" |
               node --input-type=module -e '
                 let html="";for await(const chunk of process.stdin)html+=chunk;
                 if(!html.includes("id=\"photoCanvas\"") || !html.includes("id=\"extractFrames\"")) {
