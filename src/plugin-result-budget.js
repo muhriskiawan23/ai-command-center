@@ -43,3 +43,18 @@ export function githubToolFollowupFitsReservation(messages, definitions, inputBy
     return bytes(messages) + bytes(definitions) <= inputByteCeiling;
   } catch { return false; }
 }
+
+export const GITHUB_TOOL_EXECUTION_LIMIT = 2;
+
+// The last permitted read must be followed by answer-only inference.
+export function githubFollowupDefinitions(definitions, executed) {
+  if (!Array.isArray(definitions) || !Number.isSafeInteger(executed) ||
+      executed < 0 || executed >= GITHUB_TOOL_EXECUTION_LIMIT) return [];
+  return definitions;
+}
+
+export function githubToolLimitResponse(language) {
+  return { response: language === "id"
+    ? "Batas penggunaan tool GitHub untuk giliran ini telah tercapai. Permintaan belum dapat diselesaikan sepenuhnya. Silakan persempit permintaan."
+    : "The GitHub tool limit for this turn has been reached. The request could not be completed in full. Please narrow your request." };
+}
