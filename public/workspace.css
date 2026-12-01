@@ -407,3 +407,21 @@ html[dir="rtl"] .composer-bottom{flex-direction:row}
 .history-search button .ui-icon{width:17px;height:17px;margin:auto}
 .side-action>.ui-icon{width:18px;height:18px;flex:none}
 @media(prefers-reduced-motion:no-preference){.account-link .account-link-symbol{transition:background .15s ease}}
+
+/* Keep composer disclosures inside the available row, not the opening button.
+   Narrow Android screens and enlarged system text can place either button near
+   the viewport edge; an element-relative width cap alone cannot prevent clipping. */
+@media(max-width:1024px){
+ .composer-bottom{position:relative}
+ .composer-tools .composer-menu{position:static}
+ .composer-tools .composer-menu-panel,
+ .composer-tools .model-picker-panel{
+  left:auto;right:auto;inset-inline-start:0;inset-inline-end:auto;
+  bottom:calc(100% + 10px);width:100%;max-width:360px;
+  min-width:0;max-height:45vh;max-height:45dvh;overflow:auto;
+  overscroll-behavior:contain;overflow-wrap:anywhere;
+ }
+ .composer-tools .composer-menu-panel{grid-template-columns:minmax(0,1fr)}
+ .composer-menu-panel .agent-field{min-width:0}
+ .composer-menu-panel select{width:100%;min-width:0;max-width:100%}
+}
