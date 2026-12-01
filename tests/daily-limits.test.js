@@ -217,3 +217,31 @@ test("separate multi-agent quota preserves base chat when weighted global extra 
   assert.equal(usage().guest,1);
   assert.equal(Object.entries(usage()).find(([k])=>k.startsWith("feature:multi-agent:guest:"))?.[1],0);
 });
+
+
+test("opt-in web chat admission protects first attempts from repeat users",async t=>{
+  const {app,post,usage}=await setup({BOR_FAIR_CHAT_ADMISSION:"true",USAGE_SALT:"synthetic-test-only",BOR_FAIR_GUEST_ATTEMPTS:"2",BOR_FAIR_GUEST_FIRST:"2",BOR_FAIR_USER_ATTEMPTS:"3",BOR_FAIR_USER_FIRST:"2"});
+  t.after(()=>app.close());
+  const alice=seedSession(app.db,ALICE),bob=seedSession(app.db,{id:"sub-fair-bob",email:"fair-bob@example.com"});
+  assert.equal((await post("halo",{cookie:alice})).status,200);
+  assert.equal((await post("halo",{cookie:alice})).status,200);
+  const denied=await post("halo",{cookie:alice});
+  assert.equal(denied.status,429);
+  assert.equal((await denied.json()).code,"fair_capacity_limit");
+  assert.equal(usage()["user:sub-alice"],2);
+  assert.equal((await post("halo",{cookie:bob})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.1"})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.2"})).status,200);
+  assert.equal(Object.keys(usage()).filter(s=>s.startsWith("fair-attempt:")).length,5);
+  assert.ok(Object.keys(usage()).filter(s=>s.startsWith("fair-attempt:")).every(s=>/^fair-attempt:(guest|user):[0-9a-f]{64}:[0-9a-f]{64}$/.test(s)));
+  assert.equal(usage().global,5);
+});
+test("opt-in fair admission refuses invalid configuration without charging account",async t=>{
+  const {app,post,usage}=await setup({BOR_FAIR_CHAT_ADMISSION:"true",USAGE_SALT:"synthetic-test-only"});
+  t.after(()=>app.close());
+  const res=await post("halo");
+  assert.equal(res.status,503);
+  assert.equal((await res.json()).code,"fair_capacity_unavailable");
+  assert.equal(usage().guest,0);
+  assert.equal(app.aiCalls.length,0);
+});
