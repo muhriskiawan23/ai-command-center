@@ -136,9 +136,13 @@ test("Luna-first routing uses Cloudflare when Luna fails or its budget is exhaus
   assert.equal((await env.AI.run(DEFAULT_MODEL_ID, payload)).response, "Luna");
   assert.equal(workersCalls, 0);
   lunaStatus = 503;
-  assert.equal((await env.AI.run(DEFAULT_MODEL_ID, payload)).response, "Cloudflare");
+  const unavailable = await env.AI.run(DEFAULT_MODEL_ID, payload);
+  assert.equal(unavailable.response, "Cloudflare");
+  assert.equal(unavailable.borLunaFallbackReason, "provider_unavailable");
   budgetAvailable = false;
-  assert.equal((await env.AI.run(DEFAULT_MODEL_ID, payload)).response, "Cloudflare");
+  const exhausted = await env.AI.run(DEFAULT_MODEL_ID, payload);
+  assert.equal(exhausted.response, "Cloudflare");
+  assert.equal(exhausted.borLunaFallbackReason, "budget_limit");
   assert.equal(workersCalls, 2);
   assert.equal(openAiCalls, 2);
 });
