@@ -23,3 +23,7 @@ on approved private ingress, durable budget and privacy/security review,
 and the resolution of existing support case #21327470. Do not repeat
 the denied tool operation or change the trust boundary to avoid review.
 Keep existing production Tavily configuration and rollback intact.
+
+## Local admission test evidence (2026-12-01)
+
+Node v22.16.0: 2/2 test cases passed, 0 failed, 0 skipped. Server and test files were copied from GitHub connector results and independently matched their Git blob hashes (07e29fb855942d532347f8dc21b620d7f1cdc599 and a2fa41b49173cb60948d2367986d19dea797dba5). Direct Git clone failed because github.com could not resolve in the local sandbox. The harness reproduced the fetched request-admission handler with an outbound transport stub that throws on any call; it was not a complete checkout or a hash-verified transport module. Results cover startup credential validation, loopback health, wrong method, missing/wrong bearer, invalid content type, invalid JSON, non-allowlisted URLs and oversized bodies. Full transport regression, live TLS/DNS, hosted integration and production remain unverified. No cloud requests, provider charges, or deployments were made by the tests.
