@@ -827,7 +827,11 @@ async function loadUsage(){
     const percent=d.limit>0?Math.min(100,Math.round(d.used/d.limit*100)):0;
     summary.textContent=(d.scope==="user"?"Akun Google":"Guest")+" · "+d.used+" / "+d.limit+" unit";
     fill.style.width=percent+"%";
-    $("usageRemaining").textContent=d.remaining+" unit tersisa hari ini";
+    $("usageRemaining").textContent=d.remaining+" unit tersisa dalam kuota akun hari ini (bukan jaminan kapasitas AI).";
+    if(d.capacity==="shared_limit"){error.textContent="Kapasitas AI bersama tidak mencukupi saat ini. Kuota akun yang tersisa belum tentu dapat digunakan sebelum kapasitas tersedia.";error.hidden=false;}
+    else if(d.capacity==="unknown"||!d.capacity){error.textContent="Kapasitas AI bersama belum dapat dipastikan.";error.hidden=false;}
+    else if(d.capacity==="account_limit"){error.textContent="Kuota akun harian sudah mencapai batas.";error.hidden=false;}
+    if(d.scope==="guest"){summary.textContent="Akses tanpa login";fill.style.width="0%";$("usageRemaining").textContent="Masuk untuk melihat kuota akun dan menyimpan riwayat.";} 
     reset.textContent="Reset "+new Date(d.resetsAt).toLocaleString("id-ID",{timeZone:"Asia/Jakarta",hour:"2-digit",minute:"2-digit",day:"numeric",month:"short"})+" WIB";
   }catch(e){
     summary.textContent="Penggunaan belum dapat ditampilkan.";
