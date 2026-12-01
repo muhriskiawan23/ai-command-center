@@ -1,3 +1,4 @@
+import { equivalentUnitsIntent, equivalentUnitsOnly, extractEquivalentUnitFacts, calculateEquivalentUnits, renderEquivalentUnits } from "./equivalent-units.js";
 import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.js";
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
@@ -2032,6 +2033,7 @@ async function handleWorkerRequest(request, env, onSearch) {
           }
         }
         let visionObservation = "";
+        let equivalentReport = null;
         if (imageVision) {
           // Vision uses the bounded AI binding directly, not the text-only message wrappers.
           // Only model-produced observations enter the text-agent context, never raw pixels.
@@ -2045,9 +2047,19 @@ async function handleWorkerRequest(request, env, onSearch) {
           });
           pages = [pages, buildImageVisionContext(observed)].filter(Boolean).join("\n\n");
           toolActivity.push({ tool: "image_vision", status: "completed" });
+          if (agentId === "coordinator" && equivalentUnitsIntent(message)) {
+            const checked = calculateEquivalentUnits(extractEquivalentUnitFacts(observed));
+            const report = renderEquivalentUnits(checked, language);
+            if (report && equivalentUnitsOnly(message)) equivalentReport = { report, status: checked.status };
+            else if (report) pages += "\n\n" + "DETERMINISTIC ACCOUNTING CALCULATION FROM OBSERVED FIELDS (not independent pixel verification):\n" + report;
+            else pages += "\n\nEquivalent-unit counts depend on physical quantities and completion percentages, not monetary costs. The structured fields are missing or inconsistent; calculate only supported parts and identify what cannot be verified.";
+          }
         }
         let result;
-        if (arithmeticRequest) {
+        if (equivalentReport) {
+          result = { agent: AGENTS.coordinator.name, workflow: "equivalent-unit-calculator", response: equivalentReport.report };
+          toolActivity.push({ tool: "equivalent_unit_calculator", status: equivalentReport.status === "complete" ? "completed" : "partial" });
+        } else if (arithmeticRequest) {
           result = { agent: AGENTS.coordinator.name, workflow: "arithmetic-calculator", model: "deterministic-calculator", response: arithmeticRequest.expression + " = " + arithmeticRequest.display };
           toolActivity.push({ tool: "calculator", status: "completed" });
         } else if (capabilityOverview) {
@@ -2071,7 +2083,7 @@ async function handleWorkerRequest(request, env, onSearch) {
         }
         // Optional, metered second-pass review for dense image problems only.
         // Default off: enable only in a validated, explicitly budgeted environment.
-        const reviewEligible = env.BOR_VISION_CRITIC_ENABLED === "true" &&
+        const reviewEligible = !equivalentReport && env.BOR_VISION_CRITIC_ENABLED === "true" &&
           typeof env.BOR_TEXT_AI_DAILY_USD_LIMIT === "string" && Boolean(user) &&
           agentId === "coordinator" && Boolean(visionObservation) && !githubToolRequest &&
           !searchRequired && !capabilityOverview && typeof result.response === "string" &&
@@ -2102,7 +2114,7 @@ async function handleWorkerRequest(request, env, onSearch) {
           }
         }
         if (!capabilityOverview && !arithmeticRequest) Object.assign(result, summarizeModelTrace(modelTrace));
-        if (!arithmeticRequest && visionObservation && /\b(?:soal|hitung|perhitungan|selesaikan|calculate|solve|compute|exercise|problem|equation)\b/i.test(message) && typeof result.response === "string" && !searchRequired && !capabilityOverview) {
+        if (!equivalentReport && !arithmeticRequest && visionObservation && /\b(?:soal|hitung|perhitungan|selesaikan|calculate|solve|compute|exercise|problem|equation)\b/i.test(message) && typeof result.response === "string" && !searchRequired && !capabilityOverview) {
           const arithmetic = inspectArithmeticClaims(result.response);
           if (arithmetic.checked) {
             result.arithmeticVerification = { checked: arithmetic.checked, mismatches: arithmetic.issues.length, scope: "standalone_integer_equations" };
