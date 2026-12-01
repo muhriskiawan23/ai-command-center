@@ -1,0 +1,77 @@
+// Generate a conservative, isolated full-app staging configuration.
+// No Cloudflare network call, secret read, D1 mutation or deployment occurs here.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+
+const SOURCE_URL = new URL('../wrangler.jsonc', import.meta.url);
+const OUTPUT_URL = new URL('../wrangler.v3-app-staging.generated.jsonc', import.meta.url);
+const PROD_WORKER = 'ai-command-center';
+const PROD_DB = 'd71231a9-9a04-471c-b904-d1bc843940aa';
+const STAGE_WORKER = 'bor-ai-v3-app-staging';
+const SHARED_STAGING_DB = '9a95595b-4e69-422f-89f5-58fed3a4e07f';
+const STAGE_DB = 'b3df3d18-d572-428d-bce5-c1442a71f90f';
+
+export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
+  if (!source || source.name !== PROD_WORKER || source.main !== 'src/index.js' ||
+      !Array.isArray(source.d1_databases) || source.d1_databases.length !== 1 ||
+      source.d1_databases[0].database_id !== PROD_DB ||
+      source.d1_databases[0].binding !== 'DB' ||
+      !source.assets || source.assets.binding !== 'ASSETS' ||
+      source.assets.directory !== './public' ||
+      !source.ai || source.ai.binding !== 'AI') {
+    throw new Error('unexpected_source_config: review source config before generating staging');
+  }
+  if (stageDatabaseId !== STAGE_DB || stageDatabaseId === PROD_DB || stageDatabaseId === SHARED_STAGING_DB) {
+    throw new Error('unapproved_staging_database: refuse to target arbitrary or production D1');
+  }
+  const cfg = {
+    $schema: source.$schema,
+    name: STAGE_WORKER,
+    main: 'src/index.js',
+    compatibility_date: source.compatibility_date,
+    compatibility_flags: [...(source.compatibility_flags || [])],
+    workers_dev: false,
+    preview_urls: false,
+    ai: {binding: 'AI'},
+    ratelimits: [{name: 'CHAT_LIMITER', namespace_id: '947231030', simple: {limit: 12, period: 60}}],
+    assets: structuredClone(source.assets),
+    d1_databases: [{binding: 'DB', database_name: 'bor-ai-v3-isolated-staging-20261130', database_id: STAGE_DB, migrations_dir: 'migrations'}],
+    vars: {
+      BOR_VOICE_ENABLED: 'false',
+      BOR_WEB_SEARCH_MODE: 'off',
+      SEARCH_PROVIDER: 'disabled',
+      BOR_WEB_SEARCH_DAILY_CALLS: '0',
+      BOR_WEB_SEARCH_USER_DAILY_CALLS: '0',
+      BOR_WEB_SEARCH_DAILY_MICRO_USD: '0',
+      BOR_WEB_SEARCH_MONTHLY_MICRO_USD: '0',
+      BOR_PLUGIN_TOOL_DAILY_USD_LIMIT: '0',
+      BOR_WEB_SEARCH_KILL_SWITCH: 'true',
+      BOR_WEB_SEARCH_GOOGLE_ELIGIBILITY_APPROVED: 'false',
+      BOR_WEB_SEARCH_PILOT_USER_IDS: '',
+      URL_READER_ENABLED: 'false',
+      TAVILY_EXTRACT_DAILY_URL_LIMIT: '0',
+      BOR_GITHUB_CHAT_TOOLS_ENABLED: 'false',
+      BOR_GPT_OSS_ENABLED: 'false',
+      BOR_TEXT_BACKUP_ENABLED: 'false',
+      BOR_TEXT_LUNA_PRIMARY: 'false',
+      BOR_VISION_ENABLED: 'false',
+      BOR_IMAGES_ENABLED: 'false',
+      BOR_ACCOUNT_RECOVERY_ENABLED: 'false',
+      SEARCH_SHARED_BUDGET_ENABLED: 'true'
+    }
+  };
+  if (cfg.name === PROD_WORKER || cfg.workers_dev !== false || cfg.d1_databases.some(db=>[PROD_DB,SHARED_STAGING_DB].includes(db.database_id)) ||
+      cfg.routes || cfg.route || cfg.triggers || cfg.services ||
+      Object.values(cfg.vars).some(v=>typeof v !== 'string')) {
+    throw new Error('staging_isolation_invariant_failed');
+  }
+  return cfg;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const source = JSON.parse(readFileSync(SOURCE_URL, 'utf8'));
+  const cfg = prepareV3AppStagingConfig(source, process.argv[2] || STAGE_DB);
+  writeFileSync(OUTPUT_URL, JSON.stringify(cfg, null, 2) + '\n', {flag: 'w', mode: 0o600});
+  process.stdout.write('Generated isolated BOR AI V3 staging config (no deploy): wrangler.v3-app-staging.generated.jsonc\n');
+}

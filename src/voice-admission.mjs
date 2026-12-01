@@ -7,6 +7,8 @@ export async function voiceAdmissionStatus(request,env,{getSession,json}){
  let user;try{user=await getSession(request,env);}catch{return json({error:"voice_auth_unavailable"},503);}
  if(!validVoiceUser(user?.id))return json({error:"voice_auth_required"},401);
  const base={ready:false,authenticated:true,reason:"voice_paid_disabled_pending_verified_provider_limit_and_reconciliation",policy:VOICE_POLICY};
+ // Voice is postponed by the owner. The private service is not contacted unless explicitly re-enabled.
+ if(env.BOR_VOICE_ENABLED!=="true")return json({...base,reason:"voice_postponed_by_owner"});
  if(!env.BOR_VOICE_STATUS?.fetch)return json(base);
  try{
   // Private service binding receives no identity, cookie, SDP or browser headers.

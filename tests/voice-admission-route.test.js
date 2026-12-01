@@ -12,6 +12,7 @@ test("Voice readiness uses the app session and forwards only a private status GE
   const hash = await sha256Hex(token);
   let calls = 0;
   const env = {
+    BOR_VOICE_ENABLED: "true",
     DB: {
       prepare(sql) {
         assert.match(sql, /JOIN users ON users.id = sessions.user_id/);
@@ -58,7 +59,22 @@ test("Voice readiness uses the app session and forwards only a private status GE
   assert.equal(data.privateField, undefined);
   assert.equal(calls, 1);
 
-  const unavailable = await worker.fetch(request, { DB: env.DB, BOR_VOICE_STATUS: {
+  // Voice remains disabled by default, even if a stale service binding exists.
+  const postponed = await worker.fetch(request, { ...env, BOR_VOICE_ENABLED: "false" });
+  assert.equal(postponed.status, 200);
+  const postponedData = await postponed.json();
+  assert.equal(postponedData.authenticated, true);
+  assert.equal(postponedData.ready, false);
+  assert.equal(postponedData.reason, "voice_postponed_by_owner");
+  assert.equal(postponedData.sessionState, undefined);
+  assert.equal(calls, 1);
+
+  const absentFlag = await worker.fetch(request, { ...env, BOR_VOICE_ENABLED: undefined });
+  assert.equal(absentFlag.status, 200);
+  assert.equal((await absentFlag.json()).reason, "voice_postponed_by_owner");
+  assert.equal(calls, 1);
+
+  const unavailable = await worker.fetch(request, { DB: env.DB, BOR_VOICE_ENABLED: "true", BOR_VOICE_STATUS: {
     fetch: async () => Response.json({ state: "unexpected" })
   } });
   assert.equal(unavailable.status, 503);

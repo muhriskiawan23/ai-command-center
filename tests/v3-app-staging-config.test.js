@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {prepareV3AppStagingConfig} from '../scripts/prepare-v3-app-staging.mjs';
+
+const production = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url),'utf8'));
+const stage = ()=>prepareV3AppStagingConfig(production);
+
+test('full app V3 staging is isolated, uses distinct D1/rate limit, and has no production routes',()=>{
+  const s=stage();
+  assert.equal(s.name,'bor-ai-v3-app-staging');
+  assert.equal(s.main,'src/index.js');
+  assert.equal(s.d1_databases.length,1);
+  assert.equal(s.d1_databases[0].database_id,'b3df3d18-d572-428d-bce5-c1442a71f90f');
+  assert.equal(s.d1_databases[0].database_name,'bor-ai-v3-isolated-staging-20261130');
+  assert.notEqual(s.d1_databases[0].database_id,production.d1_databases[0].database_id);
+  assert.notEqual(s.ratelimits[0].namespace_id,production.ratelimits[0].namespace_id);
+  assert.equal(s.assets.directory,'./public');
+  assert.equal(s.workers_dev,false);
+  for(const key of ['routes','route','triggers','services'])assert.equal(s[key],undefined);
+});
+
+test('all optional paid/provider/OAuth capabilities default OFF; secrets are never copied',()=>{
+  const s=stage();
+  for(const [key,value] of Object.entries({
+    BOR_VOICE_ENABLED:'false', BOR_WEB_SEARCH_MODE:'off', BOR_WEB_SEARCH_KILL_SWITCH:'true',
+    SEARCH_PROVIDER:'disabled', BOR_WEB_SEARCH_DAILY_CALLS:'0',
+    BOR_WEB_SEARCH_USER_DAILY_CALLS:'0',BOR_WEB_SEARCH_DAILY_MICRO_USD:'0',
+    BOR_WEB_SEARCH_MONTHLY_MICRO_USD:'0', BOR_PLUGIN_TOOL_DAILY_USD_LIMIT:'0',
+    BOR_WEB_SEARCH_GOOGLE_ELIGIBILITY_APPROVED:'false',
+    URL_READER_ENABLED:'false', BOR_GITHUB_CHAT_TOOLS_ENABLED:'false',
+    BOR_GPT_OSS_ENABLED:'false', BOR_TEXT_BACKUP_ENABLED:'false',
+    BOR_TEXT_LUNA_PRIMARY:'false', BOR_VISION_ENABLED:'false',
+    BOR_IMAGES_ENABLED:'false', BOR_ACCOUNT_RECOVERY_ENABLED:'false'
+  }))assert.equal(s.vars[key],value);
+  assert.equal(s.vars.TAVILY_API_KEY,undefined);
+  assert.equal(s.vars.GOOGLE_CLIENT_ID,undefined);
+  assert.equal(s.vars.BOR_WEB_SEARCH_OPENAI_KEY,undefined);
+});
+
+test('generator rejects production D1, arbitrary DB and unexpected source bindings',()=>{
+  assert.throws(()=>prepareV3AppStagingConfig(production,production.d1_databases[0].database_id),/unapproved_staging_database/);
+  assert.throws(()=>prepareV3AppStagingConfig(production,'00000000-0000-0000-0000-000000000000'),/unapproved_staging_database/);
+  assert.throws(()=>prepareV3AppStagingConfig(production,'9a95595b-4e69-422f-89f5-58fed3a4e07f'),/unapproved_staging_database/);
+  assert.throws(()=>prepareV3AppStagingConfig({...production,name:'other-worker'}),/unexpected_source_config/);
+  assert.throws(()=>prepareV3AppStagingConfig({...production,d1_databases:[{binding:'DB',database_id:'not-production'}]}),/unexpected_source_config/);
+});

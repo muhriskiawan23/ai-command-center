@@ -22,8 +22,28 @@ const READABLE_TYPE = /^(text\/html|application\/xhtml\+xml|text\/plain|text\/ma
 
 // ---- URL extraction ---------------------------------------------------------------------------------------------
 
+function collectBareDomains(text, trimUrl, validateUrl) {
+  const raw = String(text || "").trim();
+  // Only recognize bare domains in link-like messages or explicit website lookup requests.
+  // Do not turn email addresses, code snippets or arbitrary filenames into network requests.
+  if (!raw || /`|~~~/.test(raw)) return [];
+  const tokens = raw.split(/\s+/);
+  const intent = /\b(?:buka|kunjungi|cek|periksa|baca|telusuri|cari(?:\s*tahu|kan)?|website|situs|domain|open|visit|read|check|look\s*up|search|summari[sz]e)\b/i.test(raw);
+  if (tokens.length !== 1 && !intent) return [];
+  const result = [];
+  for (let token of tokens) {
+    token = trimUrl(token.replace(/^[("'\[<{]+/, "").replace(/["'>]+$/, ""));
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|mil|int|id|io|ai|co|uk|de|fr|au|sg|my|jp|ca|in|nl|ch|nz|info|biz|dev|app|me|tech|xyz)(?:\/[a-z0-9._~!export function extractUrls(text) {'()*+,;=:@%/-]*)?$/i.test(token)) continue;
+    if (/^www\./i.test(token) || token.length > 2048 || /[%\\@]/.test(token)) continue;
+    const candidate = "https://" + token;
+    if (validateUrl(candidate).ok) result.push(candidate);
+  }
+  return result;
+}
+
 export function extractUrls(text) {
   const candidates = String(text || "").match(/\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi) || [];
+  candidates.push(...collectBareDomains(text, trimUrl, validateUrl));
   const seen = new Set();
   const urls = [];
   let ignored = 0;
