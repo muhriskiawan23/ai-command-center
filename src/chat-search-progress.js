@@ -1,4 +1,11 @@
 const encoder = new TextEncoder();
+const ACTIVITY_TOOLS = new Set(["read_links","web_search","image_vision","github","answer_review","calculator","equivalent_unit_calculator","compose"]);
+const ACTIVITY_STATES = new Set(["running","completed","partial","unavailable"]);
+const ACTIVITY_PROVIDERS = new Set(["OpenAI","Google","Tavily","Brave"]);
+export function publicActivity(tool, status, provider) {
+  if (!ACTIVITY_TOOLS.has(tool) || !ACTIVITY_STATES.has(status)) return null;
+  return { type: "activity", tool, status, ...(tool === "web_search" && ACTIVITY_PROVIDERS.has(provider) ? { provider } : {}) };
+}
 
 // Opt-in transport. Clients that expect JSON keep the existing HTTP status and body.
 export function streamChatSearch(request, handle) {
@@ -11,7 +18,7 @@ export function streamChatSearch(request, handle) {
       };
       (async () => {
         try {
-          const response = await handle(new Request(request, { signal }), provider => send({ type: "searching", provider }));
+          const response = await handle(new Request(request, { signal }), provider => send({ type: "searching", provider }), (tool, status, provider) => { const event = publicActivity(tool, status, provider); if (event) send(event); });
           send({ type: "result", status: response.status, data: await response.json() });
         } catch {
           send({ type: "result", status: 503, data: { error: "Chat belum dapat diproses." } });

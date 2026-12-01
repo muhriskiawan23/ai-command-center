@@ -584,8 +584,10 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         });
         for (const call of normalizedCalls) {
           let toolResult;
+          env.BOR_ACTIVITY?.("github", "running");
           try { toolResult = await executeGitHubChatTool(options?.user, env, call.name, call.arguments); }
           catch { toolResult = { error: "The GitHub tool could not complete this read request." }; }
+          env.BOR_ACTIVITY?.("github", toolResult?.error ? "unavailable" : "completed");
           // Tool responses are explicitly framed as untrusted content and never logged.
           toolMessages.push({
             role: "tool",
@@ -1661,14 +1663,14 @@ export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(cleanupImageJobs(env)); },
   async fetch(request, env) {
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&
-        request.headers.get("X-BOR-Chat-Progress") === "1" && searchMode(env) === "v2") {
-      return streamChatSearch(request, (streamRequest, onSearch) => handleWorkerRequest(streamRequest, env, onSearch));
+        (request.headers.get("X-BOR-Activity-Progress") === "1" || (request.headers.get("X-BOR-Chat-Progress") === "1" && searchMode(env) === "v2"))) {
+      return streamChatSearch(request, (streamRequest, onSearch, onActivity) => handleWorkerRequest(streamRequest, env, onSearch, onActivity));
     }
     return handleWorkerRequest(request, env);
   }
 };
 
-async function handleWorkerRequest(request, env, onSearch) {
+async function handleWorkerRequest(request, env, onSearch, onActivity) {
     const searchClassifierAI = env.AI;
     env = withTextProviderFailover(withTextInferenceBudget(env));
     const url = new URL(request.url);
@@ -1946,7 +1948,7 @@ async function handleWorkerRequest(request, env, onSearch) {
         }
       } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryItems = []; }
       const modelTrace = [];
-      const requestEnv = { ...env, MODEL_TRACE: modelTrace };
+      const requestEnv = { ...env, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
       const memoryContext = buildMemoryBlock(memoryItems);
       const memoryEnv = withSystemExtra(requestEnv, memoryContext);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
@@ -1960,7 +1962,9 @@ async function handleWorkerRequest(request, env, onSearch) {
       const wordDocumentContext = wordDocument ? buildWordDocumentContext(wordDocument) : "";
       const imageOcrContext = imageOcr ? buildImageOcrContext(imageOcr) : "";
       if (found.urls.length) {
+        onActivity?.("read_links", "running");
         const results = await readChatLinks(found.urls, env, url.hostname);
+        onActivity?.("read_links", results.some(item => item.ok) ? "completed" : "unavailable");
         pages = buildPageContext(results);
         if (!results.some(item => item.ok)) {
           pages = "USER LINKS NOT READ: No linked page was opened. Do not claim to have read the content; ask for pasted text if needed.\n" + pages;
@@ -1973,7 +1977,9 @@ async function handleWorkerRequest(request, env, onSearch) {
       const curated = retrieveCuratedKnowledge(message, links.length + 1);
       if (curated.context) { pages = [pages, curated.context].filter(Boolean).join("\n\n"); links.push(...curated.sources); }
       if (researchMode) {
+        onActivity?.("web_search", "running");
         const search = await searchExternal(message, researchMode, env);
+        onActivity?.("web_search", search.reason || !search.configured ? "unavailable" : "completed", search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined);
         toolActivity.push({ tool: "web_search", status: search.reason || !search.configured ? "unavailable" : "completed", provider: search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : "Other", count: (search.results || []).filter(item => item.ok).length });
         // Read up to three eligible result pages through the same SSRF-safe link reader used for user URLs.
         // Keep the Brave result as a citable source even when the destination page cannot be read.
@@ -2028,6 +2034,7 @@ async function handleWorkerRequest(request, env, onSearch) {
             searchRequired = true;
             const searchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
             grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id });
+            onActivity?.("web_search", grounded?.partial ? "partial" : grounded ? "completed" : "unavailable", grounded?.provider);
             if (grounded?.links.length) links = grounded.links;
             toolActivity.push({ tool: "web_search", status: grounded?.partial ? "partial" : grounded ? "completed" : "unavailable",
               provider: grounded?.provider, count: grounded?.links.length || 0, version: 2,
@@ -2039,9 +2046,11 @@ async function handleWorkerRequest(request, env, onSearch) {
         if (imageVision) {
           // Vision uses the bounded AI binding directly, not the text-only message wrappers.
           // Only model-produced observations enter the text-agent context, never raw pixels.
+          onActivity?.("image_vision", "running");
           const visionStarted = Date.now();
           const observed = await analyzeImageWithVision(withAiDeadline(requestEnv, deadline, request.signal).AI, imageVision, message, language);
           visionObservation = observed;
+          onActivity?.("image_vision", "completed");
           modelTrace.push({
             agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
             modelId: selectVisionModel(message), adapter: "workers-ai", policyVersion: "vision-v1",
@@ -2061,9 +2070,11 @@ async function handleWorkerRequest(request, env, onSearch) {
         if (equivalentReport) {
           result = { agent: AGENTS.coordinator.name, workflow: "equivalent-unit-calculator", response: equivalentReport.report };
           toolActivity.push({ tool: "equivalent_unit_calculator", status: equivalentReport.status === "complete" ? "completed" : "partial" });
+          onActivity?.("equivalent_unit_calculator", equivalentReport.status === "complete" ? "completed" : "partial");
         } else if (arithmeticRequest) {
           result = { agent: AGENTS.coordinator.name, workflow: "arithmetic-calculator", model: "deterministic-calculator", response: arithmeticRequest.expression + " = " + arithmeticRequest.display };
           toolActivity.push({ tool: "calculator", status: "completed" });
+          onActivity?.("calculator", "completed");
         } else if (capabilityOverview) {
           result = { agent: AGENTS[agentId].name, workflow: "capability-overview", response: capabilityOverview };
         } else if (searchRequired) {
@@ -2075,12 +2086,16 @@ async function handleWorkerRequest(request, env, onSearch) {
             ? localizedChatNotice(language, "outputLimited") + "\n\n" + response : response };
           // Grounding stays in the initiating browser response and never enters stored history.
           if (grounded?.googleGrounding) result.googleGrounding = grounded.googleGrounding;
-        } else if (useMultiAgent) result = { ...await runMultiAgent(aiEnv, message, history, pages) };
+        } else if (useMultiAgent) { onActivity?.("compose", "running"); result = { ...await runMultiAgent(aiEnv, message, history, pages) }; onActivity?.("compose", "completed"); }
         else if (agentId === "coordinator") {
+          onActivity?.("compose", "running");
           const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user, visionObservation });
+          onActivity?.("compose", "completed");
           result = { agent: AGENTS.coordinator.name, workflow: "single-agent", agentsUsed: [AGENTS.coordinator.name], response };
         } else {
+          onActivity?.("compose", "running");
           const response = await runAgent(aiEnv, agentId, message, "", history, pages, { user, visionObservation });
+          onActivity?.("compose", "completed");
           result = { agent: AGENTS[agentId].name, workflow: "single-agent", response };
         }
         // Optional, metered second-pass review for dense image problems only.
@@ -2097,6 +2112,7 @@ async function handleWorkerRequest(request, env, onSearch) {
         if (reviewEligible) {
           const original = result.response;
           try {
+            onActivity?.("answer_review", "running");
             const reviewed = await runAgent(aiEnv, "coordinator", message,
               "<candidate_answer>\n" + original.slice(0, 12000) + "\n</candidate_answer>",
               history, pages, { user, visionObservation, reviewDraft: true });
@@ -2110,9 +2126,11 @@ async function handleWorkerRequest(request, env, onSearch) {
               result.workflow = "vision-reviewed";
             }
             toolActivity.push({ tool: "answer_review", status: usable ? "completed" : "partial" });
+            onActivity?.("answer_review", usable ? "completed" : "partial");
           } catch (error) {
             if (error instanceof AiCancelledError || request.signal.aborted) throw error;
             toolActivity.push({ tool: "answer_review", status: "unavailable" });
+            onActivity?.("answer_review", "unavailable");
           }
         }
         if (!capabilityOverview && !arithmeticRequest) Object.assign(result, summarizeModelTrace(modelTrace));
