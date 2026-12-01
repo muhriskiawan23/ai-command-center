@@ -49,3 +49,29 @@ test("no paid fallback, no requests on quota-store failure, kill switch or cance
     assert.deepEqual(calls,[]);
   }finally{DB.sqlite.close();}
 });
+
+
+test("tiered dispatch independently rejects private or malformed queries before quota or network",async()=>{
+  const DB=createD1(),calls=[];
+  try{
+    const env=setup(DB,async url=>{calls.push(url);return json([item]);});
+    for(const invalid of [{...plan,query:"contact owner@example.invalid"},{...plan,query:"password: mock-value"},{...plan,query:"see https://example.invalid/private"},{...plan,query:" "},{...plan,category:"unknown"},{...plan,query:"é".repeat(251)}]){
+      assert.equal((await runTieredSearch(env,req,null,invalid,{now})).reason,"query_without_search_terms");
+    }
+    assert.equal(calls.length,0);
+    assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM daily_usage").get().n,0);
+    assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM search_provider_usage").get().n,0);
+  }finally{DB.sqlite.close();}
+});
+
+test("tiered results drop credential-bearing citation URLs without a new provider call",async()=>{
+  const DB=createD1(),calls=[];
+  try{
+    const env=setup(DB,async url=>{calls.push(url);return json([{...item,url:"https://example.com/private?token=synthetic-secret"}]);});
+    const result=await runTieredSearch(env,req,{id:"synthetic-free"},plan,{now});
+    assert.equal(result.reason,"provider_invalid_response");
+    assert.equal(result.results.length,0);
+    assert.doesNotMatch(JSON.stringify(result),/synthetic-secret/);
+    assert.equal(calls.length,1);
+  }finally{DB.sqlite.close();}
+});
