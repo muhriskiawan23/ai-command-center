@@ -3,7 +3,7 @@ import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
-import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, unavailableSearchNotice, searchVerificationGuidance, usableUnverifiedOverview } from "./search-answer-fallback.js";
+import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
 import { chatCapabilityOverview } from "./chat-capability-overview.js";
 import { TextInferenceBudgetError, withTextInferenceBudget } from "./text-inference-budget.js";
@@ -2024,6 +2024,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         let grounded;
         let searchRequired = false;
         let searchPlan = null;
+        let searchOutcome;
         const allowGoogle = Boolean(onSearch && sameOrigin(request) && googleGroundingAllowed(env, user));
         if (agentId === "coordinator" && !githubToolRequest && !found.urls.length &&
             !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision &&
@@ -2037,11 +2038,12 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
             searchPlan = plan;
             searchRequired = true;
             const searchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
-            grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id });
+            grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id, onOutcome: value => { searchOutcome = value; } });
             onActivity?.("web_search", grounded?.partial ? "partial" : grounded ? "completed" : "unavailable", grounded?.provider);
             if (grounded?.links.length) links = grounded.links;
             toolActivity.push({ tool: "web_search", status: grounded?.partial ? "partial" : grounded ? "completed" : "unavailable",
               provider: grounded?.provider, count: grounded?.links.length || 0, version: 2,
+              ...(!grounded && ["admission_unavailable","no_usable_evidence","not_eligible","cancelled"].includes(searchOutcome) ? { reason: searchOutcome } : {}),
               corroboration: grounded?.provider === "OpenAI" && !grounded.corroborated ? "limited" : undefined });
           }
         }
@@ -2096,10 +2098,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
             }
             onActivity?.("compose", overview ? "completed" : "unavailable");
           }
-          const notice = unavailableSearchNotice(language);
-          const label = language === "id" ? "**Gambaran umum (belum diverifikasi):**" : "**General background (unverified):**";
           result = { agent: AGENTS[agentId].name, workflow: "web-search-v2", searchFallback: overview ? "unverified_overview" : "verification_guidance",
-            response: notice + "\n\n" + (overview ? label + "\n\n" + overview + "\n\n" + searchVerificationGuidance(searchPlan, language) : searchVerificationGuidance(searchPlan, language)) };
+            response: formatSearchFallback(searchPlan, language, overview, searchOutcome) };
         } else if (searchRequired) {
           const response = grounded?.text || (grounded?.googleGrounding
             ? (language === "id" ? "Hasil Google ditampilkan untuk giliran ini." : "Google results are displayed for this turn.")

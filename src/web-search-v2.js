@@ -410,19 +410,21 @@ async function callProvider(provider, plan, deeper, fetcher, signal, onProviderR
   }
 }
 
-export async function runWebSearchV2(env, plan, { allowGoogle = false, signal, onSearch, now = Date.now(), singleOpenAiAttempt = false, onProviderReceipt, userId } = {}) {
+export async function runWebSearchV2(env, plan, { allowGoogle = false, signal, onSearch, now = Date.now(), singleOpenAiAttempt = false, onProviderReceipt, userId, onOutcome } = {}) {
   if (!webSearchUserAllowed(env, userId) || !searchV2Configured(env, allowGoogle) ||
-      !categories.has(plan?.category) || !plan?.query || publicText(plan.query, PUBLIC_QUERY_BYTES) !== plan.query) return null;
+      !categories.has(plan?.category) || !plan?.query || publicText(plan.query, PUBLIC_QUERY_BYTES) !== plan.query) { onOutcome?.("not_eligible"); return null; }
   const fetcher = env.WEB_SEARCH_V2_FETCHER || fetch;
   // The successful Luna evaluation used a 40-second request deadline. Keep a bounded
   // overall search window, also subject to the calling chat's cancellation/deadline.
   const total = AbortSignal.timeout(50000);
   const requestSignal = signal ? AbortSignal.any([total, signal]) : total;
   let best = null;
+  let attempted = false;
   for (const provider of providers(env, allowGoogle)) {
     const maxAttempts = provider.name === "OpenAI" && !singleOpenAiAttempt ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (requestSignal.aborted || !await reserve(env, provider.cost, now, userId) || requestSignal.aborted) break;
+      attempted = true;
       onSearch?.(provider.name);
       const timeout = provider.name === "OpenAI" && provider.model === LUNA_MODEL ? LUNA_SEARCH_TIMEOUT_MS : 9000;
       const result = await callProvider(provider, plan, attempt > 0, fetcher,
@@ -443,5 +445,6 @@ export async function runWebSearchV2(env, plan, { allowGoogle = false, signal, o
     }
     if (best) return best;
   }
+  onOutcome?.(requestSignal.aborted ? "cancelled" : attempted ? "no_usable_evidence" : "admission_unavailable");
   return null;
 }

@@ -42,7 +42,11 @@ test("the signed-in pilot streams a cited Luna answer and the next search hits t
   expect(calls).toBe(1);
   await page.locator("#prompt").fill("What was added to the next public release?");
   await page.locator("#send").click();
-  await expect(page.locator(".message.assistant .message-text").last()).toContainText(/could not find a citable answer|belum menemukan sumber/i);
+  const limitedReply = page.locator(".message.assistant").last();
+  await expect(limitedReply.locator(".message-text")).toContainText(/usage limits or access checks|batas penggunaan atau pemeriksaan akses/i);
+  await expect(limitedReply.locator(".message-text")).not.toContainText(/could not find a citable answer|belum menemukan sumber/i);
+  await expect(limitedReply.locator(".tool-activity")).toContainText(/Search not admitted|Pencarian belum dapat dijalankan/i);
+  await expect(limitedReply.locator(".message-link-sources")).toHaveCount(0);
   expect(calls).toBe(1);
 });
 

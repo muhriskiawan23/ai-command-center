@@ -209,7 +209,9 @@ test("a failed education search yields a labelled background answer through the 
   assert.equal(res.status,200);
   const result=await res.json();
   assert.equal(result.searchFallback,"unverified_overview");
-  assert.match(result.response,/Gambaran umum \(belum diverifikasi\)/);
+  assert.match(result.response,/^Universitas Pamulang/);
+  assert.match(result.response,/belum diverifikasi melalui pencarian web/);
+  assert.equal(result.toolActivity.find(x=>x.tool==="web_search").reason,"no_usable_evidence");
   assert.match(result.response,/perguruan tinggi/);
   assert.equal(searches,1);
   assert.equal(answers,1);
@@ -217,7 +219,9 @@ test("a failed education search yields a labelled background answer through the 
   // One daily V2 call is exhausted. The fallback may answer, but cannot search again.
   const second=await chat(env,"Berapa biaya kuliah terbaru Universitas Pamulang?",cookie,{language:"id"});
   assert.equal(second.status,200);
-  assert.equal((await second.json()).searchFallback,"verification_guidance");
+  const secondResult=await second.json();
+  assert.equal(secondResult.searchFallback,"verification_guidance");
+  assert.equal(secondResult.toolActivity.find(x=>x.tool==="web_search").reason,"admission_unavailable");
   assert.equal(searches,1);
   assert.equal(answers,1);
 });
