@@ -24,7 +24,7 @@ export class TextInferenceBudgetError extends Error {
   }
 }
 
-export function withTextInferenceBudget(env, bucket = "other") {
+export function withTextInferenceBudget(env, bucket = "other", identity = null) {
   const configured = env.BOR_TEXT_AI_DAILY_USD_LIMIT;
   if (!env.AI?.run || (configured === undefined && env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true")) return env;
 
@@ -71,7 +71,7 @@ export function withTextInferenceBudget(env, bucket = "other") {
         }));
         let total;
         try {
-          total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other");
+          total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other", identity);
         } catch {
           throw new TextInferenceBudgetError("unavailable");
         }
