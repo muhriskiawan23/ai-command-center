@@ -1,4 +1,4 @@
-import { qualityOutputLimit, answerDepth } from "./answer-quality.js";
+import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
@@ -515,7 +515,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       : messages;
     const standardMaxTokens = Math.min(2200, (tokenLimits[agentId] || 950) +
       (/\b(mendalam|detail|lengkap|komprehensif|thorough|in.depth|step.by.step|detailed|comprehensive)\b/i.test(userMessage) ? 300 : 0));
-    const baselineMaxTokens = qualityOutputLimit(standardMaxTokens, agentId, userMessage, env);
+    const baselineMaxTokens = visualAnswerOutputLimit(qualityOutputLimit(standardMaxTokens, agentId, userMessage, env), agentId, userMessage, options.visionObservation, env.BOR_CUSTOMIZATION?.length);
     let maxTokens = baselineMaxTokens;
     let modelId = selection.model.id;
     // Opt-in high-reasoning inference for signed-in turns only. Atomically reserve
@@ -2028,11 +2028,13 @@ async function handleWorkerRequest(request, env, onSearch) {
               corroboration: grounded?.provider === "OpenAI" && !grounded.corroborated ? "limited" : undefined });
           }
         }
+        let visionObservation = "";
         if (imageVision) {
           // Vision uses the bounded AI binding directly, not the text-only message wrappers.
           // Only model-produced observations enter the text-agent context, never raw pixels.
           const visionStarted = Date.now();
           const observed = await analyzeImageWithVision(withAiDeadline(requestEnv, deadline, request.signal).AI, imageVision, message, language);
+          visionObservation = observed;
           modelTrace.push({
             agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
             modelId: VISION_MODEL, adapter: "workers-ai", policyVersion: "vision-v1",
@@ -2055,10 +2057,10 @@ async function handleWorkerRequest(request, env, onSearch) {
           if (grounded?.googleGrounding) result.googleGrounding = grounded.googleGrounding;
         } else if (useMultiAgent) result = { ...await runMultiAgent(aiEnv, message, history, pages) };
         else if (agentId === "coordinator") {
-          const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user });
+          const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user, visionObservation });
           result = { agent: AGENTS.coordinator.name, workflow: "single-agent", agentsUsed: [AGENTS.coordinator.name], response };
         } else {
-          const response = await runAgent(aiEnv, agentId, message, "", history, pages, { user });
+          const response = await runAgent(aiEnv, agentId, message, "", history, pages, { user, visionObservation });
           result = { agent: AGENTS[agentId].name, workflow: "single-agent", response };
         }
         if (!capabilityOverview) Object.assign(result, summarizeModelTrace(modelTrace));
