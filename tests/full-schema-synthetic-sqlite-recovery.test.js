@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import {
   REVIEWED_MIGRATIONS,
   createFullSchemaSyntheticFixture,
@@ -10,11 +11,11 @@ import {
 
 const get=(db,sql,...args)=>db.prepare(sql).get(...args);
 
-test('All 16 checked-in migrations restore exact synthetic user, sessions, integer IDs, feedback FK, link sources and image associations',async()=>{
+test('All 17 checked-in migrations restore exact synthetic user, sessions, integer IDs, feedback FK, link sources and image associations',async()=>{
   const out=await runFullSchemaSyntheticSqliteRestoreDrill();
   assert.equal(out.passed,true);
   assert.equal(out.temporaryFilesDeleted,true);
-  assert.equal(out.migrationCount,16);
+  assert.equal(out.migrationCount,17);
   assert.ok(out.tableCount>=15);
   assert.ok(out.indexCount>=15);
   assert.ok(out.triggerCount>=4);
@@ -35,7 +36,7 @@ test('All 16 checked-in migrations restore exact synthetic user, sessions, integ
 test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequence and real image DB triggers',()=>{
   assert.deepEqual(REVIEWED_MIGRATIONS.map(x=>x.split('_')[0]),
     ['0001','0002','0003','0004','0005','0006','0007','0008',
-      '0009','0010','0011','0012','0016','0017','0018','0019']);
+      '0009','0010','0011','0012','0016','0017','0018','0019','0030']);
   const db=createFullSchemaSyntheticFixture();
   try{
     const first=fingerprintFullSyntheticSchema(db);
@@ -48,6 +49,7 @@ test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequen
       assert.ok(first.rowCounts[table]>0,'Missing full-schema synthetic row: '+table);
     }
     assert.equal(first.rowCounts.messages,4);
+    assert.equal(get(db,"SELECT attempts FROM search_provider_usage WHERE provider='exa'").attempts,3);
     assert.equal(get(db,'SELECT message_id FROM answer_feedback WHERE id=91').message_id,1002);
     assert.equal(get(db,'SELECT balance FROM image_wallets WHERE user_id=?','synthetic-owner-only').balance,6);
     assert.equal(get(db,'SELECT admitted_count FROM image_pilot_meter WHERE singleton=1').admitted_count,1);
@@ -100,4 +102,25 @@ test('full-schema drill cannot connect to Cloudflare, open production DB or expo
   assert.match(script,/backup\(source,file\)/);
   assert.doesNotMatch(script,/https:\/\/api\.cloudflare\.com|wrangler deploy|BOR_PRIVATE_D1_EXPORT_TOKEN|CLOUDFLARE_API_TOKEN|\.\/*\.\/wrangler\.jsonc|execFile|spawn\(/);
   assert.doesNotMatch(script,/console\.log|writeFileSync|process\.env/);
+});
+
+
+test('0030 preserves historical provider counters and admits Exa without weakening constraints',()=>{
+  const db=new DatabaseSync(':memory:');
+  try{
+    db.exec('PRAGMA foreign_keys=ON');
+    db.exec(readFileSync('migrations/0011_search_provider_usage.sql','utf8'));
+    const insert=db.prepare('INSERT INTO search_provider_usage VALUES(?,?,?,?,?,?,?,?,?)');
+    insert.run('2026-11-23','tavily',4,5,3,1,1,'synthetic_only',123);
+    insert.run('2026-11-23','brave',2,3,1,1,0,null,456);
+    const before=db.prepare('SELECT * FROM search_provider_usage ORDER BY provider').all();
+    db.exec(readFileSync('migrations/0030_exa_search_provider_usage.sql','utf8'));
+    assert.deepEqual(db.prepare('SELECT * FROM search_provider_usage ORDER BY provider').all(),before);
+    db.prepare('INSERT INTO search_provider_usage(day,provider,updated_at) VALUES(?,?,?)').run('2026-11-23','exa',789);
+    assert.throws(()=>db.prepare('INSERT INTO search_provider_usage(day,provider,updated_at) VALUES(?,?,?)').run('2026-11-23','unknown',789));
+    assert.throws(()=>db.prepare('UPDATE search_provider_usage SET attempts=-1 WHERE provider=?').run('exa'));
+    assert.equal(get(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name='idx_search_provider_usage_day'").n,1);
+    assert.equal(get(db,'PRAGMA integrity_check').integrity_check,'ok');
+    assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+  }finally{db.close();}
 });
