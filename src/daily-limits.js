@@ -83,3 +83,40 @@ export async function enforceDailyLimits(env, request, user, units) {
     return { ok: false, response: json({ error: "Layanan pembatasan pemakaian sedang bermasalah. Coba lagi nanti." }, 503) };
   }
 }
+
+
+// Opt-in independent quota for the existing multi-agent workflow only.
+// No paid entitlement is inferred; signed-in accounts use the Free cap.
+export function multiAgentDailyLimit(env, scope) {
+  const raw = env["BOR_MULTI_AGENT_DAILY_LIMIT_" + scope.toUpperCase()];
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) return 0;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 && n <= dailyLimit(env, scope) ? n : 0;
+}
+export function multiAgentSubject(subject) { return "feature:multi-agent:" + subject; }
+
+export async function reserveMultiAgentUsage(env, user, usage) {
+  const scope = user ? "user" : "guest";
+  const subject = usage.charges.find(c => c.subject.startsWith(scope + ":"))?.subject;
+  const limit = multiAgentDailyLimit(env, scope);
+  if (!env.DB || !usage.day || !subject || !limit) return false;
+  const feature = multiAgentSubject(subject);
+  const provisional = [];
+  try {
+    if (await consumeUsage(env, usage.day, feature, 1, limit) === null) return false;
+    provisional.push({ subject: feature, units: 1 });
+    // Preserve the previous global weighted charge of three units. Only
+    // the user's own base chat counter becomes independent of this feature.
+    const extra = MULTI_AGENT_UNITS - 1;
+    if (await consumeUsage(env, usage.day, "global", extra, dailyLimit(env, "global")) === null) {
+      await refundUsage(env, usage.day, provisional);
+      return false;
+    }
+    provisional.push({ subject: "global", units: extra });
+    usage.charges.push(...provisional);
+    return true;
+  } catch {
+    await refundUsage(env, usage.day, provisional);
+    return false;
+  }
+}
