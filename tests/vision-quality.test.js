@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CAPABILITY_NOTICE } from "../src/prompts.js";
-import { analyzeImageWithVision, buildImageVisionContext, VISION_MODEL } from "../src/image-vision.js";
+import { analyzeImageWithVision, buildImageVisionContext, VISION_MODEL, NUMERIC_VISION_MODEL } from "../src/image-vision.js";
 import { summarizeModelTrace } from "../src/model-gateway.js";
 
 const workerSource=readFileSync(new URL("../src/index.js",import.meta.url),"utf8");
@@ -38,7 +38,7 @@ test("vision context discourages inventing detail absent from model observation"
 
 test("actual vision call is included in model trace, not attributed solely to Llama",()=>{
   assert.match(workerSource,/modelTrace\.push\(\{/);
-  assert.match(workerSource,/modelId: VISION_MODEL/);
+  assert.match(workerSource,/modelId: selectVisionModel\(message\)/);
   const summary=summarizeModelTrace([
     {agentId:"vision",taskProfile:"multimodal_vision",provider:"cloudflare-workers-ai",
       modelId:VISION_MODEL,adapter:"workers-ai",policyVersion:"vision-v1",calls:1,durationMs:130,
@@ -50,4 +50,16 @@ test("actual vision call is included in model trace, not attributed solely to Ll
   assert.equal(summary.model,"multiple");
   assert.equal(summary.modelsUsed.length,2);
   assert.deepEqual(summary.agentModels.map(item=>item.agentId),["vision","coordinator"]);
+});
+
+test("numeric vision uses a single bounded Gemma call and extracts visible final content",async()=>{
+ let calls=0;
+ const question="Hitung unit ekuivalen dengan rata-rata tertimbang dan FIFO.";
+ const dataUrl="data:image/jpeg;base64,AAAA";
+ const result=await analyzeImageWithVision({async run(model,payload){
+  calls++; assert.equal(model,NUMERIC_VISION_MODEL); assert.equal(payload.max_completion_tokens,650); assert.equal(payload.chat_template_kwargs.enable_thinking,false); assert.equal(payload.store,false); assert.equal(payload.stream,false);
+  assert.equal(payload.messages[0].content[1].image_url.url,dataUrl); assert.match(payload.messages[0].content[0].text,/opening_materials_pct/);
+  return {choices:[{message:{content:"opening_units: 4000"}}]};
+ }},{name:"numeric.jpg",dataUrl},question,"id");
+ assert.equal(calls,1); assert.equal(result,"opening_units: 4000");
 });
