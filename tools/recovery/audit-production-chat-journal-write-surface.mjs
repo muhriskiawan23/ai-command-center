@@ -50,6 +50,7 @@ const MATRIX=Object.freeze([
   ['src/daily-limits.js','INSERT INTO','daily_usage',2,'usage_budget'],
   ['src/groq-evaluation.js','INSERT INTO','daily_usage',1,'usage_budget'],
   ['src/provider-budget-pools.js','INSERT INTO','daily_usage',1,'usage_budget'],
+  ['src/provider-budget-pools.js','UPDATE','daily_usage',1,'usage_budget'],
   ['src/daily-limits.js','UPDATE','daily_usage',1,'usage_budget'],
   ['src/daily-limits.js','DELETE FROM','daily_usage',1,'usage_budget'],
   ['src/research.js','INSERT INTO','search_provider_usage',1,'usage_budget'],
