@@ -9,8 +9,11 @@ const RATES = new Map([
   [GPT_OSS_MODEL_ID, [350_000n, 750_000n]],
   [NUMERIC_VISION_MODEL, [100_000n, 300_000n]]
 ]);
-const COUNTER = "provider:workers-ai:text:global:micro-usd";
+export const WORKERS_TEXT_BUDGET_COUNTER = "provider:workers-ai:text:global:micro-usd";
+const COUNTER = WORKERS_TEXT_BUDGET_COUNTER;
 const TEMPLATE_ALLOWANCE = 8192;
+// Lower bound only, across the metered model set. Real requests reserve more.
+export const WORKERS_TEXT_MIN_RESERVATION = Math.min(...[...RATES.values()].map(([inputRateMicroUsdPerMillion, outputRateMicroUsdPerMillion]) => Number(calculateProviderCostMicroUsd({inputTokens:TEMPLATE_ALLOWANCE,outputTokens:1,inputRateMicroUsdPerMillion,outputRateMicroUsdPerMillion}))));
 
 export class TextInferenceBudgetError extends Error {
   constructor(reason) {
