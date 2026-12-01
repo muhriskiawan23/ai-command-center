@@ -30,3 +30,18 @@ The usage endpoint provides a coarse, read-only capacity status from the existin
 ## Owner-approved feature isolation
 
 Keep distinct per-user/per-feature counters for normal chat, advanced reasoning, web search, image generation, vision/file analysis and voice. A feature ceiling must not independently block an ordinary chat turn. Guest sees no numeric allowance; signed-in users see truthful limits. A fallback must use a supported, authorized mode and cannot bypass budget exhaustion, safety, or provider denial. The initial opt-in multi-agent pilot uses BOR_SEPARATE_MULTI_AGENT_QUOTA=true with explicit BOR_MULTI_AGENT_DAILY_LIMIT_USER/GUEST; absent/invalid caps disable multi-agent in that mode. It keeps the weighted global charge, does not change the default path, and is not yet the complete reasoning quota or the full feature isolation system. Existing Guest identity is still IP-based until a signed-session design is implemented. No cap values are approved for release yet.
+
+
+## Additional model candidates — Groq free-tier evaluation (2026-12-02)
+
+Owner approved evaluating OpenAI GPT-OSS 20B and 120B hosted by Groq, without replacing the primary model. Candidate model identifiers: openai/gpt-oss-20b (standard chat/fallback), openai/gpt-oss-120b (advanced reasoning). No new provider key, paid plan, live requests or deployment is authorized by this selection alone.
+
+Published free-tier ceilings for each listed model: 30 requests/minute, 1,000 requests/day, 8,000 tokens/minute, 200,000 tokens/day. These are provider organization limits, not user allowances; verify actual account/model sharing and all applicable limits before activation. At 1,000 counted tokens per inference the daily token cap permits at most about 200 inferences per model, before retries and other usage; at 2,000 tokens it permits about 100. Do not assume additive capacity until account-specific limits are verified. Respect 429 and Retry-After without quota evasion. Keep explicit independent local request/token ceilings and protected first-use capacity, and account for prompt/history, reasoning/output tokens and failed or uncertain attempts. No automatic upgrades or paid fallback. Disable on missing configuration, unavailable quota store, or provider access denial. Never send credentials or sensitive attachments to this candidate. Use synthetic fixtures first, verify data controls (including zero data retention eligibility/configuration), applicable age and end-user obligations, and free-plan terms for the intended application before any user traffic. Compare Indonesian response quality, instruction following, safety, arithmetic, latency, and actual counted tokens before setting per-tier allowances. Preserve the existing safety and cost guards and release gates. Candidate selection is not an implemented or active integration.
+
+Official references:
+- https://console.groq.com/docs/rate-limits
+- https://console.groq.com/docs/model/openai/gpt-oss-20b
+- https://console.groq.com/docs/model/openai/gpt-oss-120b
+- https://console.groq.com/docs/legal/services-agreement
+- https://console.groq.com/docs/your-data
+- https://console.groq.com/docs/billing-faqs
