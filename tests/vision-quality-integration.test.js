@@ -98,3 +98,23 @@ test("equivalent-unit image route does not invent a missing labor completion per
   assert.ok(data.toolActivity.some(t=>t.tool==="equivalent_unit_calculator"&&t.status==="partial"));
  } finally {await app.close();}
 });
+
+
+test("equivalent-unit image route accepts source-labeled natural-language Vision output",async()=>{
+ const app=await startHarness();
+ try {
+  let calls=0;
+  app.env.AI={async run(model,payload){
+   calls++;
+   assert.equal(payload.task,"query");
+   return {answer:["Departemen Kedua — Juli","BDP awal 4.000 unit; masuk 30.000 unit","Selesai 32.000 unit; BDP akhir 2.000 unit","BDP awal: BBL 100%; TKL 60%; BOP 80%","BDP akhir: BBL 60%; TKL 40%; BOP 50%","Biaya transfer masuk Juli belum diketahui"].join("\n")};
+  }};
+  const response=await chat(app,{message:equivalentQuestion,imageVision:photo});
+  const data=await response.json();
+  assert.equal(response.status,200,JSON.stringify(data));
+  assert.equal(data.workflow,"equivalent-unit-calculator");
+  assert.equal(calls,1);
+  for(const value of ["34000","30000","33200","29200","32800","30400","33000","29800"])assert.match(data.response,new RegExp("\\b"+value+"\\b"));
+  assert.ok(data.toolActivity.some(t=>t.tool==="equivalent_unit_calculator"&&t.status==="completed"));
+ } finally {await app.close();}
+});
