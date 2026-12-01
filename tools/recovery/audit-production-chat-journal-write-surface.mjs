@@ -47,7 +47,7 @@ const MATRIX=Object.freeze([
   ['src/github-oauth.js','INSERT INTO','github_oauth_states',1,'github_oauth'],
   ['src/github-oauth.js','INSERT INTO','github_connections',1,'github_oauth'],
   ['src/github-oauth.js','DELETE FROM','github_connections',1,'github_oauth'],
-  ['src/daily-limits.js','INSERT INTO','daily_usage',1,'usage_budget'],
+  ['src/daily-limits.js','INSERT INTO','daily_usage',2,'usage_budget'],
   ['src/daily-limits.js','UPDATE','daily_usage',1,'usage_budget'],
   ['src/daily-limits.js','DELETE FROM','daily_usage',1,'usage_budget'],
   ['src/research.js','INSERT INTO','search_provider_usage',1,'usage_budget'],
