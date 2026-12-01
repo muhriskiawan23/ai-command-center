@@ -181,28 +181,28 @@
   <section class="plugin-section" aria-labelledby="builtInPluginsTitle">
    <h3 id="builtInPluginsTitle">Built-in tools</h3>
    <div class="plugin-grid" id="pluginCatalog">
-    <article class="plugin-card" data-plugin-card>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="search">
      <div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#search"></use></svg></span><div><h4>Web search</h4><p>Search is automatic for supported questions about current information when a provider is configured.</p></div><span class="plugin-state" id="pluginSearchStatus">Checking availability…</span></div>
      <p class="plugin-card-meta" id="pluginSearchMeta">Checking live search configuration.</p>
     </article>
-    <article class="plugin-card" data-plugin-card>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="reader">
      <div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#link"></use></svg></span><div><h4>URL Reader</h4><p>Membaca tautan publik yang dikirim pengguna bila layanan ekstraksi aman dikonfigurasi. URL privat, ber-token, atau yang memerlukan login tidak didukung.</p></div><span class="plugin-state" id="pluginReaderStatus" role="status">Memeriksa status…</span></div>
      <p class="plugin-card-meta" id="pluginReaderMeta">Status diambil langsung dari konfigurasi server, bukan jaminan setiap halaman berhasil dibaca.</p>
     </article>
-    <article class="plugin-card" data-plugin-card>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="actions">
      <div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#mouse-pointer"></use></svg></span><div><h4>Web Actions</h4><p>Mengisi formulir, melakukan klik, atau mengubah data di website memerlukan browser terisolasi dan persetujuan pengguna.</p></div><span class="plugin-state">Belum tersedia</span></div>
      <p class="plugin-card-meta">BOR AI tidak melakukan tindakan website otomatis hanya karena pengguna mengirim URL.</p>
     </article>
-    <article class="plugin-card" data-plugin-card>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="files">
      <div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg></span><div><h4>File analysis</h4><p>Upload supported files to summarize, extract, or analyze their contents.</p></div></div>
      <p class="plugin-card-meta">PDF · DOCX · XLSX · PPTX · CSV · JPG · PNG · WEBP</p>
      <button class="plugin-action" id="pluginFilesUse" type="button">Upload files</button>
     </article>
-    <article class="plugin-card" data-plugin-card>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="images">
      <div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#image"></use></svg></span><div><h4>Image tools</h4><p>Image understanding works through uploads. Image generation and editing require the paid image feature to be enabled.</p></div><span class="plugin-state" id="pluginImagesStatus">Checking availability…</span></div>
      <div class="plugin-actions"><button class="plugin-action" id="pluginImagesUse" type="button" disabled>Image generation unavailable</button><button class="plugin-action secondary" id="pluginImagesGallery" type="button" hidden>Open image gallery</button></div>
     </article>
-    <article class="plugin-card" data-plugin-card>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="email">
      <div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#mail"></use></svg></span><div><h4>Email draft builder</h4><p>Create draft text in chat for you to review. It does not connect to an email account or send messages.</p></div></div>
      <button class="plugin-action" id="pluginEmailUse" type="button">Open draft builder</button>
     </article>
@@ -210,7 +210,7 @@
   </section>
   <section class="plugin-section" aria-labelledby="connectedPluginsTitle">
    <h3 id="connectedPluginsTitle">Connected services</h3>
-   <article class="plugin-card github-plugin-card" data-plugin-card>
+   <article class="plugin-card github-plugin-card" data-plugin-card data-plugin-kind="github">
     <div class="plugin-card-heading"><span class="github-mark" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#git-branch"></use></svg></span><div><h4>GitHub</h4><p id="githubConnectionMessage">Connect GitHub to browse repositories authorized for this app. GitHub actions in chat are not available yet.</p></div><span class="github-status-dot" id="githubStatusDot" aria-hidden="true"></span></div>
     <p class="plugin-card-meta" id="githubConnectionStatus" role="status">Checking connection</p>
     <div class="plugin-actions"><button class="plugin-action" id="githubConnect" type="button">Connect GitHub</button><button class="plugin-action secondary" id="githubDisconnect" type="button" hidden>Disconnect GitHub</button><button class="plugin-action secondary" id="openGithubRepos" type="button" hidden>Open repositories</button></div>
@@ -219,11 +219,11 @@
   <section class="plugin-section" aria-labelledby="popularPluginsTitle">
    <h3 id="popularPluginsTitle">Popular integrations</h3>
    <div class="plugin-grid">
-    <article class="plugin-card" data-plugin-card><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#cloud"></use></svg></span><div><h4>Google Drive</h4><p>Search and summarize files you choose to share with BOR AI.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
-    <article class="plugin-card" data-plugin-card><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#mail"></use></svg></span><div><h4>Gmail</h4><p>Find and summarize selected email. Sending will require your confirmation.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
-    <article class="plugin-card" data-plugin-card><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#calendar"></use></svg></span><div><h4>Google Calendar</h4><p>Review events and prepare calendar changes for your approval.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
-    <article class="plugin-card" data-plugin-card><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#messages-square"></use></svg></span><div><h4>Slack</h4><p>Search messages and prepare replies in workspaces you authorize.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Slack connection and your permission.</p></article>
-    <article class="plugin-card" data-plugin-card><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#notebook"></use></svg></span><div><h4>Notion</h4><p>Find and summarize pages in workspaces you authorize.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Notion connection and your permission.</p></article>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="drive"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#cloud"></use></svg></span><div><h4>Google Drive</h4><p>Search and summarize files you choose to share with BOR AI.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="gmail"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#mail"></use></svg></span><div><h4>Gmail</h4><p>Find and summarize selected email. Sending will require your confirmation.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="calendar"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#calendar"></use></svg></span><div><h4>Google Calendar</h4><p>Review events and prepare calendar changes for your approval.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="slack"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#messages-square"></use></svg></span><div><h4>Slack</h4><p>Search messages and prepare replies in workspaces you authorize.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Slack connection and your permission.</p></article>
+    <article class="plugin-card" data-plugin-card data-plugin-kind="notion"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#notebook"></use></svg></span><div><h4>Notion</h4><p>Find and summarize pages in workspaces you authorize.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Notion connection and your permission.</p></article>
    </div>
   </section>
   <p class="plugins-note">Popular integrations marked “Coming soon” are not available yet. Any future plugin change will require review and your confirmation.</p>

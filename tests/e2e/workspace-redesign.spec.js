@@ -67,3 +67,24 @@ test('composer menus stay inside the viewport on narrow Android layouts',async({
  }
  expect(app.aiCalls).toHaveLength(0);
 });
+
+test('plugin search covers connected and upcoming services and resets on close',async({page,app})=>{
+ await enter(page,app);
+ if(drawerMode(page)) await page.locator('#menuBtn').click();
+ await page.locator('#openPlugins').click();
+ const dialog=page.locator('#pluginsDialog');
+ await expect(dialog.locator('[data-plugin-kind]')).toHaveCount(12);
+ await page.locator('#pluginSearch').fill('GitHub');
+ await expect(dialog.locator('[data-plugin-kind="github"]')).toBeVisible();
+ await expect(dialog.locator('[data-plugin-kind="search"]')).toBeHidden();
+ await page.locator('#pluginSearch').fill('Notion');
+ await expect(dialog.locator('[data-plugin-kind="notion"]')).toBeVisible();
+ await expect(dialog.locator('[data-plugin-kind="github"]')).toBeHidden();
+ await page.locator('#pluginsClose').click();
+ if(drawerMode(page)) await page.locator('#menuBtn').click();
+ await page.locator('#openPlugins').click();
+ await expect(page.locator('#pluginSearch')).toHaveValue('');
+ await expect(dialog.locator('[data-plugin-kind="search"]')).toBeVisible();
+ await expect(dialog.locator('[data-plugin-kind="notion"]')).toBeVisible();
+ expect(app.aiCalls).toHaveLength(0);
+});

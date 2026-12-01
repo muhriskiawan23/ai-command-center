@@ -1762,13 +1762,17 @@ $("pluginsClose").addEventListener("click",()=>pluginsDialog.close());
 pluginsDialog.addEventListener("click",event=>{if(event.target!==pluginsDialog)return;const rect=pluginsDialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)pluginsDialog.close()});
 $("pluginSearch").addEventListener("input",()=>{
   const query=$("pluginSearch").value.trim().toLowerCase();
-  document.querySelectorAll("#pluginCatalog [data-plugin-card]").forEach(card=>{card.hidden=!card.textContent.toLowerCase().includes(query)});
+  pluginsDialog.querySelectorAll(".plugin-section").forEach(section=>{
+    const cards=Array.from(section.querySelectorAll("[data-plugin-card]"));
+    cards.forEach(card=>{card.hidden=!card.textContent.toLowerCase().includes(query)});
+    section.hidden=cards.every(card=>card.hidden);
+  });
 });
 $("pluginFilesUse").addEventListener("click",()=>{pluginsDialog.close();$("pdfFile").click()});
 $("pluginImagesUse").addEventListener("click",()=>{pluginsDialog.close();$("toolsMenu").open=true;$("imageTask").focus()});
 $("pluginImagesGallery").addEventListener("click",()=>{pluginsDialog.close();openImageGallery()});
 $("pluginEmailUse").addEventListener("click",()=>{pluginsDialog.close();$("emailDraftPanel").hidden=false;$("emailPurpose").focus()});
-pluginsDialog.addEventListener("close",()=>{$("pluginSearch").value="";document.querySelectorAll("#pluginCatalog [data-plugin-card]").forEach(card=>card.hidden=false)});
+pluginsDialog.addEventListener("close",()=>{$("pluginSearch").value="";pluginsDialog.querySelectorAll(".plugin-section, [data-plugin-card]").forEach(el=>el.hidden=false)});
 const aboutDialog=$("aboutDialog");
 $("about").addEventListener("click",()=>{
   if(!aboutDialog.open)aboutDialog.showModal();
