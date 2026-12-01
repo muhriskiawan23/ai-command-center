@@ -39,3 +39,30 @@ test('attachment chooser remains reachable through the compact plus menu',async(
  await expect(page.locator('#csvName')).toContainText('preview.csv');await expect(page.locator('#csvAttachment')).toBeVisible();
  await expect(page.locator('#attachmentMenu')).not.toHaveAttribute('open','');expect(app.aiCalls).toHaveLength(0);
 });
+
+test('composer menus stay inside the viewport on narrow Android layouts',async({page,app})=>{
+ const original=page.viewportSize();
+ const sizes=original.width===360?[{width:320,height:720},original]:[original];
+ for(const size of sizes){
+  await page.setViewportSize(size);
+  await enter(page,app);
+  for(const [id,panel] of [['attachmentMenu','.composer-menu-panel'],['toolsMenu','.composer-menu-panel'],['modelPicker','.model-picker-panel']]){
+   const menu=page.locator('#'+id);
+   await menu.locator('summary').click();
+   const surface=menu.locator(panel);
+   await expect(surface).toBeVisible();
+   const bounds=await surface.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:document.documentElement.clientWidth,height:window.innerHeight,scroll:el.scrollWidth,client:el.clientWidth};
+   });
+   expect(bounds.left).toBeGreaterThanOrEqual(-1);
+   expect(bounds.right).toBeLessThanOrEqual(bounds.width+1);
+   expect(bounds.top).toBeGreaterThanOrEqual(-1);
+   expect(bounds.bottom).toBeLessThanOrEqual(bounds.height+1);
+   expect(bounds.scroll).toBeLessThanOrEqual(bounds.client+1);
+   await menu.locator('summary').click();
+   await expect(surface).toBeHidden();
+  }
+ }
+ expect(app.aiCalls).toHaveLength(0);
+});
