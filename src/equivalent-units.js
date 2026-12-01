@@ -66,7 +66,7 @@ export function calculateEquivalentUnits(facts) {
     rows.push({key,wa:valid(end)?decimal(c*10000n+e*end):null,
       fifo:valid(end)&&valid(start)?decimal(o*(10000n-start)+(c-o)*10000n+e*end):null});
   }
-  return {status:rows.every(x=>x.wa!==null&&x.fifo!==null)?"complete":"partial",flow:{opening:String(o),received:String(r),completed:String(c),closing:String(e)},rows};
+  return {status:(facts.transferred_in==="yes"||facts.transferred_in==="no")&&rows.every(x=>x.wa!==null&&x.fifo!==null)?"complete":"partial",flow:{opening:String(o),received:String(r),completed:String(c),closing:String(e)},rows};
 }
 export function renderEquivalentUnits(result,language="id"){
   const id=language==="id";
@@ -82,7 +82,7 @@ export function renderEquivalentUnits(result,language="id"){
     ...result.rows.map(x=>"| "+dict[x.key]+" | "+(x.wa??missing)+" | "+(x.fifo??missing)+" |"),
     id?"Rumus rata-rata tertimbang = unit selesai + unit akhir × persentase akhir. Rumus FIFO = unit awal × (100% − persentase awal) + unit dimulai dan selesai + unit akhir × persentase akhir.":"Weighted average = completed units + ending units × ending completion. FIFO = opening units × (100% − opening completion) + units started and completed + ending units × ending completion.",
     ...(result.rows.some(x=>x.key==="transferred")?[id?"Transfer masuk dihitung 100% karena sumber menunjukkan unit yang diterima dari departemen sebelumnya.":"Transferred-in work is 100% complete because the source identifies units received from a prior department."]:[]),
-    ...(result.status==="partial"?[id?"Sebagian persentase belum dapat dikonfirmasi dari observasi gambar; nilai yang belum tersedia tidak ditebak.":"Some completion percentages could not be verified from the image observation; missing values have not been guessed."]:[])
+    ...(result.status==="partial"?[id?"Sebagian persentase atau status transfer belum dapat dikonfirmasi dari observasi gambar; nilai yang belum tersedia tidak ditebak.":"Some completion percentages or transfer status could not be verified from the image observation; missing values have not been guessed."]:[])
   ];
   return lines.join("\n\n").replace(/\n\n(?=\|)/g,"\n");
 }
