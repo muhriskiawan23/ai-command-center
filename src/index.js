@@ -1981,8 +1981,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       if (researchMode) {
         onActivity?.("web_search", "running");
         const search = await searchExternal(message, researchMode, env);
-        onActivity?.("web_search", search.reason || !search.configured ? "unavailable" : "completed", search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined);
-        toolActivity.push({ tool: "web_search", status: search.reason || !search.configured ? "unavailable" : "completed", provider: search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : "Other", count: (search.results || []).filter(item => item.ok).length });
+        onActivity?.("web_search", search.reason || !search.configured ? "unavailable" : "completed", search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : search.provider === "exa" ? "Exa" : undefined);
+        toolActivity.push({ tool: "web_search", status: search.reason || !search.configured ? "unavailable" : "completed", provider: search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : search.provider === "exa" ? "Exa" : "Other", count: (search.results || []).filter(item => item.ok).length });
         // Read up to three eligible result pages through the same SSRF-safe link reader used for user URLs.
         // Keep the Brave result as a citable source even when the destination page cannot be read.
         const pageCandidates = search.results.filter((item) => item?.ok && typeof item.url === "string").slice(0, 3);
