@@ -31,8 +31,28 @@ export function buildPreservedTavilyReaderConfig(config, bindings) {
   copy.vars.URL_READER_ENABLED = 'true';
   copy.vars.URL_READER_PROVIDER = 'tavily';
   copy.vars.TAVILY_EXTRACT_DAILY_URL_LIMIT = rawQuota;
-  // Search and first-party assets remain the reviewed baseline; no new egress
-  // binding, payment, image generation, browser automation or database resource.
+  // Preserve only the explicitly enumerated production settings that the routine
+  // release otherwise loses or changes. These values come from the already-active
+  // version, not from defaults or a new feature request. The post-upload parity
+  // gate remains mandatory; this does not authorize an upload or promotion.
+  for (const name of [
+    'BOR_ACCOUNT_RECOVERY_ENABLED',
+    'BOR_FEEDBACK_REPORT_OWNER_ID',
+    'BOR_VOICE_ENABLED',
+    'BOR_WEB_SEARCH_DAILY_CALLS',
+    'BOR_WEB_SEARCH_DAILY_MICRO_USD',
+    'BOR_WEB_SEARCH_KILL_SWITCH',
+    'BOR_WEB_SEARCH_MONTHLY_MICRO_USD',
+    'BOR_WEB_SEARCH_OPENAI_CALL_MICRO_USD',
+    'BOR_WEB_SEARCH_OPENAI_MODEL',
+    'BOR_WEB_SEARCH_MODE',
+    'BOR_WEB_SEARCH_PILOT_USER_IDS',
+    'BOR_WEB_SEARCH_USER_DAILY_CALLS'
+  ]) {
+    copy.vars[name] = activeText(bindings, name);
+  }
+  // No new resource binding, provider, payment, image generation or quota
+  // expansion is authorized. All other settings retain their reviewed baseline.
   if (copy.vars.BOR_IMAGES_ENABLED !== 'false')
     throw Error('Reader preservation cannot coincide with paid image activation');
   return { config: copy, urlBudget: Number(rawQuota) };
