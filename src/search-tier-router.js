@@ -1,6 +1,7 @@
 import { searchTierPolicy } from "./search-tier-policy.js";
 import { reserveTierSearch } from "./search-tier-quota.js";
 import { isSearchProviderConfigured, searchExternal } from "./research.js";
+import { validPublicSearchPlan, sensitiveCitationUrl } from "./web-search-v2.js";
 
 // Initial tiered rollout only supports Guest and Free. The paid entitlement
 // resolver is not yet live; do not trust a plan string from the client.
@@ -18,7 +19,7 @@ export async function runTieredSearch(env, request, sessionUser, plan, { signal,
     return result("tier_search_disabled");
   if (signal?.aborted || request?.signal?.aborted) return result("search_cancelled");
   // plan must be produced by the server's public-query classifier, never the body.
-  if (!plan?.query || typeof plan.query!=="string" || plan.query.length>500 ||
+  if (!validPublicSearchPlan(plan, 500) ||
       (plan.category==="jobs" && plan.cityOnly)) return result("query_without_search_terms");
   const policy=searchTierPolicy(sessionUser);
   const ordered=mode==="news"?["tavily","exa"]:["exa","tavily"];
@@ -45,6 +46,15 @@ export async function runTieredSearch(env, request, sessionUser, plan, { signal,
     onSearch?.(provider==="exa"?"Exa":"Tavily");
     last=await searchExternal(plan.query,mode,selected,{now,signal:signal||request?.signal});
     await admission.settle(last.diagnostics?.attempts);
+    // Never display or pass signed/credential-bearing search-result URLs to the model.
+    const safeResults=last.results.filter(item=>{
+      if(!item.url) return !item.ok;
+      try { return !sensitiveCitationUrl(new URL(item.url)); } catch { return false; }
+    });
+    if(safeResults.length!==last.results.length){
+      last={...last,results:safeResults};
+      if(!safeResults.some(item=>item.ok)) return {...last,reason:"provider_invalid_response"};
+    }
     if(last.results.some(item=>item.ok)) return last;
     // No fallback on authentication, permissions, provider 429/402, invalid
     // response, moderation/rejection, or unavailable shared budget.
