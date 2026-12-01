@@ -395,3 +395,15 @@ html[dir="rtl"] .composer-bottom{flex-direction:row}
 .message-text .md-table th,.message-text .md-table td{padding:.6em .8em;border:1px solid var(--line);vertical-align:top;max-width:24em;overflow-wrap:anywhere}
 .message-text .md-table th{background:var(--panel);font-weight:600}
 .message-text .md-align-left{text-align:left}.message-text .md-align-center{text-align:center}.message-text .md-align-right{text-align:right}
+
+/* Consistent SVG icon treatment for account, sidebar and plugin navigation. */
+.account-link .account-link-symbol{width:32px;height:32px;display:grid;place-items:center;border-radius:10px;background:var(--soft-accent);color:var(--accent)}
+.account-link .account-link-symbol .ui-icon{width:18px;height:18px}
+.account-link:hover .account-link-symbol{background:var(--panel2)}
+.account-hero-icon .ui-icon{width:30px;height:30px}
+.plugins-nav-icon .ui-icon{width:19px;height:19px}
+.plugin-icon .ui-icon,.github-mark .ui-icon{width:19px;height:19px}
+.github-mark .ui-icon{color:currentColor}
+.history-search button .ui-icon{width:17px;height:17px;margin:auto}
+.side-action>.ui-icon{width:18px;height:18px;flex:none}
+@media(prefers-reduced-motion:no-preference){.account-link .account-link-symbol{transition:background .15s ease}}
