@@ -1697,7 +1697,9 @@ export default {
 };
 
 async function handleWorkerRequest(request, env, onSearch, onActivity) {
-    const searchClassifierAI = env.AI;
+    const rawTextEnv = env;
+    const searchClassifierAI = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
+      ? withTextInferenceBudget(env,"other").AI : env.AI;
     env = withTextProviderFailover(withTextInferenceBudget(env));
     const url = new URL(request.url);
     if (url.pathname === "/api/voice/admission/status") {
@@ -1996,7 +1998,15 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         }
       } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryItems = []; }
       const modelTrace = [];
-      const requestEnv = { ...env, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
+      // Classification is derived from validated server-side route state, not
+      // a request-supplied plan or tier. Special workloads use the other pool.
+      const ordinaryText = agentId === "coordinator" && !useMultiAgent && !githubToolRequest &&
+        !imageVision && !document && !spreadsheet && !presentation && !wordDocument && !imageOcr &&
+        !researchMode && !found.urls.length;
+      const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
+      const pooledEnv = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
+        ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket),fetch,textBucket) : env;
+      const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
       const memoryContext = buildMemoryBlock(memoryItems);
       const memoryEnv = withSystemExtra(requestEnv, memoryContext);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
