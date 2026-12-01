@@ -18,7 +18,8 @@ export const REVIEWED_MIGRATIONS=Object.freeze([
   '0009_public_api_keys.sql','0010_github_connections.sql',
   '0011_search_provider_usage.sql','0012_image_jobs.sql',
   '0016_image_chat_history.sql','0017_web_search_v2_usage.sql',
-  '0018_web_search_v2_user_usage.sql','0019_account_recovery_codes.sql'
+  '0018_web_search_v2_user_usage.sql','0019_account_recovery_codes.sql',
+  '0030_exa_search_provider_usage.sql'
 ]);
 
 function ensureReviewedMigrations(){
@@ -89,6 +90,8 @@ export function createFullSchemaSyntheticFixture(){
       'SYNTHETIC_CIPHERTEXT_NOT_A_TOKEN',null,t+3600,null,t,t);
     run(db,'INSERT INTO search_provider_usage(day,provider,requests,attempts,successes,failures,rate_limited,last_reason,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
       '2026-11-23','tavily',4,5,4,1,0,'synthetic_only',t);
+    run(db,'INSERT INTO search_provider_usage(day,provider,requests,attempts,successes,failures,rate_limited,last_reason,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      '2026-11-23','exa',2,3,2,1,0,'synthetic_only',t);
 
     // Exercise both ledger triggers before the snapshot.
     const searchDay='2026-11-23', searchSubject='b'.repeat(64);

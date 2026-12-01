@@ -50,6 +50,11 @@ const MATRIX=Object.freeze([
   ['src/daily-limits.js','INSERT INTO','daily_usage',1,'usage_budget'],
   ['src/daily-limits.js','UPDATE','daily_usage',1,'usage_budget'],
   ['src/daily-limits.js','DELETE FROM','daily_usage',1,'usage_budget'],
+  // Tiered admission charges the pseudonymous daily subject and Exa pool atomically;
+  // settlement refunds only the unused attempt reservation. Both are non-journaled
+  // budget writes and remain part of the blocked production recovery cutover.
+  ['src/search-tier-quota.js','INSERT INTO','daily_usage',1,'usage_budget'],
+  ['src/search-tier-quota.js','UPDATE','daily_usage',1,'usage_budget'],
   ['src/research.js','INSERT INTO','search_provider_usage',1,'usage_budget'],
   ['src/research.js','UPDATE','search_provider_usage',1,'usage_budget'],
   // Isolated billing staging has its own D1 and is NOT connected to BOR AI

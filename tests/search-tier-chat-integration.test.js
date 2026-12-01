@@ -1,0 +1,74 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.js";
+import { createD1, seedSession } from "./e2e/harness.js";
+import { publicActivity } from "../src/chat-search-progress.js";
+
+const origin="https://bor.example";
+const question="What is the latest synthetic product release?";
+const source="https://example.com/release";
+const snippet="The synthetic product release includes a new public documentation page.";
+function setup(){
+  const DB=createD1(),calls=[],modelInputs=[];
+  const env={
+    DB,BOR_WEB_SEARCH_MODE:"tiered",USAGE_SALT:"synthetic-test-salt-not-a-secret",
+    EXA_API_KEY:"mock-exa",TAVILY_API_KEY:"mock-tavily",
+    SEARCH_DAILY_ATTEMPT_LIMIT_EXA:"30",SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY:"30",
+    async SEARCH_FETCHER(url,init){
+      calls.push(url);
+      assert.equal(JSON.parse(init.body).query,question);
+      return Response.json({results:[{url:source,title:"Synthetic release",highlights:[snippet],content:snippet}]});
+    },
+    AI:{async run(_model,body){
+      if(body.messages[0].content.includes("Decide if the latest message needs a public web lookup")){
+        return {response:JSON.stringify({search:true,category:"technology",query:question})};
+      }
+      modelInputs.push(body.messages);
+      return {response:snippet+" [1]"};
+    }}
+  };
+  return {env,calls,modelInputs};
+}
+async function chat(env,token,extra={}){
+  const res=await worker.fetch(new Request(origin+"/api/chat",{
+    method:"POST",headers:{"Content-Type":"application/json",Origin:origin,
+      "CF-Connecting-IP":"192.0.2.12",...(token?{Cookie:"__Host-borai_session="+token}:{})},
+    body:JSON.stringify({message:question,language:"en",...extra})
+  }),env);
+  assert.equal(res.status,200);
+  return res.json();
+}
+
+test("guest chat uses Exa, returns usable citations and enforces three combined admissions",async t=>{
+  const {env,calls,modelInputs}=setup();t.after(()=>env.DB.sqlite.close());
+  for(let i=0;i<3;i++){
+    const result=await chat(env);
+    assert.equal(result.workflow,"web-search-tiered");
+    assert.equal(result.links.find(l=>l.url===source)?.ok,true);
+    assert.equal(result.toolActivity.find(x=>x.tool==="web_search").provider,"Exa");
+    assert.match(result.response,/\[1\]/);
+  }
+  assert.ok(modelInputs.some(x=>JSON.stringify(x).includes("snippet_only")));
+  const limited=await chat(env);
+  assert.equal(limited.toolActivity.find(x=>x.tool==="web_search").reason,"admission_unavailable");
+  assert.deepEqual(calls,Array(3).fill("https://api.exa.ai/search"));
+});
+
+test("signed-in Free chat falls back only to Tavily, never trusts a submitted paid plan",async t=>{
+  const {env,calls}=setup();t.after(()=>env.DB.sqlite.close());
+  env.SEARCH_DAILY_ATTEMPT_LIMIT_EXA="0";
+  const cookie=seedSession(env.DB,{id:"synthetic-user",email:"synthetic@example.invalid"});
+  const result=await chat(env,cookie,{plan:"pro"});
+  assert.equal(result.workflow,"web-search-tiered");
+  assert.equal(result.toolActivity.find(x=>x.tool==="web_search").provider,"Tavily");
+  assert.deepEqual(calls,["https://api.tavily.com/search"]);
+  assert.equal(result.links.find(l=>l.url===source)?.ok,true);
+  env.BOR_WEB_SEARCH_KILL_SWITCH="true";
+  await chat(env,cookie);
+  assert.equal(calls.length,1);
+});
+
+test("Exa activity is an allowlisted provider, arbitrary provider labels are not",()=>{
+  assert.equal(publicActivity("web_search","running","Exa").provider,"Exa");
+  assert.equal(publicActivity("web_search","running","unexpected").provider,undefined);
+});
