@@ -1,3 +1,4 @@
+import { parsePythonCommand, pythonAvailable, validPythonSource, runRestrictedPython } from "./restricted-python.js";
 import { qualityOutputLimit, answerDepth } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
@@ -1862,7 +1863,13 @@ async function handleWorkerRequest(request, env, onSearch) {
           return json({ error: "Status permintaan sebelumnya tidak dapat diperiksa. Coba muat ulang riwayat chat." }, 503);
         }
       }
-      const requestedImageMode = imageIntent(message, Boolean(imageVision),
+      const pythonCommand = parsePythonCommand(message);
+      if (pythonCommand) {
+        if (!user) return json({error: language === "id" ? "Masuk untuk menggunakan analisis Python terbatas." : "Sign in to use restricted Python analysis."}, 401);
+        if (agentId !== "coordinator" || document || spreadsheet || presentation || wordDocument || imageOcr || imageVision || !validPythonSource(pythonCommand.source)) return json({error: language === "id" ? "Gunakan /python diikuti ekspresi atau kode numerik terbatas, tanpa lampiran (maksimal 4096 byte)." : "Use /python followed by bounded numerical code, without attachments (maximum 4096 bytes)."}, 400);
+        if (!pythonAvailable(env)) return json({error: language === "id" ? "Analisis Python terbatas belum tersedia." : "Restricted Python analysis is unavailable."}, 503);
+      }
+      const requestedImageMode = !pythonCommand && imageIntent(message, Boolean(imageVision),
         ["chat","analyze","generate","edit"].includes(body.imageMode) ? body.imageMode : "auto");
       if (requestedImageMode) {
         // Structured routing hint for non-browser clients. Never submit a paid
@@ -1875,16 +1882,16 @@ async function handleWorkerRequest(request, env, onSearch) {
             : "Fitur buat/edit gambar belum aktif di BOR AI saat ini.",
           saved:false,imageFeatureEnabled:enabled});
       }
-      const githubToolRequest = shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
-      const useMultiAgent = !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
-      const found = extractUrls(message);
-      const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
+      const githubToolRequest = !pythonCommand && shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
+      const useMultiAgent = !pythonCommand && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
+      const found = pythonCommand ? { urls: [], ignored: 0 } : extractUrls(message);
+      const capabilityOverview = !pythonCommand && agentId === "coordinator" && !document && !spreadsheet && !presentation &&
         !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
-      const useSearchV2 = !capabilityOverview && configuredSearchMode === "v2" &&
+      const useSearchV2 = !pythonCommand && !capabilityOverview && configuredSearchMode === "v2" &&
         (env.BOR_WEB_SEARCH_PUBLIC_ENABLED === "true" || typeof env.BOR_WEB_SEARCH_PILOT_USER_IDS === "string") &&
         webSearchUserAllowed(env, user?.id);
-      const researchMode = !capabilityOverview && configuredSearchMode !== "off" && !useSearchV2 ? detectResearchMode(message) : null;
+      const researchMode = !pythonCommand && !capabilityOverview && configuredSearchMode !== "off" && !useSearchV2 ? detectResearchMode(message) : null;
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
@@ -1926,7 +1933,7 @@ async function handleWorkerRequest(request, env, onSearch) {
       let memoryNote = "";
       let memoryItems = [];
       let pendingRememberText = null;
-      const rememberText = parseRememberCommand(message);
+      const rememberText = pythonCommand ? null : parseRememberCommand(message);
       try {
         if (user && env.DB) {
           const memory = await getMemoryState(env, user.id);
@@ -1964,7 +1971,7 @@ async function handleWorkerRequest(request, env, onSearch) {
         if (found.ignored) links.push({ ok: false, host: "", reason: `hanya ${found.urls.length} link pertama yang dibaca; ${found.ignored} lainnya diabaikan` });
       }
       // Curated first-party knowledge is retrieved locally; it never makes an external request.
-      const curated = retrieveCuratedKnowledge(message, links.length + 1);
+      const curated = pythonCommand ? {} : retrieveCuratedKnowledge(message, links.length + 1);
       if (curated.context) { pages = [pages, curated.context].filter(Boolean).join("\n\n"); links.push(...curated.sources); }
       if (researchMode) {
         const search = await searchExternal(message, researchMode, env);
@@ -2042,7 +2049,13 @@ async function handleWorkerRequest(request, env, onSearch) {
           toolActivity.push({ tool: "image_vision", status: "completed" });
         }
         let result;
-        if (capabilityOverview) {
+        if (pythonCommand) {
+          const analysis = await runRestrictedPython(env, pythonCommand.source);
+          throwIfCancelled(request.signal);
+          const response = analysis.ok ? (language === "id" ? "Hasil analisis Python numerik terbatas:" : "Restricted numeric Python result:") + "\n\n" + (analysis.outputs.length ? analysis.outputs.map(value => Array.isArray(value) ? "[" + value.join(", ") + "]" : value).join("\n\n") : (language === "id" ? "Tidak ada output." : "No output.")) : analysis.reason === "unsupported" ? (language === "id" ? "Kode tidak didukung oleh analisis numerik terbatas atau melewati batas komputasi." : "The numerical code is unsupported or exceeds the computation bounds.") : (language === "id" ? "Analisis Python terbatas gagal tersedia. Tidak ada hasil yang dapat diverifikasi." : "Restricted Python analysis was unavailable. No verified result was returned.");
+          result = { agent: AGENTS[agentId].name, workflow: "restricted-python-analysis", model: "restricted-numeric-python", response };
+          toolActivity.push({ tool: "python_analysis", status: analysis.ok ? "completed" : "unavailable" });
+        } else if (capabilityOverview) {
           result = { agent: AGENTS[agentId].name, workflow: "capability-overview", response: capabilityOverview };
         } else if (searchRequired) {
           const response = grounded?.text || (grounded?.googleGrounding
@@ -2061,7 +2074,7 @@ async function handleWorkerRequest(request, env, onSearch) {
           const response = await runAgent(aiEnv, agentId, message, "", history, pages, { user });
           result = { agent: AGENTS[agentId].name, workflow: "single-agent", response };
         }
-        if (!capabilityOverview) Object.assign(result, summarizeModelTrace(modelTrace));
+        if (!capabilityOverview && !pythonCommand) Object.assign(result, summarizeModelTrace(modelTrace));
         throwIfCancelled(request.signal);
         // Enforce citation integrity against successful fetches; prompts alone are not a security boundary.
         if (links.length) {
