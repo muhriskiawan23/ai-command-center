@@ -21,7 +21,7 @@ function mayFailOver(error) {
     /^(?:AiError:\s*)*you have used up your daily free allocation of 10,000 neurons\b/i.test(error.message);
 }
 
-export function withTextProviderFailover(env, fetcher = fetch, bucket = "other") {
+export function withTextProviderFailover(env, fetcher = fetch, bucket = "other", identity = null) {
   if (env.BOR_TEXT_BACKUP_ENABLED !== "true" || !env.BOR_TEXT_BACKUP_API_KEY ||
     !env.DB?.prepare || !env.AI?.run) return env;
 
@@ -80,7 +80,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other")
     }));
     let stage = "budget";
     try {
-      const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket);
+      const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket, identity);
       if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
       stage = "provider";
       // Opt-in reasoning only on longer, tool-free requests. The existing metered
