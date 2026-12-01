@@ -1,5 +1,6 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
-import { consumeUsage, usageDay } from "./daily-limits.js";
+import { usageDay } from "./daily-limits.js";
+import { reserveProviderBudget } from "./provider-budget-pools.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { safeAiBindingFailure } from "./safe-error.js";
 
@@ -20,7 +21,7 @@ function mayFailOver(error) {
     /^(?:AiError:\s*)*you have used up your daily free allocation of 10,000 neurons\b/i.test(error.message);
 }
 
-export function withTextProviderFailover(env, fetcher = fetch) {
+export function withTextProviderFailover(env, fetcher = fetch, bucket = "other") {
   if (env.BOR_TEXT_BACKUP_ENABLED !== "true" || !env.BOR_TEXT_BACKUP_API_KEY ||
     !env.DB?.prepare || !env.AI?.run) return env;
 
@@ -79,12 +80,12 @@ export function withTextProviderFailover(env, fetcher = fetch) {
     }));
     let stage = "budget";
     try {
-      const total = await consumeUsage(env, usageDay(), COUNTER, reserved, limit);
+      const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket);
       if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
       stage = "provider";
       // Opt-in reasoning only on longer, tool-free requests. The existing metered
       // completion cap includes reasoning tokens; no extra provider call is added.
-      const enhancedReasoning = env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
+      const enhancedReasoning = (env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true" || bucket === "other") && env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
         env.BOR_TEXT_LUNA_REASONING_LOW_ENABLED === "true" && payload.max_tokens >= 1800 && !tools &&
         !messages.some(message => message.role === "tool" || message.tool_calls);
       // Allow a bounded connection/response window while preserving the outer request deadline.
