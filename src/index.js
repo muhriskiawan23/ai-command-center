@@ -24,6 +24,7 @@ import { handleGitHubOAuthRoute } from "./github-oauth.js";
 import { pluginCapabilities } from "./plugin-capabilities.js";
 import { handleFeedbackReport } from "./feedback-report.js";
 import { availableGitHubTools, executeGitHubChatTool, extractGitHubToolCalls, pluginBudgetMessage, reserveGitHubToolInferenceBudget, shouldOfferGitHubTools } from "./plugin-runtime.js";
+import { boundedGitHubToolMessage, githubToolFollowupFitsReservation } from "./plugin-result-budget.js";
 import { selectModel, taskProfileForAgent, summarizeModelTrace } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID, mayUseGptOss, reserveGptOssCall, extractModelAnswer, isOutputTokenLimited } from "./gpt-oss.js";
 import { planFeedbackForm, generateFormsScript } from "./form-draft.js";
@@ -560,8 +561,8 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         }
         traceEntry.pluginToolSpendReservedMicroUsd += reservation.reservedMicroUsd;
         const normalizedCalls = calls.map((call, index) => ({
-          id: typeof call?.id === "string" ? call.id : `bor_tool_${toolExecutions + index + 1}`,
-          name: call?.name || call?.function?.name || "",
+          id: typeof call?.id === "string" && call.id.length > 0 && call.id.length <= 128 ? call.id : `bor_tool_${toolExecutions + index + 1}`,
+          name: typeof (call?.name || call?.function?.name) === "string" ? (call?.name || call?.function?.name).slice(0, 128) : "",
           arguments: call?.arguments ?? call?.function?.arguments ?? {}
         }));
         const assistantMessage = generated?.choices?.[0]?.message ?? generated?.result?.choices?.[0]?.message;
@@ -582,14 +583,15 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
           try { toolResult = await executeGitHubChatTool(options?.user, env, call.name, call.arguments); }
           catch { toolResult = { error: "The GitHub tool could not complete this read request." }; }
           // Tool responses are explicitly framed as untrusted content and never logged.
-          toolMessages.push({
-            role: "tool",
-            tool_call_id: call.id,
-            name: call.name,
-            content: JSON.stringify({ untrusted_plugin_result: true, tool: call.name, result: toolResult })
-          });
+          toolMessages.push(boundedGitHubToolMessage(call, toolResult));
           toolExecutions++;
           traceEntry.toolCalls++;
+        }
+        if (!githubToolFollowupFitsReservation(toolMessages, toolDefinitions, reservation.inputByteCeiling)) {
+          generated = { response: env.BOR_RESPONSE_LANGUAGE === "id"
+            ? "Hasil plugin melebihi batas input yang dialokasikan. Persempit permintaan agar dapat diproses."
+            : "The plugin results exceed the reserved input limit. Please narrow your request." };
+          break;
         }
         traceEntry.calls++;
         const toolInferenceStarted = Date.now();
