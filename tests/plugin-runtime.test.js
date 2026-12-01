@@ -96,3 +96,32 @@ test("GitHub tool execution fails closed when the user's connection was removed"
   assert.match(result.error, /connection is unavailable/);
   assert.equal(reads, 1);
 });
+
+test("malformed GitHub tool arguments are denied before connection lookup", async () => {
+  let databaseReads = 0;
+  const env = {
+    BOR_GITHUB_CHAT_TOOLS_ENABLED: "true",
+    DB: { prepare() { databaseReads++; throw Error("unexpected database access"); } }
+  };
+  const user = { id: "user-1" };
+  for (const [name, args] of [
+    ["list_github_repositories", { extra: true }],
+    ["list_github_issues", { repository: "../project" }],
+    ["list_github_issues", { repository: "example/project", extra: true }],
+    ["read_github_file", { repository: "example/project", path: "../README.md" }],
+    ["read_github_file", { repository: "example/project" }],
+    ["read_github_file", "invalid JSON"]
+  ]) {
+    const result = await executeGitHubChatTool(user, env, name, args);
+    assert.equal(result.error, "The plugin call had invalid arguments.");
+  }
+  assert.equal(databaseReads, 0);
+});
+
+test("Indonesian homework does not enable connected tools", () => {
+  const user = { id: "user-1" };
+  assert.equal(shouldOfferGitHubTools("bantu PR matematika", user, true), false);
+  assert.equal(shouldOfferGitHubTools("PR 5", user, true), false);
+  assert.equal(shouldOfferGitHubTools("cek repositori saya", user, true), true);
+  assert.equal(shouldOfferGitHubTools("review PR #42", user, true), true);
+});
