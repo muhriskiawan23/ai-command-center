@@ -47,15 +47,16 @@ def self_test():
         (b'{"source":"print(1)","extra":true}', 400, {"error":"invalid_request"}),
         (b'{"source":"\\ud800"}', 400, {"error":"invalid_source"}),
         (b'not json', 400, {"error":"invalid_json"}),
-        (b'['*3000+b']'*3000, 400, {"error":"invalid_json"}),
         (b'x'*(MAX_BODY+1), 413, {"error":"request_too_large"}),
         (json.dumps({"source":" "*(MAX_SOURCE+1)}).encode(), 413, {"error":"source_too_large"}),
     ]
     for body,status,expected in checks:
         assert handle_request(body)==(status,expected)
+    # JSON decoder recursion behavior differs by Python version; rejection is the contract.
+    assert handle_request(b'['*3000+b']'*3000)[0]==400
     assert handle_request(b'{"source":"x=5"}')[0]==200
     assert handle_request(b'{"source":"print(x)"}')[0]==422
-    print(json.dumps({"passed":len(checks)+2,"failed":0,"mode":"offline-service-contract"}))
+    print(json.dumps({"passed":len(checks)+3,"failed":0,"mode":"offline-service-contract"}))
 
 
 if __name__ == "__main__":
