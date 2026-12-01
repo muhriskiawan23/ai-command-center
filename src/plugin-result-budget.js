@@ -1,6 +1,8 @@
 // Bound the full serialized tool message, including JSON escaping and UTF-8.
 // Keep the existing per-action reservation in sync with this limit.
-export const GITHUB_TOOL_RESULT_MAX_BYTES = 36_000;
+// Two results must fit within the existing 80,000-byte input ceiling,
+// leaving room for the schema, message history and 8,192-byte overhead.
+export const GITHUB_TOOL_RESULT_MAX_BYTES = 32_000;
 const encoder = new TextEncoder();
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
 
