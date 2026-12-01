@@ -55,8 +55,10 @@ export function routeArithmetic(message) {
 // Only validate complete, standalone equations in unambiguous integer notation.
 // Do not treat arbitrary dates, prose, symbolic formulae or approximate decimals as errors.
 export function inspectArithmeticClaims(answer) {
-  const issues=[];let checked=0;
+  const issues=[];let checked=0;let inCode=false;
   for(const line of String(answer||"").slice(0,24000).split("\n").slice(0,250)){
+    if (/^\s*(?:`{3,}|~{3,})/.test(line)) { inCode=!inCode; continue; }
+    if(inCode)continue;
     const m=/^\s*([0-9+\-*/×÷() \t]{1,180})\s*=\s*(-?\d{1,18})\s*$/.exec(line);
     if(!m||!/[+*×÷/]/.test(m[1])&&!/\d\s*-\s*\d/.test(m[1]))continue;
     if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(m[1].trim())) continue;
