@@ -14,7 +14,8 @@ test('production chat write surface is exhaustively pinned, source-only and NOT 
   assert.equal(report.productionJournalActive,false);
   assert.equal(report.safeToActivateProduction,false);
   assert.equal(report.productionCutoverBlocked,true);
-  assert.equal(report.reviewedSqlLiterals,62);
+  assert.equal(report.reviewedSqlLiterals,64);
+  assert.equal(JOURNAL_WRITE_SURFACE_MATRIX.filter(x=>x.file==='src/search-tier-quota.js' && x.table==='daily_usage').length,2);
   assert.equal(report.excludedIsolatedStagingSqlLiterals,6);
   assert.equal(report.productionJournalCoveredSqlLiterals,0);
   assert.ok(report.distinctReviewedSites>=30);
