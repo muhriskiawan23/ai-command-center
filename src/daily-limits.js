@@ -46,7 +46,7 @@ export function limitResponse(scope, limit) {
 }
 
 // Returns { ok:true, day, charges } or { ok:false, response }. Without a DB binding limits are skipped (local/dev).
-export async function enforceDailyLimits(env, request, user, units, guestSession = null) {
+export async function enforceDailyLimits(env, request, user, units, guestSession = null, attachmentFeature = null) {
   if (!env.DB) return { ok: true, day: null, charges: [] };
   const day = usageDay();
   // Keep successful partial charges visible to every error path so they can be refunded.
@@ -57,8 +57,18 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       ? `user:${user.id}`
       : guestSession?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const subjectLimit = dailyLimit(env, scope);
-    if (await consumeUsage(env, day, subject, units, subjectLimit) === null) return { ok: false, response: limitResponse(scope, subjectLimit) };
-    charges.push({ subject, units });
+    if (attachmentFeature === "files") {
+      const feature = fileQuotaSubject(subject);
+      const limit = fileDailyLimit(env, scope);
+      if (await consumeUsage(env, day, feature, 1, limit) === null)
+        return {ok:false,response:json({error:"Batas analisis file tercapai. Chat tanpa lampiran tetap mengikuti kuota chat standar.",code:"file_daily_limit"},429,{"Retry-After":String(secondsUntilNextUtcDay())})};
+      charges.push({subject:feature,units:1});
+    } else if (attachmentFeature !== "vision") {
+      if (await consumeUsage(env, day, subject, units, subjectLimit) === null) return { ok: false, response: limitResponse(scope, subjectLimit) };
+      charges.push({ subject, units });
+    }
+    // Vision has its own existing atomic per-subject quota, reserved by
+    // the web chat route before inference. Global and network units remain weighted.
     if (!user && guestSession) {
       if (await consumeUsage(env, day, guestSession.networkSubject, units, guestSession.networkLimit) === null) {
         await refundUsage(env, day, charges);
@@ -78,7 +88,7 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       try { await env.DB.prepare("DELETE FROM daily_usage WHERE day < ?").bind(usageDay(new Date(Date.now() - 2 * 86400000))).run(); }
       catch (error) { console.error("Usage cleanup failed:", safeError(error)); }
     }
-    return { ok: true, day, charges };
+    return { ok: true, day, charges, identitySubject:subject };
   } catch (error) {
     await refundUsage(env, day, charges);
     if (/no such table/i.test(String(error?.message))) {
@@ -104,7 +114,7 @@ export function multiAgentSubject(subject) { return "feature:multi-agent:" + sub
 
 export async function reserveMultiAgentUsage(env, user, usage) {
   const scope = user ? "user" : "guest";
-  const subject = usage.charges.find(c => c.subject.startsWith(scope + ":"))?.subject;
+  const subject = usage.identitySubject || usage.charges.find(c => c.subject.startsWith(scope + ":"))?.subject;
   const limit = multiAgentDailyLimit(env, scope);
   if (!env.DB || !usage.day || !subject || !limit) return false;
   const feature = multiAgentSubject(subject);
@@ -150,7 +160,7 @@ export async function reserveFairChatAttempt(env, user, usage, requestId) {
       pools[0].ceiling+pools[1].ceiling>dailyLimit(env,"global")) return {ok:false,unavailable:true};
   const scope = user ? "user" : "guest";
   const pool = pools[scopes.indexOf(scope)];
-  const subject = usage.charges.find(c=>c.subject.startsWith(scope+":"))?.subject;
+  const subject = usage.identitySubject || usage.charges.find(c=>c.subject.startsWith(scope+":"))?.subject;
   if (!subject) return {ok:false,unavailable:true};
   try {
     const identity = await sha256Hex(JSON.stringify([usage.day,subject,env.USAGE_SALT]));
@@ -173,4 +183,13 @@ export async function reserveFairChatAttempt(env, user, usage, requestId) {
     console.error("Fair admission unavailable:",safeError(error));
     return {ok:false,unavailable:true};
   }
+}
+
+// Independent file allowance, explicit configuration only; zero disables the feature.
+export function fileQuotaSubject(subject){return "feature:files:"+subject;}
+export function fileDailyLimit(env,scope){
+  const raw=env["BOR_FILE_DAILY_LIMIT_"+scope.toUpperCase()];
+  if(typeof raw!=="string"||!/^\d+$/.test(raw))return 0;
+  const n=Number(raw);
+  return Number.isSafeInteger(n)&&n>=0&&n<=1000?n:0;
 }
