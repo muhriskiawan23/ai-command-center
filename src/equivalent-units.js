@@ -31,22 +31,62 @@ function parsePct(raw) {
   const n=BigInt(m[1])*100n+BigInt((m[2]||"").padEnd(2,"0"));
   return n<=10000n?n:null;
 }
-// Strict, explicitly labeled fields only, never infer absent completion percentages
-// from cost rows, nearby numbers, unit balance or other dimensions.
+// Accept bounded, explicit physical labels in either the requested machine format
+// or a natural-language transcription. Never infer a percentage from cost data,
+// balance the flow by filling missing values, or silently resolve conflicts.
+const openingLabel = "(?:BDP\\s+awal|barang\\s+dalam\\s+proses\\s*(?:\\(BDP\\)\\s*)?awal|opening\\s+(?:WIP|work in process)|beginning\\s+(?:WIP|work in process))";
+const closingLabel = "(?:BDP\\s+akhir|barang\\s+dalam\\s+proses\\s*(?:\\(BDP\\)\\s*)?akhir|closing\\s+(?:WIP|work in process)|ending\\s+(?:WIP|work in process))";
+const countLabels = [
+  ["opening",openingLabel],["closing",closingLabel],
+  ["received","(?:unit\\s+masuk|masuk|diterima|unit\\s+diterima|received|started|units\\s+received|units\\s+started)"],
+  ["completed","(?:unit\\s+selesai|selesai|unit\\s+dipindahkan|completed|units\\s+completed|transferred\\s+out)"]
+];
+const countPattern = countLabels.map(([key,label])=>[key,new RegExp("^"+label+"\\s*[:=]?\\s*(\\d[\\d.,]*|\\[unclear\\])\\s+units?\\.?$","i")]);
+const completionStart = new RegExp("^("+openingLabel+"|"+closingLabel+")\\s*:\\s*(.*)$","i");
+const openingPattern = new RegExp("^"+openingLabel+"$","i");
+const componentLabels = [
+  ["materials",/^(?:BBL|BB|bahan baku|bahan langsung|direct materials|materials)\s*[:=]?\s*(\d{1,3}(?:[.,]\d{1,2})?%|\[unclear\])\.?$/i],
+  ["labor",/^(?:TKL|tenaga kerja langsung|tenaga kerja|direct labor|direct labour|labor|labour)\s*[:=]?\s*(\d{1,3}(?:[.,]\d{1,2})?%|\[unclear\])\.?$/i],
+  ["overhead",/^(?:BOP|biaya overhead pabrik|overhead pabrik|manufacturing overhead|overhead)\s*[:=]?\s*(\d{1,3}(?:[.,]\d{1,2})?%|\[unclear\])\.?$/i]
+];
+function cleanLabel(line){
+  return line.replace(/\*\*|__/g,"").replace(/^\s*(?:[-*•]|\d+[.)])\s+/,"").trim();
+}
 export function extractEquivalentUnitFacts(observation) {
-  const facts={};
-  const seen=new Set(), conflicts=new Set();
-  for (const line of String(observation||"").slice(0,4500).split(/\r?\n/)) {
-    const m=/^\s*(?:[-*]\s+)?([a-z_]+)\s*:\s*(.*?)\s*$/.exec(line);
-    if (!m||!keys.has(m[1])) continue;
-    const k=m[1], raw=m[2];
-    const v=k==="transferred_in" ? (raw==="yes"||raw==="no"?raw:null) :
-      k.endsWith("_units") ? parseCount(raw) : parsePct(raw);
-    if(seen.has(k)&&facts[k]!==v) conflicts.add(k);
-    else if(!seen.has(k)) facts[k]=v;
-    seen.add(k);
+  const facts={},seen=new Set(),conflicts=new Set();
+  const add=(key,value)=>{
+    if(seen.has(key)&&facts[key]!==value) conflicts.add(key);
+    else if(!seen.has(key)) facts[key]=value;
+    seen.add(key);
+  };
+  const lines=String(observation||"").slice(0,4500).split(/\r?\n/).map(cleanLabel);
+  const laterDepartment=lines.some(line=>/^(?:departemen\s+(?:kedua|ketiga|keempat|[2-9]\d*)|(?:second|third|fourth)\s+department|department\s+[2-9]\d*)(?:\s*[—–-]\s*[\p{L} ]{1,25})?$/iu.test(line));
+  const explicitTransfer=lines.some(line=>/^(?:biaya\s+transfer\s+masuk|transferred.in\s+costs?)\b/i.test(line));
+  if(laterDepartment&&explicitTransfer)add("transferred_in","yes");
+  for(const line of lines){
+    const m=/^([a-z_]+)\s*:\s*(.*?)\s*$/.exec(line);
+    if(m&&keys.has(m[1])){
+      const k=m[1],raw=m[2];
+      add(k,k==="transferred_in"?(raw==="yes"||raw==="no"?raw:null):k.endsWith("_units")?parseCount(raw):parsePct(raw));
+      continue;
+    }
+    // Never mine monetary rows for physical data. Row scope does not cross lines.
+    if(/^(?:biaya|costs?|harga|amount|total biaya)\b/i.test(line))continue;
+    let stage=null;
+    for(let part of line.split(/;|\s*,\s+(?=[A-Za-z])|\s+\|\s+/)){
+      part=cleanLabel(part);
+      if(!part)continue;
+      const count=countPattern.find(([,re])=>re.test(part));
+      if(count){add(count[0]+"_units",parseCount(count[1].exec(part)[1]));stage=null;continue;}
+      const header=completionStart.exec(part);
+      if(header){stage=openingPattern.test(header[1])?"opening":"closing";part=header[2].trim();}
+      if(!stage||!part)continue;
+      const component=componentLabels.find(([,re])=>re.test(part));
+      if(component){add(stage+"_"+component[0]+"_pct",parsePct(component[1].exec(part)[1]));}
+      else stage=null;
+    }
   }
-  for(const k of conflicts) facts[k]=null;
+  for(const key of conflicts)facts[key]=null;
   return facts;
 }
 function decimal(scaled) {
