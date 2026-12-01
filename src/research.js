@@ -275,9 +275,11 @@ async function searchWithBrave(query, mode, env = {}, { fetcher = env.SEARCH_FET
 }
 
 
-async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FETCHER || fetch, now = Date.now() } = {}) {
+async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FETCHER || fetch, now = Date.now() } = {}, provider = "tavily") {
+  const exa = provider === "exa";
   // Wrangler/CI secret values can contain a trailing newline from copy-paste; trim it before constructing Headers.
-  const apiKey = typeof env.TAVILY_API_KEY === "string" ? env.TAVILY_API_KEY.trim() : "";
+  const secret = exa ? env.EXA_API_KEY : env.TAVILY_API_KEY;
+  const apiKey = typeof secret === "string" ? secret.trim() : "";
   if (!apiKey) return { configured: false, mode, results: [], reason: "provider_not_configured" };
   const safeQuery = String(query || "").trim().slice(0, 500);
   if (!safeQuery) return { configured: true, mode, results: [], reason: "empty_query" };
@@ -286,14 +288,18 @@ async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FE
   let failureStage = "network_request";
   let attempts = 0;
   try {
-    const request = await fetchProviderWithRetry(fetcher, "https://api.tavily.com/search", {
+    const request = await fetchProviderWithRetry(fetcher, exa ? "https://api.exa.ai/search" : "https://api.tavily.com/search", {
       method: "POST", redirect: "manual", signal: controller.signal,
       headers: {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + apiKey
+        ...(exa ? { "x-api-key": apiKey } : { "Authorization": "Bearer " + apiKey })
       },
-      body: JSON.stringify({
+      body: JSON.stringify(exa ? {
+        query: safeQuery, type: "lite", numResults: SEARCH_MAX_CANDIDATES,
+        contents: { highlights: true }, moderation: true,
+        ...(mode === "news" ? { category: "news", startPublishedDate: new Date(now - MAX_SOURCE_AGE_DAYS * 86400000).toISOString() } : {})
+      } : {
         query: safeQuery,
         search_depth: "basic",
         max_results: SEARCH_MAX_CANDIDATES,
@@ -310,7 +316,7 @@ async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FE
     if (!response.ok) {
       const status = response.status;
       await cancelResponseBody(response);
-      const reason = [429, 432, 433].includes(status) ? "provider_rate_limited"
+      const reason = ([429, 432, 433].includes(status) || (exa && status === 402)) ? "provider_rate_limited"
         : status >= 300 && status < 400 ? "provider_redirect_rejected"
         : status === 401 ? "provider_auth_error"
         : status === 403 ? "provider_permission_error"
@@ -351,7 +357,7 @@ async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FE
       const url = typeof item?.url === "string" ? item.url : "";
       const checkedUrl = validateUrl(url);
       const host = checkedUrl.ok ? checkedUrl.url.hostname.toLowerCase().replace(/^www\./, "") : hostOf(url);
-      const publishedAt = parsedDate(item?.published_date || item?.published || item?.date);
+      const publishedAt = parsedDate(exa ? item?.publishedDate : item?.published_date || item?.published || item?.date);
       const canonicalUrl = checkedUrl.ok ? canonicalSearchUrl(url) : null;
       if (canonicalUrl && seenUrls.has(canonicalUrl)) continue;
       if (canonicalUrl) seenUrls.add(canonicalUrl);
@@ -360,12 +366,14 @@ async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FE
       const stale = staleDate(publishedAt, now);
       const hostCount = usableResultsPerHost.get(host) || 0;
       const hostLimited = validUrl && !stale && hostCount >= SEARCH_MAX_RESULTS_PER_HOST;
+      const description = exa ? (Array.isArray(item?.highlights) ? item.highlights.slice(0, 10).filter(x => typeof x === "string").join("\n").trim().slice(0, 1800) : "") : String(item?.content || item?.description || "").slice(0, 1800);
+      if (exa && !description) continue;
       if (validUrl && !stale && !hostLimited) usableResultsPerHost.set(host, hostCount + 1);
       const ok = validUrl && !stale && !hostLimited;
       const normalizedResult = {
         ok, url: normalizedUrl, requestedUrl: normalizedUrl,
         host: host || "sumber eksternal", title: String(item?.title || "Tanpa judul").slice(0, 200),
-        description: String(item?.content || item?.description || "").slice(0, 1800),
+        description,
         publishedAt, sourceType: mode === "news" ? "news" : "search",
         trust: hostLimited ? "limited-source-diversity" : validUrl ? "unverified-external" : "blocked-low-trust-or-invalid",
         reason: !validUrl ? "Sumber eksternal tidak lolos pemeriksaan URL atau termasuk platform UGC/sosial." : stale ? "Sumber lebih lama dari 30 hari dan dikecualikan dari konteks AI." : hostLimited ? "Sumber dari host yang sama dibatasi untuk menjaga keragaman hasil." : undefined,
@@ -410,6 +418,8 @@ async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FE
   } finally { clearTimeout(timer); }
 }
 
+// Exa shares the bounded JSON transport and validation pipeline with Tavily.
+// Exa results contain retrieved highlights, never a synthesized answer or proof of a full page read.
 // Provider adapter contract: each adapter returns the same normalized result shape
 // ({ configured, mode, results, reason? }). Add new providers here only after
 // reviewing official API terms, regional coverage, retention, pricing, and credentials.
@@ -470,6 +480,10 @@ const SEARCH_ADAPTERS = new Map([["tavily", {
   label: "Brave Search API",
   isConfigured: (env) => hasProviderSecret(env.BRAVE_SEARCH_API_KEY),
   search: searchWithBrave
+}], ["exa", {
+  label: "Exa Search API",
+  isConfigured: (env) => hasProviderSecret(env.EXA_API_KEY),
+  search: (query, mode, env, options) => searchWithTavily(query, mode, env, options, "exa")
 }]]);
 
 function selectedSearchAdapter(env = {}) {
@@ -490,6 +504,8 @@ const SEARCH_DAILY_ATTEMPT_MAX = 10_000;
 
 function searchDailyAttemptLimit(env, provider) {
   const raw = Number(env[`SEARCH_DAILY_ATTEMPT_LIMIT_${provider.toUpperCase()}`]);
+  // Exa is explicit opt-in with a conservative hard ceiling (30 attempts/day).
+  if (provider === "exa") return Number.isInteger(raw) && raw >= 0 && raw <= 30 ? raw : 0;
   return Number.isInteger(raw) && raw >= 0 && raw <= SEARCH_DAILY_ATTEMPT_MAX
     ? raw
     : SEARCH_DAILY_ATTEMPT_DEFAULT;
@@ -556,11 +572,12 @@ export async function searchExternal(query, mode, env = {}, options = {}) {
   const { provider, adapter } = selectedSearchAdapter(env);
   if (!adapter) return { configured: false, provider, mode, results: [], reason: "provider_unsupported" };
   const safeQuery = searchTermsWithoutPastedUrls(query);
+  if (provider === "exa" && /\b(?:api[_ -]?key|password|secret|access[_ -]?token)\s*[:=]\s*\S{8,}/i.test(safeQuery)) return { configured: adapter.isConfigured(env), provider, mode, results: [], reason: "query_sensitive", diagnostics: { attempts: 0 } };
   if (!safeQuery) return { configured: adapter.isConfigured(env), provider, mode, results: [], reason: "query_without_search_terms", diagnostics: { attempts: 0 } };
   const now = Number.isFinite(options.now) ? options.now : Date.now();
   // Explicitly injected fetchers are test transports. Production requests use D1 budget enforcement.
   // Opt in only after the additive D1 migration is applied; an ordinary code release must not disable live search.
-  const useSharedBudget = env.SEARCH_SHARED_BUDGET_ENABLED === "true" && !options.fetcher && adapter.isConfigured(env);
+  const useSharedBudget = (provider === "exa" || env.SEARCH_SHARED_BUDGET_ENABLED === "true") && !options.fetcher && adapter.isConfigured(env);
   // Injected fetchers opt out by default; production uses the isolate-local breaker.
   const breaker = options.circuitBreaker || (options.fetcher ? null : DEFAULT_SEARCH_CIRCUIT_BREAKER);
   if (breaker && adapter.isConfigured(env)) {
