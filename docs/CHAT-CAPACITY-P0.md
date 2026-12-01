@@ -45,3 +45,8 @@ Official references:
 - https://console.groq.com/docs/legal/services-agreement
 - https://console.groq.com/docs/your-data
 - https://console.groq.com/docs/billing-faqs
+
+
+## Web-chat admission candidate
+
+The opt-in BOR_FAIR_CHAT_ADMISSION gate now runs after existing account quota and history checks and before external dispatch in /api/chat. Separate explicit GUEST/USER ATTEMPTS and FIRST values (BOR_FAIR_<scope>_ATTEMPTS/FIRST) are required along with the usage salt. No deployment defaults are set. A single atomic statement protects first *attempts*, not guaranteed successful answers; attempt records are retained on failure while account units follow existing refund handling. The new ledger is pseudonymous and shares existing daily_usage retention. The old provider money ceilings, weighted global counter, other API routes, and existing guest IP identity are unchanged; they can still constrain availability. This is not yet a protected provider-budget allocation, successful-turn guarantee, signed guest identity, paid-tier support or production-ready solution. Before activation verify bounded SQL performance/D1 limits, actual whole-turn provider allocations, concurrent idempotency, settlement, and full browser regression. The source-write inventory pins the additional SQL site without enabling recovery cutover.
