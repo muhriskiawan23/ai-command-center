@@ -1,10 +1,14 @@
-import { equivalentUnitsExtractionHint, equivalentUnitsOnly } from "./equivalent-units.js";
+import { equivalentUnitsExtractionHint, equivalentUnitsOnly, equivalentUnitsIntent } from "./equivalent-units.js";
 import { consumeUsage, refundUsage, usageDay, secondsUntilNextUtcDay } from "./daily-limits.js";
 import { json, sha256Hex } from "./http.js";
 /* First-party Cloudflare Workers AI vision. Raw image bytes are ephemeral:
  * never log, persist to D1, or include in a text-model context.
  */
 export const VISION_MODEL = "@cf/moondream/moondream3.1-9B-A2B";
+export const NUMERIC_VISION_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+export function selectVisionModel(question) {
+  return equivalentUnitsIntent(question) ? NUMERIC_VISION_MODEL : VISION_MODEL;
+}
 export const VISION_MAX_DATA_URL_CHARS = 760_000; // ~557 KiB compressed JPEG
 export const VISION_MAX_REQUEST_BYTES = 900 * 1024;
 
@@ -118,17 +122,18 @@ export async function analyzeImageWithVision(ai, attachment, question, language 
   ].filter(Boolean).join("\n");
   let result;
   try {
-    result = await ai.run(VISION_MODEL, {
-      task: "query",
-      image: attachment.dataUrl,
-      question: prompt,
-      reasoning: false,
-      stream: false,
-      max_tokens: 650
+    const model = selectVisionModel(question);
+    result = await ai.run(model, model === NUMERIC_VISION_MODEL ? {
+      messages: [{role:"user", content:[{type:"text",text:prompt},{type:"image_url",image_url:{url:attachment.dataUrl}}]}],
+      chat_template_kwargs:{enable_thinking:false},
+      max_completion_tokens:650,temperature:0,stream:false,store:false
+    } : {
+      task: "query", image: attachment.dataUrl, question: prompt,
+      reasoning: false, stream: false, max_tokens: 650
     });
   } catch (error) {
     // Preserve the existing cancellation and timeout response semantics.
-    if (error?.name === "AiTimeoutError" || error?.name === "AiCancelledError") throw error;
+    if (error?.name === "AiTimeoutError" || error?.name === "AiCancelledError" || error?.name === "TextInferenceBudgetError") throw error;
     throw new VisionInferenceError(error);
   }
   const answer = extractVisionAnswer(result);
