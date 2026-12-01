@@ -190,3 +190,34 @@ test("the production chat entry point restricts Luna to the pilot, leaves Tavily
   assert.equal(requests.length, 1);
   assert.equal(classifiers, 1);
 });
+
+test("a failed education search yields a labelled background answer through the metered text path", async t => {
+  const {env}=setup();
+  t.after(()=>env.DB.sqlite.close());
+  const cookie=seedSession(env.DB,{id:"pilot-a",email:"pilot-a@example.invalid"});
+  const question="Caritau terkait universitas Pamulang";
+  let searches=0, answers=0;
+  env.WEB_SEARCH_V2_FETCHER=async()=>{searches++;return new Response("unavailable",{status:503});};
+  env.AI={async run(_model,body){
+    if(body.max_tokens===220)return {response:JSON.stringify({search:true,category:"education",query:question})};
+    answers++;
+    assert.match(body.messages[0].content,/SEARCH UNAVAILABLE/);
+    assert.ok(!body.tools?.length);
+    return {response:"Universitas Pamulang adalah perguruan tinggi di Indonesia. Untuk rincian program dan persyaratan, periksa informasi institusi."};
+  }};
+  const res=await chat(env,question,cookie,{language:"id"});
+  assert.equal(res.status,200);
+  const result=await res.json();
+  assert.equal(result.searchFallback,"unverified_overview");
+  assert.match(result.response,/Gambaran umum \(belum diverifikasi\)/);
+  assert.match(result.response,/perguruan tinggi/);
+  assert.equal(searches,1);
+  assert.equal(answers,1);
+  assert.equal(result.toolActivity.find(x=>x.tool==="web_search").status,"unavailable");
+  // One daily V2 call is exhausted. The fallback may answer, but cannot search again.
+  const second=await chat(env,"Berapa biaya kuliah terbaru Universitas Pamulang?",cookie,{language:"id"});
+  assert.equal(second.status,200);
+  assert.equal((await second.json()).searchFallback,"verification_guidance");
+  assert.equal(searches,1);
+  assert.equal(answers,1);
+});
