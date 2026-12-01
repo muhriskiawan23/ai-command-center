@@ -43,9 +43,10 @@ test('attachment chooser remains reachable through the compact plus menu',async(
 test('composer menus stay inside the viewport on narrow Android layouts',async({page,app})=>{
  const original=page.viewportSize();
  const sizes=original.width===360?[{width:320,height:720},original]:[original];
+ await page.setViewportSize(sizes[0]);
+ await enter(page,app);
  for(const size of sizes){
   await page.setViewportSize(size);
-  await enter(page,app);
   for(const [id,panel] of [['attachmentMenu','.composer-menu-panel'],['toolsMenu','.composer-menu-panel'],['modelPicker','.model-picker-panel']]){
    const menu=page.locator('#'+id);
    await menu.locator('summary').click();
