@@ -1,3 +1,4 @@
+import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.js";
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
@@ -1875,16 +1876,17 @@ async function handleWorkerRequest(request, env, onSearch) {
             : "Fitur buat/edit gambar belum aktif di BOR AI saat ini.",
           saved:false,imageFeatureEnabled:enabled});
       }
-      const githubToolRequest = shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
-      const useMultiAgent = !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
+      const arithmeticRequest = !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision && agentId === "coordinator" ? routeArithmetic(message) : null;
+      const githubToolRequest = !arithmeticRequest && shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
+      const useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
       const found = extractUrls(message);
       const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
         !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
-      const useSearchV2 = !capabilityOverview && configuredSearchMode === "v2" &&
+      const useSearchV2 = !arithmeticRequest && !capabilityOverview && configuredSearchMode === "v2" &&
         (env.BOR_WEB_SEARCH_PUBLIC_ENABLED === "true" || typeof env.BOR_WEB_SEARCH_PILOT_USER_IDS === "string") &&
         webSearchUserAllowed(env, user?.id);
-      const researchMode = !capabilityOverview && configuredSearchMode !== "off" && !useSearchV2 ? detectResearchMode(message) : null;
+      const researchMode = !arithmeticRequest && !capabilityOverview && configuredSearchMode !== "off" && !useSearchV2 ? detectResearchMode(message) : null;
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
@@ -2044,7 +2046,10 @@ async function handleWorkerRequest(request, env, onSearch) {
           toolActivity.push({ tool: "image_vision", status: "completed" });
         }
         let result;
-        if (capabilityOverview) {
+        if (arithmeticRequest) {
+          result = { agent: AGENTS.coordinator.name, workflow: "arithmetic-calculator", model: "deterministic-calculator", response: arithmeticRequest.expression + " = " + arithmeticRequest.display };
+          toolActivity.push({ tool: "calculator", status: "completed" });
+        } else if (capabilityOverview) {
           result = { agent: AGENTS[agentId].name, workflow: "capability-overview", response: capabilityOverview };
         } else if (searchRequired) {
           const response = grounded?.text || (grounded?.googleGrounding
@@ -2063,7 +2068,18 @@ async function handleWorkerRequest(request, env, onSearch) {
           const response = await runAgent(aiEnv, agentId, message, "", history, pages, { user, visionObservation });
           result = { agent: AGENTS[agentId].name, workflow: "single-agent", response };
         }
-        if (!capabilityOverview) Object.assign(result, summarizeModelTrace(modelTrace));
+        if (!capabilityOverview && !arithmeticRequest) Object.assign(result, summarizeModelTrace(modelTrace));
+        if (!arithmeticRequest && typeof result.response === "string" && !searchRequired && !capabilityOverview) {
+          const arithmetic = inspectArithmeticClaims(result.response);
+          if (arithmetic.checked) {
+            result.arithmeticVerification = { checked: arithmetic.checked, mismatches: arithmetic.issues.length, scope: "standalone_integer_equations" };
+            toolActivity.push({ tool: "arithmetic_verifier", status: arithmetic.issues.length ? "partial" : "completed", count: arithmetic.checked });
+            if (arithmetic.issues.length) {
+              const warning = language === "id" ? "Catatan pemeriksaan aritmetika: ditemukan persamaan yang salah pada jawaban di atas. Hasil hitung yang benar:" : "Arithmetic check: the answer above contains incorrect equations. Correct calculations:";
+              result.response += "\n\n**" + warning + "**\n" + arithmetic.issues.map(issue => "- " + issue.expression + " = " + issue.expected).join("\n");
+            }
+          }
+        }
         throwIfCancelled(request.signal);
         // Enforce citation integrity against successful fetches; prompts alone are not a security boundary.
         if (links.length) {
