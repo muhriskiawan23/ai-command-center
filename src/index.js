@@ -2058,7 +2058,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
                 searchOutcome = /quota|pool|budget|forbidden|disabled/.test(search.reason || "") ? "admission_unavailable" : "no_usable_evidence";
               }
               onActivity?.("web_search", tieredEvidence ? "completed" : "unavailable", provider);
-              toolActivity.push({ tool: "web_search", status: tieredEvidence ? "completed" : "unavailable", provider, count, version: 2 });
+              toolActivity.push({ tool: "web_search", status: tieredEvidence ? "completed" : "unavailable", provider, count, version: 2,
+                ...(!tieredEvidence ? { reason: searchOutcome } : {}) });
             } else {
             grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id, onOutcome: value => { searchOutcome = value; } });
             onActivity?.("web_search", grounded?.partial ? "partial" : grounded ? "completed" : "unavailable", grounded?.provider);
