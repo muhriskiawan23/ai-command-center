@@ -1,6 +1,6 @@
 // Pure admission checks. No network, credentials or storage access.
 const REPOSITORY_INTENT = /\b(?:github|git\s+hub|repositories|repository|repositori|repos?|pull\s+requests?|git\s+(?:branch|commit))\b/i;
-const NUMBERED_PR_INTENT = /\bpr\s*#?\s*\d+\b/i;
+const NUMBERED_PR_INTENT = /\bpr\s*#\s*\d+\b/i;
 const REPOSITORY_NAME = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 
 export function hasGitHubRepositoryIntent(message) {
