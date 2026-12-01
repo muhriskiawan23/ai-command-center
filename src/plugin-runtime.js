@@ -7,7 +7,7 @@ import {
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
 import { consumeUsage, usageDay } from "./daily-limits.js";
 
-const GITHUB_TOOL_INTENT = /\b(github|git hub|repositories|repository|repos?|pull request|pull requests|pr|git branch|git commit)\b/i;
+import { hasGitHubRepositoryIntent, validatedGitHubToolArguments } from "./plugin-request-guard.js";
 const GITHUB_TOOL_BUDGET_COUNTER = "provider:workers-ai:github-tools:global:micro-usd";
 const GITHUB_TOOL_INPUT_RATE_MICRO_USD = 293_000n;
 const GITHUB_TOOL_OUTPUT_RATE_MICRO_USD = 2_253_000n;
@@ -42,7 +42,7 @@ export const GITHUB_CHAT_TOOLS = Object.freeze([
 ]);
 
 export function shouldOfferGitHubTools(userMessage, user, enabled) {
-  return enabled === true && Boolean(user?.id) && GITHUB_TOOL_INTENT.test(String(userMessage || ""));
+  return enabled === true && Boolean(user?.id) && hasGitHubRepositoryIntent(userMessage);
 }
 
 export async function availableGitHubTools(userMessage, user, env) {
@@ -103,14 +103,6 @@ export function pluginBudgetMessage(language = "en") {
   return copy[language] || copy.en;
 }
 
-function normalizeArguments(value) {
-  if (typeof value === "string") {
-    if (value.length > 4000) return null;
-    try { value = JSON.parse(value); } catch { return null; }
-  }
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
-
 export async function executeGitHubChatTool(user, env, name, rawArguments) {
   // Recheck authorization at execution time, not only when the tool was offered.
   // Model-produced tool calls are untrusted: disabled/revoked accounts must fail closed.
@@ -120,7 +112,7 @@ export async function executeGitHubChatTool(user, env, name, rawArguments) {
   if (env?.BOR_GITHUB_CHAT_TOOLS_ENABLED !== "true" || !user?.id || !env?.DB?.prepare) {
     return { error: "The GitHub tool is disabled or the user is not signed in." };
   }
-  const args = normalizeArguments(rawArguments);
+  const args = validatedGitHubToolArguments(name, rawArguments);
   if (!args) return { error: "The plugin call had invalid arguments." };
   try {
     if (!(await hasGitHubChatConnection(user, env))) {
