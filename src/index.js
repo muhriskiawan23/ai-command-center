@@ -3,6 +3,7 @@ import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
+import { guestAdmission, handleGuestSession } from "./guest-session.js";
 import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
 import { chatCapabilityOverview } from "./chat-capability-overview.js";
@@ -1645,9 +1646,11 @@ async function handleUsageRoute(request, env) {
   const day = usageDay();
   const scope = user ? "user" : "guest";
   try {
+    const guest = user ? null : await guestAdmission(request, env, day);
+    if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
     const subject = user
       ? `user:${user.id}`
-      : "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
+      : guest?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const row = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, subject).first();
     const limit = dailyLimit(env, scope);
     const now = new Date();
@@ -1765,6 +1768,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       catch (error) { console.error("Feedback request failed:", safeError(error)); return json({ error: "Feedback gagal diproses." }, 503); }
     }
     if (url.pathname === "/internal/feedback") return handleFeedbackReport(request, env, url, getSession);
+    if (url.pathname === "/api/guest/session") return handleGuestSession(request, env);
     if (url.pathname === "/api/usage") {
       try { return await handleUsageRoute(request, env); }
       catch (error) { console.error("Usage request failed:", safeError(error)); return json({ error: "Data penggunaan gagal diproses." }, 503); }
@@ -1909,7 +1913,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
       const independentReasoning = env.BOR_SEPARATE_MULTI_AGENT_QUOTA === "true";
-      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge);
+      const guest = user ? null : await guestAdmission(request, env, usageDay());
+      if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia. Muat ulang halaman atau coba lagi.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
+      if (guest && !sameOrigin(request)) return json({error:"Origin tidak valid."},403);
+      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge, guest);
       if (!usage.ok) return usage.response;
       let multiAgentFallback = false;
       if (independentReasoning && useMultiAgent && !await reserveMultiAgentUsage(env, user, usage)) {
