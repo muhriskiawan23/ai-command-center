@@ -36,8 +36,8 @@ import { COMMUNICATION_NOTICE, CAPABILITY_NOTICE, AGENTS } from "./prompts.js";
 import { voiceAdmissionStatus } from "./voice-admission.mjs";
 import { json, sha256Hex } from "./http.js";
 import { handleBillingShadowAccountRequest } from "./billing-account-shadow.js";
-import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage, reserveFairChatAttempt } from "./daily-limits.js";
-import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
+import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage, reserveFairChatAttempt, fileQuotaSubject, fileDailyLimit } from "./daily-limits.js";
+import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, visionDailyLimit, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const TRUSTED_PROMPT_TEXT = [CONFIDENTIALITY_NOTICE, CAPABILITY_NOTICE, COMMUNICATION_NOTICE, ...Object.values(AGENTS).map(agent => agent.prompt)];
@@ -1665,6 +1665,17 @@ async function handleUsageRoute(request, env) {
       const featureUsed = Math.max(0, Number(featureRow?.units || 0));
       features = { multiAgent: { used: featureUsed, limit: featureLimit, remaining: Math.max(0, featureLimit-featureUsed) } };
     }
+    if (user && env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true") {
+      features ||= {};
+      for (const [name,key,cap] of [
+        ["files",fileQuotaSubject(subject),fileDailyLimit(env,scope)],
+        ["vision","vision-user:"+user.id,visionDailyLimit(env,scope)]
+      ]) {
+        const featureRow=await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day,key).first();
+        const featureUsed=Math.max(0,Number(featureRow?.units||0));
+        features[name]={used:featureUsed,limit:cap,remaining:Math.max(0,cap-featureUsed)};
+      }
+    }
     return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan", ...(features ? { features } : {}) });
   } catch (error) {
     if (/no such table/i.test(String(error?.message))) return json({ error: "Data penggunaan belum tersedia. Migrasi database perlu diterapkan saat rilis.", code: "usage_unavailable" }, 503);
@@ -1916,7 +1927,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       const guest = user ? null : await guestAdmission(request, env, usageDay());
       if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia. Muat ulang halaman atau coba lagi.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
       if (guest && !sameOrigin(request)) return json({error:"Origin tidak valid."},403);
-      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge, guest);
+      const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true"
+        ? imageVision ? "vision" : (document || spreadsheet || presentation || wordDocument || imageOcr) ? "files" : null
+        : null;
+      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge, guest, attachmentFeature);
       if (!usage.ok) return usage.response;
       let multiAgentFallback = false;
       if (independentReasoning && useMultiAgent && !await reserveMultiAgentUsage(env, user, usage)) {
