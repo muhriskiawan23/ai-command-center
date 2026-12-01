@@ -34,7 +34,7 @@ import { voiceAdmissionStatus } from "./voice-admission.mjs";
 import { json, sha256Hex } from "./http.js";
 import { handleBillingShadowAccountRequest } from "./billing-account-shadow.js";
 import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS } from "./daily-limits.js";
-import { VISION_MODEL, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
+import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const TRUSTED_PROMPT_TEXT = [CONFIDENTIALITY_NOTICE, CAPABILITY_NOTICE, COMMUNICATION_NOTICE, ...Object.values(AGENTS).map(agent => agent.prompt)];
@@ -2044,7 +2044,7 @@ async function handleWorkerRequest(request, env, onSearch) {
           visionObservation = observed;
           modelTrace.push({
             agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
-            modelId: VISION_MODEL, adapter: "workers-ai", policyVersion: "vision-v1",
+            modelId: selectVisionModel(message), adapter: "workers-ai", policyVersion: "vision-v2",
             calls: 1, durationMs: Date.now() - visionStarted, retryCount: 0, outcome: "success"
           });
           pages = [pages, buildImageVisionContext(observed)].filter(Boolean).join("\n\n");
@@ -2052,7 +2052,7 @@ async function handleWorkerRequest(request, env, onSearch) {
           if (agentId === "coordinator" && equivalentUnitsIntent(message)) {
             const checked = calculateEquivalentUnits(extractEquivalentUnitFacts(observed));
             const report = renderEquivalentUnits(checked, language);
-            if (report && equivalentUnitsOnly(message)) equivalentReport = { report, status: checked.status };
+            if (equivalentUnitsOnly(message)) equivalentReport = { report: report || (language === "id" ? "Arus unit pada gambar belum terbaca lengkap atau tidak konsisten. Biaya yang belum diketahui tidak menghalangi perhitungan unit ekuivalen. Mohon konfirmasi jumlah BDP awal, unit masuk, unit selesai, BDP akhir, dan persentase penyelesaian yang tercantum. Saya tidak akan menebak nilai yang belum terbaca." : "The image unit flow is incomplete or inconsistent. Missing costs do not prevent equivalent-unit calculations. Please confirm opening, received, completed and closing units and the printed completion percentages. I will not guess missing values."), status: checked.status };
             else if (report) pages += "\n\n" + "DETERMINISTIC ACCOUNTING CALCULATION FROM OBSERVED FIELDS (not independent pixel verification):\n" + report;
             else pages += "\n\nEquivalent-unit counts depend on physical quantities and completion percentages, not monetary costs. The structured fields are missing or inconsistent; calculate only supported parts and identify what cannot be verified.";
           }
