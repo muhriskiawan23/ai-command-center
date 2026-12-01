@@ -79,3 +79,22 @@ test("production chat path labels cited truncated search output as partial", asy
     assert.equal(response.status, 200); const result = await response.json(); assert.match(result.response, /^\*\*Partial answer:/); assert.match(result.response, /70 grams/); assert.equal(result.links.length, 1); assert.equal(result.toolActivity[0].status, "partial"); assert.equal(f.calls(), 1);
   } finally { f.env.DB.sqlite.close(); }
 });
+
+test("explicit brevity overrides a conflicting detail keyword in the baseline and enhanced paths", async () => {
+  for (const profile of [undefined, "enhanced"]) {
+    let calls = 0;
+    const response = await worker.fetch(new Request("https://bor.example/api/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "Jawab singkat: jelaskan detail fotosintesis.", language: "id" })
+    }), { BOR_ANSWER_QUALITY_PROFILE: profile, BOR_WEB_SEARCH_MODE: "off", AI: {
+      run: async (_model, payload) => {
+        calls++;
+        assert.equal(payload.max_tokens, 950);
+        return { response: "Fotosintesis mengubah cahaya menjadi energi kimia." };
+      }
+    } });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).response, "Fotosintesis mengubah cahaya menjadi energi kimia.");
+    assert.equal(calls, 1);
+  }
+});
