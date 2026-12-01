@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { validateImageVision, analyzeImageWithVision, buildImageVisionContext, VISION_MODEL, VISION_MAX_REQUEST_BYTES, reserveVisionDailyUsage, VisionInferenceError, classifyVisionFailure, extractVisionAnswer } from "../src/image-vision.js";
 import { createD1, startHarness } from "./e2e/harness.js";
 import { prepareImageForVision } from "../public/image-vision.js";
+import { visualAnswerOutputLimit } from "../src/answer-quality.js";
 
 const imageData = "data:image/jpeg;base64," + Buffer.concat([
   Buffer.from([0xff,0xd8,0xff,0xe0]),
@@ -197,4 +198,15 @@ test("vision progressively compresses large images without exceeding the upload 
  assert.equal(canvas.height,1600);
  assert.equal(output.dataUrl,imageData);
  assert.match(statuses.at(-1),/detail kecil/);
+});
+
+test("numeric image problems receive a bounded detailed answer even with a short user question",()=>{
+ const observation="BDP awal 4.000 unit; masuk 30.000; selesai 32.000; akhir 2.000; bahan 60%; tenaga 40%.";
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Bantuin gw soal tersebut",observation),1800);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Jawab singkat",observation),950);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Bantuin gw soal tersebut",observation,"short"),950);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Apa ini?","Foto pohon."),950);
+ assert.equal(visualAnswerOutputLimit(950,"coordinator","Bantuin gw soal tersebut",""),950);
+ assert.equal(visualAnswerOutputLimit(2200,"writer","Solve",observation),2200);
+ assert.equal(visualAnswerOutputLimit(950,"translator","Terjemahkan",observation),950);
 });
