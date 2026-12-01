@@ -146,3 +146,33 @@ test("Luna-first routing uses Cloudflare when Luna fails or its budget is exhaus
   assert.equal(workersCalls, 2);
   assert.equal(openAiCalls, 2);
 });
+
+
+test("Luna access denial stops subsequent sequential provider attempts within the request", async () => {
+  for (const status of [401, 403]) {
+    let providerCalls = 0;
+    let reservations = 0;
+    let fallbackCalls = 0;
+    const env = withTextProviderFailover({
+      BOR_TEXT_LUNA_PRIMARY: "true",
+      BOR_TEXT_BACKUP_ENABLED: "true",
+      BOR_TEXT_BACKUP_API_KEY: "fixture-key",
+      BOR_TEXT_BACKUP_DAILY_USD_LIMIT: "1.00",
+      DB: { prepare: () => ({ bind: () => ({
+        async first() { reservations++; return { units: 926 }; }
+      }) }) },
+      AI: { async run() { fallbackCalls++; return { response: "Cloudflare" }; } }
+    }, async () => {
+      providerCalls++;
+      return new Response("Synthetic access denial", { status });
+    });
+    for (let i = 0; i < 2; i++) {
+      const result = await env.AI.run(DEFAULT_MODEL_ID, payload);
+      assert.equal(result.response, "Cloudflare");
+      assert.equal(result.borLunaFallbackReason, "provider_access");
+    }
+    assert.equal(providerCalls, 1);
+    assert.equal(reservations, 1);
+    assert.equal(fallbackCalls, 2);
+  }
+});
