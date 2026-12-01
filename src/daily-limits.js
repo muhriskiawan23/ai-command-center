@@ -46,7 +46,7 @@ export function limitResponse(scope, limit) {
 }
 
 // Returns { ok:true, day, charges } or { ok:false, response }. Without a DB binding limits are skipped (local/dev).
-export async function enforceDailyLimits(env, request, user, units) {
+export async function enforceDailyLimits(env, request, user, units, guestSession = null) {
   if (!env.DB) return { ok: true, day: null, charges: [] };
   const day = usageDay();
   // Keep successful partial charges visible to every error path so they can be refunded.
@@ -55,10 +55,17 @@ export async function enforceDailyLimits(env, request, user, units) {
     const scope = user ? "user" : "guest";
     const subject = user
       ? `user:${user.id}`
-      : "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
+      : guestSession?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const subjectLimit = dailyLimit(env, scope);
     if (await consumeUsage(env, day, subject, units, subjectLimit) === null) return { ok: false, response: limitResponse(scope, subjectLimit) };
     charges.push({ subject, units });
+    if (!user && guestSession) {
+      if (await consumeUsage(env, day, guestSession.networkSubject, units, guestSession.networkLimit) === null) {
+        await refundUsage(env, day, charges);
+        return {ok:false,response:json({error:"Kapasitas tamu pada jaringan ini tercapai. Masuk dengan Google atau coba lagi besok.",code:"guest_network_limit"},429,{"Retry-After":String(secondsUntilNextUtcDay())})};
+      }
+      charges.push({subject:guestSession.networkSubject,units});
+    }
     const globalLimit = dailyLimit(env, "global");
     const globalTotal = await consumeUsage(env, day, "global", units, globalLimit);
     if (globalTotal === null) {
