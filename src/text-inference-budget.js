@@ -1,6 +1,7 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
 import { usageDay } from "./daily-limits.js";
 import { reserveProviderBudget } from "./provider-budget-pools.js";
+import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID } from "./gpt-oss.js";
 import { NUMERIC_VISION_MODEL, validateImageVision } from "./image-vision.js";
@@ -69,9 +70,10 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null) 
           inputRateMicroUsdPerMillion: rates[0],
           outputRateMicroUsdPerMillion: rates[1]
         }));
+        const trackReceipt = env.BOR_WORKERS_TEXT_SETTLEMENT_ENABLED === "true" && model === DEFAULT_MODEL_ID && !payload.tools?.length && !payload.stream && (bucket === "guest" || bucket === "user") && payload.messages.every(m => typeof m?.content === "string" && !m.tool_calls && m.role !== "tool");
         let total;
         try {
-          total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other", identity);
+          total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other", identity, trackReceipt);
         } catch {
           throw new TextInferenceBudgetError("unavailable");
         }
@@ -79,7 +81,11 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null) 
         // Keep the reservation even if the provider errors. The provider may
         // already have billed the attempt when a timeout or disconnect occurs.
         if (options?.signal?.aborted) throw options.signal.reason;
-        return env.AI.run(model, payload, options);
+        const result = await env.AI.run(model, payload, options);
+        if (trackReceipt && !options?.signal?.aborted && typeof result?.response === "string" && result.response.trim()) {
+          await settleMeasuredTextUsage(env, total, result, model, bytes + TEMPLATE_ALLOWANCE, outputTokens, rates);
+        }
+        return result;
       }
     }
   };
