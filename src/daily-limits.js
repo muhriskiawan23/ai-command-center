@@ -170,14 +170,15 @@ export async function reserveFairChatAttempt(env, user, usage, requestId) {
     const row = await env.DB.prepare(`WITH stats AS (
       SELECT COUNT(*) AS spent, COUNT(DISTINCT substr(subject,?3,64)) AS seen,
       COALESCE(MAX(CASE WHEN substr(subject,?3,64)=?4 THEN 1 ELSE 0 END),0) AS repeated
-      FROM daily_usage WHERE day=?1 AND subject LIKE ?2
+      FROM daily_usage WHERE day=?1 AND subject>=?2
+        AND subject<(substr(?2,1,length(?2)-1)||';')
     )
     INSERT INTO daily_usage(day,subject,units,updated_at)
     SELECT ?1,?5,1,?6 FROM stats
     WHERE spent<?7 AND ((repeated=0 AND seen<?8)
       OR (repeated=1 AND spent<?7-(?8-seen)))
     ON CONFLICT(day,subject) DO NOTHING RETURNING units`)
-      .bind(usage.day,prefix+"%",prefix.length+1,identity,key,Math.floor(Date.now()/1000),pool.ceiling,pool.protected).first();
+      .bind(usage.day,prefix,prefix.length+1,identity,key,Math.floor(Date.now()/1000),pool.ceiling,pool.protected).first();
     return {ok:Boolean(row)};
   } catch (error) {
     console.error("Fair admission unavailable:",safeError(error));
