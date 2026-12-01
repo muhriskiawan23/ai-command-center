@@ -7,7 +7,7 @@ const observation="BDP awal 4000; masuk 30000; selesai 32000; akhir 2000; BBL 60
 const draft="Data produksi menunjukkan jumlah unit yang perlu diperiksa sebelum menyusun laporan biaya produksi.\n4000+30000 = 33000";
 const corrected="Data produksi menunjukkan jumlah unit yang perlu diperiksa sebelum menyusun laporan biaya produksi.\n4000+30000 = 34000";
 async function chat(app, body, token){
- return fetch(app.url+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json",...(body.imageVision?{"X-BOR-Vision":"1"}:{}),...(token?{Cookie:"__Host-borai_session="+token}:{})},body:JSON.stringify({agent:"coordinator",language:"id",...body})});
+ return fetch(app.url+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json",Origin:app.url,...(body.imageVision?{"X-BOR-Vision":"1"}:{}),...(token?{Cookie:"__Host-borai_session="+token}:{})},body:JSON.stringify({agent:"coordinator",language:"id",...body})});
 }
 test("calculator HTTP route produces an exact answer without inference",async()=>{
  const app=await startHarness();
@@ -32,8 +32,8 @@ for(const enabled of [false,true]){
    }};
    const token=seedSession(app.db,{id:"review-user",email:"review@example.com"});
    const response=await chat(app,{message:question,imageVision:photo},token);
-   assert.equal(response.status,200);
    const data=await response.json();
+   assert.equal(response.status,200,JSON.stringify(data));
    assert.equal(calls.length,enabled?3:2);
    assert.equal(data.arithmeticVerification.mismatches,enabled?0:1);
    assert.match(data.response,/34000/);
@@ -42,3 +42,13 @@ for(const enabled of [false,true]){
   } finally {await app.close();}
  });
 }
+
+test("authenticated calculator rejects a foreign origin",async()=>{
+ const app=await startHarness();
+ try {
+  const token=seedSession(app.db,{id:"origin-user",email:"origin@example.com"});
+  const response=await fetch(app.url+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json",Origin:"https://foreign.example",Cookie:"__Host-borai_session="+token},body:JSON.stringify({agent:"coordinator",language:"id",message:"Hitung 2+2"})});
+  assert.equal(response.status,403);
+  assert.equal(app.aiCalls.length,0);
+ } finally {await app.close();}
+});
