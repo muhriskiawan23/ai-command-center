@@ -681,8 +681,8 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     const greeting=/^(?:(?:hi|hey|hai|halo|hello|hola|bonjour|pagi|siang|sore|malam)(?:[\s,]+(?:bor(?:\s+ai)?|there))?|selamat\s+(?:pagi|siang|sore|malam))[!.?\s]*$/i.test(userMessage.trim());
     // Retry once only when content is actually missing or nontrivial prompts
     // receive an unusably short answer.
-    const compactRequested = env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
-      agentId === "coordinator" && answerDepth(userMessage, env.BOR_CUSTOMIZATION?.length) === "compact";
+    const compactRequested = agentId === "coordinator" &&
+      (answerDepth(userMessage) === "compact" || (env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" && answerDepth(userMessage, env.BOR_CUSTOMIZATION?.length) === "compact"));
     if (!options.reviewDraft && (!cleaned || (!greeting && !compactRequested && !isOutputTokenLimited(result) && (countWords(cleaned).length < 8 || cleaned.length < 35)))) {
       result = await generate(
         "RETRY REQUIRED: Your previous answer contained empty Markdown headings or bullets and was unusable. Return substantive content in plain text or simple numbered points. Do not output empty headings, empty bullets, or Markdown-only lines. Include at least 3 concrete findings when appropriate. Every bullet must contain a complete sentence. Answer in the user's language."
