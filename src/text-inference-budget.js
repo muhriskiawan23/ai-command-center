@@ -2,10 +2,12 @@ import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.
 import { consumeUsage, usageDay } from "./daily-limits.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID } from "./gpt-oss.js";
+import { NUMERIC_VISION_MODEL, validateImageVision } from "./image-vision.js";
 
 const RATES = new Map([
   [DEFAULT_MODEL_ID, [293_000n, 2_253_000n]],
-  [GPT_OSS_MODEL_ID, [350_000n, 750_000n]]
+  [GPT_OSS_MODEL_ID, [350_000n, 750_000n]],
+  [NUMERIC_VISION_MODEL, [100_000n, 300_000n]]
 ]);
 const COUNTER = "provider:workers-ai:text:global:micro-usd";
 const TEMPLATE_ALLOWANCE = 8192;
@@ -36,10 +38,21 @@ export function withTextInferenceBudget(env) {
       async run(model, payload, options) {
         // Vision uses a separate payload and quota. Meter each text call,
         // including retries, against the same account-wide text budget.
-        if (!payload?.messages) return env.AI.run(model, payload, options);
+        const numericVision = model === NUMERIC_VISION_MODEL;
+        if (!payload?.messages && !numericVision) return env.AI.run(model, payload, options);
         const rates = RATES.get(model);
+        const maxTokens = numericVision ? payload?.max_completion_tokens : payload?.max_tokens;
+        if (numericVision) {
+          const parts = payload?.messages?.[0]?.content;
+          if (payload?.messages?.length !== 1 || payload.messages[0]?.role !== "user" || !Array.isArray(parts) ||
+            parts.length !== 2 || parts[0]?.type !== "text" || typeof parts[0].text !== "string" || parts[0].text.length > 8000 ||
+            parts[1]?.type !== "image_url" || !validateImageVision({name:"vision.jpg",dataUrl:parts[1].image_url?.url}) ||
+            maxTokens !== 650 || payload.stream !== false || payload.store !== false || payload.chat_template_kwargs?.enable_thinking !== false) {
+            throw new TextInferenceBudgetError("unavailable");
+          }
+        }
         if (limit === null || !rates || !Array.isArray(payload.messages) ||
-          !Number.isSafeInteger(payload.max_tokens) || payload.max_tokens < 1 ||
+          !Number.isSafeInteger(maxTokens) || maxTokens < 1 ||
           !env.DB?.prepare) {
           throw new TextInferenceBudgetError("unavailable");
         }
@@ -48,7 +61,7 @@ export function withTextInferenceBudget(env) {
         const bytes = new TextEncoder().encode(JSON.stringify(payload.messages)).length;
         const reserved = Number(calculateProviderCostMicroUsd({
           inputTokens: bytes + TEMPLATE_ALLOWANCE,
-          outputTokens: payload.max_tokens,
+          outputTokens: maxTokens,
           inputRateMicroUsdPerMillion: rates[0],
           outputRateMicroUsdPerMillion: rates[1]
         }));
