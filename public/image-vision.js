@@ -52,13 +52,14 @@ export async function prepareImageForVision(file, {
   const canvas = createCanvas();
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) throw new Error("Browser tidak mendukung pemrosesan gambar lokal.");
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
   // Keep screenshot text reasonably legible, then shrink progressively if needed.
   for (const maxSide of [1920, 1600, 1280, 1024, 800, 640]) {
     const scale = Math.min(1, maxSide / Math.max(width, height));
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
+    // Resizing the canvas resets its drawing state.
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
