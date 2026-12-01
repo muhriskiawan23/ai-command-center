@@ -275,7 +275,7 @@ async function searchWithBrave(query, mode, env = {}, { fetcher = env.SEARCH_FET
 }
 
 
-async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FETCHER || fetch, now = Date.now() } = {}, provider = "tavily") {
+async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FETCHER || fetch, now = Date.now(), signal } = {}, provider = "tavily") {
   const exa = provider === "exa";
   // Wrangler/CI secret values can contain a trailing newline from copy-paste; trim it before constructing Headers.
   const secret = exa ? env.EXA_API_KEY : env.TAVILY_API_KEY;
@@ -284,10 +284,14 @@ async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FE
   const safeQuery = String(query || "").trim().slice(0, 500);
   if (!safeQuery) return { configured: true, mode, results: [], reason: "empty_query" };
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
   const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
   let failureStage = "network_request";
   let attempts = 0;
   try {
+    if (controller.signal.aborted) return { configured: true, mode, results: [], reason: "provider_timeout", diagnostics: { attempts: 0 } };
     const request = await fetchProviderWithRetry(fetcher, exa ? "https://api.exa.ai/search" : "https://api.tavily.com/search", {
       method: "POST", redirect: "manual", signal: controller.signal,
       headers: {
@@ -415,7 +419,7 @@ async function searchWithTavily(query, mode, env = {}, { fetcher = env.SEARCH_FE
         ...(causeCode ? { causeCode } : {})
       }
     };
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }
 
 // Exa shares the bounded JSON transport and validation pipeline with Tavily.
