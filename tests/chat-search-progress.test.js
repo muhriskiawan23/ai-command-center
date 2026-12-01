@@ -13,3 +13,20 @@ test('handler rejection yields generic error instead of internal exception detai
 test('invalid upstream JSON yields generic error',async()=>{assert.deepEqual(await events(streamChatSearch(request(),async()=>new Response('invalid'))),[{type:'result',status:503,data:{error:'Chat belum dapat diproses.'}}]);});
 test('reader cancellation propagates abort to handler',async()=>{let resolve;const done=new Promise(r=>resolve=r);const r=streamChatSearch(request(),async(req,progress)=>{progress('fixture');await new Promise(r=>req.signal.addEventListener('abort',r,{once:true}));resolve(req.signal.aborted);return Response.json({ok:true})});const reader=r.body.getReader();await reader.read();await reader.cancel();assert.equal(await done,true);});
 test('parent abort suppresses late response',async()=>{const a=new AbortController();const r=streamChatSearch(request(a.signal),async(req,progress)=>{progress('fixture');await new Promise(r=>req.signal.addEventListener('abort',r,{once:true}));return Response.json({ok:true});});const reader=r.body.getReader();const first=await reader.read();assert.match(new TextDecoder().decode(first.value),/searching/);a.abort();assert.equal((await reader.read()).done,true);});
+
+test('allowlisted activity streams before result without forwarding private payloads',async()=>{
+ const r=streamChatSearch(request(),async(_req,_search,activity)=>{
+  activity('github','running','private-token');
+  activity('private prompt','running');
+  activity('web_search','running','Tavily');
+  activity('github','completed');
+  activity('image_vision','invalid');
+  return Response.json({response:'fixture'});
+ });
+ assert.deepEqual(await events(r),[
+  {type:'activity',tool:'github',status:'running'},
+  {type:'activity',tool:'web_search',status:'running',provider:'Tavily'},
+  {type:'activity',tool:'github',status:'completed'},
+  {type:'result',status:200,data:{response:'fixture'}}
+ ]);
+});

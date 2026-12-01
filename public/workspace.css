@@ -469,3 +469,15 @@ html[dir="rtl"] .composer-bottom{flex-direction:row}
  .plugin-action{max-width:100%;white-space:normal}
 }
 @media(prefers-reduced-motion:reduce){.plugin-card{transition:none}}
+
+/* Ephemeral, inline activity; no standalone mode or title. */
+.live-tool-activity{display:grid;gap:9px;margin-top:12px;max-width:100%;color:var(--muted);font-size:13px;line-height:1.5}
+.live-tool-row{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.live-tool-row .ui-icon{width:19px;height:19px;flex:0 0 19px;margin-top:1px}
+.live-tool-row span{min-width:0;overflow-wrap:anywhere}
+.live-tool-row[data-status="running"]{color:var(--text)}
+.live-tool-row[data-status="running"] .ui-icon{color:var(--accent);animation:pulse 1.2s infinite ease-in-out}
+.live-tool-row[data-tool="github"] .ui-icon{color:var(--text)}
+.live-tool-row[data-tool="image_vision"] .ui-icon{color:#8063ca}
+.live-tool-row[data-status="unavailable"]{color:var(--muted)}
+@media(prefers-reduced-motion:reduce){.live-tool-row[data-status="running"] .ui-icon{animation:none}}
