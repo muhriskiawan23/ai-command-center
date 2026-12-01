@@ -53,8 +53,8 @@ export async function reserveProviderBudget(env,day,provider,counter,units,total
   const keys=Object.freeze(protect?[counter,pool,accountKey]:[counter,pool]);
   const receipt=trackReceipt?Object.freeze({day,keys,reserved:units,marker:counter+":receipt:"+crypto.randomUUID()}):null;
   // Atomically check global, partition and (when enabled) account ceilings,
-  // reserving first-call headroom for identities not yet served. No refunds
-  // or rebasing of earlier provider reservations. A denied call writes nothing.
+  // reserving first-call headroom for identities not yet served. A tracked
+  // reservation has an atomic single-use marker. A denied call writes nothing.
   const r=await env.DB.prepare(`WITH requested(subject,units,cap) AS (
         VALUES (?1,?2,?3),(?4,?2,?5)
         UNION ALL SELECT ?6,?2,?7 WHERE ?8=1
@@ -104,7 +104,7 @@ export async function settleProviderBudget(env,receipt,actual){
     typeof receipt.marker!=="string"||receipt.keys.includes(receipt.marker)||
     !receipt.marker.startsWith(receipt.keys[0]+":receipt:")||
     !/^\d{4}-\d{2}-\d{2}$/.test(receipt.day))return false;
-  const [global,pool,account=""]=receipt.keys;
+  const [global,pool,account=pool]=receipt.keys;
   const r=await env.DB.prepare(`WITH eligible AS MATERIALIZED (
     SELECT 1 FROM daily_usage WHERE day=?1 AND subject=?2 AND units=?3
       AND (SELECT COUNT(*) FROM daily_usage WHERE day=?1
