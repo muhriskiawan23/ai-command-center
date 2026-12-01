@@ -24,3 +24,7 @@ This is a release safety checkpoint. The base V3 source ZIP was tested locally, 
 ## Before any production change
 
 Revalidate bindings, secret presence (not secret values), migration compatibility, regression results, rollback and cost guard. Production `ai-command-center` must remain on its known-good version until these gates pass.
+
+## Voice hold
+
+Voice Assistant is postponed by the owner. The app status route must never contact the Voice service when `BOR_VOICE_ENABLED` is absent or is not exactly `true`. Staging explicitly sets `BOR_VOICE_ENABLED=false`. The paid Voice feature is not part of the V3 production release gate.
