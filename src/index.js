@@ -4,7 +4,7 @@ import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
-import { runTieredSearch, tieredSearchEnabled } from "./search-tier-router.js";
+import { runTieredSearch, tieredSearchEnabled, exaPersonalLimit, exaPersonalSubject } from "./search-tier-router.js";
 import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
 import { guestAdmission, handleGuestSession } from "./guest-session.js";
 import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
@@ -1685,6 +1685,12 @@ async function handleUsageRoute(request, env) {
       const featureRow = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, searchTurnSubject(subject)).first();
       const featureUsed = Math.max(0, Number(featureRow?.units || 0));
       features.webSearch = { used: featureUsed, limit: cap, remaining: Math.max(0, cap - featureUsed) };
+      if (tieredSearchEnabled(env)) {
+        const exaCap = exaPersonalLimit(scope);
+        const exaRow = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, exaPersonalSubject(subject)).first();
+        const exaUsed = Math.max(0, Number(exaRow?.units || 0));
+        features.exaSearch = { used: exaUsed, limit: exaCap, remaining: Math.max(0, exaCap-exaUsed) };
+      }
     }
     return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan", ...(features ? { features } : {}) });
   } catch (error) {
