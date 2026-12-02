@@ -81,3 +81,51 @@ test("legacy route with synthetic provider: search exhaustion does not exhaust c
   const global=app.db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject='global'").get();
   assert.equal(global.units,5);
 });
+
+
+test("V2 chat route with synthetic provider: logical quota blocks another provider dispatch and leaves plain chat available",async t=>{
+  let providerCalls=0;
+  const id="search-v2-test-user";
+  const app=await startHarness({extraEnv:{
+    BOR_SEPARATE_WEB_SEARCH_QUOTA:"true",BOR_SEARCH_TURN_DAILY_LIMIT_USER:"1",BOR_SEARCH_TURN_DAILY_LIMIT_GUEST:"0",
+    BOR_WEB_SEARCH_MODE:"v2",BOR_WEB_SEARCH_KILL_SWITCH:"false",BOR_WEB_SEARCH_PILOT_USER_IDS:id,
+    BOR_WEB_SEARCH_USER_DAILY_CALLS:"3",BOR_WEB_SEARCH_DAILY_CALLS:"3",BOR_WEB_SEARCH_DAILY_MICRO_USD:"30",BOR_WEB_SEARCH_MONTHLY_MICRO_USD:"30",
+    BOR_WEB_SEARCH_OPENAI_MODEL:"gpt-4.1-mini",BOR_WEB_SEARCH_OPENAI_CALL_MICRO_USD:"10",BOR_WEB_SEARCH_OPENAI_KEY:"synthetic-test-key",
+    BOR_WEB_SEARCH_GOOGLE_ELIGIBILITY_APPROVED:"false",DAILY_LIMIT_USER:"3",DAILY_LIMIT_GLOBAL:"10",URL_READER_ENABLED:"false",
+    WEB_SEARCH_V2_FETCHER:async()=>{providerCalls++;return Response.json({error:{message:"synthetic provider rejection"}},{status:403});}
+  }});
+  t.after(()=>app.close());
+  const original=app.env.AI.run.bind(app.env.AI);
+  app.env.AI.run=async(model,payload,options)=>{
+    if(payload?.messages?.[0]?.content?.startsWith("Decide if the latest message needs a public web lookup")){
+      const {prompt}=JSON.parse(payload.messages[1].content);
+      return {response:JSON.stringify({search:prompt!=="halo",category:"news",query:prompt,queries:[]})};
+    }
+    return original(model,payload,options);
+  };
+  const token=seedSession(app.db,{id,email:"search-v2-test@example.com"});
+  const headers={"Content-Type":"application/json",Origin:app.url,Cookie:"__Host-borai_session="+token};
+  const post=message=>fetch(app.url+"/api/chat",{method:"POST",headers,body:JSON.stringify({message,language:"id"})});
+  const first=await post("Berita astronomi terbaru");
+  assert.equal(first.status,200);
+  assert.equal((await first.json()).workflow,"web-search-v2");
+  assert.equal(providerCalls,1);
+  const second=await post("Berita teknologi terbaru");
+  assert.equal(second.status,200);
+  const denied=await second.json();
+  assert.equal(denied.workflow,"web-search-v2");
+  assert.match(denied.response,/batas penggunaan|pemeriksaan akses/i);
+  assert.equal(providerCalls,1);
+  const normal=await post("halo");
+  assert.equal(normal.status,200);
+  assert.equal((await normal.json()).workflow,"single-agent");
+  assert.equal(providerCalls,1);
+  const usage=await fetch(app.url+"/api/usage",{headers});
+  assert.equal(usage.status,200);
+  const data=await usage.json();
+  assert.equal(data.used,3);
+  assert.deepEqual(data.features.webSearch,{used:1,limit:1,remaining:0});
+  const providerLedger=app.db.sqlite.prepare("SELECT SUM(calls) AS calls,SUM(reserved_micro_usd) AS reserved FROM web_search_v2_usage").get();
+  assert.equal(providerLedger.calls,1);
+  assert.equal(providerLedger.reserved,10);
+});
