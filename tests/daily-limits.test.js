@@ -295,3 +295,38 @@ test("separate file allowance does not drain standard chat and another account",
   assert.deepEqual(data.features.files,{used:1,limit:1,remaining:0});
   assert.equal(data.used,1);
 });
+
+
+test("signed guest multi-agent respects weighted network cap and refunds provisional charges",async t=>{
+  for(const scenario of [
+    {network:3,global:10,fallback:false,units:3},
+    {network:2,global:10,fallback:true,units:1},
+    {network:3,global:1,fallback:true,units:1}
+  ]){
+    const {app}=await setup({
+      BOR_SIGNED_GUEST_ENABLED:"true",
+      BOR_GUEST_SESSION_SECRET:"synthetic-test-only-not-a-real-production-secret",
+      BOR_GUEST_NETWORK_DAILY_SESSIONS:"4",
+      BOR_GUEST_NETWORK_DAILY_UNITS:String(scenario.network),
+      BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",
+      BOR_MULTI_AGENT_DAILY_LIMIT_GUEST:"1",
+      DAILY_LIMIT_GUEST:"4",
+      DAILY_LIMIT_GLOBAL:String(scenario.global)
+    });
+    try{
+      const headers={"Content-Type":"application/json",Origin:app.url,"CF-Connecting-IP":"10.0.0.5"};
+      const mint=await fetch(app.url+"/api/guest/session",{method:"POST",headers});
+      assert.equal(mint.status,200);
+      const cookie=mint.headers.get("set-cookie").split(";")[0];
+      const response=await fetch(app.url+"/api/chat",{method:"POST",headers:{...headers,Cookie:cookie},body:JSON.stringify({message:MULTI})});
+      assert.equal(response.status,200);
+      const body=await response.json();
+      assert.equal(Boolean(body.multiAgentFallback),scenario.fallback);
+      const read=prefix=>app.db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject LIKE ?").get(prefix+"%")?.units;
+      assert.equal(read("guest-network:"),scenario.units);
+      assert.equal(read("global"),scenario.units);
+      assert.equal(read("guest:"),1);
+      assert.equal(read("feature:multi-agent:guest:"),scenario.fallback?0:1);
+    }finally{await app.close();}
+  }
+});
