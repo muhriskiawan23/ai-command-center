@@ -1,4 +1,5 @@
 import { safeError } from "./safe-error.js";
+import { searchAccountUnits } from "./web-search-turn-quota.js";
 import { json, sha256Hex } from "./http.js";
 
 // ---- Daily usage limits (cost protection) -------------------------------------------------------------
@@ -46,7 +47,7 @@ export function limitResponse(scope, limit) {
 }
 
 // Returns { ok:true, day, charges } or { ok:false, response }. Without a DB binding limits are skipped (local/dev).
-export async function enforceDailyLimits(env, request, user, units, guestSession = null, attachmentFeature = null) {
+export async function enforceDailyLimits(env, request, user, units, guestSession = null, attachmentFeature = null, legacySearchCharge = 0) {
   if (!env.DB) return { ok: true, day: null, charges: [] };
   const day = usageDay();
   // Keep successful partial charges visible to every error path so they can be refunded.
@@ -57,6 +58,7 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       ? `user:${user.id}`
       : guestSession?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const subjectLimit = dailyLimit(env, scope);
+    const accountUnits = searchAccountUnits(env, units, legacySearchCharge);
     if (attachmentFeature === "files") {
       const feature = fileQuotaSubject(subject);
       const limit = fileDailyLimit(env, scope);
@@ -64,8 +66,8 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
         return {ok:false,response:json({error:"Batas analisis file tercapai. Chat tanpa lampiran tetap mengikuti kuota chat standar.",code:"file_daily_limit"},429,{"Retry-After":String(secondsUntilNextUtcDay())})};
       charges.push({subject:feature,units:1});
     } else if (attachmentFeature !== "vision") {
-      if (await consumeUsage(env, day, subject, units, subjectLimit) === null) return { ok: false, response: limitResponse(scope, subjectLimit) };
-      charges.push({ subject, units });
+      if (await consumeUsage(env, day, subject, accountUnits, subjectLimit) === null) return { ok: false, response: limitResponse(scope, subjectLimit) };
+      charges.push({ subject, units: accountUnits });
     }
     // Vision has its own existing atomic per-subject quota, reserved by
     // the web chat route before inference. Global and network units remain weighted.
