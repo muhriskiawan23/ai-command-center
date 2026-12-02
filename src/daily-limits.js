@@ -88,7 +88,7 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       try { await env.DB.prepare("DELETE FROM daily_usage WHERE day < ?").bind(usageDay(new Date(Date.now() - 2 * 86400000))).run(); }
       catch (error) { console.error("Usage cleanup failed:", safeError(error)); }
     }
-    return { ok: true, day, charges, identitySubject:subject };
+    return { ok: true, day, charges, identitySubject:subject, ...(guestSession && !user ? { guestNetworkLimit:guestSession.networkLimit } : {}) };
   } catch (error) {
     await refundUsage(env, day, charges);
     if (/no such table/i.test(String(error?.message))) {
@@ -125,6 +125,15 @@ export async function reserveMultiAgentUsage(env, user, usage) {
     // Preserve the previous global weighted charge of three units. Only
     // the user's own base chat counter becomes independent of this feature.
     const extra = MULTI_AGENT_UNITS - 1;
+    const network = !user && usage.charges.find(c => c.subject.startsWith("guest-network:"));
+    if (!user && env.BOR_SIGNED_GUEST_ENABLED === "true") {
+      if (!network || !Number.isSafeInteger(usage.guestNetworkLimit) || usage.guestNetworkLimit < 1 ||
+          await consumeUsage(env, usage.day, network.subject, extra, usage.guestNetworkLimit) === null) {
+        await refundUsage(env, usage.day, provisional);
+        return false;
+      }
+      provisional.push({subject:network.subject,units:extra});
+    }
     if (await consumeUsage(env, usage.day, "global", extra, dailyLimit(env, "global")) === null) {
       await refundUsage(env, usage.day, provisional);
       return false;
