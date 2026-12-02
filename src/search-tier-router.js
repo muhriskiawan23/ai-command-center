@@ -6,8 +6,12 @@ import { validPublicSearchPlan, sensitiveCitationUrl } from "./web-search-v2.js"
 
 // Candidate only. No commercial entitlement, provider access or budget expansion.
 // Use the verified identity already admitted by the chat handler.
-const FALLBACK = new Set(["provider_daily_budget_exhausted","provider_empty_results","provider_no_usable_results","tier_pool_exhausted"]);
+const FALLBACK = new Set(["provider_daily_budget_exhausted","provider_empty_results","provider_no_usable_results","tier_pool_exhausted","exa_personal_quota_exhausted"]);
 const ATTEMPTS = 2;
+// Independent logical Exa searches, not upstream retry attempts. Paid plans
+// remain unavailable until a verified entitlement resolver exists.
+export function exaPersonalLimit(scope) { return scope === "guest" ? 1 : scope === "user" ? 3 : 0; }
+export function exaPersonalSubject(identity) { return "feature:web-search:exa-personal:" + identity; }
 // Only a proven local capacity refusal may release a personal search turn.
 // Never release a turn after a dispatched or uncertain provider attempt.
 const LOCAL_CAPACITY = new Set(["provider_daily_budget_exhausted","tier_pool_exhausted"]);
@@ -51,7 +55,7 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
   let onlyLocalCapacityRefusals = true;
   for (const {provider,selected,limit} of candidates) {
     if (signal?.aborted) return empty("search_cancelled",provider);
-    let pool;
+    let pool, personal;
     if (provider === "exa") {
       pool = "feature:web-search:exa-pool:" + tier;
       const guestCap = Math.floor(limit / 3);
@@ -62,9 +66,19 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
           last = empty("tier_pool_exhausted",provider); continue;
         }
       } catch { return empty("tier_quota_unavailable",provider); }
+      const key = exaPersonalSubject(usage.identitySubject);
+      try {
+        if (await consumeUsage(env,usage.day,key,1,exaPersonalLimit(sessionUser ? "user" : "guest")) === null) {
+          if (!await refundUsage(env,usage.day,[{subject:pool,units:ATTEMPTS}])) return empty("tier_quota_unavailable",provider);
+          last = empty("exa_personal_quota_exhausted",provider);
+          continue;
+        }
+        personal = key;
+      } catch { return empty("tier_quota_unavailable",provider); }
     }
     if (signal?.aborted) {
       if (pool) await refundUsage(env,usage.day,[{subject:pool,units:ATTEMPTS}]);
+      if (personal) await refundUsage(env,usage.day,[{subject:personal,units:1}]);
       return empty("search_cancelled",provider);
     }
     onSearch?.(provider === "exa" ? "Exa" : "Tavily");
@@ -76,6 +90,8 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
     if (attempts !== 0 || !LOCAL_CAPACITY.has(last.reason)) onlyLocalCapacityRefusals = false;
     if (pool && Number.isInteger(attempts) && attempts >= 0 && attempts < ATTEMPTS)
       await refundUsage(env,usage.day,[{subject:pool,units:ATTEMPTS-attempts}]);
+    if (personal && attempts === 0 && LOCAL_CAPACITY.has(last.reason) &&
+        !await refundUsage(env,usage.day,[{subject:personal,units:1}])) return empty("tier_quota_unavailable",provider);
     if (signal?.aborted) return empty("search_cancelled",provider);
     const results = (last.results || []).filter(item=>{
       if (!item.url) return !item.ok;
@@ -90,8 +106,9 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
     // rate-limit, moderation, malformed response or uncertain DB failure.
     if (!FALLBACK.has(last.reason)) return last;
   }
-  if (onlyLocalCapacityRefusals && LOCAL_CAPACITY.has(last.reason)) {
+  if (onlyLocalCapacityRefusals && (LOCAL_CAPACITY.has(last.reason) || last.reason === "exa_personal_quota_exhausted")) {
     if (!await releaseUnsentTurn(env, usage)) return empty("tier_quota_unavailable");
+    if (last.reason === "exa_personal_quota_exhausted") return empty("tier_quota_exhausted",last.provider);
     return {...last, reason:"provider_capacity_unavailable", diagnostics:{...last.diagnostics, attempts:0, personalTurnReleased:true}};
   }
   return last;
