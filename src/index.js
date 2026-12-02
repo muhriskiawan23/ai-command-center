@@ -2122,7 +2122,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
                 pages = [pages, evidence.context].filter(Boolean).join("\n\n");
                 links.push(...evidence.sources);
               } else {
-                searchOutcome = /quota|pool|budget|forbidden|disabled/.test(search.reason || "") ? "admission_unavailable" : "no_usable_evidence";
+                searchOutcome = search.reason === "provider_capacity_unavailable" ? "provider_capacity_unavailable" :
+                  /quota|pool|budget|forbidden|disabled/.test(search.reason || "") ? "admission_unavailable" : "no_usable_evidence";
               }
               onActivity?.("web_search", tieredEvidence ? "completed" : "unavailable", provider);
               toolActivity.push({ tool: "web_search", status: tieredEvidence ? "completed" : "unavailable", provider, count, version: 2,
