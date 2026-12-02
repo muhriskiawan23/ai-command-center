@@ -41,3 +41,15 @@ test('no capacity cannot be manufactured by retries',t=>{
  for(let i=0;i<10;i++)assert.equal(admit('empty','account'+i,'r'+i),false);
  assert.equal(count('empty').n,0);
 });
+
+test('protected target is a floor, not a cap on distinct identities',t=>{
+ const {admit,count,insert}=setup(t);
+ insert.run(day,'small',4,1);
+ for(let i=0;i<4;i++)assert.ok(admit('small','id'+i,'r'+i));
+ assert.equal(count('small').identities,4);
+ assert.equal(admit('small','over','over'),false);
+ insert.run(day,'unprotected',2,0);
+ assert.ok(admit('unprotected','alice','a'));
+ assert.ok(admit('unprotected','bob','b'));
+ assert.equal(admit('unprotected','alice','c'),false);
+});
