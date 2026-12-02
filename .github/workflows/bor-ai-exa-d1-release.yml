@@ -1,0 +1,105 @@
+name: BOR AI Exa-only D1 release (manual and gated)
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+      confirmation:
+        type: string
+        description: "APPLY only: CONFIRM_EXA_SCHEMA_0030_BOR_AI_CHAT"
+        default: ""
+      reviewed_plan_sha:
+        type: string
+        description: "APPLY only: exact main SHA of successful reviewed PLAN"
+        default: ""
+      recovery_attestation:
+        type: string
+        description: "APPLY only: PRIVATE_D1_RECOVERY_EVIDENCE_REVIEWED"
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: bor-ai-production-deploy
+  cancel-in-progress: false
+jobs:
+  exa-schema:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Require main and independent approval for schema writes
+        env:
+          PHASE: ${{ inputs.phase }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          PLAN_SHA: ${{ inputs.reviewed_plan_sha }}
+          RECOVERY: ${{ inputs.recovery_attestation }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$PHASE" == plan || "$PHASE" == apply ]]
+          if [[ "$PHASE" == apply ]]; then
+            [[ "$CONFIRMATION" == CONFIRM_EXA_SCHEMA_0030_BOR_AI_CHAT ]]
+            [[ "$PLAN_SHA" == "$GITHUB_SHA" ]]
+            [[ "$RECOVERY" == PRIVATE_D1_RECOVERY_EVIDENCE_REVIEWED ]]
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Validate reviewed SQL isolation
+        run: |
+          set -euo pipefail
+          node scripts/check-production-migration-isolation.mjs migrations
+          node --test tests/exa-only-migration-list.test.js tests/exa-migration-inventory.test.js
+          node scripts/prepare-exa-only-migration-list.mjs
+      - name: Verify D1 identity, rollback bookmark and exact pending migrations
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-d1-image-migration-rollback.mjs
+          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc > "$RUNNER_TEMP/exa-full-before.txt"
+          node scripts/verify-exa-migration-inventory.mjs "$RUNNER_TEMP/exa-full-before.txt" before
+          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.exa-only-migration-list.generated.jsonc > "$RUNNER_TEMP/exa-only-before.txt"
+          node scripts/verify-exa-migration-inventory.mjs "$RUNNER_TEMP/exa-only-before.txt" isolated
+      - name: PLAN complete (no writes)
+        if: ${{ inputs.phase == 'plan' }}
+        run: echo "Read-only PLAN complete for $GITHUB_SHA. No schema or Worker changes. Independent recovery review and approval required before APPLY."
+      - name: Reject stale main before APPLY
+        if: ${{ inputs.phase == 'apply' }}
+        run: |
+          set -euo pipefail
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+      - name: Apply only 0030 using protected D1 migration credential
+        if: ${{ inputs.phase == 'apply' }}
+        id: exa_apply
+        continue-on-error: true
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${CLOUDFLARE_API_TOKEN:-}"
+          npx --yes wrangler@4 d1 migrations apply bor-ai-chat --remote --config wrangler.exa-only-migration-list.generated.jsonc
+      - name: Read-only verification after successful migration
+        if: ${{ inputs.phase == 'apply' && steps.exa_apply.outcome == 'success' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc > "$RUNNER_TEMP/exa-full-after.txt"
+          node scripts/verify-exa-migration-inventory.mjs "$RUNNER_TEMP/exa-full-after.txt" after
+          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.exa-only-migration-list.generated.jsonc > "$RUNNER_TEMP/exa-only-after.txt"
+          node scripts/verify-exa-migration-inventory.mjs "$RUNNER_TEMP/exa-only-after.txt" empty
+      - name: Stop on refused or failed migration
+        if: ${{ always() && inputs.phase == 'apply' && steps.exa_apply.outcome == 'failure' }}
+        run: |
+          echo "::error::Exa migration did not complete. Inspect current schema read-only before any recovery decision. No automatic retry or restore."
+          exit 1
