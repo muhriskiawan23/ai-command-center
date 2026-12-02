@@ -823,11 +823,26 @@ async function loadUsage(){
   const summary=$("usageSummary"),error=$("usageError"),fill=$("usageFill"),reset=$("usageReset");
   summary.textContent="Memuat penggunaan…";error.hidden=true;fill.style.width="0%";
   try{
+    if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000});
     const d=await api("/api/usage");
     const percent=d.limit>0?Math.min(100,Math.round(d.used/d.limit*100)):0;
     summary.textContent=(d.scope==="user"?"Akun Google":"Guest")+" · "+d.used+" / "+d.limit+" unit";
     fill.style.width=percent+"%";
-    $("usageRemaining").textContent=d.remaining+" unit tersisa hari ini";
+    $("usageRemaining").textContent=d.remaining+" unit tersisa dalam kuota akun hari ini (bukan jaminan kapasitas AI).";
+    if(d.capacity==="shared_limit"){error.textContent="Kapasitas AI bersama tidak mencukupi saat ini. Kuota akun yang tersisa belum tentu dapat digunakan sebelum kapasitas tersedia.";error.hidden=false;}
+    else if(d.capacity==="unknown"||!d.capacity){error.textContent="Kapasitas AI bersama belum dapat dipastikan.";error.hidden=false;}
+    else if(d.capacity==="account_limit"){error.textContent="Kuota akun harian sudah mencapai batas.";error.hidden=false;}
+    if(d.scope==="user"&&d.features?.multiAgent){
+      const feature=d.features.multiAgent;
+      $("usageRemaining").textContent+=" Multi-agent: "+feature.used+" / "+feature.limit+" giliran; mode standar tetap mengikuti kuota akun dan kapasitas layanan.";
+    }
+    if(d.scope==="user"){
+      for(const [key,label] of [["files","Analisis file"],["vision","Analisis foto"]]){
+        const feature=d.features?.[key];
+        if(feature)$( "usageRemaining").textContent+=" "+label+": "+feature.used+" / "+feature.limit+" giliran.";
+      }
+    }
+    if(d.scope==="guest"){summary.textContent="Akses tanpa login";fill.style.width="0%";$("usageRemaining").textContent="Masuk untuk melihat kuota akun dan menyimpan riwayat.";} 
     reset.textContent="Reset "+new Date(d.resetsAt).toLocaleString("id-ID",{timeZone:"Asia/Jakarta",hour:"2-digit",minute:"2-digit",day:"numeric",month:"short"})+" WIB";
   }catch(e){
     summary.textContent="Penggunaan belum dapat ditampilkan.";
@@ -1490,6 +1505,7 @@ async function submit(options={}){
   const stillActive=()=>activeId===startId;const start=Date.now();
   try{
     const payload={message:savedText,agent,requestId,imageMode:$("imageTask").value,language:window.BORLocale?.current||"en"};const customization=readCustomization();if(customization)payload.customization=customization;if(selectedPdf)payload.document={name:selectedPdf.name,content:selectedPdf.content,truncated:selectedPdf.truncated};if(selectedCsv?.kind==="image-vision")payload.imageVision={name:selectedCsv.name,dataUrl:selectedCsv.dataUrl};else if(selectedCsv?.kind==="image-ocr")payload.imageOcr={name:selectedCsv.name,content:selectedCsv.content,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="word-document")payload.wordDocument={name:selectedCsv.name,content:selectedCsv.content,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="presentation")payload.presentation={name:selectedCsv.name,content:selectedCsv.content,slideCount:selectedCsv.slideCount,truncated:selectedCsv.truncated};else if(selectedCsv)payload.spreadsheet={name:selectedCsv.name,content:selectedCsv.content,rowCount:selectedCsv.rowCount,columnCount:selectedCsv.columnCount,truncated:selectedCsv.truncated};if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
+    if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000,signal:activeChatController.signal});
     const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedCsv?.kind==="image-vision",event=>{if(stillActive())updateLiveActivity(event);});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;

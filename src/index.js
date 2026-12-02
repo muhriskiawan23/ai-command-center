@@ -3,10 +3,13 @@ import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
+import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
+import { guestAdmission, handleGuestSession } from "./guest-session.js";
 import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
 import { chatCapabilityOverview } from "./chat-capability-overview.js";
 import { TextInferenceBudgetError, withTextInferenceBudget } from "./text-inference-budget.js";
+import { chatCapacityStatus } from "./chat-capacity-status.js";
 import { handleImageRoute, imageConfig, consumeImageQueue, cleanupImageJobs, listChatImageJobs } from "./image-jobs.js";
 import { imageIntent } from "../public/image-intent.js";
 import { safeError, safeAiBindingFailure } from "./safe-error.js";
@@ -34,8 +37,8 @@ import { COMMUNICATION_NOTICE, CAPABILITY_NOTICE, AGENTS } from "./prompts.js";
 import { voiceAdmissionStatus } from "./voice-admission.mjs";
 import { json, sha256Hex } from "./http.js";
 import { handleBillingShadowAccountRequest } from "./billing-account-shadow.js";
-import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS } from "./daily-limits.js";
-import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
+import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage, reserveFairChatAttempt, fileQuotaSubject, fileDailyLimit } from "./daily-limits.js";
+import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, visionDailyLimit, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const TRUSTED_PROMPT_TEXT = [CONFIDENTIALITY_NOTICE, CAPABILITY_NOTICE, COMMUNICATION_NOTICE, ...Object.values(AGENTS).map(agent => agent.prompt)];
@@ -1644,15 +1647,44 @@ async function handleUsageRoute(request, env) {
   const day = usageDay();
   const scope = user ? "user" : "guest";
   try {
+    const guest = user ? null : await guestAdmission(request, env, day);
+    if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
     const subject = user
       ? `user:${user.id}`
-      : "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
+      : guest?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const row = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, subject).first();
     const limit = dailyLimit(env, scope);
     const now = new Date();
     const resetsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
     const used = Math.max(0, Number(row?.units || 0));
-    return json({ scope, day, used, limit, remaining: Math.max(0, limit - used), resetsAt, unit: "unit penggunaan" });
+    const remaining = Math.max(0, limit - used);
+    const capacity = await chatCapacityStatus(env, day, remaining);
+    let features;
+    if (user && env.BOR_SEPARATE_MULTI_AGENT_QUOTA === "true") {
+      const featureLimit = multiAgentDailyLimit(env, scope);
+      const featureRow = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, multiAgentSubject(subject)).first();
+      const featureUsed = Math.max(0, Number(featureRow?.units || 0));
+      features = { multiAgent: { used: featureUsed, limit: featureLimit, remaining: Math.max(0, featureLimit-featureUsed) } };
+    }
+    if (user && env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true") {
+      features ||= {};
+      for (const [name,key,cap] of [
+        ["files",fileQuotaSubject(subject),fileDailyLimit(env,scope)],
+        ["vision","vision-user:"+user.id,visionDailyLimit(env,scope)]
+      ]) {
+        const featureRow=await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day,key).first();
+        const featureUsed=Math.max(0,Number(featureRow?.units||0));
+        features[name]={used:featureUsed,limit:cap,remaining:Math.max(0,cap-featureUsed)};
+      }
+    }
+    if (separateSearchQuota(env)) {
+      features ||= {};
+      const cap = searchTurnLimit(env, scope);
+      const featureRow = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, searchTurnSubject(subject)).first();
+      const featureUsed = Math.max(0, Number(featureRow?.units || 0));
+      features.webSearch = { used: featureUsed, limit: cap, remaining: Math.max(0, cap - featureUsed) };
+    }
+    return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan", ...(features ? { features } : {}) });
   } catch (error) {
     if (/no such table/i.test(String(error?.message))) return json({ error: "Data penggunaan belum tersedia. Migrasi database perlu diterapkan saat rilis.", code: "usage_unavailable" }, 503);
     console.error("Usage lookup failed:", safeError(error));
@@ -1673,7 +1705,9 @@ export default {
 };
 
 async function handleWorkerRequest(request, env, onSearch, onActivity) {
-    const searchClassifierAI = env.AI;
+    const rawTextEnv = env;
+    const searchClassifierAI = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
+      ? withTextInferenceBudget(env,"other").AI : env.AI;
     env = withTextProviderFailover(withTextInferenceBudget(env));
     const url = new URL(request.url);
     if (url.pathname === "/api/voice/admission/status") {
@@ -1755,6 +1789,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       catch (error) { console.error("Feedback request failed:", safeError(error)); return json({ error: "Feedback gagal diproses." }, 503); }
     }
     if (url.pathname === "/internal/feedback") return handleFeedbackReport(request, env, url, getSession);
+    if (url.pathname === "/api/guest/session") return handleGuestSession(request, env);
     if (url.pathname === "/api/usage") {
       try { return await handleUsageRoute(request, env); }
       catch (error) { console.error("Usage request failed:", safeError(error)); return json({ error: "Data penggunaan gagal diproses." }, 503); }
@@ -1886,7 +1921,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       }
       const arithmeticRequest = !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision && agentId === "coordinator" ? routeArithmetic(message) : null;
       const githubToolRequest = !arithmeticRequest && shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
-      const useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
+      let useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
       const found = extractUrls(message);
       const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
         !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
@@ -1898,8 +1933,20 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
-      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge);
+      const independentReasoning = env.BOR_SEPARATE_MULTI_AGENT_QUOTA === "true";
+      const guest = user ? null : await guestAdmission(request, env, usageDay());
+      if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia. Muat ulang halaman atau coba lagi.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
+      if (guest && !sameOrigin(request)) return json({error:"Origin tidak valid."},403);
+      const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true"
+        ? imageVision ? "vision" : (document || spreadsheet || presentation || wordDocument || imageOcr) ? "files" : null
+        : null;
+      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge, guest, attachmentFeature, researchCharge);
       if (!usage.ok) return usage.response;
+      let multiAgentFallback = false;
+      if (independentReasoning && useMultiAgent && !await reserveMultiAgentUsage(env, user, usage)) {
+        useMultiAgent = false;
+        multiAgentFallback = true;
+      }
       if (imageVision) {
         const photoQuota = await reserveVisionDailyUsage(env, request, user, usage);
         if (!photoQuota.ok) { await refundUsage(env, usage.day, usage.charges); return photoQuota.response; }
@@ -1928,6 +1975,15 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         await refundUsage(env, usage.day, usage.charges);
         return policyReply();
       }
+      const fairAdmission = await reserveFairChatAttempt(env, user, usage, body.requestId);
+      if (!fairAdmission.ok) {
+        await refundUsage(env, usage.day, usage.charges);
+        return json({
+          error: fairAdmission.unavailable ? "Kapasitas chat belum dapat diperiksa." :
+            "Kapasitas chat untuk giliran ini tidak tersedia. Kuota akun tidak dipotong.",
+          code: fairAdmission.unavailable ? "fair_capacity_unavailable" : "fair_capacity_limit"
+        }, fairAdmission.unavailable ? 503 : 429);
+      }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
       const perCallMs = positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
       const budgetMs = useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVision ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
@@ -1950,7 +2006,15 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         }
       } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryItems = []; }
       const modelTrace = [];
-      const requestEnv = { ...env, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
+      // Classification is derived from validated server-side route state, not
+      // a request-supplied plan or tier. Special workloads use the other pool.
+      const ordinaryText = agentId === "coordinator" && !useMultiAgent && !githubToolRequest &&
+        !imageVision && !document && !spreadsheet && !presentation && !wordDocument && !imageOcr &&
+        !researchMode && !found.urls.length;
+      const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
+      const pooledEnv = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
+        ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject) : env;
+      const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
       const memoryContext = buildMemoryBlock(memoryItems);
       const memoryEnv = withSystemExtra(requestEnv, memoryContext);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
@@ -1980,7 +2044,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       if (curated.context) { pages = [pages, curated.context].filter(Boolean).join("\n\n"); links.push(...curated.sources); }
       if (researchMode) {
         onActivity?.("web_search", "running");
-        const search = await searchExternal(message, researchMode, env);
+        const allowed = !researchCharge || await reserveSearchTurn(env, usage, user, "legacy", consumeUsage);
+        const search = allowed
+          ? await searchExternal(message, researchMode, env)
+          : { configured: true, mode: researchMode, results: [], reason: "search_turn_limit_or_unavailable", diagnostics: { attempts: 0 } };
         onActivity?.("web_search", search.reason || !search.configured ? "unavailable" : "completed", search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined);
         toolActivity.push({ tool: "web_search", status: search.reason || !search.configured ? "unavailable" : "completed", provider: search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : "Other", count: (search.results || []).filter(item => item.ok).length });
         // Read up to three eligible result pages through the same SSRF-safe link reader used for user URLs.
@@ -2038,7 +2105,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
             searchPlan = plan;
             searchRequired = true;
             const searchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
-            grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id, onOutcome: value => { searchOutcome = value; } });
+            if (await reserveSearchTurn(env, usage, user, "v2", consumeUsage)) {
+              grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id, onOutcome: value => { searchOutcome = value; } });
+            } else searchOutcome = "admission_unavailable";
             onActivity?.("web_search", grounded?.partial ? "partial" : grounded ? "completed" : "unavailable", grounded?.provider);
             if (grounded?.links.length) links = grounded.links;
             toolActivity.push({ tool: "web_search", status: grounded?.partial ? "partial" : grounded ? "completed" : "unavailable",
@@ -2200,6 +2269,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         }
         // Deterministic confirmation is appended only after the save outcome is known.
         if (memoryNote && typeof result.response === "string") result.response = `${result.response}\n\n${memoryNote}`;
+        if (multiAgentFallback && typeof result.response === "string") {
+          result.response += language === "id" ? "\n\n_Mode multi-agent tidak tersedia untuk giliran ini; jawaban dilanjutkan dalam mode standar._" : "\n\n_Multi-agent mode is unavailable for this turn; the answer continued in standard mode._";
+          result.multiAgentFallback = true;
+        }
         if (user) {
           try {
             const persisted = await persistConversation(env, user, body.conversationId || null, message, result.response, replaceRows, body.requestId || null, links);
@@ -2249,7 +2322,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
         if (error instanceof TextInferenceBudgetError) {
           const exhausted = error.reason === "exhausted";
           return json({
-            error: exhausted ? "Kapasitas chat hari ini sudah penuh. Coba lagi setelah pukul 07.00 WIB."
+            error: exhausted ? "Kapasitas AI bersama saat ini tidak mencukupi, meskipun kuota akun Anda mungkin masih tersedia. Kuota akun tidak berkurang untuk permintaan yang gagal. Reset kapasitas harian pukul 07.00 WIB."
               : "Kapasitas chat belum bisa diperiksa. Silakan coba lagi beberapa saat.",
             code: exhausted ? "ai_text_budget_exhausted" : "ai_text_budget_unavailable",
             stage: "ai_generation", links

@@ -31,6 +31,9 @@ test('all optional paid/provider/OAuth capabilities default OFF; secrets are nev
     URL_READER_ENABLED:'false', BOR_GITHUB_CHAT_TOOLS_ENABLED:'false',
     BOR_GPT_OSS_ENABLED:'false', BOR_TEXT_BACKUP_ENABLED:'false',
     BOR_TEXT_LUNA_PRIMARY:'false', BOR_VISION_ENABLED:'false',
+    BOR_TEXT_AI_DAILY_USD_LIMIT:'0', BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0',
+    BOR_WORKERS_TEXT_SETTLEMENT_ENABLED:'false', BOR_LUNA_TEXT_SETTLEMENT_ENABLED:'false',
+    BOR_GROQ_EVALUATION_ENABLED:'false',
     BOR_IMAGES_ENABLED:'false', BOR_ACCOUNT_RECOVERY_ENABLED:'false'
   }))assert.equal(s.vars[key],value);
   assert.equal(s.vars.TAVILY_API_KEY,undefined);

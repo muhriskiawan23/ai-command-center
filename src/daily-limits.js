@@ -1,4 +1,5 @@
 import { safeError } from "./safe-error.js";
+import { searchAccountUnits } from "./web-search-turn-quota.js";
 import { json, sha256Hex } from "./http.js";
 
 // ---- Daily usage limits (cost protection) -------------------------------------------------------------
@@ -46,7 +47,7 @@ export function limitResponse(scope, limit) {
 }
 
 // Returns { ok:true, day, charges } or { ok:false, response }. Without a DB binding limits are skipped (local/dev).
-export async function enforceDailyLimits(env, request, user, units) {
+export async function enforceDailyLimits(env, request, user, units, guestSession = null, attachmentFeature = null, legacySearchCharge = 0) {
   if (!env.DB) return { ok: true, day: null, charges: [] };
   const day = usageDay();
   // Keep successful partial charges visible to every error path so they can be refunded.
@@ -55,10 +56,28 @@ export async function enforceDailyLimits(env, request, user, units) {
     const scope = user ? "user" : "guest";
     const subject = user
       ? `user:${user.id}`
-      : "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
+      : guestSession?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const subjectLimit = dailyLimit(env, scope);
-    if (await consumeUsage(env, day, subject, units, subjectLimit) === null) return { ok: false, response: limitResponse(scope, subjectLimit) };
-    charges.push({ subject, units });
+    const accountUnits = searchAccountUnits(env, units, legacySearchCharge);
+    if (attachmentFeature === "files") {
+      const feature = fileQuotaSubject(subject);
+      const limit = fileDailyLimit(env, scope);
+      if (await consumeUsage(env, day, feature, 1, limit) === null)
+        return {ok:false,response:json({error:"Batas analisis file tercapai. Chat tanpa lampiran tetap mengikuti kuota chat standar.",code:"file_daily_limit"},429,{"Retry-After":String(secondsUntilNextUtcDay())})};
+      charges.push({subject:feature,units:1});
+    } else if (attachmentFeature !== "vision") {
+      if (await consumeUsage(env, day, subject, accountUnits, subjectLimit) === null) return { ok: false, response: limitResponse(scope, subjectLimit) };
+      charges.push({ subject, units: accountUnits });
+    }
+    // Vision has its own existing atomic per-subject quota, reserved by
+    // the web chat route before inference. Global and network units remain weighted.
+    if (!user && guestSession) {
+      if (await consumeUsage(env, day, guestSession.networkSubject, units, guestSession.networkLimit) === null) {
+        await refundUsage(env, day, charges);
+        return {ok:false,response:json({error:"Kapasitas tamu pada jaringan ini tercapai. Masuk dengan Google atau coba lagi besok.",code:"guest_network_limit"},429,{"Retry-After":String(secondsUntilNextUtcDay())})};
+      }
+      charges.push({subject:guestSession.networkSubject,units});
+    }
     const globalLimit = dailyLimit(env, "global");
     const globalTotal = await consumeUsage(env, day, "global", units, globalLimit);
     if (globalTotal === null) {
@@ -71,7 +90,7 @@ export async function enforceDailyLimits(env, request, user, units) {
       try { await env.DB.prepare("DELETE FROM daily_usage WHERE day < ?").bind(usageDay(new Date(Date.now() - 2 * 86400000))).run(); }
       catch (error) { console.error("Usage cleanup failed:", safeError(error)); }
     }
-    return { ok: true, day, charges };
+    return { ok: true, day, charges, identitySubject:subject, ...(guestSession && !user ? { guestNetworkLimit:guestSession.networkLimit } : {}) };
   } catch (error) {
     await refundUsage(env, day, charges);
     if (/no such table/i.test(String(error?.message))) {
@@ -82,4 +101,107 @@ export async function enforceDailyLimits(env, request, user, units) {
     console.error("Daily usage check failed:", safeError(error));
     return { ok: false, response: json({ error: "Layanan pembatasan pemakaian sedang bermasalah. Coba lagi nanti." }, 503) };
   }
+}
+
+
+// Opt-in independent quota for the existing multi-agent workflow only.
+// No paid entitlement is inferred; signed-in accounts use the Free cap.
+export function multiAgentDailyLimit(env, scope) {
+  const raw = env["BOR_MULTI_AGENT_DAILY_LIMIT_" + scope.toUpperCase()];
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) return 0;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 && n <= dailyLimit(env, scope) ? n : 0;
+}
+export function multiAgentSubject(subject) { return "feature:multi-agent:" + subject; }
+
+export async function reserveMultiAgentUsage(env, user, usage) {
+  const scope = user ? "user" : "guest";
+  const subject = usage.identitySubject || usage.charges.find(c => c.subject.startsWith(scope + ":"))?.subject;
+  const limit = multiAgentDailyLimit(env, scope);
+  if (!env.DB || !usage.day || !subject || !limit) return false;
+  const feature = multiAgentSubject(subject);
+  const provisional = [];
+  try {
+    if (await consumeUsage(env, usage.day, feature, 1, limit) === null) return false;
+    provisional.push({ subject: feature, units: 1 });
+    // Preserve the previous global weighted charge of three units. Only
+    // the user's own base chat counter becomes independent of this feature.
+    const extra = MULTI_AGENT_UNITS - 1;
+    const network = !user && usage.charges.find(c => c.subject.startsWith("guest-network:"));
+    if (!user && env.BOR_SIGNED_GUEST_ENABLED === "true") {
+      if (!network || !Number.isSafeInteger(usage.guestNetworkLimit) || usage.guestNetworkLimit < 1 ||
+          await consumeUsage(env, usage.day, network.subject, extra, usage.guestNetworkLimit) === null) {
+        await refundUsage(env, usage.day, provisional);
+        return false;
+      }
+      provisional.push({subject:network.subject,units:extra});
+    }
+    if (await consumeUsage(env, usage.day, "global", extra, dailyLimit(env, "global")) === null) {
+      await refundUsage(env, usage.day, provisional);
+      return false;
+    }
+    provisional.push({ subject: "global", units: extra });
+    usage.charges.push(...provisional);
+    return true;
+  } catch {
+    await refundUsage(env, usage.day, provisional);
+    return false;
+  }
+}
+
+
+// Candidate web-chat attempt admission. Default off; never replaces provider
+// cost guards. Retain attempts on uncertain failures. Existing daily cleanup
+// applies to these pseudonymous keys too.
+export async function reserveFairChatAttempt(env, user, usage, requestId) {
+  if (env.BOR_FAIR_CHAT_ADMISSION !== "true") return {ok:true};
+  const scopes = ["guest","user"];
+  const read = name => {
+    const raw = env[name];
+    if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 0 && n <= 10000 ? n : null;
+  };
+  const pools = scopes.map(scope => ({
+    ceiling:read("BOR_FAIR_"+scope.toUpperCase()+"_ATTEMPTS"),
+    protected:read("BOR_FAIR_"+scope.toUpperCase()+"_FIRST")
+  }));
+  if (!env.DB?.prepare || !usage.day || !env.USAGE_SALT ||
+      pools.some(p=>p.ceiling===null||p.protected===null||p.protected>p.ceiling) ||
+      pools[0].ceiling+pools[1].ceiling>dailyLimit(env,"global")) return {ok:false,unavailable:true};
+  const scope = user ? "user" : "guest";
+  const pool = pools[scopes.indexOf(scope)];
+  const subject = usage.identitySubject || usage.charges.find(c=>c.subject.startsWith(scope+":"))?.subject;
+  if (!subject) return {ok:false,unavailable:true};
+  try {
+    const identity = await sha256Hex(JSON.stringify([usage.day,subject,env.USAGE_SALT]));
+    const prefix = "fair-attempt:"+scope+":";
+    const id = await sha256Hex(requestId || crypto.randomUUID());
+    const key = prefix+identity+":"+id;
+    const row = await env.DB.prepare(`WITH stats AS (
+      SELECT COUNT(*) AS spent, COUNT(DISTINCT substr(subject,?3,64)) AS seen,
+      COALESCE(MAX(CASE WHEN substr(subject,?3,64)=?4 THEN 1 ELSE 0 END),0) AS repeated
+      FROM daily_usage WHERE day=?1 AND subject>=?2
+        AND subject<(substr(?2,1,length(?2)-1)||';')
+    )
+    INSERT INTO daily_usage(day,subject,units,updated_at)
+    SELECT ?1,?5,1,?6 FROM stats
+    WHERE spent<?7 AND (repeated=0
+      OR spent<?7-MAX(0,?8-seen))
+    ON CONFLICT(day,subject) DO NOTHING RETURNING units`)
+      .bind(usage.day,prefix,prefix.length+1,identity,key,Math.floor(Date.now()/1000),pool.ceiling,pool.protected).first();
+    return {ok:Boolean(row)};
+  } catch (error) {
+    console.error("Fair admission unavailable:",safeError(error));
+    return {ok:false,unavailable:true};
+  }
+}
+
+// Independent file allowance, explicit configuration only; zero disables the feature.
+export function fileQuotaSubject(subject){return "feature:files:"+subject;}
+export function fileDailyLimit(env,scope){
+  const raw=env["BOR_FILE_DAILY_LIMIT_"+scope.toUpperCase()];
+  if(typeof raw!=="string"||!/^\d+$/.test(raw))return 0;
+  const n=Number(raw);
+  return Number.isSafeInteger(n)&&n>=0&&n<=1000?n:0;
 }

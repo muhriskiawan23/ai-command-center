@@ -1,13 +1,24 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
-import { consumeUsage, usageDay } from "./daily-limits.js";
+import { usageDay } from "./daily-limits.js";
+import { reserveProviderBudget } from "./provider-budget-pools.js";
+import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { safeAiBindingFailure } from "./safe-error.js";
+import { TextInferenceBudgetError } from "./text-inference-budget.js";
 
 export const BACKUP_MODEL = "gpt-6-luna";
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
-const COUNTER = "provider:openai:backup:text:global:micro-usd";
+export const LUNA_TEXT_BUDGET_COUNTER = "provider:openai:backup:text:global:micro-usd";
+const COUNTER = LUNA_TEXT_BUDGET_COUNTER;
+const TEMPLATE_ALLOWANCE = 8192;
+const INPUT_RATE = 100_000n;
+const OUTPUT_RATE = 500_000n;
+export const LUNA_TEXT_MIN_RESERVATION = Number(calculateProviderCostMicroUsd({inputTokens:TEMPLATE_ALLOWANCE,outputTokens:1,inputRateMicroUsdPerMillion:INPUT_RATE,outputRateMicroUsdPerMillion:OUTPUT_RATE}));
 
 function mayFailOver(error) {
+  // A legitimate exhausted local reservation can use the independently
+  // metered alternate provider. Invalid configuration/storage is not a bypass.
+  if (error instanceof TextInferenceBudgetError) return error.reason === "exhausted";
   const failure = safeAiBindingFailure(error);
   if (["daily_ai_allocation_exhausted", "provider_capacity_exceeded", "upstream_timeout"].includes(failure.category)) return true;
   if (failure.httpStatus === 429 || failure.httpStatus >= 500) return true;
@@ -15,7 +26,7 @@ function mayFailOver(error) {
     /^(?:AiError:\s*)*you have used up your daily free allocation of 10,000 neurons\b/i.test(error.message);
 }
 
-export function withTextProviderFailover(env, fetcher = fetch) {
+export function withTextProviderFailover(env, fetcher = fetch, bucket = "other", identity = null) {
   if (env.BOR_TEXT_BACKUP_ENABLED !== "true" || !env.BOR_TEXT_BACKUP_API_KEY ||
     !env.DB?.prepare || !env.AI?.run) return env;
 
@@ -67,19 +78,20 @@ export function withTextProviderFailover(env, fetcher = fetch) {
     const bytes = new TextEncoder().encode(JSON.stringify({ messages, tools })).length;
     if (bytes > 64_000) { report("input_limit"); return null; }
     const reserved = Number(calculateProviderCostMicroUsd({
-      inputTokens: bytes + 8192,
+      inputTokens: bytes + TEMPLATE_ALLOWANCE,
       outputTokens: payload.max_tokens,
-      inputRateMicroUsdPerMillion: 100_000n,
-      outputRateMicroUsdPerMillion: 500_000n
+      inputRateMicroUsdPerMillion: INPUT_RATE,
+      outputRateMicroUsdPerMillion: OUTPUT_RATE
     }));
+    const trackReceipt = env.BOR_LUNA_TEXT_SETTLEMENT_ENABLED === "true" && !tools && (bucket === "guest" || bucket === "user") && messages.every(m => typeof m.content === "string" && !m.tool_calls && m.role !== "tool");
     let stage = "budget";
     try {
-      const total = await consumeUsage(env, usageDay(), COUNTER, reserved, limit);
+      const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket, identity, trackReceipt);
       if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
       stage = "provider";
       // Opt-in reasoning only on longer, tool-free requests. The existing metered
       // completion cap includes reasoning tokens; no extra provider call is added.
-      const enhancedReasoning = env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
+      const enhancedReasoning = (env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true" || bucket === "other") && env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
         env.BOR_TEXT_LUNA_REASONING_LOW_ENABLED === "true" && payload.max_tokens >= 1800 && !tools &&
         !messages.some(message => message.role === "tool" || message.tool_calls);
       // Allow a bounded connection/response window while preserving the outer request deadline.
@@ -113,6 +125,9 @@ export function withTextProviderFailover(env, fetcher = fetch) {
       const message = result.choices?.[0]?.message;
       const answer = message?.content;
       if ((typeof answer === "string" && answer.trim()) || (Array.isArray(message?.tool_calls) && message.tool_calls.length)) {
+        if (trackReceipt && !signal?.aborted && typeof answer === "string" && answer.trim() && !message.tool_calls?.length) {
+          await settleMeasuredTextUsage(env, total, result, BACKUP_MODEL, bytes + TEMPLATE_ALLOWANCE, payload.max_tokens, [INPUT_RATE, OUTPUT_RATE]);
+        }
         return { choices: [{ message, ...(result.choices[0].finish_reason === "length" ? { finish_reason: "length" } : {}) }], response: typeof answer === "string" ? answer : "", borTextBackupModel: BACKUP_MODEL, borTextLunaPrimary: preferLuna };
       }
       report("empty_response");

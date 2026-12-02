@@ -1,5 +1,7 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
-import { consumeUsage, usageDay } from "./daily-limits.js";
+import { usageDay } from "./daily-limits.js";
+import { reserveProviderBudget } from "./provider-budget-pools.js";
+import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID } from "./gpt-oss.js";
 import { NUMERIC_VISION_MODEL, validateImageVision } from "./image-vision.js";
@@ -9,8 +11,11 @@ const RATES = new Map([
   [GPT_OSS_MODEL_ID, [350_000n, 750_000n]],
   [NUMERIC_VISION_MODEL, [100_000n, 300_000n]]
 ]);
-const COUNTER = "provider:workers-ai:text:global:micro-usd";
+export const WORKERS_TEXT_BUDGET_COUNTER = "provider:workers-ai:text:global:micro-usd";
+const COUNTER = WORKERS_TEXT_BUDGET_COUNTER;
 const TEMPLATE_ALLOWANCE = 8192;
+// Lower bound only, across the metered model set. Real requests reserve more.
+export const WORKERS_TEXT_MIN_RESERVATION = Math.min(...[...RATES.values()].map(([inputRateMicroUsdPerMillion, outputRateMicroUsdPerMillion]) => Number(calculateProviderCostMicroUsd({inputTokens:TEMPLATE_ALLOWANCE,outputTokens:1,inputRateMicroUsdPerMillion,outputRateMicroUsdPerMillion}))));
 
 export class TextInferenceBudgetError extends Error {
   constructor(reason) {
@@ -20,9 +25,9 @@ export class TextInferenceBudgetError extends Error {
   }
 }
 
-export function withTextInferenceBudget(env) {
+export function withTextInferenceBudget(env, bucket = "other", identity = null) {
   const configured = env.BOR_TEXT_AI_DAILY_USD_LIMIT;
-  if (configured === undefined || !env.AI?.run) return env;
+  if (!env.AI?.run || (configured === undefined && env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true")) return env;
 
   let limit = null;
   try {
@@ -65,9 +70,10 @@ export function withTextInferenceBudget(env) {
           inputRateMicroUsdPerMillion: rates[0],
           outputRateMicroUsdPerMillion: rates[1]
         }));
+        const trackReceipt = env.BOR_WORKERS_TEXT_SETTLEMENT_ENABLED === "true" && model === DEFAULT_MODEL_ID && !payload.tools?.length && !payload.stream && (bucket === "guest" || bucket === "user") && payload.messages.every(m => typeof m?.content === "string" && !m.tool_calls && m.role !== "tool");
         let total;
         try {
-          total = await consumeUsage(env, usageDay(), COUNTER, reserved, limit);
+          total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other", identity, trackReceipt);
         } catch {
           throw new TextInferenceBudgetError("unavailable");
         }
@@ -75,7 +81,11 @@ export function withTextInferenceBudget(env) {
         // Keep the reservation even if the provider errors. The provider may
         // already have billed the attempt when a timeout or disconnect occurs.
         if (options?.signal?.aborted) throw options.signal.reason;
-        return env.AI.run(model, payload, options);
+        const result = await env.AI.run(model, payload, options);
+        if (trackReceipt && !options?.signal?.aborted && typeof result?.response === "string" && result.response.trim()) {
+          await settleMeasuredTextUsage(env, total, result, model, bytes + TEMPLATE_ALLOWANCE, outputTokens, rates);
+        }
+        return result;
       }
     }
   };

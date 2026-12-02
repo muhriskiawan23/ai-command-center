@@ -181,3 +181,169 @@ test("error database lain: gagal tertutup (503 tanpa detail internal) dan AI tid
 });
 
 function usageDayUtc(offsetDays = 0) { return new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10); }
+
+
+test("separate multi-agent quota falls back to standard without draining other accounts", async t => {
+  const {app,post,usage}=await setup({BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",BOR_MULTI_AGENT_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"4",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const alice=seedSession(app.db,ALICE);
+  const bob=seedSession(app.db,{id:"sub-bob-feature",email:"bob-feature@example.com"});
+  const first=await post(MULTI,{cookie:alice});
+  assert.equal(first.status,200);
+  assert.equal(usage()["user:sub-alice"],1);
+  assert.equal(usage()["feature:multi-agent:user:sub-alice"],1);
+  assert.equal(usage().global,3);
+  const second=await post(MULTI,{cookie:alice});
+  assert.equal(second.status,200);
+  const answer=await second.json();
+  assert.equal(answer.workflow,"single-agent");
+  assert.equal(answer.multiAgentFallback,true);
+  assert.equal(usage()["user:sub-alice"],2);
+  assert.equal(usage().global,4);
+  assert.equal((await post(MULTI,{cookie:bob})).status,200);
+  assert.equal(usage()["feature:multi-agent:user:sub-bob-feature"],1);
+  assert.equal(usage().global,7);
+  const u=await fetch(app.url+"/api/usage",{headers:{Cookie:"__Host-borai_session="+alice}});
+  assert.deepEqual((await u.json()).features.multiAgent,{used:1,limit:1,remaining:0});
+});
+
+test("separate multi-agent quota preserves base chat when weighted global extra is unavailable",async t=>{
+  const {app,post,usage}=await setup({BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",BOR_MULTI_AGENT_DAILY_LIMIT_GUEST:"1",DAILY_LIMIT_GLOBAL:"1"});
+  t.after(()=>app.close());
+  const res=await post(MULTI);
+  assert.equal(res.status,200);
+  assert.equal((await res.json()).multiAgentFallback,true);
+  assert.equal(usage().global,1);
+  assert.equal(usage().guest,1);
+  assert.equal(Object.entries(usage()).find(([k])=>k.startsWith("feature:multi-agent:guest:"))?.[1],0);
+});
+
+
+test("opt-in web chat admission protects first attempts from repeat users",async t=>{
+  const {app,post,usage}=await setup({BOR_FAIR_CHAT_ADMISSION:"true",USAGE_SALT:"synthetic-test-only",BOR_FAIR_GUEST_ATTEMPTS:"2",BOR_FAIR_GUEST_FIRST:"2",BOR_FAIR_USER_ATTEMPTS:"3",BOR_FAIR_USER_FIRST:"2"});
+  t.after(()=>app.close());
+  const alice=seedSession(app.db,ALICE),bob=seedSession(app.db,{id:"sub-fair-bob",email:"fair-bob@example.com"});
+  assert.equal((await post("halo",{cookie:alice})).status,200);
+  assert.equal((await post("halo",{cookie:alice})).status,200);
+  const denied=await post("halo",{cookie:alice});
+  assert.equal(denied.status,429);
+  assert.equal((await denied.json()).code,"fair_capacity_limit");
+  assert.equal(usage()["user:sub-alice"],2);
+  assert.equal((await post("halo",{cookie:bob})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.1"})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.2"})).status,200);
+  assert.equal(Object.keys(usage()).filter(s=>s.startsWith("fair-attempt:")).length,5);
+  assert.ok(Object.keys(usage()).filter(s=>s.startsWith("fair-attempt:")).every(s=>/^fair-attempt:(guest|user):[0-9a-f]{64}:[0-9a-f]{64}$/.test(s)));
+  assert.equal(usage().global,5);
+});
+test("opt-in fair admission refuses invalid configuration without charging account",async t=>{
+  const {app,post,usage}=await setup({BOR_FAIR_CHAT_ADMISSION:"true",USAGE_SALT:"synthetic-test-only"});
+  t.after(()=>app.close());
+  const res=await post("halo");
+  assert.equal(res.status,503);
+  assert.equal((await res.json()).code,"fair_capacity_unavailable");
+  assert.equal(usage().guest,0);
+  assert.equal(app.aiCalls.length,0);
+});
+
+
+test("signed guest sessions separate four browsers sharing one network",async t=>{
+  const {app}=await setup({BOR_SIGNED_GUEST_ENABLED:"true",BOR_GUEST_SESSION_SECRET:"synthetic-test-only-not-a-real-production-secret",BOR_GUEST_NETWORK_DAILY_SESSIONS:"4",BOR_GUEST_NETWORK_DAILY_UNITS:"8",DAILY_LIMIT_GUEST:"2"});
+  t.after(()=>app.close());
+  const headers={"Content-Type":"application/json",Origin:app.url,"CF-Connecting-IP":"10.0.0.5"};
+  const mint=(cookie)=>fetch(app.url+"/api/guest/session",{method:"POST",headers:{...headers,...(cookie?{Cookie:cookie}:{})}});
+  const post=cookie=>fetch(app.url+"/api/chat",{method:"POST",headers:{...headers,...(cookie?{Cookie:cookie}:{})},body:JSON.stringify({message:"halo"})});
+  const cookies=[];
+  assert.equal((await post()).status,409);
+  for(let i=0;i<4;i++){
+    const r=await mint();assert.equal(r.status,200);
+    const header=r.headers.get("set-cookie");assert.match(header,/Secure; HttpOnly; SameSite=Lax/);
+    cookies.push(header.split(";")[0]);
+  }
+  assert.equal(new Set(cookies).size,4);
+  assert.equal((await mint(cookies[0])).headers.get("set-cookie"),null);
+  assert.equal((await mint()).status,429);
+  const forged=cookies[0].slice(0,-1)+(cookies[0].endsWith("0")?"1":"0");
+  assert.equal((await post(forged)).status,409);
+  for(const cookie of cookies){
+    assert.equal((await post(cookie)).status,200);
+    assert.equal((await post(cookie)).status,200);
+    assert.equal((await post(cookie)).status,429);
+  }
+  const rows=app.db.sqlite.prepare("SELECT subject,units FROM daily_usage WHERE subject LIKE 'guest:%'").all();
+  assert.equal(rows.length,4);assert.ok(rows.every(r=>r.units===2));
+  const network=app.db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject LIKE 'guest-network:%'").get();
+  assert.equal(network.units,8);
+});
+
+
+test("separate file allowance does not drain standard chat and another account",async t=>{
+  const {app,usage}=await setup({BOR_SEPARATE_ATTACHMENT_QUOTA:"true",BOR_FILE_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"1",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const alice=seedSession(app.db,ALICE),bob=seedSession(app.db,{id:"sub-bob-files",email:"bob-files@example.com"});
+  const post=(token,attachment)=>fetch(app.url+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json",Origin:app.url,Cookie:"__Host-borai_session="+token},body:JSON.stringify({message:"Ringkas laporan ini.",...(attachment?{document:{name:"report.pdf",content:"A synthetic report."}}:{})})});
+  assert.equal((await post(alice,true)).status,200);
+  assert.equal(usage()["user:sub-alice"]??0,0);
+  assert.equal(usage()["feature:files:user:sub-alice"],1);
+  const denied=await post(alice,true);
+  assert.equal(denied.status,429);assert.equal((await denied.json()).code,"file_daily_limit");
+  assert.equal((await post(alice,false)).status,200);
+  assert.equal((await post(bob,true)).status,200);
+  assert.equal(usage().global,3);
+  const response=await fetch(app.url+"/api/usage",{headers:{Cookie:"__Host-borai_session="+alice}});
+  const data=await response.json();
+  assert.deepEqual(data.features.files,{used:1,limit:1,remaining:0});
+  assert.equal(data.used,1);
+});
+
+
+test("signed guest multi-agent respects weighted network cap and refunds provisional charges",async t=>{
+  for(const scenario of [
+    {network:3,global:10,fallback:false,units:3},
+    {network:2,global:10,fallback:true,units:1},
+    {network:3,global:1,fallback:true,units:1}
+  ]){
+    const {app}=await setup({
+      BOR_SIGNED_GUEST_ENABLED:"true",
+      BOR_GUEST_SESSION_SECRET:"synthetic-test-only-not-a-real-production-secret",
+      BOR_GUEST_NETWORK_DAILY_SESSIONS:"4",
+      BOR_GUEST_NETWORK_DAILY_UNITS:String(scenario.network),
+      BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",
+      BOR_MULTI_AGENT_DAILY_LIMIT_GUEST:"1",
+      DAILY_LIMIT_GUEST:"4",
+      DAILY_LIMIT_GLOBAL:String(scenario.global)
+    });
+    try{
+      const headers={"Content-Type":"application/json",Origin:app.url,"CF-Connecting-IP":"10.0.0.5"};
+      const mint=await fetch(app.url+"/api/guest/session",{method:"POST",headers});
+      assert.equal(mint.status,200);
+      const cookie=mint.headers.get("set-cookie").split(";")[0];
+      const response=await fetch(app.url+"/api/chat",{method:"POST",headers:{...headers,Cookie:cookie},body:JSON.stringify({message:MULTI})});
+      assert.equal(response.status,200);
+      const body=await response.json();
+      assert.equal(Boolean(body.multiAgentFallback),scenario.fallback);
+      const read=prefix=>app.db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject LIKE ?").get(prefix+"%")?.units;
+      assert.equal(read("guest-network:"),scenario.units);
+      assert.equal(read("global"),scenario.units);
+      assert.equal(read("guest:"),1);
+      assert.equal(read("feature:multi-agent:guest:"),scenario.fallback?0:1);
+    }finally{await app.close();}
+  }
+});
+
+
+test("fair admission permits new accounts beyond protected target while capacity remains",async t=>{
+  const {app,post,usage}=await setup({BOR_FAIR_CHAT_ADMISSION:"true",USAGE_SALT:"synthetic-test-only",BOR_FAIR_GUEST_ATTEMPTS:"2",BOR_FAIR_GUEST_FIRST:"0",BOR_FAIR_USER_ATTEMPTS:"4",BOR_FAIR_USER_FIRST:"1"});
+  t.after(()=>app.close());
+  for(let i=0;i<4;i++){
+    const cookie=seedSession(app.db,{id:"sub-extra-"+i,email:"extra-"+i+"@example.com"});
+    assert.equal((await post("halo",{cookie})).status,200);
+  }
+  const extra=seedSession(app.db,{id:"sub-extra-over",email:"extra-over@example.com"});
+  assert.equal((await post("halo",{cookie:extra})).status,429);
+  assert.equal(usage()["user:sub-extra-over"],0);
+  assert.equal((await post("halo",{ip:"10.0.0.11"})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.12"})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.13"})).status,429);
+  assert.equal(usage().global,6);
+});

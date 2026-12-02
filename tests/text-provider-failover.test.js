@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_MODEL_ID } from "../src/model-gateway.js";
 import { withTextProviderFailover } from "../src/text-provider-failover.js";
+import { withTextInferenceBudget } from "../src/text-inference-budget.js";
+import { createD1 } from "./e2e/harness.js";
 
 const payload = { messages: [{ role: "user", content: "Synthetic greeting" }], max_tokens: 200 };
 const quota = new Error("AiError: you have used up your daily free allocation of 10,000 neurons");
@@ -175,4 +177,35 @@ test("Luna access denial stops subsequent sequential provider attempts within th
     assert.equal(reservations, 1);
     assert.equal(fallbackCalls, 2);
   }
+});
+
+
+test("local account exhaustion uses only independently reserved alternate capacity",async t=>{
+  const DB=createD1();t.after(()=>DB.sqlite.close());
+  let workers=0,luna=0;
+  const raw={DB,USAGE_SALT:"synthetic-test-only",BOR_TEXT_PROVIDER_POOLS_ENABLED:"true",BOR_TEXT_PROVIDER_ACCOUNT_POOLS_ENABLED:"true",
+    BOR_TEXT_AI_DAILY_USD_LIMIT:"0.02",BOR_WORKERS_TEXT_POOL_USER:"0.02",BOR_WORKERS_TEXT_POOL_GUEST:"0",BOR_WORKERS_TEXT_POOL_OTHER:"0",
+    BOR_WORKERS_TEXT_POOL_USER_FIRST_COUNT:"2",BOR_WORKERS_TEXT_POOL_USER_FIRST_USD:"0.004",BOR_WORKERS_TEXT_POOL_USER_ACCOUNT_USD:"0.004",
+    BOR_TEXT_BACKUP_ENABLED:"true",BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"0.01",
+    BOR_LUNA_TEXT_POOL_USER:"0.01",BOR_LUNA_TEXT_POOL_GUEST:"0",BOR_LUNA_TEXT_POOL_OTHER:"0",
+    BOR_LUNA_TEXT_POOL_USER_FIRST_COUNT:"2",BOR_LUNA_TEXT_POOL_USER_FIRST_USD:"0.001",BOR_LUNA_TEXT_POOL_USER_ACCOUNT_USD:"0.001",
+    AI:{async run(){workers++;return {response:"Workers"};}}};
+  const fetcher=async()=>{luna++;return Response.json({choices:[{message:{content:"Luna"}}]});};
+  const turn=(id,overrides={})=>{
+    const env={...raw,...overrides};
+    return withTextProviderFailover(withTextInferenceBudget(env,"user","user:"+id),fetcher,"user","user:"+id).AI.run(DEFAULT_MODEL_ID,payload);
+  };
+  const first=await turn("alice");assert.equal(first.response,"Workers");
+  const second=await turn("alice");assert.equal(second.response,"Luna");
+  const snapshot=()=>DB.sqlite.prepare("SELECT subject,units FROM daily_usage ORDER BY subject").all();
+  const before=snapshot();
+  await assert.rejects(turn("alice"),{reason:"exhausted"});
+  assert.deepEqual(snapshot(),before);
+  assert.equal((await turn("bob")).response,"Workers");
+  assert.equal((await turn("bob")).response,"Luna");
+  assert.equal(workers,2);assert.equal(luna,2);
+  const invalidBefore=snapshot();
+  await assert.rejects(turn("carol",{BOR_WORKERS_TEXT_POOL_USER_ACCOUNT_USD:"invalid"}),{reason:"unavailable"});
+  assert.deepEqual(snapshot(),invalidBefore);
+  assert.equal(luna,2);
 });

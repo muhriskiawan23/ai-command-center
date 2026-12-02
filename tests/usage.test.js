@@ -46,3 +46,39 @@ test("usage: endpoint read-only dan menolak method selain GET", async () => {
   assert.equal(response.headers.get("allow"), "GET");
   await app.close();
 });
+
+
+test("fresh account with all 150 units remaining reports exhausted shared capacity without exposing provider ledger", async t => {
+  const app = await startHarness({extraEnv:{
+    BOR_TEXT_AI_DAILY_USD_LIMIT:"0.10",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"0.10",
+    BOR_TEXT_BACKUP_ENABLED:"true",BOR_TEXT_BACKUP_API_KEY:"synthetic-key",
+    BOR_TEXT_LUNA_PRIMARY:"true"
+  }});
+  t.after(()=>app.close());
+  const token=seedSession(app.db,ALICE);
+  const day=new Date().toISOString().slice(0,10);
+  const insert=app.db.sqlite.prepare("INSERT INTO daily_usage(day,subject,units,updated_at) VALUES(?,?,?,?)");
+  insert.run(day,"provider:workers-ai:text:global:micro-usd",99599,1);
+  insert.run(day,"provider:openai:backup:text:global:micro-usd",99970,1);
+  const read=async()=> (await fetch(app.url+"/api/usage",{headers:{Cookie:"__Host-borai_session="+token}})).json();
+  const before=await read();
+  assert.equal(before.used,0);assert.equal(before.remaining,150);
+  assert.equal(before.capacity,"shared_limit");
+  assert.doesNotMatch(JSON.stringify(before),/99599|99970|synthetic-key|provider:/);
+  app.db.sqlite.prepare("UPDATE daily_usage SET units=0 WHERE day=? AND subject=?").run(day,"provider:workers-ai:text:global:micro-usd");
+  assert.equal((await read()).capacity,"not_guaranteed");
+  assert.equal(app.db.sqlite.prepare("SELECT COUNT(*) n FROM daily_usage WHERE subject=?").get("user:"+ALICE.id).n,0);
+});
+
+test("global message limit and personal quota are distinct capacity states",async t=>{
+  const app=await startHarness({extraEnv:{DAILY_LIMIT_GLOBAL:"1"}});
+  t.after(()=>app.close());
+  const token=seedSession(app.db,ALICE);
+  const day=new Date().toISOString().slice(0,10);
+  const insert=app.db.sqlite.prepare("INSERT INTO daily_usage(day,subject,units,updated_at) VALUES(?,?,?,?)");
+  insert.run(day,"global",1,1);
+  const read=async()=> (await fetch(app.url+"/api/usage",{headers:{Cookie:"__Host-borai_session="+token}})).json();
+  assert.equal((await read()).capacity,"shared_limit");
+  insert.run(day,"user:"+ALICE.id,150,1);
+  assert.equal((await read()).capacity,"account_limit");
+});
