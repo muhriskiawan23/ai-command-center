@@ -51,6 +51,8 @@ export function formatSearchFallback(plan, language, overview, outcome) {
   const id = language === "id";
   const unavailable = outcome === "admission_unavailable";
   const capacity = outcome === "provider_capacity_unavailable";
+  const capacityNotice = id ? "Kapasitas pencarian web sedang penuh. Kuota pencarian pribadi Anda tidak terpotong." : "Web search capacity is temporarily exhausted. Your personal search allowance was not charged.";
+  const capacity = outcome === "provider_capacity_unavailable";
   const capacityNotice = id
     ? "Kapasitas pencarian web sedang tidak tersedia. Kuota pencarian pribadi tidak terpotong."
     : "Web search capacity is temporarily unavailable. Your personal search allowance was not deducted.";
