@@ -74,3 +74,14 @@ test("Exa activity is an allowlisted provider, arbitrary provider labels are not
   assert.equal(publicActivity("web_search","running","Exa").provider,"Exa");
   assert.equal(publicActivity("web_search","running","unexpected").provider,undefined);
 });
+
+test("exhausted guest provider pool returns a capacity message and preserves personal search allowance",async t=>{
+  const {env,calls}=setup();t.after(()=>env.DB.sqlite.close());
+  const day=new Date().toISOString().slice(0,10);
+  env.DB.sqlite.prepare("INSERT INTO daily_usage(day,subject,units,updated_at) VALUES (?,?,?,?)").run(day,"feature:web-search:exa-pool:guest",10,Math.floor(Date.now()/1000));
+  const result=await chat(env);
+  assert.equal(result.toolActivity.find(x=>x.tool==="web_search").reason,"provider_capacity_unavailable");
+  assert.match(result.response,/personal search allowance was not deducted/);
+  assert.equal(calls.length,0);
+  assert.equal(env.DB.sqlite.prepare("SELECT SUM(units) AS units FROM daily_usage WHERE day=? AND subject LIKE 'feature:web-search:guest:%'").get(day).units,0);
+});
