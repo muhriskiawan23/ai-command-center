@@ -24,15 +24,23 @@ test("diagnostic is off by default and restricted to verified single owner, orig
     assert.equal((await handleExaOwnerSmoke(request("POST"),env,async()=>user)).status,404);
   assert.equal((await handleExaOwnerSmoke(request("POST","https://preview.example"),env,session)).status,404);
   assert.equal((await handleExaOwnerSmoke(request("POST",origin,"https://evil.example"),env,session)).status,403);
+  for(const headers of [{Origin:"null"},{}]) {
+    const rejected=await handleExaOwnerSmoke(new Request(origin+"/internal/exa-smoke",{method:"POST",headers}),env,session);
+    assert.equal(rejected.status,403);
+    assert.equal((await rejected.json()).error,"origin_invalid");
+  }
   assert.equal(calls.length,0);
 });
 test("owner GET is inert; one fixed POST uses real adapter and durable meter without exposing key",async t=>{
   const {env,calls,DB}=fixture(t);
   const page=await handleExaOwnerSmoke(request(),env,session);
   assert.equal(page.status,200);assert.match(await page.text(),/Jalankan satu pengujian Exa/);
+  assert.equal(page.headers.get("Referrer-Policy"),"same-origin");
+  assert.match(page.headers.get("Content-Security-Policy"),/form-action 'self'/);
   assert.equal(calls.length,0);
   const first=await handleExaOwnerSmoke(request("POST"),env,session);
   assert.equal(first.status,200);
+  assert.equal(first.headers.get("Referrer-Policy"),"no-referrer");
   const body=await first.json();assert.equal(body.ok,true);assert.equal(body.officialSource,true);assert.equal(body.attempts,1);
   assert.doesNotMatch(JSON.stringify(body),/mock-exa/);
   assert.equal(calls[0].url,"https://api.exa.ai/search");
