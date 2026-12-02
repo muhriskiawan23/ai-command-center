@@ -41,9 +41,9 @@ async function chat(env,token,extra={}){
   return res.json();
 }
 
-test("guest chat uses Exa, returns usable citations and enforces three combined admissions",async t=>{
+test("guest chat uses Exa, returns usable citations and enforces one personal Exa admission",async t=>{
   const {env,calls,modelInputs}=setup();t.after(()=>env.DB.sqlite.close());
-  for(let i=0;i<3;i++){
+  for(let i=0;i<1;i++){
     const result=await chat(env);
     assert.equal(result.workflow,"web-search-tiered");
     assert.equal(result.links.find(l=>l.url===source)?.ok,true);
@@ -53,7 +53,7 @@ test("guest chat uses Exa, returns usable citations and enforces three combined 
   assert.ok(modelInputs.some(x=>JSON.stringify(x).includes("snippet_only")));
   const limited=await chat(env);
   assert.equal(limited.toolActivity.find(x=>x.tool==="web_search").reason,"admission_unavailable");
-  assert.deepEqual(calls,Array(3).fill("https://api.exa.ai/search"));
+  assert.deepEqual(calls,Array(1).fill("https://api.exa.ai/search"));
 });
 
 test("signed-in Free chat falls back only to Tavily, never trusts a submitted paid plan",async t=>{
