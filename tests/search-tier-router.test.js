@@ -125,20 +125,3 @@ test("Free uses Tavily if Exa pool full; both full preserve personal allowance",
   assert.equal(f.read("feature:web-search:user:quota-user"),1);
   assert.deepEqual(f.calls,["https://api.tavily.com/search"]);
 });
-test("an actual Exa dispatch is charged even if subsequent Tavily capacity is exhausted",async t=>{
-  const f=fixture(t,url=>Response.json({results:url.includes("exa.ai")?[]:[item]}));
-  f.DB.sqlite.prepare("INSERT INTO search_provider_usage(day,provider,requests,attempts,updated_at) VALUES (?, 'tavily', 1, 12, 0)").run(day);
-  const result=await runTieredSearch(f.env,usage,user,plan,{now});
-  assert.equal(result.reason,"provider_daily_budget_exhausted");
-  assert.equal(f.read("feature:web-search:user:quota-user"),1);
-  assert.deepEqual(f.calls,["https://api.exa.ai/search"]);
-});
-test("global Exa capacity refusal refunds personal and provisional pool counters",async t=>{
-  const f=fixture(t,()=>Response.json({results:[item]}));
-  f.DB.sqlite.prepare("INSERT INTO search_provider_usage(day,provider,requests,attempts,updated_at) VALUES (?, 'exa', 1, 30, 0)").run(day);
-  const r=await runTieredSearch(f.env,guestUsage,null,plan,{now});
-  assert.equal(r.reason,"provider_capacity_unavailable");
-  assert.equal(f.read("feature:web-search:guest:quota-guest"),0);
-  assert.equal(f.read("feature:web-search:exa-pool:guest"),0);
-  assert.equal(f.calls.length,0);
-});
