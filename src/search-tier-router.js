@@ -1,6 +1,6 @@
 import { targetSearchPackage } from "../evaluation/web-search-package-policy.js";
 import { consumeUsage, refundUsage } from "./daily-limits.js";
-import { reserveSearchTurn, searchTurnLimit, separateSearchQuota } from "./web-search-turn-quota.js";
+import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
 import { isSearchProviderConfigured, searchExternal } from "./research.js";
 import { validPublicSearchPlan, sensitiveCitationUrl } from "./web-search-v2.js";
 
@@ -8,6 +8,16 @@ import { validPublicSearchPlan, sensitiveCitationUrl } from "./web-search-v2.js"
 // Use the verified identity already admitted by the chat handler.
 const FALLBACK = new Set(["provider_daily_budget_exhausted","provider_empty_results","provider_no_usable_results","tier_pool_exhausted"]);
 const ATTEMPTS = 2;
+// Only a proven local capacity refusal may release a personal search turn.
+// Never release a turn after a dispatched or uncertain provider attempt.
+const LOCAL_CAPACITY = new Set(["provider_daily_budget_exhausted","tier_pool_exhausted"]);
+async function releaseUnsentTurn(env, usage) {
+  try {
+    const row = await env.DB.prepare("UPDATE daily_usage SET units = units - 1 WHERE day = ? AND subject = ? AND units > 0 RETURNING units")
+      .bind(usage.day, searchTurnSubject(usage.identitySubject)).first();
+    return Boolean(row);
+  } catch { return false; }
+}
 export function tieredSearchEnabled(env) {
   return env.BOR_WEB_SEARCH_MODE === "tiered" && env.BOR_TIERED_SEARCH_ENABLED === "true" &&
     env.BOR_WEB_SEARCH_KILL_SWITCH !== "true" && separateSearchQuota(env) &&
@@ -42,6 +52,7 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
       !await reserveSearchTurn(env,usage,sessionUser,"tiered",consumeUsage))
     return empty("tier_quota_exhausted");
   let last = empty("provider_not_configured");
+  let onlyLocalCapacityRefusals = true;
   for (const {provider,selected,limit} of candidates) {
     if (signal?.aborted) return empty("search_cancelled",provider);
     let pool;
@@ -66,6 +77,7 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
     try { last = await searchExternal(plan.query,mode,selected,{now,signal}); }
     catch { return empty("provider_error",provider); }
     const attempts = last.diagnostics?.attempts;
+    if (attempts !== 0 || !LOCAL_CAPACITY.has(last.reason)) onlyLocalCapacityRefusals = false;
     if (pool && Number.isInteger(attempts) && attempts >= 0 && attempts < ATTEMPTS)
       await refundUsage(env,usage.day,[{subject:pool,units:ATTEMPTS-attempts}]);
     if (signal?.aborted) return empty("search_cancelled",provider);
@@ -81,6 +93,10 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
     // Never retry via a different provider on upstream auth, permission,
     // rate-limit, moderation, malformed response or uncertain DB failure.
     if (!FALLBACK.has(last.reason)) return last;
+  }
+  if (onlyLocalCapacityRefusals && LOCAL_CAPACITY.has(last.reason)) {
+    if (!await releaseUnsentTurn(env, usage)) return empty("tier_quota_unavailable");
+    return {...last, reason:"provider_capacity_unavailable", diagnostics:{...last.diagnostics, attempts:0, personalTurnReleased:true}};
   }
   return last;
 }
