@@ -90,6 +90,7 @@ test("global Exa refusal releases its pool reservation and personal turn",async 
   assert.equal(r.reason,"provider_capacity_unavailable");
   assert.equal(f.read("feature:web-search:guest:quota-guest"),0);
   assert.equal(f.read("feature:web-search:exa-pool:guest"),0);
+  assert.equal(f.read("feature:web-search:exa-personal:guest:quota-guest"),0);
   assert.equal(f.calls.length,0);
 });
 test("an actual empty Exa result followed by local Tavily exhaustion retains the personal charge",async t=>{
@@ -139,4 +140,23 @@ test("unconfirmed refund fails closed without claiming allowance was restored",a
   assert.notEqual(r.diagnostics.personalTurnReleased,true);
   assert.equal(f.read("feature:web-search:guest:quota-guest"),1);
   assert.equal(f.calls.length,0);
+});
+
+ test("Exa personal limit is one per guest identity; independent guest remains admitted",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  assert.equal((await runTieredSearch(f.env,guestUsage,null,plan,{now})).provider,"exa");
+  assert.equal((await runTieredSearch(f.env,guestUsage,null,plan,{now})).reason,"tier_quota_exhausted");
+  assert.equal(f.read("feature:web-search:exa-personal:guest:quota-guest"),1);
+  assert.equal(f.read("feature:web-search:guest:quota-guest"),1);
+  assert.equal((await runTieredSearch(f.env,{day,identitySubject:"guest:independent"},null,plan,{now})).results.some(x=>x.ok),true);
+  assert.equal(f.calls.length,2);
+});
+test("Free Exa allowance is three logical searches; Tavily does not consume Exa quota",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  for(let i=0;i<3;i++) assert.equal((await runTieredSearch(f.env,usage,user,plan,{now})).provider,"exa");
+  assert.equal((await runTieredSearch(f.env,usage,user,plan,{now})).provider,"tavily");
+  assert.equal(f.read("feature:web-search:exa-personal:user:quota-user"),3);
+  assert.equal(f.read("feature:web-search:user:quota-user"),4);
+  assert.equal(f.read("feature:web-search:exa-pool:free"),3);
+  assert.deepEqual(f.calls,[...Array(3).fill("https://api.exa.ai/search"),"https://api.tavily.com/search"]);
 });
