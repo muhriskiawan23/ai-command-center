@@ -3,6 +3,15 @@ name: BOR AI production deploy
 on:
   workflow_dispatch:
     inputs:
+      exa_owner_smoke:
+        description: "Enable or disable the owner-only bounded Exa diagnostic; never enable public Exa search"
+        type: choice
+        required: true
+        default: unchanged
+        options:
+          - unchanged
+          - enable
+          - disable
       run_tavily_smoke:
         description: "Run one bounded live Tavily web search and one news search after deployment (uses 2 Tavily credits and 2 AI calls)"
         required: true
@@ -68,6 +77,7 @@ jobs:
     timeout-minutes: 15
     environment: production
     env:
+      EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
       BOR_IMAGES_ENABLED: ${{ vars.BOR_IMAGES_ENABLED || 'false' }}
       IMAGE_PILOT_RELEASE_APPROVED: ${{ inputs.enable_image_pilot && 'true' || 'false' }}
       IMAGE_PILOT_CONFIRMATION: ${{ inputs.image_pilot_confirmation }}
@@ -160,6 +170,7 @@ jobs:
           node --input-type=module <<'NODE'
           import fs from "node:fs";
           import { buildPreservedTavilyReaderConfig } from "./scripts/reader-preserve-guard.mjs";
+          import { prepareExaOwnerSmoke } from "./scripts/exa-owner-smoke-release.mjs";
           const config=JSON.parse(fs.readFileSync("wrangler.jsonc","utf8"));
           const desired=config.vars?.URL_READER_ENABLED;
           if (!["true","false"].includes(desired)) throw Error("Candidate URL Reader flag is missing/invalid");
@@ -187,6 +198,10 @@ jobs:
           console.log("URL Reader active state:",current,"candidate state:",desired);
           if(current==="false"&&desired==="true")throw Error("Do not activate external URL Reader without independent security approval");
           const preserveReader=process.env.PRESERVE_ACTIVE_READER==="true";
+          const smokeAction=process.env.EXA_OWNER_SMOKE_ACTION;
+          if(!["unchanged","enable","disable"].includes(smokeAction))throw Error("Invalid Exa smoke release choice");
+          if(!preserveReader && (smokeAction!=="unchanged" || bindings.some(x=>x.name==="BOR_EXA_OWNER_SMOKE_ENABLED")))
+            throw Error("Exa owner smoke change or preservation requires the standalone Reader-preserving release");
           const lunaPrimary=process.env.BOR_TEXT_LUNA_PRIMARY==="true";
           const allowCombined=process.env.ALLOW_LUNA_WITH_PRESERVED_READER==="true";
           if (allowCombined !== (preserveReader && lunaPrimary))
@@ -199,7 +214,8 @@ jobs:
               throw Error("Reader-preserving release must disable paid images, billing, migrations and Tavily smoke");
             const {config: preserved, urlBudget}=buildPreservedTavilyReaderConfig(config,bindings);
             const path="wrangler.reader-preserve.generated.jsonc";
-            fs.writeFileSync(path,JSON.stringify(preserved,null,2)+"\n");
+            const reviewed=prepareExaOwnerSmoke(preserved,bindings,smokeAction);
+            fs.writeFileSync(path,JSON.stringify(reviewed,null,2)+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_READER_DEPLOY_CONFIG="+path+"\n");
             console.log("Preserving existing Tavily Reader with at most",urlBudget,"URLs per day; no new provider or quota expansion");
           } else if(current==="true"&&desired==="false"&&process.env.ALLOW_READER_SHUTDOWN!=="true") {
@@ -524,7 +540,7 @@ jobs:
                 "${{ inputs.apply_db_migrations }}" != "true" &&
                 "${{ inputs.allow_reader_shutdown }}" != "true" ]]; then
             BOR_RELEASE_CANDIDATE_VERSION="$version_id" node --input-type=module <<'NODE'
-          import { assertRoutineBindingParity } from "./scripts/routine-release-binding-parity.mjs";
+          import { assertExaOwnerSmokeParity } from "./scripts/exa-owner-smoke-release.mjs";
           const account=process.env.CLOUDFLARE_ACCOUNT_ID, token=process.env.CLOUDFLARE_API_TOKEN;
           const activeId=process.env.BOR_EXPECTED_ACTIVE_VERSION, candidateId=process.env.BOR_RELEASE_CANDIDATE_VERSION;
           const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -539,7 +555,7 @@ jobs:
             return json.result;
           }
           const [activeVersion,candidateVersion]=await Promise.all([getVersion(activeId),getVersion(candidateId)]);
-          const result=assertRoutineBindingParity(activeVersion,candidateVersion);
+          const result=assertExaOwnerSmokeParity(activeVersion,candidateVersion,process.env.EXA_OWNER_SMOKE_ACTION);
           console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
           NODE
           fi

@@ -1,3 +1,4 @@
+import { handleExaOwnerSmoke } from "./exa-owner-smoke.js";
 import { equivalentUnitsIntent, equivalentUnitsOnly, extractEquivalentUnitFacts, calculateEquivalentUnits, renderEquivalentUnits } from "./equivalent-units.js";
 import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.js";
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
@@ -1711,6 +1712,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       ? withTextInferenceBudget(env,"other").AI : env.AI;
     env = withTextProviderFailover(withTextInferenceBudget(env));
     const url = new URL(request.url);
+    if (url.pathname === "/internal/exa-smoke") return handleExaOwnerSmoke(request, rawTextEnv, getSession);
     if (url.pathname === "/api/voice/admission/status") {
       return voiceAdmissionStatus(request, env, { getSession, json });
     }
