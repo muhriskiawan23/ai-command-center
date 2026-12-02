@@ -50,14 +50,18 @@ export function usableUnverifiedOverview(value) {
 export function formatSearchFallback(plan, language, overview, outcome) {
   const id = language === "id";
   const unavailable = outcome === "admission_unavailable";
+  const capacity = outcome === "provider_capacity_unavailable";
+  const capacityNotice = id
+    ? "Kapasitas pencarian web sedang tidak tersedia. Kuota pencarian pribadi tidak terpotong."
+    : "Web search capacity is temporarily unavailable. Your personal search allowance was not deducted.";
   if (usableUnverifiedOverview(overview)) {
     // The answer comes first; there is just one server-owned caveat.
     const note = id
       ? "Catatan: Gambaran umum ini belum diverifikasi melalui pencarian web."
       : "Note: This general background has not been verified through web search.";
-    return overview.trim() + "\n\n" + note;
+    return overview.trim() + "\n\n" + note + (capacity ? " " + capacityNotice : "");
   }
-  const notice = unavailable
+  const notice = capacity ? capacityNotice + (id ? " Informasi terkini belum dapat diverifikasi." : " Current information could not be verified.") : unavailable
     ? (id ? "Pencarian web belum dapat dijalankan karena batas penggunaan atau pemeriksaan akses. Informasi terkini belum dapat diverifikasi."
       : "Web search is not currently admitted due to usage limits or access checks. Current information could not be verified.")
     : unavailableSearchNotice(language);
