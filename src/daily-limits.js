@@ -28,12 +28,20 @@ export async function consumeUsage(env, day, subject, units, limit) {
   ).bind(day, subject, units, Math.floor(Date.now() / 1000), limit).first();
   return row ? Number(row.units) : null;
 }
+// Shared, audited refund writer. Callers that promise a refund to the user
+// must require a confirmed affected row; legacy callers retain best-effort behavior.
 export async function refundUsage(env, day, charges) {
+  let confirmed = true;
   for (const charge of charges) {
     try {
-      await env.DB.prepare("UPDATE daily_usage SET units = MAX(units - ?, 0) WHERE day = ? AND subject = ?").bind(charge.units, day, charge.subject).run();
-    } catch (error) { console.error("Usage refund failed:", safeError(error)); }
+      const result = await env.DB.prepare("UPDATE daily_usage SET units = MAX(units - ?, 0) WHERE day = ? AND subject = ?").bind(charge.units, day, charge.subject).run();
+      if (result?.success === false || result?.meta?.changes !== 1) confirmed = false;
+    } catch (error) {
+      confirmed = false;
+      console.error("Usage refund failed:", safeError(error));
+    }
   }
+  return confirmed;
 }
 
 export function limitResponse(scope, limit) {
