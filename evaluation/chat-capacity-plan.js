@@ -14,9 +14,9 @@ export function createProtectedPool({target, constraints}) {
     admit(identity) {
       if(typeof identity!=="string"||!identity)throw new TypeError("invalid synthetic identity");
       const repeat=seen.has(identity);
-      if(repeat?spent>=ceiling-(firstCapacity-seen.size):seen.size>=firstCapacity||spent>=ceiling)return false;
+      if(spent>=ceiling || (repeat && spent>=ceiling-Math.max(0,firstCapacity-seen.size)))return false;
       spent++;seen.add(identity);return true;
     },
-    snapshot(){return {spent,firstServed:seen.size,protectedRemaining:firstCapacity-seen.size,remaining:ceiling-spent};}
+    snapshot(){return {spent,firstServed:seen.size,protectedRemaining:Math.max(0,firstCapacity-seen.size),remaining:ceiling-spent};}
   };
 }
