@@ -38,3 +38,14 @@ test("zero capacity and invalid assumptions fail safely",()=>{
   assert.equal(pool.admit("one"),false);
   for(const bad of [0,-1,NaN,0.5,Infinity])assert.throws(()=>createProtectedPool({target:1,constraints:[{limit:1,perTurn:bad}]}));
 });
+
+test("extra identities can consume remaining capacity after first-turn target",()=>{
+ const pool=createProtectedPool({target:1,constraints:[{limit:4,perTurn:1}]});
+ for(let i=0;i<4;i++)assert.ok(pool.admit("id"+i));
+ assert.deepEqual(pool.snapshot(),{spent:4,firstServed:4,protectedRemaining:0,remaining:0});
+ assert.equal(pool.admit("extra"),false);
+ const noProtection=createProtectedPool({target:0,constraints:[{limit:2,perTurn:1}]});
+ assert.ok(noProtection.admit("first"));
+ assert.ok(noProtection.admit("second"));
+ assert.equal(noProtection.admit("third"),false);
+});
