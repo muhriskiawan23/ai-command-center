@@ -107,6 +107,11 @@ function publicText(value, maxBytes) {
   return text;
 }
 
+// The tiered adapter uses the same public-query validation as the V2 route.
+export function validPublicSearchPlan(plan, maxBytes = PUBLIC_QUERY_BYTES) {
+  return Boolean(categories.has(plan?.category) && plan?.query && publicText(plan.query, maxBytes) === plan.query);
+}
+
 const ROUTER = `Decide if the latest message needs a public web lookup based on meaning and context.
 Search for current facts, changing availability, entity verification, open roles, prices, current locations,
 official updates, current news, obscure or highly specific public factual claims that need verification, or when public sources are requested, even without words like latest.
@@ -241,7 +246,7 @@ async function readProviderJson(response) {
 // Do not expose signed/credential-bearing links supplied by a model as clickable citations.
 const privateCitationParameter = /^(?:api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|token|authorization|auth|password|passwd|secret|signature|sig|session(?:[-_]?id)?|x-amz-.+|x-goog-.+)$/i;
 
-function sensitiveCitationUrl(url) {
+export function sensitiveCitationUrl(url) {
   return [...url.searchParams.keys()].some(key => privateCitationParameter.test(key)) ||
     /(?:^|[#&?])(?:access_token|refresh_token|id_token|token|api_key|password|secret|signature)=/i.test(url.hash);
 }
