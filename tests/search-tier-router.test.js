@@ -125,3 +125,18 @@ test("Free uses Tavily if Exa pool full; both full preserve personal allowance",
   assert.equal(f.read("feature:web-search:user:quota-user"),1);
   assert.deepEqual(f.calls,["https://api.tavily.com/search"]);
 });
+
+test("unconfirmed refund fails closed without claiming allowance was restored",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  await consumeUsage(f.env,day,"feature:web-search:exa-pool:guest",10,10);
+  const prepare=f.env.DB.prepare.bind(f.env.DB);
+  f.env.DB.prepare=sql=>{
+    if(sql.startsWith("UPDATE daily_usage SET units = MAX("))return {bind:()=>({run:async()=>({success:false,meta:{changes:0}})})};
+    return prepare(sql);
+  };
+  const r=await runTieredSearch(f.env,guestUsage,null,plan,{now});
+  assert.equal(r.reason,"tier_quota_unavailable");
+  assert.notEqual(r.diagnostics.personalTurnReleased,true);
+  assert.equal(f.read("feature:web-search:guest:quota-guest"),1);
+  assert.equal(f.calls.length,0);
+});
