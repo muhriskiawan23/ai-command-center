@@ -12,11 +12,7 @@ const ATTEMPTS = 2;
 // Never release a turn after a dispatched or uncertain provider attempt.
 const LOCAL_CAPACITY = new Set(["provider_daily_budget_exhausted","tier_pool_exhausted"]);
 async function releaseUnsentTurn(env, usage) {
-  try {
-    const row = await env.DB.prepare("UPDATE daily_usage SET units = units - 1 WHERE day = ? AND subject = ? AND units > 0 RETURNING units")
-      .bind(usage.day, searchTurnSubject(usage.identitySubject)).first();
-    return Boolean(row);
-  } catch { return false; }
+  return refundUsage(env, usage.day, [{subject:searchTurnSubject(usage.identitySubject),units:1}]);
 }
 export function tieredSearchEnabled(env) {
   return env.BOR_WEB_SEARCH_MODE === "tiered" && env.BOR_TIERED_SEARCH_ENABLED === "true" &&
