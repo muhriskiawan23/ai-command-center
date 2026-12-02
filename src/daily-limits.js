@@ -184,8 +184,8 @@ export async function reserveFairChatAttempt(env, user, usage, requestId) {
     )
     INSERT INTO daily_usage(day,subject,units,updated_at)
     SELECT ?1,?5,1,?6 FROM stats
-    WHERE spent<?7 AND ((repeated=0 AND seen<?8)
-      OR (repeated=1 AND spent<?7-(?8-seen)))
+    WHERE spent<?7 AND (repeated=0
+      OR spent<?7-MAX(0,?8-seen))
     ON CONFLICT(day,subject) DO NOTHING RETURNING units`)
       .bind(usage.day,prefix,prefix.length+1,identity,key,Math.floor(Date.now()/1000),pool.ceiling,pool.protected).first();
     return {ok:Boolean(row)};
