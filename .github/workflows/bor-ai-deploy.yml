@@ -12,6 +12,20 @@ on:
           - unchanged
           - enable
           - disable
+      exa_public_rollout:
+        description: "Explicit bounded Guest/Free Exa rollout or rollback; unchanged preserves active state"
+        type: choice
+        required: true
+        default: unchanged
+        options:
+          - unchanged
+          - enable
+          - disable
+      exa_public_confirmation:
+        description: "For reviewed activation: CONFIRM_BOR_AI_EXA_PUBLIC_RELEASE; for rollback: CONFIRM_BOR_AI_EXA_PUBLIC_ROLLBACK"
+        required: false
+        type: string
+        default: ""
       run_tavily_smoke:
         description: "Run one bounded live Tavily web search and one news search after deployment (uses 2 Tavily credits and 2 AI calls)"
         required: true
@@ -78,6 +92,8 @@ jobs:
     environment: production
     env:
       EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
+      EXA_PUBLIC_ROLLOUT: ${{ inputs.exa_public_rollout }}
+      EXA_PUBLIC_CONFIRMATION: ${{ inputs.exa_public_confirmation }}
       BOR_IMAGES_ENABLED: ${{ vars.BOR_IMAGES_ENABLED || 'false' }}
       IMAGE_PILOT_RELEASE_APPROVED: ${{ inputs.enable_image_pilot && 'true' || 'false' }}
       IMAGE_PILOT_CONFIRMATION: ${{ inputs.image_pilot_confirmation }}
@@ -171,6 +187,7 @@ jobs:
           import fs from "node:fs";
           import { buildPreservedTavilyReaderConfig } from "./scripts/reader-preserve-guard.mjs";
           import { prepareExaOwnerSmoke } from "./scripts/exa-owner-smoke-release.mjs";
+          import { prepareExaPublicRelease } from "./scripts/exa-public-release.mjs";
           const config=JSON.parse(fs.readFileSync("wrangler.jsonc","utf8"));
           const desired=config.vars?.URL_READER_ENABLED;
           if (!["true","false"].includes(desired)) throw Error("Candidate URL Reader flag is missing/invalid");
@@ -199,6 +216,10 @@ jobs:
           if(current==="false"&&desired==="true")throw Error("Do not activate external URL Reader without independent security approval");
           const preserveReader=process.env.PRESERVE_ACTIVE_READER==="true";
           const smokeAction=process.env.EXA_OWNER_SMOKE_ACTION;
+          const publicAction=process.env.EXA_PUBLIC_ROLLOUT;
+          if(!["unchanged","enable","disable"].includes(publicAction))throw Error("Invalid public rollout choice");
+          if(!preserveReader&&(publicAction!=="unchanged"||bindings.some(b=>b.name==="BOR_TIERED_SEARCH_ENABLED")))
+            throw Error("Public Exa rollout and preservation require standalone Reader-preserving release");
           if(!["unchanged","enable","disable"].includes(smokeAction))throw Error("Invalid Exa smoke release choice");
           if(!preserveReader && (smokeAction!=="unchanged" || bindings.some(x=>x.name==="BOR_EXA_OWNER_SMOKE_ENABLED")))
             throw Error("Exa owner smoke change or preservation requires the standalone Reader-preserving release");
@@ -215,7 +236,10 @@ jobs:
             const {config: preserved, urlBudget}=buildPreservedTavilyReaderConfig(config,bindings);
             const path="wrangler.reader-preserve.generated.jsonc";
             const reviewed=prepareExaOwnerSmoke(preserved,bindings,smokeAction);
-            fs.writeFileSync(path,JSON.stringify(reviewed,null,2)+"\n");
+            const rollout=prepareExaPublicRelease(reviewed,bindings,publicAction,smokeAction,process.env.EXA_PUBLIC_CONFIRMATION);
+            fs.writeFileSync(path,JSON.stringify(rollout.config,null,2)+"\n");
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_RELEASE_SIGNED_GUEST="+rollout.signedGuest+"\n");
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_UPLOAD_GUEST_SECRET="+rollout.uploadGuestSecret+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_READER_DEPLOY_CONFIG="+path+"\n");
             console.log("Preserving existing Tavily Reader with at most",urlBudget,"URLs per day; no new provider or quota expansion");
           } else if(current==="true"&&desired==="false"&&process.env.ALLOW_READER_SHUTDOWN!=="true") {
@@ -441,11 +465,21 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BOR_PRODUCTION_LUNA_API_KEY: ${{ secrets.BOR_PRODUCTION_LUNA_API_KEY }}
+          BOR_GUEST_SESSION_SECRET: ${{ secrets.BOR_GUEST_SESSION_SECRET }}
         run: |
           set -euo pipefail
           wrangler() { npx --yes wrangler@4.165.0 "$@"; }
           smoke_chat() {
-            curl --fail --silent --show-error --max-time 60 \
+            local -a guest_args=()
+            if [[ "${BOR_RELEASE_SIGNED_GUEST:-false}" == "true" ]]; then
+              local cookie_file="$release_dir/guest-cookies.txt"
+              rm -f "$cookie_file"
+              curl --fail --silent --show-error --max-time 20 -c "$cookie_file" \
+                -H "Origin: $1" -H 'Content-Type: application/json' --data '{}' "$1/api/guest/session" |
+                node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;const d=JSON.parse(s);if(d.ok!==true||d.enabled!==true)throw Error("Signed Guest mint failed");'
+              guest_args=(-b "$cookie_file" -H "Origin: $1")
+            fi
+            curl --fail --silent --show-error --max-time 60 "${guest_args[@]}" \
               -H 'Content-Type: application/json' \
               --data '{"message":"hi bor","agent":"coordinator","language":"id"}' \
               "$1/api/chat" | REQUIRE_LUNA_SUCCESS="${2:-false}" node --input-type=module -e '
@@ -506,12 +540,21 @@ jobs:
           trap 'rm -rf "$release_dir"' EXIT
           upload_output="$release_dir/wrangler-output.jsonl"
           upload_args=()
-          if [[ "$BOR_TEXT_LUNA_PRIMARY" == "true" ]]; then
+          if [[ "$BOR_TEXT_LUNA_PRIMARY" == "true" || "${BOR_UPLOAD_GUEST_SECRET:-false}" == "true" ]]; then
             node --input-type=module - "$release_dir/worker-secrets.json" <<'NODE'
           import fs from "node:fs";
-          const key = process.env.BOR_PRODUCTION_LUNA_API_KEY;
-          if (!key) throw Error("Set BOR_PRODUCTION_LUNA_API_KEY in the production GitHub environment");
-          fs.writeFileSync(process.argv[2], JSON.stringify({ BOR_TEXT_BACKUP_API_KEY: key }), { mode: 0o600 });
+          const values={};
+          if(process.env.BOR_TEXT_LUNA_PRIMARY==="true"){
+            const key=process.env.BOR_PRODUCTION_LUNA_API_KEY;
+            if(!key)throw Error("Set BOR_PRODUCTION_LUNA_API_KEY in the production GitHub environment");
+            values.BOR_TEXT_BACKUP_API_KEY=key;
+          }
+          if(process.env.BOR_UPLOAD_GUEST_SECRET==="true"){
+            const key=process.env.BOR_GUEST_SESSION_SECRET;
+            if(typeof key!=="string"||!/^[0-9a-f]{64}$/i.test(key))throw Error("Owner must set a 32-byte random hex BOR_GUEST_SESSION_SECRET in production GitHub environment");
+            values.BOR_GUEST_SESSION_SECRET=key;
+          }
+          fs.writeFileSync(process.argv[2],JSON.stringify(values),{mode:0o600});
           NODE
             upload_args+=(--secrets-file "$release_dir/worker-secrets.json")
           fi
@@ -541,6 +584,7 @@ jobs:
                 "${{ inputs.allow_reader_shutdown }}" != "true" ]]; then
             BOR_RELEASE_CANDIDATE_VERSION="$version_id" node --input-type=module <<'NODE'
           import { assertExaOwnerSmokeParity } from "./scripts/exa-owner-smoke-release.mjs";
+          import { assertExaPublicParity } from "./scripts/exa-public-release.mjs";
           const account=process.env.CLOUDFLARE_ACCOUNT_ID, token=process.env.CLOUDFLARE_API_TOKEN;
           const activeId=process.env.BOR_EXPECTED_ACTIVE_VERSION, candidateId=process.env.BOR_RELEASE_CANDIDATE_VERSION;
           const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -555,7 +599,9 @@ jobs:
             return json.result;
           }
           const [activeVersion,candidateVersion]=await Promise.all([getVersion(activeId),getVersion(candidateId)]);
-          const result=assertExaOwnerSmokeParity(activeVersion,candidateVersion,process.env.EXA_OWNER_SMOKE_ACTION);
+          const result=process.env.BOR_READER_DEPLOY_CONFIG
+            ? assertExaPublicParity(activeVersion,candidateVersion,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
+            : assertExaOwnerSmokeParity(activeVersion,candidateVersion,process.env.EXA_OWNER_SMOKE_ACTION);
           console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
           NODE
           fi
