@@ -85,7 +85,7 @@ function updateLiveActivity(event){
   let list=body.querySelector(".live-tool-activity");
   if(!list){list=document.createElement("div");list.className="live-tool-activity";list.setAttribute("role","log");list.setAttribute("aria-live","polite");body.append(list);}
   const [icon,idLabel,enLabel]=LIVE_TOOL_LABELS[event.tool];
-  const provider=event.tool==="web_search"&&["OpenAI","Google","Tavily","Brave"].includes(event.provider)?event.provider:"";
+  const provider=event.tool==="web_search"&&["OpenAI","Google","Tavily","Brave","Exa"].includes(event.provider)?event.provider:"";
   const indonesian=window.BORLocale?.current==="id";
   let row=Array.from(list.children).reverse().find(el=>el.dataset.tool===event.tool&&el.dataset.status==="running"&&(!provider||!el.dataset.provider||el.dataset.provider===provider));
   if(!row){if(list.children.length>=24)list.firstElementChild.remove();row=document.createElement("div");row.className="live-tool-row";row.dataset.tool=event.tool;const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("class","ui-icon");svg.setAttribute("aria-hidden","true");const use=document.createElementNS("http://www.w3.org/2000/svg","use");use.setAttribute("href","/workspace-icons.svg#"+icon);svg.append(use);const label=document.createElement("span");row.append(svg,label);list.append(row);}
@@ -1154,7 +1154,7 @@ function appendToolActivity(items) {
     if(!["web_search","read_links"].includes(item?.tool))continue;
     const line=document.createElement("li");
     const noun=item.tool==="web_search"?"Pencarian web":"Pembacaan tautan";
-    const provider=item.tool==="web_search"&&["Tavily","Brave","OpenAI","Google"].includes(item.provider)?" ("+item.provider+")":"";
+    const provider=item.tool==="web_search"&&["Tavily","Brave","OpenAI","Google","Exa"].includes(item.provider)?" ("+item.provider+")":"";
     if(item.version===2){
       const indonesian=window.BORLocale?.current==="id";
       const label=(indonesian?"Pencarian web":"Web search")+provider;
