@@ -330,3 +330,20 @@ test("signed guest multi-agent respects weighted network cap and refunds provisi
     }finally{await app.close();}
   }
 });
+
+
+test("fair admission permits new accounts beyond protected target while capacity remains",async t=>{
+  const {app,post,usage}=await setup({BOR_FAIR_CHAT_ADMISSION:"true",USAGE_SALT:"synthetic-test-only",BOR_FAIR_GUEST_ATTEMPTS:"2",BOR_FAIR_GUEST_FIRST:"0",BOR_FAIR_USER_ATTEMPTS:"4",BOR_FAIR_USER_FIRST:"1"});
+  t.after(()=>app.close());
+  for(let i=0;i<4;i++){
+    const cookie=seedSession(app.db,{id:"sub-extra-"+i,email:"extra-"+i+"@example.com"});
+    assert.equal((await post("halo",{cookie})).status,200);
+  }
+  const extra=seedSession(app.db,{id:"sub-extra-over",email:"extra-over@example.com"});
+  assert.equal((await post("halo",{cookie:extra})).status,429);
+  assert.equal(usage()["user:sub-extra-over"],0);
+  assert.equal((await post("halo",{ip:"10.0.0.11"})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.12"})).status,200);
+  assert.equal((await post("halo",{ip:"10.0.0.13"})).status,429);
+  assert.equal(usage().global,6);
+});
