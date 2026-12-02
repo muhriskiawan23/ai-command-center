@@ -1158,7 +1158,7 @@ function appendToolActivity(items) {
     if(item.version===2){
       const indonesian=window.BORLocale?.current==="id";
       const label=(indonesian?"Pencarian web":"Web search")+provider;
-      line.textContent=label+" · "+(item.status==="completed"?(indonesian?"Selesai":"Completed"):item.status==="partial"?(indonesian?"Jawaban sebagian":"Partial answer"):(item.reason==="admission_unavailable"?(indonesian?"Pencarian belum dapat dijalankan":"Search not admitted"):(indonesian?"Sumber tidak tersedia":"Sources unavailable")));
+      line.textContent=label+" · "+(item.status==="completed"?(indonesian?"Selesai":"Completed"):item.status==="partial"?(indonesian?"Jawaban sebagian":"Partial answer"):(item.reason==="provider_capacity_unavailable"?(indonesian?"Kapasitas sementara tidak tersedia; kuota utuh":"Capacity unavailable; allowance preserved"):item.reason==="admission_unavailable"?(indonesian?"Pencarian belum dapat dijalankan":"Search not admitted"):(indonesian?"Sumber tidak tersedia":"Sources unavailable")));
       if(item.corroboration==="limited")line.textContent+=indonesian?" · Konfirmasi lintas sumber terbatas":" · Limited cross-source corroboration";
     }else line.textContent=noun+provider+" · "+(item.status==="completed"?(Number(item.count)||0)+" sumber berhasil":"Tidak tersedia atau gagal");
     list.append(line);

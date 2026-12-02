@@ -35,3 +35,14 @@ test("unknown admission reason is not presented as a provider search failure or 
   assert.match(answer,/usage limits or access checks/);
   assert.doesNotMatch(answer,/could not find a citable answer/);
 });
+
+test("capacity refusal explicitly preserves the personal allowance in both languages",()=>{
+  const plan={category:"news"};
+  assert.match(formatSearchFallback(plan,"id","","provider_capacity_unavailable"),/Kuota pencarian pribadi tidak terpotong/);
+  assert.match(formatSearchFallback(plan,"en","","provider_capacity_unavailable"),/personal search allowance was not deducted/);
+  const overview="A stable general explanation with sufficient descriptive detail.";
+  const result=formatSearchFallback({category:"education"},"en",overview,"provider_capacity_unavailable");
+  assert.ok(result.startsWith(overview));
+  assert.match(result,/has not been verified/);
+  assert.match(result,/personal search allowance was not deducted/);
+});

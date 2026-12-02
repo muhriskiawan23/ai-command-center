@@ -57,3 +57,86 @@ test("Exa permission failure is terminal, not a fallback to Tavily",async t=>{
   const r=await runTieredSearch(f.env,usage,user,plan,{now});
   assert.equal(r.reason,"provider_permission_error");assert.equal(f.calls.length,1);assert.equal(f.read("feature:web-search:user:quota-user"),1);
 });
+
+test("guest capacity exhaustion preserves each guest's personal quota without upstream calls",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  await consumeUsage(f.env,day,"feature:web-search:exa-pool:guest",10,10);
+  for(const identitySubject of ["guest:quota-guest","guest:other-guest"]){
+    const r=await runTieredSearch(f.env,{day,identitySubject},null,plan,{now});
+    assert.equal(r.reason,"provider_capacity_unavailable");
+    assert.equal(r.diagnostics.personalTurnReleased,true);
+    assert.equal(f.read("feature:web-search:"+identitySubject),0);
+  }
+  assert.equal(f.calls.length,0);
+  assert.equal(f.read("feature:web-search:exa-pool:guest"),10);
+  // The separate Free pool is still available.
+  assert.equal((await runTieredSearch(f.env,usage,user,plan,{now})).results.some(x=>x.ok),true);
+  assert.equal(f.read("feature:web-search:user:quota-user"),1);
+});
+test("both providers locally exhausted refund exactly the provisional Free turn",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  await consumeUsage(f.env,day,"feature:web-search:exa-pool:free",20,20);
+  f.DB.sqlite.prepare("INSERT INTO search_provider_usage(day,provider,attempts,updated_at) VALUES (?,?,?,?)").run(day,"tavily",12,Math.floor(now/1000));
+  await consumeUsage(f.env,day,"feature:web-search:user:quota-user",2,10);
+  const r=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.equal(r.reason,"provider_capacity_unavailable");
+  assert.equal(f.read("feature:web-search:user:quota-user"),2);
+  assert.equal(f.calls.length,0);
+});
+test("global Exa refusal releases its pool reservation and personal turn",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  f.DB.sqlite.prepare("INSERT INTO search_provider_usage(day,provider,attempts,updated_at) VALUES (?,?,?,?)").run(day,"exa",30,Math.floor(now/1000));
+  const r=await runTieredSearch(f.env,guestUsage,null,plan,{now});
+  assert.equal(r.reason,"provider_capacity_unavailable");
+  assert.equal(f.read("feature:web-search:guest:quota-guest"),0);
+  assert.equal(f.read("feature:web-search:exa-pool:guest"),0);
+  assert.equal(f.calls.length,0);
+});
+test("an actual empty Exa result followed by local Tavily exhaustion retains the personal charge",async t=>{
+  const f=fixture(t,()=>Response.json({results:[]}));
+  f.DB.sqlite.prepare("INSERT INTO search_provider_usage(day,provider,attempts,updated_at) VALUES (?,?,?,?)").run(day,"tavily",12,Math.floor(now/1000));
+  const r=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.equal(r.reason,"provider_daily_budget_exhausted");
+  assert.equal(f.read("feature:web-search:user:quota-user"),1);
+  assert.equal(f.calls.length,1);
+});
+
+test("guest pool exhaustion preserves personal turns across independent guests",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  await consumeUsage(f.env,day,"feature:web-search:exa-pool:guest",10,10);
+  for(const identitySubject of ["guest:first","guest:second","guest:first"]){
+    const r=await runTieredSearch(f.env,{day,identitySubject},null,plan,{now});
+    assert.equal(r.reason,"provider_capacity_unavailable");
+    assert.equal(r.diagnostics.personalTurnReleased,true);
+    assert.equal(f.read("feature:web-search:"+identitySubject),0);
+  }
+  assert.equal(f.calls.length,0);
+  assert.equal(f.read("feature:web-search:exa-pool:guest"),10);
+});
+test("Free uses Tavily if Exa pool full; both full preserve personal allowance",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  await consumeUsage(f.env,day,"feature:web-search:exa-pool:free",20,20);
+  const result=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.equal(result.provider,"tavily");
+  assert.equal(f.read("feature:web-search:user:quota-user"),1);
+  f.env.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY="2";
+  const next=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.equal(next.reason,"provider_capacity_unavailable");
+  assert.equal(f.read("feature:web-search:user:quota-user"),1);
+  assert.deepEqual(f.calls,["https://api.tavily.com/search"]);
+});
+
+test("unconfirmed refund fails closed without claiming allowance was restored",async t=>{
+  const f=fixture(t,()=>Response.json({results:[item]}));
+  await consumeUsage(f.env,day,"feature:web-search:exa-pool:guest",10,10);
+  const prepare=f.env.DB.prepare.bind(f.env.DB);
+  f.env.DB.prepare=sql=>{
+    if(sql.startsWith("UPDATE daily_usage SET units = MAX("))return {bind:()=>({run:async()=>({success:false,meta:{changes:0}})})};
+    return prepare(sql);
+  };
+  const r=await runTieredSearch(f.env,guestUsage,null,plan,{now});
+  assert.equal(r.reason,"tier_quota_unavailable");
+  assert.notEqual(r.diagnostics.personalTurnReleased,true);
+  assert.equal(f.read("feature:web-search:guest:quota-guest"),1);
+  assert.equal(f.calls.length,0);
+});
