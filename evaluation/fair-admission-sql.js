@@ -22,6 +22,6 @@ export const admissionSQL = `WITH stats AS (
 )
 INSERT INTO fair_turn(day,pool,identity,request_id)
  SELECT ?1,?2,?3,?4 FROM stats
- WHERE spent<ceiling AND ((repeat=0 AND seen<protected)
- OR (repeat=1 AND spent<ceiling-(protected-seen)))
+ WHERE spent<ceiling AND (repeat=0
+ OR spent<ceiling-MAX(0,protected-seen))
  ON CONFLICT(day,pool,request_id) DO NOTHING RETURNING request_id`;
