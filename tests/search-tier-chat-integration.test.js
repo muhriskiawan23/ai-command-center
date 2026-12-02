@@ -85,3 +85,31 @@ test("exhausted guest provider pool returns a capacity message and preserves per
   assert.equal(calls.length,0);
   assert.equal(env.DB.sqlite.prepare("SELECT SUM(units) AS units FROM daily_usage WHERE day=? AND subject LIKE 'feature:web-search:guest:%'").get(day).units,0);
 });
+
+// Browser sessions, not IP addresses, must be the identity for guest Exa.
+test("signed guests on the same network have independent Exa allowances",async t=>{
+  const {env,calls}=setup();t.after(()=>env.DB.sqlite.close());
+  Object.assign(env,{BOR_SIGNED_GUEST_ENABLED:"true",BOR_GUEST_SESSION_SECRET:"synthetic-guest-session-secret-for-tests-only",BOR_GUEST_NETWORK_DAILY_SESSIONS:"10",BOR_GUEST_NETWORK_DAILY_UNITS:"150"});
+  const headers={Origin:origin,"CF-Connecting-IP":"192.0.2.12"};
+  async function mint(){
+    const res=await worker.fetch(new Request(origin+"/api/guest/session",{method:"POST",headers}),env);
+    assert.equal(res.status,200);
+    const cookie=res.headers.get("Set-Cookie");assert.match(cookie,/^__Host-borai_guest=/);
+    return cookie.split(";")[0];
+  }
+  async function guestChat(cookie){
+    return worker.fetch(new Request(origin+"/api/chat",{method:"POST",headers:{...headers,"Content-Type":"application/json",...(cookie?{Cookie:cookie}:{})},body:JSON.stringify({message:question,language:"en"})}),env);
+  }
+  const a=await mint(),b=await mint();assert.notEqual(a,b);
+  const missing=await guestChat(null);assert.equal(missing.status,409);assert.equal(calls.length,0);
+  for(const cookie of [a,b]){
+    const res=await guestChat(cookie);assert.equal(res.status,200);
+    const data=await res.json();assert.equal(data.toolActivity.find(x=>x.tool==="web_search").provider,"Exa");
+    assert.equal(data.links.find(l=>l.url===source)?.ok,true);
+    const limited=await guestChat(cookie);assert.equal(limited.status,200);
+    assert.equal((await limited.json()).toolActivity.find(x=>x.tool==="web_search").reason,"admission_unavailable");
+  }
+  assert.deepEqual(calls,Array(2).fill("https://api.exa.ai/search"));
+  const rows=env.DB.sqlite.prepare("SELECT units FROM daily_usage WHERE subject LIKE 'feature:web-search:exa-personal:guest:%'").all();
+  assert.equal(rows.length,2);assert.ok(rows.every(row=>row.units===1));
+});
