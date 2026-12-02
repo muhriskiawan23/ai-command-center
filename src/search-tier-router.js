@@ -1,0 +1,86 @@
+import { targetSearchPackage } from "../evaluation/web-search-package-policy.js";
+import { consumeUsage, refundUsage } from "./daily-limits.js";
+import { reserveSearchTurn, searchTurnLimit, separateSearchQuota } from "./web-search-turn-quota.js";
+import { isSearchProviderConfigured, searchExternal } from "./research.js";
+import { validPublicSearchPlan, sensitiveCitationUrl } from "./web-search-v2.js";
+
+// Candidate only. No commercial entitlement, provider access or budget expansion.
+// Use the verified identity already admitted by the chat handler.
+const FALLBACK = new Set(["provider_daily_budget_exhausted","provider_empty_results","provider_no_usable_results","tier_pool_exhausted"]);
+const ATTEMPTS = 2;
+export function tieredSearchEnabled(env) {
+  return env.BOR_WEB_SEARCH_MODE === "tiered" && env.BOR_TIERED_SEARCH_ENABLED === "true" &&
+    env.BOR_WEB_SEARCH_KILL_SWITCH !== "true" && separateSearchQuota(env) &&
+    env.SEARCH_SHARED_BUDGET_ENABLED === "true";
+}
+function attemptLimit(env, provider) {
+  const raw = env["SEARCH_DAILY_ATTEMPT_LIMIT_" + provider.toUpperCase()];
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) return 0;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= ATTEMPTS && n <= (provider === "exa" ? 30 : 10000) ? n : 0;
+}
+export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onSearch,now=Date.now()}={}) {
+  const mode = plan?.category === "news" ? "news" : "web";
+  const empty = (reason,provider) => ({ configured:true, mode, provider, results:[], reason, diagnostics:{attempts:0} });
+  if (!tieredSearchEnabled(env)) return empty("tier_search_disabled");
+  if (!validPublicSearchPlan(plan,500) || (plan.category === "jobs" && plan.cityOnly))
+    return empty("query_without_search_terms");
+  if (!Number.isSafeInteger(now) || !Number.isFinite(new Date(now).getTime()) || usage?.day !== new Date(now).toISOString().slice(0,10))
+    return empty("tier_quota_unavailable");
+  if (signal?.aborted) return empty("search_cancelled");
+  const tier = sessionUser ? "free" : "guest";
+  const policy = targetSearchPackage(tier);
+  // There is no live paid entitlement resolver. Never promote via input.
+  const order = mode === "news" ? ["tavily","exa"] : ["exa","tavily"];
+  const candidates = order.filter(provider => policy.providers.includes(provider))
+    .map(provider => ({provider, selected:{...env,SEARCH_PROVIDER:provider}, limit:attemptLimit(env,provider)}))
+    .filter(({selected,limit}) => limit && isSearchProviderConfigured(selected));
+  if (!candidates.length) return empty("provider_not_configured");
+  // One logical charge for this user turn, even if two providers are tried.
+  // All upstream attempts still require separate provider budget reservations.
+  if (!searchTurnLimit(env,sessionUser?"user":"guest") ||
+      !await reserveSearchTurn(env,usage,sessionUser,"tiered",consumeUsage))
+    return empty("tier_quota_exhausted");
+  let last = empty("provider_not_configured");
+  for (const {provider,selected,limit} of candidates) {
+    if (signal?.aborted) return empty("search_cancelled",provider);
+    let pool;
+    if (provider === "exa") {
+      pool = "feature:web-search:exa-pool:" + tier;
+      const guestCap = Math.floor(limit / 3);
+      const cap = tier === "guest" ? guestCap : limit - guestCap;
+      if (cap < ATTEMPTS) { last = empty("tier_pool_exhausted",provider); continue; }
+      try {
+        if (await consumeUsage(env,usage.day,pool,ATTEMPTS,cap) === null) {
+          last = empty("tier_pool_exhausted",provider); continue;
+        }
+      } catch { return empty("tier_quota_unavailable",provider); }
+    }
+    if (signal?.aborted) {
+      if (pool) await refundUsage(env,usage.day,[{subject:pool,units:ATTEMPTS}]);
+      return empty("search_cancelled",provider);
+    }
+    onSearch?.(provider === "exa" ? "Exa" : "Tavily");
+    // Do not supply options.fetcher: that is the legacy test-only escape from
+    // provider accounting. Tests inject the environment transport instead.
+    try { last = await searchExternal(plan.query,mode,selected,{now,signal}); }
+    catch { return empty("provider_error",provider); }
+    const attempts = last.diagnostics?.attempts;
+    if (pool && Number.isInteger(attempts) && attempts >= 0 && attempts < ATTEMPTS)
+      await refundUsage(env,usage.day,[{subject:pool,units:ATTEMPTS-attempts}]);
+    if (signal?.aborted) return empty("search_cancelled",provider);
+    const results = (last.results || []).filter(item=>{
+      if (!item.url) return !item.ok;
+      try { return !sensitiveCitationUrl(new URL(item.url)); } catch { return false; }
+    });
+    if (results.length !== last.results.length) {
+      last={...last,results};
+      if (!results.some(item=>item.ok)) return {...last,reason:"provider_invalid_response"};
+    }
+    if (last.results.some(item=>item.ok)) return last;
+    // Never retry via a different provider on upstream auth, permission,
+    // rate-limit, moderation, malformed response or uncertain DB failure.
+    if (!FALLBACK.has(last.reason)) return last;
+  }
+  return last;
+}
