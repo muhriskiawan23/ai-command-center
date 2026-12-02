@@ -3,6 +3,7 @@ import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.
 import { qualityOutputLimit, answerDepth, visualAnswerOutputLimit } from "./answer-quality.js";
 import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, searchV2Configured, webSearchUserAllowed } from "./web-search-v2.js";
 import { streamChatSearch } from "./chat-search-progress.js";
+import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
 import { guestAdmission, handleGuestSession } from "./guest-session.js";
 import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
@@ -1676,6 +1677,13 @@ async function handleUsageRoute(request, env) {
         features[name]={used:featureUsed,limit:cap,remaining:Math.max(0,cap-featureUsed)};
       }
     }
+    if (separateSearchQuota(env)) {
+      features ||= {};
+      const cap = searchTurnLimit(env, scope);
+      const featureRow = await env.DB.prepare("SELECT units FROM daily_usage WHERE day = ? AND subject = ?").bind(day, searchTurnSubject(subject)).first();
+      const featureUsed = Math.max(0, Number(featureRow?.units || 0));
+      features.webSearch = { used: featureUsed, limit: cap, remaining: Math.max(0, cap - featureUsed) };
+    }
     return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan", ...(features ? { features } : {}) });
   } catch (error) {
     if (/no such table/i.test(String(error?.message))) return json({ error: "Data penggunaan belum tersedia. Migrasi database perlu diterapkan saat rilis.", code: "usage_unavailable" }, 503);
@@ -1932,7 +1940,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true"
         ? imageVision ? "vision" : (document || spreadsheet || presentation || wordDocument || imageOcr) ? "files" : null
         : null;
-      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge, guest, attachmentFeature);
+      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge, guest, attachmentFeature, researchCharge);
       if (!usage.ok) return usage.response;
       let multiAgentFallback = false;
       if (independentReasoning && useMultiAgent && !await reserveMultiAgentUsage(env, user, usage)) {
@@ -2036,7 +2044,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       if (curated.context) { pages = [pages, curated.context].filter(Boolean).join("\n\n"); links.push(...curated.sources); }
       if (researchMode) {
         onActivity?.("web_search", "running");
-        const search = await searchExternal(message, researchMode, env);
+        const allowed = !researchCharge || await reserveSearchTurn(env, usage, user, "legacy", consumeUsage);
+        const search = allowed
+          ? await searchExternal(message, researchMode, env)
+          : { configured: true, mode: researchMode, results: [], reason: "search_turn_limit_or_unavailable", diagnostics: { attempts: 0 } };
         onActivity?.("web_search", search.reason || !search.configured ? "unavailable" : "completed", search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined);
         toolActivity.push({ tool: "web_search", status: search.reason || !search.configured ? "unavailable" : "completed", provider: search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : "Other", count: (search.results || []).filter(item => item.ok).length });
         // Read up to three eligible result pages through the same SSRF-safe link reader used for user URLs.
@@ -2094,7 +2105,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
             searchPlan = plan;
             searchRequired = true;
             const searchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
-            grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id, onOutcome: value => { searchOutcome = value; } });
+            if (await reserveSearchTurn(env, usage, user, "v2", consumeUsage)) {
+              grounded = await runWebSearchV2(env, plan, { allowGoogle, signal: searchSignal, onSearch, userId: user?.id, onOutcome: value => { searchOutcome = value; } });
+            } else searchOutcome = "admission_unavailable";
             onActivity?.("web_search", grounded?.partial ? "partial" : grounded ? "completed" : "unavailable", grounded?.provider);
             if (grounded?.links.length) links = grounded.links;
             toolActivity.push({ tool: "web_search", status: grounded?.partial ? "partial" : grounded ? "completed" : "unavailable",
