@@ -524,8 +524,9 @@ test("live draft is painted incrementally, preserves manual scrolling, and jump-
   await send(page,"Jelaskan secara lengkap.");
   const draft=page.locator("#typing .live-answer-draft");
   await expect.poll(()=>page.evaluate(()=>{const n=document.querySelector(".live-answer-draft")?.textContent.length||0;return n>0&&n<window.__firstDraftLength;})).toBe(true);
-  await expect.poll(()=>page.evaluate(()=>{const c=document.querySelector("#conversation");return c.scrollHeight-c.clientHeight>400;})).toBe(true);
+  await expect.poll(()=>page.evaluate(()=>{const c=document.querySelector("#conversation");return c.scrollHeight-c.clientHeight>400&&c.scrollHeight-c.scrollTop-c.clientHeight<100;})).toBe(true);
   await page.evaluate(()=>document.querySelector("#conversation").scrollTo({top:0,behavior:"instant"}));
+  await expect.poll(()=>page.evaluate(()=>document.querySelector("#conversation").scrollTop)).toBeLessThan(100);
   const arrow=page.locator("#jumpToLatest");
   await expect(arrow).toBeVisible();
   await page.evaluate(()=>window.__addDraft());
