@@ -17,7 +17,7 @@ function state(m){
 function prerequisites(m){
   const owner=m.get("BOR_FEEDBACK_REPORT_OWNER_ID");
   if(!owner||!(owner.type==="secret_text"||(owner.type==="plain_text"&&typeof owner.text==="string"&&owner.text.trim()))||
-     val(m,"BOR_TEXT_LUNA_PRIMARY")!=="true"||val(m,"BOR_TEXT_AI_DAILY_USD_LIMIT")!=="0.10"||
+     val(m,"BOR_TEXT_LUNA_PRIMARY")!=="true"||!["0.10","0.15"].includes(val(m,"BOR_TEXT_AI_DAILY_USD_LIMIT"))||
      val(m,"BOR_IMAGES_ENABLED")!=="false"||val(m,"URL_READER_ENABLED")!=="true"||
      val(m,"URL_READER_PROVIDER")!=="tavily"||val(m,"TAVILY_EXTRACT_DAILY_URL_LIMIT")!=="8")
     throw Error("Owner stream canary prerequisites not verified");
