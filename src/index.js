@@ -2318,8 +2318,15 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         } else if (useMultiAgent) { onActivity?.("compose", "running"); result = { ...await runMultiAgent(aiEnv, message, history, pages) }; onActivity?.("compose", "completed"); }
         else if (agentId === "coordinator") {
           onActivity?.("compose", "running");
-          const draftAllowed=streamPilot&&!memoryItems.length&&rememberText===null&&!searchRequired&&!links.length;
-          if(streamDiagnostics)streamDiagnostics.route=draftAllowed?"draft_allowed":!streamPilot?streamDiagnostics.route:memoryItems.length?"memory_context":rememberText!==null?"memory_command":"evidence_context";
+          // Saved memory is already scoped to the verified owner session and remains
+          // untrusted user context. Do not disable ordinary chat preview merely
+          // because the owner has saved memories. Explicit memory mutations and
+          // evidence/tool routes remain final-only; output guards stay in place.
+          const draftAllowed=streamPilot&&rememberText===null&&!searchRequired&&!links.length;
+          if(streamDiagnostics){
+            streamDiagnostics.memoryContext=Boolean(memoryContext);
+            streamDiagnostics.route=draftAllowed?"draft_allowed":!streamPilot?streamDiagnostics.route:rememberText!==null?"memory_command":"evidence_context";
+          }
           const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user, visionObservation, allowListCompletion: ordinaryText && !links.length, onDraft:draftAllowed?observedDraft:undefined, onStreamMetric:draftAllowed?recordStreamMetric:undefined });
           onActivity?.("compose", "completed");
           result = { agent: AGENTS.coordinator.name, workflow: "single-agent", agentsUsed: [AGENTS.coordinator.name], response };
