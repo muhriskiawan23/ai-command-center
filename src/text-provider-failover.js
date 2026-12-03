@@ -88,7 +88,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       outputRateMicroUsdPerMillion: OUTPUT_RATE
     }));
     const trackReceipt = env.BOR_LUNA_TEXT_SETTLEMENT_ENABLED === "true" && !tools && (bucket === "guest" || bucket === "user") && messages.every(m => typeof m.content === "string" && !m.tool_calls && m.role !== "tool");
-    let stage = "budget", draft;
+    let stage = "budget", draft, providerChunks=0;
     try {
       const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket, identity, trackReceipt);
       if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
@@ -130,15 +130,17 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       }
       stage = "response";
       // Keep provider chunks internal until the complete answer passes the existing output guard.
-      const result = stream ? await readLunaCompletionStream(response,{signal:providerSignal,...(previewEnabled?{maxBytes:16_000_000,maxTextChars:160_000,onDelta:delta=>draft?.push(delta)}:{})}) : await response.json();
+      const result = stream ? await readLunaCompletionStream(response,{signal:providerSignal,...(previewEnabled?{maxBytes:16_000_000,maxTextChars:160_000,onDelta:delta=>{providerChunks++;draft?.push(delta);}}:{})}) : await response.json();
       const message = result.choices?.[0]?.message;
       const answer = message?.content;
       if ((typeof answer === "string" && answer.trim()) || (Array.isArray(message?.tool_calls) && message.tool_calls.length)) {
         if (trackReceipt && !signal?.aborted && typeof answer === "string" && answer.trim() && !message.tool_calls?.length) {
           await settleMeasuredTextUsage(env, total, result, BACKUP_MODEL, bytes + TEMPLATE_ALLOWANCE, payload.max_tokens, [INPUT_RATE, OUTPUT_RATE]);
         }
-        if(draft&&!draft.finish(answer))return {response:"",borProtectedOutput:true,borTextBackupModel:BACKUP_MODEL,borTextLunaPrimary:preferLuna};
-        return { choices: [{ message, ...(result.choices[0].finish_reason === "length" ? { finish_reason: "length" } : {}) }], response: typeof answer === "string" ? answer : "", borTextBackupModel: BACKUP_MODEL, borTextLunaPrimary: preferLuna };
+        const protectedOutput=draft&&!draft.finish(answer);
+        const streamMetrics=draft?{borStreamMetrics:{providerChunks,guard:draft.diagnosticStatus(),outputTokens:Number.isSafeInteger(result.usage?.completion_tokens)&&result.usage.completion_tokens>=0&&result.usage.completion_tokens<=payload.max_tokens?result.usage.completion_tokens:null}}:{};
+        if(protectedOutput)return {response:"",borProtectedOutput:true,borTextBackupModel:BACKUP_MODEL,borTextLunaPrimary:preferLuna,...streamMetrics};
+        return { choices: [{ message, ...(result.choices[0].finish_reason === "length" ? { finish_reason: "length" } : {}) }], response: typeof answer === "string" ? answer : "", borTextBackupModel: BACKUP_MODEL, borTextLunaPrimary: preferLuna,...streamMetrics };
       }
       draft?.reset();
       report("empty_response");

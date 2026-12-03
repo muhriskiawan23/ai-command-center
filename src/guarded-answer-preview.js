@@ -44,6 +44,8 @@ export function createGuardedDraft(env,systemMessages,send){
       text=typeof full==="string"?full:text;
       return !blocked&&verify();
     },
+    // Report only a fixed category, never the buffer or credential length.
+    diagnosticStatus(){return blocked?"protected":hold===Infinity?"final_only_guard":sent?"released":"buffered";},
     reset
   };
 }

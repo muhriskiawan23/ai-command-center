@@ -52,6 +52,8 @@ export async function runIsolatedChatStream({apiKey,fetcher=fetch}={}){
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   const data=final?.data;
   if(providerCalls!==1||fallbackCalls!==0||resetCount!==0||draftCount<1||firstPreviewMs===null||final?.status!==200||!data?.saved||typeof data.response!=="string"||!data.response.startsWith(preview)||data.response.length<=preview.length)throw Error("stream or final validation failed");
+  const diagnostic=data.streamDiagnostics;
+  if(diagnostic?.route!=="agent_eligible"||diagnostic.provider!=="luna"||diagnostic.guard!=="released"||diagnostic.requestedTokens!==8192||diagnostic.draftChunks!==draftCount||diagnostic.providerChunks<1||diagnostic.resets!==0||!Number.isFinite(diagnostic.firstDraftMs))throw Error("owner stream diagnostic mismatch");
   const saved=db.sqlite.prepare("SELECT content FROM messages WHERE role='assistant'").all();
   if(saved.length!==1||saved[0].content!==data.response)throw Error("canonical persistence failed");
   const reservedMicroUsd=db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject=?").get(LUNA_TEXT_BUDGET_COUNTER)?.units;

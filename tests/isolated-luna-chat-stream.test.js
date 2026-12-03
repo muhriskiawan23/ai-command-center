@@ -50,6 +50,7 @@ test("streaming flags alone cannot activate preview or extended output for a non
    assert.equal(final.status,200);
    assert.equal(final.data.response,text);
    assert.equal(final.data.saved,true);
+   assert.equal(final.data.streamDiagnostics,undefined);
   }finally{globalThis.fetch=originalFetch;db.sqlite.close();}
  }
 });

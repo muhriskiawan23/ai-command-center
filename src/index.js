@@ -462,6 +462,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
   // That guard must not accidentally disable counted-list completion.
   const listTarget = completionEligible && options.allowListCompletion === true ? requestedListCount(userMessage) : 0;
   const previewEligible=completionEligible&&!listTarget&&typeof options.onDraft==="function"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true";
+  options.onStreamMetric?.({route:previewEligible?"agent_eligible":!completionEligible?"completion_ineligible":listTarget?"counted_list":"preview_ineligible"});
   if(completionEligible) messages[0].content += "\n\nANSWER COMPLETENESS: Match the requested depth and format. Answer all requested parts before optional commentary. Do not shorten a complex answer merely to fit a default style. Be concise when asked. Do not promise unsupported facts or invent missing evidence.";
   if(listTarget) messages[0].content += "\n\nCOUNTED LIST: Return exactly the requested number of entries. Number each entry sequentially from 1. One concise item per line, no repeated entries, no introductory or concluding prose.";
   const selection = selectModel({ task: taskProfile });
@@ -579,7 +580,14 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     let generated;
     let primaryError=null;
     try {
+      if(previewCall)options.onStreamMetric?.({requestedTokens:maxTokens});
       generated=await env.AI.run(modelId,payload,previewCall?{onDraft:options.onDraft,lunaLongOutput:true}:undefined);
+      // Only a fixed model outcome is needed; the canonical answer remains unchanged.
+      if(previewCall){
+        const metrics=generated?.borStreamMetrics;
+        options.onStreamMetric?.({provider:generated?.borProtectedOutput?"protected_output":generated?.borLunaFallbackReason?"fallback":generated?.borTextBackupModel?"luna":"other",finishReason:isOutputTokenLimited(generated)?"length":"not_length",
+          ...(metrics?{providerChunks:metrics.providerChunks,guard:metrics.guard,outputTokens:metrics.outputTokens}:{})});
+      }
       let toolMessages = modelMessages.map((message) => ({ ...message }));
       let toolExecutions = 0;
       while (toolDefinitions.length && extractGitHubToolCalls(generated).length && toolExecutions < 2) {
@@ -2076,6 +2084,17 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
       const streamPilot = env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
+      // Report fixed operational categories to the authenticated owner only.
+      // This does not grant preview access, change budgets or log message contents.
+      const streamDiagnostics = env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&Boolean(env.BOR_FEEDBACK_REPORT_OWNER_ID)&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&sameOrigin(request)
+        ? { route: streamPilot?"pending":typeof onDraft!=="function"?"transport_unavailable":"pilot_ineligible", provider:"not_attempted", requestedTokens:0, draftChunks:0, resets:0, firstDraftMs:null } : null;
+      const streamStarted=Date.now();
+      const recordStreamMetric=streamDiagnostics?metric=>Object.assign(streamDiagnostics,metric):undefined;
+      const observedDraft=streamDiagnostics&&typeof onDraft==="function"?event=>{
+        if(event?.type==="draft_delta"){streamDiagnostics.draftChunks++;if(streamDiagnostics.firstDraftMs===null)streamDiagnostics.firstDraftMs=Date.now()-streamStarted;}
+        else if(event?.type==="draft_reset")streamDiagnostics.resets++;
+        onDraft(event);
+      }:onDraft;
       const perCallMs = streamPilot ? 105_000 : positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
       const budgetMs = streamPilot ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVision ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
       const deadline = Date.now() + budgetMs;
@@ -2299,7 +2318,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         } else if (useMultiAgent) { onActivity?.("compose", "running"); result = { ...await runMultiAgent(aiEnv, message, history, pages) }; onActivity?.("compose", "completed"); }
         else if (agentId === "coordinator") {
           onActivity?.("compose", "running");
-          const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user, visionObservation, allowListCompletion: ordinaryText && !links.length, onDraft:streamPilot&&!memoryItems.length&&rememberText===null&&!searchRequired&&!links.length?onDraft:undefined });
+          const draftAllowed=streamPilot&&!memoryItems.length&&rememberText===null&&!searchRequired&&!links.length;
+          if(streamDiagnostics)streamDiagnostics.route=draftAllowed?"draft_allowed":!streamPilot?streamDiagnostics.route:memoryItems.length?"memory_context":rememberText!==null?"memory_command":"evidence_context";
+          const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user, visionObservation, allowListCompletion: ordinaryText && !links.length, onDraft:draftAllowed?observedDraft:undefined, onStreamMetric:draftAllowed?recordStreamMetric:undefined });
           onActivity?.("compose", "completed");
           result = { agent: AGENTS.coordinator.name, workflow: "single-agent", agentsUsed: [AGENTS.coordinator.name], response };
         } else {
@@ -2344,6 +2365,12 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           }
         }
         if (!capabilityOverview && !arithmeticRequest) Object.assign(result, summarizeModelTrace(modelTrace));
+        if(streamDiagnostics){
+          if(streamDiagnostics.route==="pending")streamDiagnostics.route=searchRequired?"search_route":"non_chat_route";
+          // Only fixed categories, counts and durations. No prompt, answer, identity or secrets.
+          result.streamDiagnostics={...streamDiagnostics,elapsedMs:Date.now()-streamStarted};
+          try{console.log({event:"BOR_OWNER_STREAM_DIAGNOSTIC",...result.streamDiagnostics});}catch{}
+        }
         if (!equivalentReport && !arithmeticRequest && visionObservation && /\b(?:soal|hitung|perhitungan|selesaikan|calculate|solve|compute|exercise|problem|equation)\b/i.test(message) && typeof result.response === "string" && !searchRequired && !capabilityOverview) {
           const arithmetic = inspectArithmeticClaims(result.response);
           if (arithmetic.checked) {
