@@ -66,8 +66,18 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       ? `user:${user.id}`
       : guestSession?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const subjectLimit = dailyLimit(env, scope);
-    const accountUnits = searchAccountUnits(env, units, legacySearchCharge);
-    if (attachmentFeature === "files") {
+    const accountUnits = user && env.BOR_FREE_FEATURE_ISOLATION === "true" ? 1 : searchAccountUnits(env, units, legacySearchCharge);
+    if (attachmentFeature === "reasoning") {
+      // Separate Free reasoning admission, with the full weighted global charge.
+      // Do not accept this mode unless it was selected server-side and opted in.
+      if (!user || env.BOR_FREE_FEATURE_ISOLATION !== "true" || env.BOR_SEPARATE_MULTI_AGENT_QUOTA !== "true" || units < MULTI_AGENT_UNITS)
+        return {ok:false,response:json({error:"Kuota reasoning tidak tersedia."},503)};
+      const feature=multiAgentSubject(subject);
+      const limit=multiAgentDailyLimit(env,scope);
+      if (await consumeUsage(env,day,feature,1,limit)===null)
+        return {ok:false,reasoningLimit:true,response:json({error:"Batas reasoning harian tercapai.",code:"reasoning_daily_limit"},429,{"Retry-After":String(secondsUntilNextUtcDay())})};
+      charges.push({subject:feature,units:1});
+    } else if (attachmentFeature === "files") {
       const feature = fileQuotaSubject(subject);
       const limit = fileDailyLimit(env, scope);
       if (await consumeUsage(env, day, feature, 1, limit) === null)

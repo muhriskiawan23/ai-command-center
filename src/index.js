@@ -1692,7 +1692,7 @@ async function handleUsageRoute(request, env) {
         features.exaSearch = { used: exaUsed, limit: exaCap, remaining: Math.max(0, exaCap-exaUsed) };
       }
     }
-    return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan", ...(features ? { features } : {}) });
+    return json({ scope, day, used, limit, remaining, capacity, resetsAt, unit: "unit penggunaan", ...(user && env.BOR_FREE_FEATURE_ISOLATION === "true" ? { independentFeatureQuotas: true } : {}), ...(features ? { features } : {}) });
   } catch (error) {
     if (/no such table/i.test(String(error?.message))) return json({ error: "Data penggunaan belum tersedia. Migrasi database perlu diterapkan saat rilis.", code: "usage_unavailable" }, 503);
     console.error("Usage lookup failed:", safeError(error));
@@ -1944,17 +1944,30 @@ async function handleWorkerRequest(request, env, onSearch, onActivity) {
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
-      const independentReasoning = env.BOR_SEPARATE_MULTI_AGENT_QUOTA === "true";
+      const freeIsolation = env.BOR_FREE_FEATURE_ISOLATION === "true";
+      const independentReasoning = env.BOR_SEPARATE_MULTI_AGENT_QUOTA === "true" && (!freeIsolation || Boolean(user));
       const guest = user ? null : await guestAdmission(request, env, usageDay());
       if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia. Muat ulang halaman atau coba lagi.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
       if (guest && !sameOrigin(request)) return json({error:"Origin tidak valid."},403);
-      const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true"
+      const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true" && (!freeIsolation || Boolean(user))
         ? imageVision ? "vision" : (document || spreadsheet || presentation || wordDocument || imageOcr) ? "files" : null
         : null;
-      const usage = await enforceDailyLimits(env, request, user, (useMultiAgent && !independentReasoning ? MULTI_AGENT_UNITS : 1) + (imageVision ? 2 : 0) + linkCharge + researchCharge, guest, attachmentFeature, researchCharge);
-      if (!usage.ok) return usage.response;
+      // A standalone Free reasoning turn reserves its own allowance before the
+      // standard chat quota. Attachments keep their separate admission and any
+      // additional multi-agent cost remains covered by the existing reservation.
+      const isolatedReasoning = freeIsolation && independentReasoning && useMultiAgent && !attachmentFeature;
+      const extras = (imageVision ? 2 : 0) + linkCharge + researchCharge;
+      let usage = await enforceDailyLimits(env, request, user, (isolatedReasoning || (useMultiAgent && !independentReasoning) ? MULTI_AGENT_UNITS : 1) + extras, guest, isolatedReasoning ? "reasoning" : attachmentFeature, researchCharge);
       let multiAgentFallback = false;
-      if (independentReasoning && useMultiAgent && !await reserveMultiAgentUsage(env, user, usage)) {
+      if (isolatedReasoning && !usage.ok && usage.reasoningLimit === true) {
+        // Only a confirmed personal ceiling may switch to ordinary chat.
+        // Shared capacity refusal or uncertain database failures are not bypassed.
+        useMultiAgent = false;
+        multiAgentFallback = true;
+        usage = await enforceDailyLimits(env, request, user, 1 + extras, guest, null, researchCharge);
+      }
+      if (!usage.ok) return usage.response;
+      if (!isolatedReasoning && independentReasoning && useMultiAgent && !await reserveMultiAgentUsage(env, user, usage)) {
         useMultiAgent = false;
         multiAgentFallback = true;
       }

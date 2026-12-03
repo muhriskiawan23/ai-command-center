@@ -347,3 +347,41 @@ test("fair admission permits new accounts beyond protected target while capacity
   assert.equal((await post("halo",{ip:"10.0.0.13"})).status,429);
   assert.equal(usage().global,6);
 });
+
+
+test("Free isolated reasoning works after standard chat is exhausted; shared cost remains weighted",async t=>{
+  const {app,post,usage}=await setup({BOR_FREE_FEATURE_ISOLATION:"true",BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",BOR_MULTI_AGENT_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"1",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const cookie=seedSession(app.db,ALICE);
+  assert.equal((await post("halo",{cookie})).status,200);
+  const reasoning=await post(MULTI,{cookie});assert.equal(reasoning.status,200);assert.notEqual((await reasoning.json()).multiAgentFallback,true);
+  assert.equal(usage()["user:sub-alice"],1);assert.equal(usage()["feature:multi-agent:user:sub-alice"],1);assert.equal(usage().global,4);
+  assert.equal((await post(MULTI,{cookie})).status,429);
+  const data=await (await fetch(app.url+"/api/usage",{headers:{Cookie:"__Host-borai_session="+cookie}})).json();
+  assert.equal(data.independentFeatureQuotas,true);assert.deepEqual(data.features.multiAgent,{used:1,limit:1,remaining:0});
+});
+test("Free reasoning ceiling falls back to one ordinary message; no Guest quota expansion",async t=>{
+  const {app,post,usage}=await setup({BOR_FREE_FEATURE_ISOLATION:"true",BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",BOR_MULTI_AGENT_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"2",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const cookie=seedSession(app.db,ALICE);
+  assert.equal((await post(MULTI,{cookie})).status,200);assert.equal(usage()["user:sub-alice"]??0,0);
+  const fallback=await post(MULTI,{cookie});assert.equal(fallback.status,200);assert.equal((await fallback.json()).multiAgentFallback,true);
+  assert.equal(usage()["user:sub-alice"],1);assert.equal(usage().global,4);
+  assert.equal((await post(MULTI)).status,200);assert.equal(usage().guest,3);assert.equal(usage().global,7);
+});
+test("Free independent reasoning cannot bypass global capacity or lose its quota on known refusal",async t=>{
+  const {app,post,usage}=await setup({BOR_FREE_FEATURE_ISOLATION:"true",BOR_SEPARATE_MULTI_AGENT_QUOTA:"true",BOR_MULTI_AGENT_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"2",DAILY_LIMIT_GLOBAL:"2"});
+  t.after(()=>app.close());
+  const cookie=seedSession(app.db,ALICE);
+  const denied=await post(MULTI,{cookie});assert.equal(denied.status,429);assert.equal((await denied.json()).scope,"global");
+  assert.equal(usage()["feature:multi-agent:user:sub-alice"],0);assert.equal(usage()["user:sub-alice"]??0,0);assert.equal(app.aiCalls.length,0);
+  assert.equal((await post("halo",{cookie})).status,200);
+});
+test("Free file quota remains usable after standard chat ceiling; Guest file admission is unchanged",async t=>{
+  const {app,post,usage}=await setup({BOR_FREE_FEATURE_ISOLATION:"true",BOR_SEPARATE_ATTACHMENT_QUOTA:"true",BOR_FILE_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"1",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const cookie=seedSession(app.db,ALICE);assert.equal((await post("halo",{cookie})).status,200);
+  const file=(token)=>fetch(app.url+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json",Origin:app.url,...(token?{Cookie:"__Host-borai_session="+token}:{})},body:JSON.stringify({message:"Ringkas laporan ini.",document:{name:"report.pdf",content:"A synthetic report."}})});
+  assert.equal((await file(cookie)).status,200);assert.equal(usage()["user:sub-alice"],1);assert.equal(usage()["feature:files:user:sub-alice"],1);
+  assert.equal((await file(cookie)).status,429);assert.equal((await file()).status,200);assert.equal(usage().guest,1);
+});

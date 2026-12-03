@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validateImageVision, analyzeImageWithVision, buildImageVisionContext, VISION_MODEL, VISION_MAX_REQUEST_BYTES, reserveVisionDailyUsage, VisionInferenceError, classifyVisionFailure, extractVisionAnswer } from "../src/image-vision.js";
-import { createD1, startHarness } from "./e2e/harness.js";
+import { createD1, startHarness, seedSession } from "./e2e/harness.js";
 import { prepareImageForVision } from "../public/image-vision.js";
 import { visualAnswerOutputLimit } from "../src/answer-quality.js";
 
@@ -209,4 +209,18 @@ test("numeric image problems receive a bounded detailed answer even with a short
  assert.equal(visualAnswerOutputLimit(950,"coordinator","Bantuin gw soal tersebut",""),950);
  assert.equal(visualAnswerOutputLimit(2200,"writer","Solve",observation),2200);
  assert.equal(visualAnswerOutputLimit(950,"translator","Terjemahkan",observation),950);
+});
+
+
+test("isolated Free vision succeeds after chat quota exhaustion and retains weighted global and vision caps",async t=>{
+  const app=await startHarness({extraEnv:{BOR_FREE_FEATURE_ISOLATION:"true",BOR_SEPARATE_ATTACHMENT_QUOTA:"true",BOR_FILE_DAILY_LIMIT_USER:"5",DAILY_LIMIT_USER:"1",DAILY_LIMIT_GLOBAL:"10",VISION_DAILY_LIMIT_USER:"1"}});
+  t.after(()=>app.close());
+  const cookie=seedSession(app.db,{id:"isolated-vision-user",email:"vision@example.invalid"});
+  const headers={"Content-Type":"application/json",Origin:app.url,Cookie:"__Host-borai_session="+cookie};
+  const post=body=>fetch(app.url+"/api/chat",{method:"POST",headers:{...headers,...(body.imageVision?{"X-BOR-Vision":"1"}:{})},body:JSON.stringify(body)});
+  assert.equal((await post({message:"halo"})).status,200);
+  assert.equal((await post({message:"Apa isi foto ini?",imageVision:photo})).status,200);
+  const read=subject=>app.db.sqlite.prepare("SELECT units FROM daily_usage WHERE subject=?").get(subject)?.units??0;
+  assert.equal(read("user:isolated-vision-user"),1);assert.equal(read("vision-user:isolated-vision-user"),1);assert.equal(read("vision-global"),1);assert.equal(read("global"),4);
+  const denied=await post({message:"Apa isi foto ini?",imageVision:photo});assert.equal(denied.status,429);assert.equal((await denied.json()).code,"vision_daily_limit");assert.equal(read("global"),4);
 });

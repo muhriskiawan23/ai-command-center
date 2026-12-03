@@ -12,6 +12,15 @@ on:
           - unchanged
           - enable
           - disable
+      free_feature_quotas:
+        description: "Enable reviewed independent Free feature quotas or disable them; unchanged preserves active settings"
+        type: choice
+        required: true
+        default: unchanged
+        options:
+          - unchanged
+          - enable
+          - disable
       exa_public_rollout:
         description: "Explicit bounded Guest/Free Exa rollout or rollback; unchanged preserves active state"
         type: choice
@@ -92,6 +101,7 @@ jobs:
     environment: production
     env:
       EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
+      FREE_FEATURE_QUOTAS: ${{ inputs.free_feature_quotas }}
       EXA_PUBLIC_ROLLOUT: ${{ inputs.exa_public_rollout }}
       EXA_PUBLIC_CONFIRMATION: ${{ inputs.exa_public_confirmation }}
       BOR_IMAGES_ENABLED: ${{ vars.BOR_IMAGES_ENABLED || 'false' }}
@@ -188,6 +198,7 @@ jobs:
           import { buildPreservedTavilyReaderConfig } from "./scripts/reader-preserve-guard.mjs";
           import { prepareExaOwnerSmoke } from "./scripts/exa-owner-smoke-release.mjs";
           import { prepareExaPublicRelease } from "./scripts/exa-public-release.mjs";
+          import { prepareFreeFeatureRelease } from "./scripts/free-feature-release.mjs";
           const config=JSON.parse(fs.readFileSync("wrangler.jsonc","utf8"));
           const desired=config.vars?.URL_READER_ENABLED;
           if (!["true","false"].includes(desired)) throw Error("Candidate URL Reader flag is missing/invalid");
@@ -217,6 +228,10 @@ jobs:
           const preserveReader=process.env.PRESERVE_ACTIVE_READER==="true";
           const smokeAction=process.env.EXA_OWNER_SMOKE_ACTION;
           const publicAction=process.env.EXA_PUBLIC_ROLLOUT;
+          const freeAction=process.env.FREE_FEATURE_QUOTAS;
+          if(!["unchanged","enable","disable"].includes(freeAction))throw Error("Invalid Free quota release choice");
+          if(!preserveReader&&(freeAction!=="unchanged"||bindings.some(b=>b.name==="BOR_FREE_FEATURE_ISOLATION")))
+            throw Error("Free quota activation or preservation requires standalone Reader-preserving release");
           if(!["unchanged","enable","disable"].includes(publicAction))throw Error("Invalid public rollout choice");
           if(!preserveReader&&(publicAction!=="unchanged"||bindings.some(b=>b.name==="BOR_TIERED_SEARCH_ENABLED")))
             throw Error("Public Exa rollout and preservation require standalone Reader-preserving release");
@@ -237,7 +252,8 @@ jobs:
             const path="wrangler.reader-preserve.generated.jsonc";
             const reviewed=prepareExaOwnerSmoke(preserved,bindings,smokeAction);
             const rollout=prepareExaPublicRelease(reviewed,bindings,publicAction,smokeAction,process.env.EXA_PUBLIC_CONFIRMATION);
-            fs.writeFileSync(path,JSON.stringify(rollout.config,null,2)+"\n");
+            const quotaConfig=prepareFreeFeatureRelease(rollout.config,bindings,freeAction,publicAction,smokeAction);
+            fs.writeFileSync(path,JSON.stringify(quotaConfig,null,2)+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_RELEASE_SIGNED_GUEST="+rollout.signedGuest+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_UPLOAD_GUEST_SECRET="+rollout.uploadGuestSecret+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_READER_DEPLOY_CONFIG="+path+"\n");
@@ -584,7 +600,7 @@ jobs:
                 "${{ inputs.allow_reader_shutdown }}" != "true" ]]; then
             BOR_RELEASE_CANDIDATE_VERSION="$version_id" node --input-type=module <<'NODE'
           import { assertExaOwnerSmokeParity } from "./scripts/exa-owner-smoke-release.mjs";
-          import { assertExaPublicParity } from "./scripts/exa-public-release.mjs";
+          import { assertFreeFeatureParity } from "./scripts/free-feature-release.mjs";
           const account=process.env.CLOUDFLARE_ACCOUNT_ID, token=process.env.CLOUDFLARE_API_TOKEN;
           const activeId=process.env.BOR_EXPECTED_ACTIVE_VERSION, candidateId=process.env.BOR_RELEASE_CANDIDATE_VERSION;
           const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -600,7 +616,7 @@ jobs:
           }
           const [activeVersion,candidateVersion]=await Promise.all([getVersion(activeId),getVersion(candidateId)]);
           const result=process.env.BOR_READER_DEPLOY_CONFIG
-            ? assertExaPublicParity(activeVersion,candidateVersion,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
+            ? assertFreeFeatureParity(activeVersion,candidateVersion,process.env.FREE_FEATURE_QUOTAS,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
             : assertExaOwnerSmokeParity(activeVersion,candidateVersion,process.env.EXA_OWNER_SMOKE_ACTION);
           console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
           NODE
