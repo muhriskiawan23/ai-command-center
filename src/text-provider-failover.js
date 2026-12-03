@@ -81,22 +81,36 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       !tool.function.parameters || typeof tool.function.parameters !== "object")) { report("unsupported_tools"); return null; }
     const bytes = new TextEncoder().encode(JSON.stringify({ messages, tools })).length;
     if (bytes > 64_000) { report("input_limit"); return null; }
-    const reserved = Number(calculateProviderCostMicroUsd({
+    const costFor = outputTokens => Number(calculateProviderCostMicroUsd({
       inputTokens: bytes + TEMPLATE_ALLOWANCE,
-      outputTokens: payload.max_tokens,
+      outputTokens,
       inputRateMicroUsdPerMillion: INPUT_RATE,
       outputRateMicroUsdPerMillion: OUTPUT_RATE
     }));
     const trackReceipt = env.BOR_LUNA_TEXT_SETTLEMENT_ENABLED === "true" && !tools && (bucket === "guest" || bucket === "user") && messages.every(m => typeof m.content === "string" && !m.tool_calls && m.role !== "tool");
     let stage = "budget", draft, providerChunks=0;
     try {
-      const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket, identity, trackReceipt);
+      // Only a verified server-side owner preview can lower its allowance.
+      // A rejected atomic reservation changes no counters. Never retry a paid
+      // provider request, cross a pool, or lower the limit on storage errors.
+      const day=usageDay();
+      let admittedTokens=payload.max_tokens;
+      let total = await reserveProviderBudget(env, day, "luna", COUNTER, costFor(admittedTokens), limit, tools ? "other" : bucket, identity, trackReceipt);
+      if(total===null&&previewEnabled&&options.lunaLongOutput===true){
+        for(const candidate of [4096,2200]){
+          if(candidate>=admittedTokens)continue;
+          if(signal?.aborted)break;
+          admittedTokens=candidate;
+          total=await reserveProviderBudget(env,day,"luna",COUNTER,costFor(admittedTokens),limit,bucket,identity,trackReceipt);
+          if(total!==null)break;
+        }
+      }
       if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
       stage = "provider";
       // Opt-in reasoning only on longer, tool-free requests. The existing metered
       // completion cap includes reasoning tokens; no extra provider call is added.
       const enhancedReasoning = (env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true" || bucket === "other") && env.BOR_ANSWER_QUALITY_PROFILE === "enhanced" &&
-        env.BOR_TEXT_LUNA_REASONING_LOW_ENABLED === "true" && payload.max_tokens >= 1800 && !tools &&
+        env.BOR_TEXT_LUNA_REASONING_LOW_ENABLED === "true" && admittedTokens >= 1800 && !tools &&
         !messages.some(message => message.role === "tool" || message.tool_calls);
       // Allow a bounded connection/response window while preserving the outer request deadline.
       const stream = env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && (env.BOR_LUNA_BROWSER_STREAM_ENABLED !== "true" || previewEnabled) && !tools && !messages.some(m=>m.role==="tool"||m.tool_calls);
@@ -112,7 +126,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         },
         body: JSON.stringify({
           model: BACKUP_MODEL, messages, store: false, reasoning_effort: enhancedReasoning ? "low" : "none",
-          max_completion_tokens: payload.max_tokens,
+          max_completion_tokens: admittedTokens,
           ...(stream ? { stream:true,stream_options:{include_usage:true} } : {}),
           ...(tools ? { tools, tool_choice: "auto" } : {})
         }),
@@ -135,10 +149,10 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       const answer = message?.content;
       if ((typeof answer === "string" && answer.trim()) || (Array.isArray(message?.tool_calls) && message.tool_calls.length)) {
         if (trackReceipt && !signal?.aborted && typeof answer === "string" && answer.trim() && !message.tool_calls?.length) {
-          await settleMeasuredTextUsage(env, total, result, BACKUP_MODEL, bytes + TEMPLATE_ALLOWANCE, payload.max_tokens, [INPUT_RATE, OUTPUT_RATE]);
+          await settleMeasuredTextUsage(env, total, result, BACKUP_MODEL, bytes + TEMPLATE_ALLOWANCE, admittedTokens, [INPUT_RATE, OUTPUT_RATE]);
         }
         const protectedOutput=draft&&!draft.finish(answer);
-        const streamMetrics=draft?{borStreamMetrics:{providerChunks,guard:draft.diagnosticStatus(),outputTokens:Number.isSafeInteger(result.usage?.completion_tokens)&&result.usage.completion_tokens>=0&&result.usage.completion_tokens<=payload.max_tokens?result.usage.completion_tokens:null}}:{};
+        const streamMetrics=draft?{borStreamMetrics:{admittedTokens,providerChunks,guard:draft.diagnosticStatus(),outputTokens:Number.isSafeInteger(result.usage?.completion_tokens)&&result.usage.completion_tokens>=0&&result.usage.completion_tokens<=admittedTokens?result.usage.completion_tokens:null}}:{};
         if(protectedOutput)return {response:"",borProtectedOutput:true,borTextBackupModel:BACKUP_MODEL,borTextLunaPrimary:preferLuna,...streamMetrics};
         return { choices: [{ message, ...(result.choices[0].finish_reason === "length" ? { finish_reason: "length" } : {}) }], response: typeof answer === "string" ? answer : "", borTextBackupModel: BACKUP_MODEL, borTextLunaPrimary: preferLuna,...streamMetrics };
       }
