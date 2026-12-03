@@ -68,7 +68,7 @@ function markdown(input) {
     }
     row.append(avatar,body);messagesEl.append(row);if(scroll)jumpChatBottom();else updateJumpButton();
   }
-function showTyping(){clearDraftQueue();draftFollow=true;const row=document.createElement("article");row.className="message assistant";row.id="typing";row.innerHTML='<div class="avatar">✳</div><div class="message-body"><span class="typing"><span></span><span></span><span></span></span></div>' ;messagesEl.append(row);jumpChatBottom()}
+function showTyping(){clearDraftQueue();draftStats={paintFrames:0,bufferDrains:0,maxBatchChars:0,finalTailChars:0};draftFollow=true;const row=document.createElement("article");row.className="message assistant";row.id="typing";row.innerHTML='<div class="avatar">✳</div><div class="message-body"><span class="typing"><span></span><span></span><span></span></span></div>' ;messagesEl.append(row);jumpChatBottom()}
 const LIVE_TOOL_LABELS = Object.freeze({
   web_search:["search","Menelusuri web","Searching the web"],
   read_links:["link","Memeriksa tautan","Reading links"],
@@ -80,6 +80,7 @@ const LIVE_TOOL_LABELS = Object.freeze({
   compose:["write","Menyusun jawaban","Preparing answer"]
 });
 let draftFrame=0,draftQueue="",draftNode=null,draftFollow=true,lastChatTop=0;
+let draftLastArrival=null,draftLastPaint=null,draftCredit=0,draftRate=65,draftFinalUntil=0,draftStats=null;
 function nearChatBottom(){return conversation.scrollHeight-conversation.scrollTop-conversation.clientHeight<100;}
 function jumpChatBottom(){conversation.scrollTo({top:conversation.scrollHeight,behavior:"instant"});lastChatTop=conversation.scrollTop;updateJumpButton();}
 function reconcileChatScroll(){
@@ -90,25 +91,60 @@ function reconcileChatScroll(){
 }
 function followIncomingText(){reconcileChatScroll();return draftFollow&&nearChatBottom();}
 function updateJumpButton(){const button=$("jumpToLatest");if(button)button.hidden=messagesEl.hidden||nearChatBottom();}
-function clearDraftQueue(){if(draftFrame)cancelAnimationFrame(draftFrame);draftFrame=0;draftQueue="";draftNode=null;}
-function paintDraft(){
+function clearDraftQueue(){if(draftFrame)cancelAnimationFrame(draftFrame);draftFrame=0;draftQueue="";draftNode=null;draftLastArrival=null;draftLastPaint=null;draftCredit=0;draftRate=65;draftFinalUntil=0;}
+// Render only server-approved text. Use elapsed time rather than characters
+// per frame, and absorb small delivery bursts instead of draining each one
+// immediately. No synthetic tokens and no waiting for the whole response.
+function paintDraft(now){
   draftFrame=0;
   if(!draftNode?.isConnected){clearDraftQueue();return;}
-  if(!draftQueue)return;
-  const follow=followIncomingText();
-  const chars=Array.from(draftQueue.slice(0,Math.min(draftQueue.length,128)));
-  let take=matchMedia("(prefers-reduced-motion: reduce)").matches?draftQueue.length:chars.slice(0,Math.max(1,Math.min(24,Math.ceil(draftQueue.length/30)))).join("").length;
-  if(take<draftQueue.length&&/[\uD800-\uDBFF]/.test(draftQueue[take-1]))take++;
-  draftNode.appendData(draftQueue.slice(0,take));draftQueue=draftQueue.slice(take);
-  if(follow)jumpChatBottom();else {draftFollow=false;updateJumpButton();}
+  if(!draftQueue){draftLastPaint=null;draftCredit=0;return;}
+  const dt=draftLastPaint===null?16:Math.max(0,Math.min(100,now-draftLastPaint));
+  draftLastPaint=now;
+  const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const secondsLeft=Math.max(0.05,(draftFinalUntil-now)/1000);
+  const rate=draftFinalUntil?Math.max(65,draftQueue.length/secondsLeft):Math.max(24,draftRate*0.85,draftQueue.length/2.4);
+  draftCredit+=dt*Math.min(1800,rate)/1000;
+  const allowance=reduced?draftQueue.length:Math.floor(draftCredit);
+  if(allowance>0){
+    const follow=followIncomingText();
+    let take=Math.min(draftQueue.length,allowance);
+    if(take<draftQueue.length&&/[\uD800-\uDBFF]/.test(draftQueue[take-1]))take++;
+    draftNode.appendData(draftQueue.slice(0,take));draftQueue=draftQueue.slice(take);
+    draftCredit=Math.max(0,draftCredit-take);
+    if(draftStats)draftStats.paintFrames++;
+    if(follow)jumpChatBottom();else {draftFollow=false;updateJumpButton();}
+  }
   if(draftQueue)draftFrame=requestAnimationFrame(paintDraft);
+  else {draftLastPaint=null;draftCredit=0;if(!draftFinalUntil&&draftStats)draftStats.bufferDrains++;}
+}
+function enqueueDraft(text,now=performance.now()){
+  if(draftLastArrival!==null){
+    const interval=Math.max(100,Math.min(4000,now-draftLastArrival));
+    const observed=Math.max(20,Math.min(900,text.length*1000/interval));
+    draftRate=0.7*draftRate+0.3*observed;
+  }
+  draftLastArrival=now;
+  if(draftStats)draftStats.maxBatchChars=Math.max(draftStats.maxBatchChars,text.length);
+  draftQueue+=text;
+  if(!draftFrame)draftFrame=requestAnimationFrame(paintDraft);
 }
 async function finishDraftAnimation(response,stillActive){
-  // Drain only already verified text when the canonical answer agrees with
-  // the preview. Do not animate an entire final-only response or a reset.
-  if(!draftNode?.isConnected||!response.startsWith(draftNode.data+draftQueue)||!draftQueue||document.hidden)return;
+  // The canonical response is already validated by the server. Only extend
+  // an existing matching live preview; never animate a final-only response,
+  // a reset, or a changed answer.
+  if(!draftNode?.isConnected||!draftNode.data||document.hidden||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+  const received=draftNode.data+draftQueue;
+  if(!response.startsWith(received))return;
+  const tail=response.slice(received.length);
+  if(tail.length>4096)return;
+  if(draftStats)draftStats.finalTailChars=tail.length;
+  draftQueue+=tail;
+  if(!draftQueue)return;
   const start=performance.now();
-  while(stillActive()&&draftQueue&&draftNode?.isConnected&&performance.now()-start<450){await new Promise(resolve=>setTimeout(resolve,16));}
+  draftFinalUntil=start+1800;
+  if(!draftFrame)draftFrame=requestAnimationFrame(paintDraft);
+  while(stillActive()&&!activeChatController?.signal.aborted&&draftQueue&&draftNode?.isConnected&&!document.hidden&&performance.now()-start<1900){await new Promise(resolve=>setTimeout(resolve,16));}
 }
 function updateChatDraft(event){
   const body=$("typing")?.querySelector(".message-body");if(!body)return;
@@ -118,9 +154,8 @@ function updateChatDraft(event){
   if(!draft){draft=document.createElement("div");draft.className="message-text live-answer-draft";draft.style.whiteSpace="pre-wrap";draft.setAttribute("aria-label","Jawaban sedang dibuat");body.append(draft);}
   if(draft.textContent.length+draftQueue.length+event.text.length>160000)return;
   if(!draftNode||draftNode.parentNode!==draft){clearDraftQueue();draftNode=document.createTextNode("");draft.append(draftNode);}
-  draftQueue+=event.text;
+  enqueueDraft(event.text);
   const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=true;
-  if(!draftFrame)draftFrame=requestAnimationFrame(paintDraft);
 }
 function updateLiveActivity(event){
   if(event?.type==="draft_delta"||event?.type==="draft_reset"){updateChatDraft(event);return;}
@@ -1644,7 +1679,7 @@ async function submit(options={}){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
         const summary=document.createElement("summary");summary.textContent="Diagnostik streaming (pemilik)";
-        const info=document.createElement("pre");info.style.whiteSpace="pre-wrap";info.textContent=JSON.stringify({...d,clientDraftChunks,clientFirstDraftMs},null,2);
+        const info=document.createElement("pre");info.style.whiteSpace="pre-wrap";info.textContent=JSON.stringify({...d,clientDraftChunks,clientFirstDraftMs,clientCadence:draftStats},null,2);
         details.append(summary,info);messagesEl.lastElementChild?.querySelector(".message-body")?.append(details);
       }
     }
