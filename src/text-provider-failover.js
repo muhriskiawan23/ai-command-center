@@ -6,6 +6,7 @@ import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { safeAiBindingFailure } from "./safe-error.js";
 import { TextInferenceBudgetError } from "./text-inference-budget.js";
 import { readLunaCompletionStream } from "./luna-completion-stream.js";
+import { createGuardedDraft } from "./guarded-answer-preview.js";
 
 export const BACKUP_MODEL = "gpt-6-luna";
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
@@ -45,7 +46,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
   // A confirmed access denial is terminal for this request; do not retry with the same credentials.
   let accessDenied = false;
 
-  async function tryLuna(payload, signal, report = () => {}) {
+  async function tryLuna(payload, signal, report = () => {}, options = {}) {
+    const previewEnabled = preferLuna && env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && env.BOR_LUNA_BROWSER_STREAM_ENABLED === "true" && typeof options.onDraft === "function" && !payload?.tools?.length;
+    const outputCeiling = previewEnabled && options.lunaLongOutput === true ? 16384 : 2200;
     if (accessDenied) { report("provider_access"); return null; }
     if (signal?.aborted || !Array.isArray(payload?.messages) ||
       !payload.messages.length || !payload.messages.every(message =>
@@ -57,7 +60,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
             typeof call?.id === "string" && call?.type === "function" &&
             typeof call?.function?.name === "string" && typeof call?.function?.arguments === "string")))) ||
       !Number.isSafeInteger(payload.max_tokens) || payload.max_tokens < 1 ||
-      payload.max_tokens > 2200) { report("unsupported_input"); return null; }
+      payload.max_tokens > outputCeiling) { report("unsupported_input"); return null; }
 
     const messages = payload.messages.map(message => {
       if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
@@ -85,7 +88,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       outputRateMicroUsdPerMillion: OUTPUT_RATE
     }));
     const trackReceipt = env.BOR_LUNA_TEXT_SETTLEMENT_ENABLED === "true" && !tools && (bucket === "guest" || bucket === "user") && messages.every(m => typeof m.content === "string" && !m.tool_calls && m.role !== "tool");
-    let stage = "budget";
+    let stage = "budget", draft;
     try {
       const total = await reserveProviderBudget(env, usageDay(), "luna", COUNTER, reserved, limit, tools ? "other" : bucket, identity, trackReceipt);
       if (total === null || signal?.aborted) { report(signal?.aborted ? "cancelled" : "budget_limit"); return null; }
@@ -97,7 +100,8 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         !messages.some(message => message.role === "tool" || message.tool_calls);
       // Allow a bounded connection/response window while preserving the outer request deadline.
       const stream = env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && !tools && !messages.some(m=>m.role==="tool"||m.tool_calls);
-      const timeout = AbortSignal.timeout(enhancedReasoning ? 20000 : 15000);
+      const timeout = AbortSignal.timeout(previewEnabled ? 105000 : enhancedReasoning ? 20000 : 15000);
+      if(previewEnabled && stream) draft=createGuardedDraft(env,messages.filter(m=>m.role==="system").map(m=>m.content),event=>{if(!signal?.aborted)options.onDraft(event);});
       const providerSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
       const response = await fetcher(ENDPOINT, {
         method: "POST",
@@ -126,17 +130,20 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       }
       stage = "response";
       // Keep provider chunks internal until the complete answer passes the existing output guard.
-      const result = stream ? await readLunaCompletionStream(response,{signal:providerSignal}) : await response.json();
+      const result = stream ? await readLunaCompletionStream(response,{signal:providerSignal,...(previewEnabled?{maxBytes:16_000_000,maxTextChars:160_000,onDelta:delta=>draft?.push(delta)}:{})}) : await response.json();
       const message = result.choices?.[0]?.message;
       const answer = message?.content;
       if ((typeof answer === "string" && answer.trim()) || (Array.isArray(message?.tool_calls) && message.tool_calls.length)) {
         if (trackReceipt && !signal?.aborted && typeof answer === "string" && answer.trim() && !message.tool_calls?.length) {
           await settleMeasuredTextUsage(env, total, result, BACKUP_MODEL, bytes + TEMPLATE_ALLOWANCE, payload.max_tokens, [INPUT_RATE, OUTPUT_RATE]);
         }
+        if(draft&&!draft.finish(answer))return {response:"",borProtectedOutput:true,borTextBackupModel:BACKUP_MODEL,borTextLunaPrimary:preferLuna};
         return { choices: [{ message, ...(result.choices[0].finish_reason === "length" ? { finish_reason: "length" } : {}) }], response: typeof answer === "string" ? answer : "", borTextBackupModel: BACKUP_MODEL, borTextLunaPrimary: preferLuna };
       }
+      draft?.reset();
       report("empty_response");
     } catch (error) {
+      draft?.reset();
       // Only report fixed categories; never log the error body, key or request.
       report(stage === "budget" ? "budget_error" : signal?.aborted ? "cancelled" : error?.name === "TimeoutError" || error?.name === "AbortError" ? "provider_timeout" : stage === "response" ? "invalid_response" : "provider_transport");
       // Paid attempts remain reserved even if their outcome is ambiguous.
@@ -153,10 +160,10 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         if (preferLuna) {
           signal?.throwIfAborted();
           let reason = "unknown";
-          const answer = await tryLuna(payload, signal, value => { reason = value; });
+          const answer = await tryLuna(payload, signal, value => { reason = value; },options);
           if (answer) return answer;
           signal?.throwIfAborted();
-          const fallback = await env.AI.run(model, payload, options);
+          const fallback = await env.AI.run(model, {...payload,max_tokens:Math.min(payload.max_tokens,2200)}, {...options,onDraft:undefined,lunaLongOutput:undefined});
           try { console.log({ event: "BOR_AI_LUNA_FALLBACK", reason }); } catch {}
           return fallback && typeof fallback === "object" && !Array.isArray(fallback) && typeof fallback.getReader !== "function" ? { ...fallback, borLunaFallbackReason: reason } : fallback;
         }
