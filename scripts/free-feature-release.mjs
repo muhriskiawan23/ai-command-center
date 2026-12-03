@@ -27,7 +27,7 @@ function state(m){
 }
 function prerequisites(m){
   if(val(m,"VISION_DAILY_LIMIT_USER")!=="8"||val(m,"VISION_DAILY_LIMIT_GLOBAL")!=="40"||
-    val(m,"BOR_TEXT_LUNA_PRIMARY")!=="true"||val(m,"BOR_TEXT_AI_DAILY_USD_LIMIT")!=="0.10"||
+    val(m,"BOR_TEXT_LUNA_PRIMARY")!=="true"||!["0.10","0.15"].includes(val(m,"BOR_TEXT_AI_DAILY_USD_LIMIT"))||
     val(m,"BOR_IMAGES_ENABLED")!=="false"||val(m,"BOR_SIGNED_GUEST_ENABLED")!=="true"||
     val(m,"BOR_WEB_SEARCH_MODE")!=="tiered"||val(m,"BOR_WEB_SEARCH_KILL_SWITCH")!=="false"||
     val(m,"SEARCH_SHARED_BUDGET_ENABLED")!=="true"||
