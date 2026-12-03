@@ -1037,7 +1037,7 @@ function appendSources(links){
   const inlineIds=renderArticleCitations(body.querySelector(".message-text"),articleSources);
   // Keep detailed provenance accessible, but do not repeat cited articles in
   // a large panel beneath the answer. Non-web and failure diagnostics remain.
-  const remainingLinks=links.filter(link=>!inlineIds.has(String(link?.sourceId))||!articleSources.includes(link));
+  const remainingLinks=links.filter(link=>!(inlineIds.size&&articleSources.includes(link)));
   for(const previous of body.querySelectorAll(":scope > .message-link-sources"))previous.remove();
   if(!remainingLinks.length)return;
   const head=document.createElement("strong");
@@ -1108,7 +1108,7 @@ function renderArticleCitations(container,links){
     const ids=[...new Set([...block.textContent.matchAll(/\[(\d+)\]/g)].map(m=>m[1]).filter(id=>byId.has(id)))];
     const heading=block.matches("li,p")&&block.firstElementChild?.tagName==="STRONG"&&
       !block.firstElementChild.querySelector("a")&& !block.firstElementChild.textContent.match(/\[\d+\]/)&&
-      !block.firstChild?.textContent.trim().startsWith("[")?block.firstElementChild:null;
+      (block.firstChild===block.firstElementChild||!block.firstChild?.textContent.trim())?block.firstElementChild:null;
     if(ids.length===1&&heading&&byId.get(ids[0]).sourceType==="news"){
       const source=byId.get(ids[0]), anchor=clickableWebCitation(source,heading.textContent);
       if(anchor){anchor.title=tooltip(source);anchor.dataset.sourceId=ids[0];heading.replaceChildren(anchor);}
@@ -1125,7 +1125,7 @@ function renderArticleCitations(container,links){
       const block=node.parentElement.closest("li,p,h1,h2,h3,h4,h5,h6");
       const alreadyTitle=block&&[...block.querySelectorAll("a[data-source-id]")].some(a=>a.dataset.sourceId===piece);
       let host=source.host||"Sumber";try{host=new URL(source.url).hostname.replace(/^www\./,"")}catch{}
-      const link=clickableWebCitation(source,alreadyTitle?host:(source.title||host));
+      const link=clickableWebCitation(source,alreadyTitle?"("+host+")":(source.title||host));
       if(!link)return document.createTextNode("["+piece+"]");
       link.title=tooltip(source);link.dataset.sourceId=piece;link.classList.add("article-inline-source");
       cited.add(piece);return link;
