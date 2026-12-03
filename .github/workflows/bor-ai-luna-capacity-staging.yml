@@ -1,0 +1,65 @@
+name: BOR AI isolated Luna streaming capacity
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_main_sha:
+        description: Exact reviewed main commit (40 characters)
+        type: string
+        required: true
+      owner_confirmation:
+        description: CONFIRM_ISOLATED_LUNA_8K_16K_ONCE
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bor-ai-isolated-luna-capacity
+  cancel-in-progress: false
+
+jobs:
+  capacity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: luna-capacity-staging
+    steps:
+      - name: Verify exact reviewed commit and explicit one-attempt approval
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_main_sha }}
+          APPROVAL: ${{ inputs.owner_confirmation }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" &&
+             "$GITHUB_REF" == "refs/heads/main" &&
+             "$GITHUB_RUN_ATTEMPT" == "1" &&
+             "$REVIEWED_SHA" == "$GITHUB_SHA" &&
+             "$APPROVAL" == "CONFIRM_ISOLATED_LUNA_8K_16K_ONCE" ]] || {
+            echo 'Exact main revision and explicit first-attempt benchmark approval required.'; exit 1;
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify synthetic stream and capacity safeguards before using credentials
+        run: node --test tests/luna-completion-stream.test.js
+      - name: Reject stale reviewed revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git ls-remote origin refs/heads/main | cut -f1)"
+          [[ "$sha" == "$GITHUB_SHA" ]] || { echo 'main changed after review; no API request.'; exit 1; }
+      - name: Isolated Luna benchmark (maximum two requests, estimated reservation below USD 0.02)
+        env:
+          BOR_STAGING_LUNA_API_KEY: ${{ secrets.BOR_STAGING_LUNA_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "${BOR_STAGING_LUNA_API_KEY:-}" ]] || {
+            echo 'Missing dedicated staging credential; no API request.'; exit 1;
+          }
+          node scripts/luna-stream-capacity-preflight.mjs --confirm-isolated-luna-capacity-test
