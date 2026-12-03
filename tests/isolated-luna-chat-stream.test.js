@@ -32,6 +32,8 @@ test("streaming flags alone cannot activate preview or extended output for a non
   let calls=0;
   try{
    const cookie=seedSession(db,{id:"non-owner-fixture",email:"ordinary@example.invalid"});
+   await setMemoryEnabled({DB:db},"non-owner-fixture",true);
+   assert.equal((await addMemory({DB:db},"non-owner-fixture","I prefer garden examples")).ok,true);
    globalThis.fetch=async(url,init)=>{
     assert.equal(url,"https://api.openai.com/v1/chat/completions");
     calls++;
@@ -59,7 +61,7 @@ import {setMemoryEnabled,addMemory} from "../src/memory.js";
 
 test("owner with saved memory receives a real preview before provider completion, with memory still applied",async()=>{
  const db=createD1(),originalFetch=globalThis.fetch,origin="https://bor.example",owner="owner-memory-fixture",other="other-memory-fixture";
- let calls=0,releaseProvider,providerController,providerFinished=false;
+ let calls=0,releaseProvider,providerFinished=false;
  const gate=new Promise(resolve=>{releaseProvider=resolve;});
  try{
   const cookie=seedSession(db,{id:owner,email:"owner@example.invalid"});
@@ -81,7 +83,6 @@ test("owner with saved memory receives a real preview before provider completion
    assert.doesNotMatch(userText,/Unrelated account likes mountain trails/);
    assert.ok(body.messages.some(m=>m.role==="system"&&m.content.includes("MEMORY SAFETY")));
    return new Response(new ReadableStream({start(c){
-    providerController=c;
     const send=x=>c.enqueue(new TextEncoder().encode(frame(x)));
     send(chunk(text.slice(0,3000)));
     gate.then(()=>{providerFinished=true;send(chunk(text.slice(3000)));send(chunk("","stop"));send("[DONE]");c.close();}).catch(()=>{});
