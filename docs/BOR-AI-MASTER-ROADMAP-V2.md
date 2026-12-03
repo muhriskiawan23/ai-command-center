@@ -146,5 +146,8 @@ Alur setiap batch: backlog -> spec/ADR -> dependency -> branch -> implement -> o
 
 Gelombang rilis: (1) chat/search stabil dan UI + kesiapan legal/cost, (2) workspace/memory/files dan multimodal bertahap, (3) durable agent/research/Forge/connectors/automations, (4) tujuh kemampuan tersinkronisasi dan terverifikasi. Tidak ada deadline atau budget tambahan yang diasumsikan.
 
+### Keputusan owner: billing dan usage komersial ditunda
+Perhitungan tarif, paket, kredit, usage komersial dan unit economics dibahas kembali setelah model, kemampuan produk, pengukuran usage aktual dan inventaris biaya tools/runtime cukup tervalidasi. Beri notifikasi Owner Action Required sebelum penetapan harga, rollout berbayar, atau pengeluaran baru. Kontrol biaya teknis, reservasi, metering dan receipt tetap dikerjakan sebagai safety foundation; bukan keputusan tarif. Tidak ada perubahan harga, aktivasi pembayaran atau otorisasi biaya tambahan dari keputusan ini.
+
 ## 11. Pemeliharaan dokumen
 Master Roadmap menyimpan keputusan stabil dan fase. Issue #520 menyimpan checkpoint operasional, bukti dan blocker. PR menyimpan exact SHA, tes dan persyaratan release. Setiap perubahan arah yang disetujui owner dicatat sebagai revisi/ADR dan disinkronkan ke tracker. Referensi lama dipertahankan untuk audit, bukan acuan status aktual.
