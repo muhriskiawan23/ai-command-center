@@ -57,3 +57,13 @@ test("complete pilot response retains canonical output and blocks protected outp
   if(blocked)assert.equal(events.at(-1).type,"draft_reset");
  }
 });
+
+test("oversized credentials keep preview final-only without disclosing credential details",()=>{
+ const secret="x".repeat(5000), events=[];
+ const draft=createGuardedDraft({TEST_SECRET:secret},[],event=>events.push(event));
+ draft.push(prefix.repeat(5));
+ assert.equal(draft.diagnosticStatus(),"final_only_guard");
+ assert.deepEqual(events,[]);
+ assert.equal(draft.finish(prefix.repeat(5)),true);
+ assert.equal(draft.diagnosticStatus(),"final_only_guard");
+});
