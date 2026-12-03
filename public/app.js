@@ -79,21 +79,28 @@ const LIVE_TOOL_LABELS = Object.freeze({
   answer_review:["shield-check","Memeriksa jawaban","Reviewing answer"],
   compose:["write","Menyusun jawaban","Preparing answer"]
 });
-let draftFrame=0,draftQueue="",draftNode=null,draftFollow=true;
+let draftFrame=0,draftQueue="",draftNode=null,draftFollow=true,lastChatTop=0;
 function nearChatBottom(){return conversation.scrollHeight-conversation.scrollTop-conversation.clientHeight<100;}
-function jumpChatBottom(){conversation.scrollTo({top:conversation.scrollHeight,behavior:"instant"});updateJumpButton();}
+function jumpChatBottom(){conversation.scrollTo({top:conversation.scrollHeight,behavior:"instant"});lastChatTop=conversation.scrollTop;updateJumpButton();}
+function reconcileChatScroll(){
+  const top=conversation.scrollTop;
+  if(top<lastChatTop-1)draftFollow=false;
+  else if(top>lastChatTop+1&&nearChatBottom())draftFollow=true;
+  lastChatTop=top;
+}
+function followIncomingText(){reconcileChatScroll();return draftFollow&&nearChatBottom();}
 function updateJumpButton(){const button=$("jumpToLatest");if(button)button.hidden=messagesEl.hidden||nearChatBottom();}
 function clearDraftQueue(){if(draftFrame)cancelAnimationFrame(draftFrame);draftFrame=0;draftQueue="";draftNode=null;}
 function paintDraft(){
   draftFrame=0;
   if(!draftNode?.isConnected){clearDraftQueue();return;}
   if(!draftQueue)return;
-  const follow=draftFollow&&nearChatBottom();
+  const follow=followIncomingText();
   const chars=Array.from(draftQueue.slice(0,Math.min(draftQueue.length,128)));
   let take=matchMedia("(prefers-reduced-motion: reduce)").matches?draftQueue.length:chars.slice(0,Math.max(1,Math.min(24,Math.ceil(draftQueue.length/30)))).join("").length;
   if(take<draftQueue.length&&/[\uD800-\uDBFF]/.test(draftQueue[take-1]))take++;
   draftNode.appendData(draftQueue.slice(0,take));draftQueue=draftQueue.slice(take);
-  if(follow)jumpChatBottom();else updateJumpButton();
+  if(follow)jumpChatBottom();else {draftFollow=false;updateJumpButton();}
   if(draftQueue)draftFrame=requestAnimationFrame(paintDraft);
 }
 async function finishDraftAnimation(response,stillActive){
@@ -130,7 +137,7 @@ function updateLiveActivity(event){
   row.dataset.status=event.status;
   const suffix=event.status==="running"?"…":event.status==="unavailable"?(indonesian?" · Tidak tersedia":" · Unavailable"):event.status==="partial"?(indonesian?" · Sebagian":" · Partial"):(indonesian?" · Selesai":" · Completed");
   row.lastElementChild.textContent=(indonesian?idLabel:enLabel)+(row.dataset.provider?" ("+row.dataset.provider+")":"")+suffix;
-  if(draftFollow)jumpChatBottom();else updateJumpButton();
+  if(followIncomingText())jumpChatBottom();else updateJumpButton();
 }
 function renderWorkflow(steps){const items=$("workflowItems");items.replaceChildren();if(!Array.isArray(steps)||!steps.length){$("workflow").hidden=true;return}$("workflow").hidden=false;for(const step of steps){const block=document.createElement("div");block.className="workflow-step";const label=document.createElement("strong");label.textContent=step.agent||"Langkah";const status=document.createElement("span");status.textContent=step.status||"completed";status.className="workflow-status";block.append(label,status);const output=document.createElement("pre");output.textContent=step.output||"";block.append(output);items.append(block)}}
 /* Textarea tumbuh mengikuti isi (scrollHeight) sampai max-height dari CSS, lalu berhenti dan scroll di dalam. */
@@ -282,8 +289,12 @@ function exportConversationFile(){
 /* ---------- 2. State aplikasi ---------- */
 const AppState={INIT:"initializing",UNAUTH:"unauthenticated",GUEST:"guest",AUTH:"authenticated",EXPIRED:"session-expired",ERROR:"error"};
 const promptEl=$("prompt"),messagesEl=$("messages"),welcomeEl=$("welcome"),conversation=$("conversation");
-conversation.addEventListener("scroll",()=>{draftFollow=nearChatBottom();updateJumpButton();},{passive:true});
-$("jumpToLatest")?.addEventListener("click",()=>{draftFollow=true;conversation.scrollTo({top:conversation.scrollHeight,behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});});
+conversation.addEventListener("scroll",()=>{reconcileChatScroll();updateJumpButton();},{passive:true});
+conversation.addEventListener("wheel",e=>{if(e.deltaY<0)draftFollow=false;},{passive:true});
+let chatTouchY=null;
+conversation.addEventListener("touchstart",e=>{chatTouchY=e.touches[0]?.clientY??null;},{passive:true});
+conversation.addEventListener("touchmove",e=>{const y=e.touches[0]?.clientY;if(chatTouchY!==null&&typeof y==="number"&&y>chatTouchY+2)draftFollow=false;chatTouchY=y??null;},{passive:true});
+$("jumpToLatest")?.addEventListener("click",()=>{draftFollow=true;jumpChatBottom();});
 if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(()=>updateJumpButton());scrollObserver.observe(conversation);scrollObserver.observe(messagesEl);}
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
@@ -1013,7 +1024,7 @@ async function showChat(cid){
   clearDraftQueue();resetComposerIntent();
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
   for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
-  $("workflow").hidden=true;renderHistory();conversation.scrollTop=conversation.scrollHeight;
+  $("workflow").hidden=true;renderHistory();draftFollow=true;jumpChatBottom();
   return true;
 }
 async function selectChat(cid){
@@ -1628,7 +1639,7 @@ async function submit(options={}){
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
     if(stillActive())await finishDraftAnimation(data.response,stillActive);
-    if(stillActive()){const follow=draftFollow&&nearChatBottom();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
+    if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
