@@ -13,7 +13,7 @@ const bindings=[
   {name:'IMAGE_QUEUE',type:'queue',queue_name:'bor-ai-image-jobs'},
 ];
 const defaultParams={
-  bindings,activeTraffic:100,publicHealth:true,mediaLabStatus:404,
+  bindings,activeTraffic:100,publicHealth:true,imageComposerReady:true,
   imageConfig:{enabled:false},inventory:{bucket:'present',privacy:'verified_private',queue:'present'}
 };
 
@@ -27,7 +27,7 @@ test('no secrets are exposed; default-off media and costs remain release blocker
   assert.equal(report.features.imageSecretBound,'present');
   assert.equal(report.features.imageFilesBound,'present');
   assert.equal(report.features.imageQueueBound,'present');
-  assert.equal(report.features.mediaLabDeployed,'no');
+  assert.equal(report.features.imageComposerDeployed,'yes');
   assert.equal(report.features.paidImagesLive,'off');
   assert.ok(report.blockers.includes('migration_and_openai_billing_review_pending'));
   assert.ok(report.blockers.includes('reader_provider_security_review_pending_before_preserving_release'));
@@ -71,14 +71,14 @@ test('read-only audit uses GET endpoints only and cannot invoke an image provide
     if(url.includes('/queues?per_page=100&page=1'))return ok([{queue_name:'bor-ai-image-jobs'}]);
     if(url.endsWith('/api/health?deep=1'))return Response.json({ok:true,checks:{database:true}});
     if(url.endsWith('/api/images/config'))return Response.json({enabled:false});
-    if(url.endsWith('/media-lab.html'))return new Response('not deployed',{status:404});
+    if(url.endsWith('.workers.dev/'))return new Response('<details id="attachmentMenu"><button id="createImage"></button></details>');
     throw Error('Unexpected external endpoint');
   };
   const report=await runAudit({fetcher,env:{CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic-secret'}});
   assert.equal(report.features.privateR2Domains,'verified_private');
   assert.equal(report.features.dedicatedImageQueue,'present');
   assert.equal(report.features.imageSecretBound,'present');
-  assert.equal(report.features.mediaLabDeployed,'no');
+  assert.equal(report.features.imageComposerDeployed,'yes');
   assert.equal(report.features.pinnedProductionD1,'verified');
   assert.equal(report.features.d1MetadataProbe,'ok');
   assert.equal(report.features.d1Bookmark,'available');
@@ -109,7 +109,7 @@ test('R2 permission errors remain unverifiable rather than claiming bucket missi
     if(/\/d1\/database\/[0-9a-f-]{36}$/i.test(url))return new Response('',{status:403});
     if(url.endsWith('/api/health?deep=1'))return Response.json({ok:true,checks:{database:true}});
     if(url.endsWith('/api/images/config'))return Response.json({enabled:false});
-    if(url.endsWith('/media-lab.html'))return new Response('',{status:404});
+    if(url.endsWith('.workers.dev/'))return new Response('<details id="attachmentMenu"><button id="createImage"></button></details>');
     throw Error('Unexpected audit endpoint');
   };
   const report=await runAudit({fetcher,env:{CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic-private-token'}});
@@ -140,7 +140,7 @@ test('an R2 bucket found via GET stays present if private domain inventory is fo
     }
     if(url.endsWith('/api/health?deep=1'))return Response.json({ok:true,checks:{database:true}});
     if(url.endsWith('/api/images/config'))return Response.json({enabled:false});
-    if(url.endsWith('/media-lab.html'))return new Response('',{status:404});
+    if(url.endsWith('.workers.dev/'))return new Response('<details id="attachmentMenu"><button id="createImage"></button></details>');
     throw Error('Unexpected audit endpoint');
   };
   const report=await runAudit({fetcher,env:{CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic-private-token'}});
@@ -190,7 +190,7 @@ test('a dedicated R2 read-only token is used only for R2 metadata, never D1 or W
     }
     if(url.endsWith('/api/health?deep=1'))return Response.json({ok:true,checks:{database:true}});
     if(url.endsWith('/api/images/config'))return Response.json({enabled:false});
-    if(url.endsWith('/media-lab.html'))return new Response('',{status:404});
+    if(url.endsWith('.workers.dev/'))return new Response('<details id="attachmentMenu"><button id="createImage"></button></details>');
     throw Error('Unexpected endpoint');
   };
   const report=await runAudit({fetcher,env:{

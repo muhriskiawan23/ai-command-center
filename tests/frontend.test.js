@@ -18,7 +18,7 @@ test("dashboard contains the controls used by its application script", () => {
     "sidebar", "newChat", "history", "clearHistory", "about",
     "menuBtn", "healthDot", "healthText", "conversation", "welcome",
     "messages", "workflow", "workflowItems", "chatForm", "prompt",
-    "agent", "send", "toast"
+    "attachmentMenu", "createImage", "send", "toast"
   ];
   const ids = new Set([...page.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
   for (const id of requiredIds) assert.ok(ids.has(id), "missing required element #" + id);

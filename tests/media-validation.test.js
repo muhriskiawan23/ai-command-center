@@ -46,8 +46,8 @@ test("MIME substitution, noncanonical base64 and excessive dimensions are reject
   assert.throws(()=>validateImageBytes(pngBytes({width:512}),"image/png",{maxWidth:511}),/dimensions/);
   assert.throws(()=>decodeImageDataUri(png,{maxBytes:10}),/oversized/);
 });
-test("Media Lab security policy permits local blob videos without opening external media hosts",async()=>{
-  const response=await worker.fetch(new Request("https://borai.test/media-lab.html"),{
+test("HTML security policy restricts media to local URLs and blobs",async()=>{
+  const response=await worker.fetch(new Request("https://borai.test/"),{
     ASSETS:{fetch:async()=>new Response("<html></html>",{headers:{"Content-Type":"text/html"}})}
   });
   const policy=response.headers.get("Content-Security-Policy");

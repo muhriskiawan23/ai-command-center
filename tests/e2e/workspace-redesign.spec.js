@@ -11,12 +11,16 @@ test('workspace uses the original logo, readable light surfaces and a bounded vi
  expect(sizes.scroll).toBeLessThanOrEqual(sizes.width);expect(sizes.send).toBeLessThanOrEqual(sizes.width);
  expect(app.aiCalls).toHaveLength(0);
 });
-test('attachment and tools disclosures support Escape without dispatching AI',async({page,app})=>{
+test('the plus menu gives access to attachments and image creation without dispatching AI',async({page,app})=>{
  await enter(page,app);
  await page.locator('#attachmentMenu > summary').click();await expect(page.locator('#attachPdf')).toBeVisible();await expect(page.locator('#attachCsv')).toBeHidden();
  await page.locator('#attachmentMenu > summary').press('Escape');await expect(page.locator('#attachPdf')).toBeHidden();await expect(page.locator('#attachmentMenu > summary')).toBeFocused();
- await page.locator('#toolsMenu > summary').click();await expect(page.locator('#agent')).toBeVisible();
- await page.locator('#toolsMenu > summary').press('Escape');await expect(page.locator('#agent')).toBeHidden();
+ await expect(page.locator('#toolsMenu')).toHaveCount(0);
+ await expect(page.locator('a[href*="media-lab"]')).toHaveCount(0);
+ expect((await page.request.get(app.url+'/media-lab.html')).status()).toBe(404);
+ await page.locator('#attachmentMenu > summary').click();
+ await page.locator('#createImage').click();
+ await expect(page.locator('#toast')).toContainText('Masuk dengan akun Google');
  if(drawerMode(page)){await page.locator('#menuBtn').click();await expect(page.locator('#sidebar')).toBeVisible();}
  await page.locator('#openPlugins').click();await expect(page.locator('#pluginsDialog')).toBeVisible();
  await expect(page.locator('#pluginEmailUse')).toBeVisible();await page.locator('#pluginsClose').click();
@@ -47,7 +51,7 @@ test('composer menus stay inside the viewport on narrow Android layouts',async({
  await enter(page,app);
  for(const size of sizes){
   await page.setViewportSize(size);
-  for(const [id,panel] of [['attachmentMenu','.composer-menu-panel'],['toolsMenu','.composer-menu-panel'],['modelPicker','.model-picker-panel']]){
+  for(const [id,panel] of [['attachmentMenu','.composer-menu-panel'],['modelPicker','.model-picker-panel']]){
    const menu=page.locator('#'+id);
    await menu.locator('summary').click();
    const surface=menu.locator(panel);

@@ -10,8 +10,6 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
  --sidebar-glow:#e7efff;
  --plugin-ink:#6941b9;
  --plugin-tint:#eee7ff;
- --studio-ink:#0e6c62;
- --studio-tint:#d9f5ee;
  padding:18px 14px 14px;
  gap:12px;
  overflow-x:hidden;
@@ -23,8 +21,6 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
  --sidebar-glow:#202b45;
  --plugin-ink:#cbb4ff;
  --plugin-tint:#35294d;
- --studio-ink:#79dfcc;
- --studio-tint:#193b38;
 }
 .brand{padding:0 4px 4px;gap:10px;color:var(--text);font-size:19px;font-weight:750;letter-spacing:-.6px}
 .brand-logo{width:32px;height:32px;filter:none}
@@ -144,12 +140,19 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 #attachmentMenu>summary{border-color:var(--line);padding:7px}
 .composer-menu>summary:hover,.composer-menu[open]>summary{background:var(--hover);color:var(--text)}
 .composer-menu-panel{position:absolute;z-index:10;inset-inline-start:0;bottom:calc(100% + 12px);display:grid;gap:5px;width:270px;max-width:calc(100vw - 44px);max-height:45dvh;overflow:auto;padding:9px;background:var(--surface);border:1px solid var(--line);border-radius:13px;box-shadow:0 10px 32px #19223020;text-align:start}
-.tools-menu .composer-menu-panel{inset-inline-start:-44px}
-.menu-label{margin:3px 7px;color:var(--muted);font-size:10px;letter-spacing:.05em;text-transform:uppercase}
-.composer-menu-panel .attach-pdf{width:100%;min-height:42px;padding:10px;border:0;border-radius:7px;background:transparent;color:var(--text);text-align:start;font-size:12px;white-space:normal}
-.composer-menu-panel .attach-pdf:hover:not(:disabled){background:var(--hover)}
-.agent-field{display:grid;gap:7px;margin:5px 5px 8px;color:var(--muted);font-size:11px}
-.agent-select{width:100%;max-width:100%;min-height:40px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font-size:12px}
+.composer-menu-panel :is(.attach-pdf,.composer-choice){
+ display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:9px 10px;
+ border:0;border-radius:8px;background:transparent;color:var(--text);
+ text-align:start;font-size:13px;white-space:normal;cursor:pointer;
+}
+.composer-menu-panel :is(.attach-pdf,.composer-choice):hover{background:var(--hover)}
+.composer-menu-panel .ui-icon{color:var(--accent)}
+.image-mode-chip{
+ display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:6px 9px;
+ border:1px solid var(--line);border-radius:9px;background:var(--soft-accent);
+ color:var(--text);font-size:12px;
+}
+.image-mode-chip:hover{background:var(--hover)}
 .attachment-chips{display:flex;min-width:0;gap:5px;flex-wrap:wrap;max-width:100%}
 .pdf-attachment{max-width:150px;border-color:var(--line);background:var(--soft-accent);color:var(--text)}
 .hint{display:none}
@@ -387,7 +390,6 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .plugin-action:hover{filter:brightness(.97)}
 .plugin-action.secondary{border-color:var(--line);background:var(--surface);color:var(--text)}
 .plugins-note{margin:17px 0 0;padding-top:13px;border-top:1px solid var(--line);color:var(--muted);font-size:11px;line-height:1.65}
-.sidebar-tools{display:grid;gap:5px}
 .plugins-nav{
  display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:6px 8px;
  border:1px solid transparent;border-radius:11px;background:transparent;color:var(--text);
@@ -398,7 +400,6 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  display:grid;place-items:center;flex:0 0 32px;height:32px;border-radius:10px;
  background:var(--plugin-tint);color:var(--plugin-ink);
 }
-.media-lab-nav .plugins-nav-icon{background:var(--studio-tint);color:var(--studio-ink)}
 @media(max-width:560px){
  .plugins-dialog{position:fixed;inset:auto 0 0;width:100%;max-width:100%;max-height:90dvh;margin:0;border-radius:18px 18px 0 0}
  .plugins-inner{padding:18px 15px max(20px,env(safe-area-inset-bottom))}
@@ -423,9 +424,6 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .profile-save:hover,.profile-remove-photo:hover{filter:brightness(.97)}
 
 /* Client-side editing entry appears only for the currently selected image. */
-.attachment-edit-local{display:inline-flex;align-items:center;justify-content:center;max-width:100%;margin:5px 0 2px;padding:7px 11px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-size:12px;cursor:pointer}
-.attachment-edit-local:hover,.attachment-edit-local:focus-visible{background:var(--hover)}
-.attachment-edit-local[hidden]{display:none}
 
 /* Native file input remains label-activatable on mobile instead of display:none. */
 .file-picker-native{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;opacity:0!important;pointer-events:none!important}
@@ -474,8 +472,6 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
   overscroll-behavior:contain;overflow-wrap:anywhere;
  }
  .composer-tools .composer-menu-panel{grid-template-columns:minmax(0,1fr)}
- .composer-menu-panel .agent-field{min-width:0}
- .composer-menu-panel select{width:100%;min-width:0;max-width:100%}
 }
 
 /* Plugin catalog refresh: distinct tool identities, neutral status labels, responsive cards. */

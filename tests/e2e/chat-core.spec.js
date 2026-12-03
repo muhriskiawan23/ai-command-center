@@ -282,19 +282,16 @@ test.describe("pembaca link", () => {
   });
 });
 
-test("focus picker offers five clear modes and sends the chosen focus to the server", async ({ page, app }) => {
+test("chat uses automatic focus without a separate tools menu", async ({ page, app }) => {
   await page.goto(app.url);
   await page.locator("#continueGuest").click();
-  const options = await page.locator("#agent option").evaluateAll((els) => els.map((e) => e.value));
-  expect(options).toEqual(["coordinator", "researcher", "analyst", "writer", "planner"]);
+  await expect(page.locator("#toolsMenu")).toHaveCount(0);
   const posts = [];
   page.on("request", (r) => { if (r.url().endsWith("/api/chat") && r.method() === "POST") posts.push(JSON.parse(r.postData())); });
-  await page.locator("#toolsMenu > summary").click();
-  await page.locator("#agent").selectOption("analyst");
   await page.locator("#prompt").fill("Compare these two options");
   await page.locator("#send").click();
   await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
-  expect(posts[0].agent).toBe("analyst");
+  expect(posts[0].agent).toBe("coordinator");
 });
 
 
