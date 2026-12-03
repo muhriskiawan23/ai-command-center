@@ -66,7 +66,7 @@ function markdown(input) {
       send.addEventListener("click",()=>submitFeedback("not_helpful",reason.value.trim()));
       panel.append(reason,send);feedback.append(label,helpful,unhelpful,status,panel);body.append(feedback);
     }
-    row.append(avatar,body);messagesEl.append(row);if(scroll)conversation.scrollTop=conversation.scrollHeight;
+    row.append(avatar,body);messagesEl.append(row);if(scroll)jumpChatBottom();else updateJumpButton();
   }
 function showTyping(){clearDraftQueue();draftFollow=true;const row=document.createElement("article");row.className="message assistant";row.id="typing";row.innerHTML='<div class="avatar">✳</div><div class="message-body"><span class="typing"><span></span><span></span><span></span></span></div>' ;messagesEl.append(row);jumpChatBottom()}
 const LIVE_TOOL_LABELS = Object.freeze({
@@ -88,12 +88,20 @@ function paintDraft(){
   draftFrame=0;
   if(!draftNode?.isConnected){clearDraftQueue();return;}
   if(!draftQueue)return;
-  const follow=nearChatBottom();
+  const follow=draftFollow&&nearChatBottom();
   const chars=Array.from(draftQueue.slice(0,Math.min(draftQueue.length,128)));
-  const take=matchMedia("(prefers-reduced-motion: reduce)").matches?draftQueue.length:chars.slice(0,Math.max(1,Math.min(24,Math.ceil(draftQueue.length/30)))).join("").length;
+  let take=matchMedia("(prefers-reduced-motion: reduce)").matches?draftQueue.length:chars.slice(0,Math.max(1,Math.min(24,Math.ceil(draftQueue.length/30)))).join("").length;
+  if(take<draftQueue.length&&/[\uD800-\uDBFF]/.test(draftQueue[take-1]))take++;
   draftNode.appendData(draftQueue.slice(0,take));draftQueue=draftQueue.slice(take);
   if(follow)jumpChatBottom();else updateJumpButton();
   if(draftQueue)draftFrame=requestAnimationFrame(paintDraft);
+}
+async function finishDraftAnimation(response,stillActive){
+  // Drain only already verified text when the canonical answer agrees with
+  // the preview. Do not animate an entire final-only response or a reset.
+  if(!draftNode?.isConnected||!response.startsWith(draftNode.data+draftQueue)||!draftQueue||document.hidden)return;
+  const start=performance.now();
+  while(stillActive()&&draftQueue&&draftNode?.isConnected&&performance.now()-start<450){await new Promise(resolve=>setTimeout(resolve,16));}
 }
 function updateChatDraft(event){
   const body=$("typing")?.querySelector(".message-body");if(!body)return;
@@ -1002,7 +1010,7 @@ async function showChat(cid){
     finally{if(seq===navSeq){loadingChat=false;lockComposer()}}
   }
   if(seq!==navSeq)return null;
-  resetComposerIntent();
+  clearDraftQueue();resetComposerIntent();
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
   for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
   $("workflow").hidden=true;renderHistory();conversation.scrollTop=conversation.scrollHeight;
@@ -1619,7 +1627,8 @@ async function submit(options={}){
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
-    if(stillActive()){const follow=draftFollow||nearChatBottom();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
+    if(stillActive())await finishDraftAnimation(data.response,stillActive);
+    if(stillActive()){const follow=draftFollow&&nearChatBottom();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
