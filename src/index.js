@@ -583,7 +583,11 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       if(previewCall)options.onStreamMetric?.({requestedTokens:maxTokens});
       generated=await env.AI.run(modelId,payload,previewCall?{onDraft:options.onDraft,lunaLongOutput:true}:undefined);
       // Only a fixed model outcome is needed; the canonical answer remains unchanged.
-      if(previewCall)options.onStreamMetric?.({provider:generated?.borProtectedOutput?"protected_output":generated?.borLunaFallbackReason?"fallback":generated?.borTextBackupModel?"luna":"other",finishReason:isOutputTokenLimited(generated)?"length":"not_length"});
+      if(previewCall){
+        const metrics=generated?.borStreamMetrics;
+        options.onStreamMetric?.({provider:generated?.borProtectedOutput?"protected_output":generated?.borLunaFallbackReason?"fallback":generated?.borTextBackupModel?"luna":"other",finishReason:isOutputTokenLimited(generated)?"length":"not_length",
+          ...(metrics?{providerChunks:metrics.providerChunks,guard:metrics.guard,outputTokens:metrics.outputTokens}:{})});
+      }
       let toolMessages = modelMessages.map((message) => ({ ...message }));
       let toolExecutions = 0;
       while (toolDefinitions.length && extractGitHubToolCalls(generated).length && toolExecutions < 2) {
