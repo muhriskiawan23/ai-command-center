@@ -1033,11 +1033,18 @@ function appendSources(links){
   // Re-render only this message's link panel; leave attachment/tool panels untouched.
   const grounded=links.filter(link=>link?.sourceType==="web_search_v2");
   if(grounded.length)renderInlineWebCitations(body.querySelector(".message-text"),grounded);
+  const articleSources=links.filter(link=>link?.ok===true&&["news","search"].includes(link.sourceType));
+  const inlineIds=renderArticleCitations(body.querySelector(".message-text"),articleSources);
+  // Keep detailed provenance accessible, but do not repeat cited articles in
+  // a large panel beneath the answer. Non-web and failure diagnostics remain.
+  const remainingLinks=links.filter(link=>!inlineIds.has(String(link?.sourceId))||!articleSources.includes(link));
+  for(const previous of body.querySelectorAll(":scope > .message-link-sources"))previous.remove();
+  if(!remainingLinks.length)return;
   const head=document.createElement("strong");
   head.textContent=grounded.length?(window.BORLocale?.current==="id"?"Sumber web":"Web sources"):"Sumber dan status pembacaan:";
   box.append(head);
   const displayed=new Set();
-  for(const l of links){
+  for(const l of remainingLinks){
     if(!l)continue;
     const key=JSON.stringify([l.sourceId,l.url,l.ok]);
     if(displayed.has(key))continue;displayed.add(key);
@@ -1082,6 +1089,51 @@ function clickableWebCitation(source,label){
   link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";
   link.textContent=label;link.title=source.title||url.hostname;
   return link;
+}
+function renderArticleCitations(container,links){
+  const cited=new Set();
+  if(!container||!links.length)return cited;
+  const byId=new Map(links.map(source=>[String(source.sourceId),source]));
+  const tooltip=source=>{
+    let host=source.host||"";
+    try{host=new URL(source.url).hostname.replace(/^www\./,"")}catch{}
+    const published=source.publishedAt?new Date(source.publishedAt):null;
+    const date=published&&!Number.isNaN(published.getTime())?published.toLocaleDateString("id-ID"):"Tanggal tidak tersedia";
+    const status=source.pageRead?"Halaman dibaca":source.providerExcerpt?"Ekstrak artikel":"Cuplikan pencarian";
+    return [source.title||host,host,date,status,"Sumber eksternal; bukan verifikasi independen"].join(" · ");
+  };
+  // Use the validated citation ID, never infer a source from a title alone.
+  for(const block of container.querySelectorAll("li,p,h1,h2,h3,h4,h5,h6")){
+    if(block.querySelector("li,p,h1,h2,h3,h4,h5,h6"))continue;
+    const ids=[...new Set([...block.textContent.matchAll(/\[(\d+)\]/g)].map(m=>m[1]).filter(id=>byId.has(id)))];
+    const heading=block.matches("li,p")&&block.firstElementChild?.tagName==="STRONG"&&
+      !block.firstElementChild.querySelector("a")&& !block.firstElementChild.textContent.match(/\[\d+\]/)&&
+      !block.firstChild?.textContent.trim().startsWith("[")?block.firstElementChild:null;
+    if(ids.length===1&&heading&&byId.get(ids[0]).sourceType==="news"){
+      const source=byId.get(ids[0]), anchor=clickableWebCitation(source,heading.textContent);
+      if(anchor){anchor.title=tooltip(source);anchor.dataset.sourceId=ids[0];heading.replaceChildren(anchor);}
+    }
+  }
+  const walker=document.createTreeWalker(container,NodeFilter.SHOW_TEXT),nodes=[];
+  for(let node=walker.nextNode();node;node=walker.nextNode())if(/\[\d+\]/.test(node.data)&&!node.parentElement.closest("a,pre,code"))nodes.push(node);
+  for(const node of nodes){
+    const pieces=node.data.split(/\[(\d+)\]/g);
+    node.replaceWith(...pieces.map((piece,index)=>{
+      if(index%2===0)return document.createTextNode(piece);
+      const source=byId.get(piece);
+      if(!source)return document.createTextNode("["+piece+"]");
+      const block=node.parentElement.closest("li,p,h1,h2,h3,h4,h5,h6");
+      const alreadyTitle=block&&[...block.querySelectorAll("a[data-source-id]")].some(a=>a.dataset.sourceId===piece);
+      let host=source.host||"Sumber";try{host=new URL(source.url).hostname.replace(/^www\./,"")}catch{}
+      const link=clickableWebCitation(source,alreadyTitle?host:(source.title||host));
+      if(!link)return document.createTextNode("["+piece+"]");
+      link.title=tooltip(source);link.dataset.sourceId=piece;link.classList.add("article-inline-source");
+      cited.add(piece);return link;
+    }));
+  }
+  // Re-rendered history or existing exact linked citations must stay clickable.
+  for(const link of container.querySelectorAll("a[data-source-id]"))if(byId.has(link.dataset.sourceId))cited.add(link.dataset.sourceId);
+  return cited;
 }
 function renderInlineWebCitations(container,links){
   if(!container)return;
