@@ -562,3 +562,66 @@ test("interrupted NDJSON keeps already visible preview labelled unsaved without 
   await expect(page.locator(".retry-btn")).toBeVisible();
   await expect(page.locator("#typing")).toHaveCount(0);
 });
+
+test("stream cadence spreads a provider burst over time and progressively drains the matching final tail",async({page,app,context})=>{
+  await loginAs(context,app,ALICE);
+  await page.addInitScript(()=>{
+    const original=window.fetch.bind(window);
+    window.fetch=(input,init)=>{
+      const path=typeof input==="string"?input:input.url;
+      if(!path?.endsWith("/api/chat"))return original(input,init);
+      const encoder=new TextEncoder();
+      return Promise.resolve(new Response(new ReadableStream({start(controller){
+        const send=event=>controller.enqueue(encoder.encode(JSON.stringify(event)+"\n"));
+        const first="A verified stream fragment. ".repeat(5), second="Another verified fragment. ".repeat(5);
+        const tail="The validated final tail follows. ".repeat(10);
+        window.__cadenceFirst=first.length;
+        window.__cadenceReceived=first.length+second.length;
+        window.__cadenceFull=first+second+tail;
+        window.__cadenceSecond=()=>send({type:"draft_delta",text:second});
+        window.__cadenceFinish=()=>{send({type:"result",status:200,data:{response:window.__cadenceFull,saved:false}});controller.close();};
+        send({type:"draft_delta",text:first});
+      }}),{headers:{"Content-Type":"application/x-ndjson"}}));
+    };
+  });
+  await page.goto(app.url);
+  await send(page,"Jelaskan contoh secara lengkap.");
+  const draft=page.locator("#typing .live-answer-draft");
+  const count=()=>page.evaluate(()=>document.querySelector(".live-answer-draft")?.textContent.length||0);
+  await expect.poll(count).toBeGreaterThan(0);
+  const before=await count();
+  await expect.poll(count).toBeGreaterThan(before);
+  expect(await count()).toBeLessThan(await page.evaluate(()=>window.__cadenceFirst));
+  await page.evaluate(()=>window.__cadenceSecond());
+  await expect.poll(count).toBeGreaterThan(await page.evaluate(()=>window.__cadenceFirst));
+  await page.evaluate(()=>window.__cadenceFinish());
+  await expect.poll(count).toBeGreaterThan(await page.evaluate(()=>window.__cadenceReceived));
+  await expect(page.locator(".message.assistant:not(#typing) .message-text")).toHaveText((await page.evaluate(()=>window.__cadenceFull)).trim());
+  await expect(draft).toHaveCount(0);
+});
+
+test("a reset immediately discards queued preview text and never animates replacement output",async({page,app,context})=>{
+  await loginAs(context,app,ALICE);
+  await page.addInitScript(()=>{
+    const original=window.fetch.bind(window);
+    window.fetch=(input,init)=>{
+      const path=typeof input==="string"?input:input.url;
+      if(!path?.endsWith("/api/chat"))return original(input,init);
+      const encoder=new TextEncoder();
+      return Promise.resolve(new Response(new ReadableStream({start(controller){
+        const send=event=>controller.enqueue(encoder.encode(JSON.stringify(event)+"\n"));
+        send({type:"draft_delta",text:"This preview is no longer valid. ".repeat(40)});
+        window.__resetPendingCadence=()=>send({type:"draft_reset"});
+        window.__finishPendingCadence=()=>{send({type:"result",status:200,data:{response:"**Verified replacement.**",saved:false}});controller.close();};
+      }}),{headers:{"Content-Type":"application/x-ndjson"}}));
+    };
+  });
+  await page.goto(app.url);
+  await send(page,"Jelaskan contoh.");
+  await expect.poll(()=>page.evaluate(()=>document.querySelector(".live-answer-draft")?.textContent.length||0)).toBeGreaterThan(0);
+  await page.evaluate(()=>window.__resetPendingCadence());
+  await expect(page.locator(".live-answer-draft")).toHaveCount(0);
+  await page.evaluate(()=>window.__finishPendingCadence());
+  await expect(page.locator(".message.assistant:not(#typing) .message-text strong")).toHaveText("Verified replacement.");
+  await expect(page.locator(".live-answer-draft")).toHaveCount(0);
+});
