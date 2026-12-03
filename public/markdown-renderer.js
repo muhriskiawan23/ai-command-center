@@ -58,18 +58,27 @@
   function render(value) {
     const lines = String(value || "").replace(/\r\n?/g, "\n").split("\n");
     const out = [], paragraph = [], list = [];
-    let listTag = "", i = 0;
+    let listTag = "", listStart = 1, i = 0;
     const flushParagraph = () => {
       if (paragraph.length) out.push("<p>" + inline(paragraph.join(" ").trim()) + "</p>");
       paragraph.length = 0;
     };
     const flushList = () => {
-      if (list.length) out.push("<" + listTag + ">" + list.map(item => "<li>" + inline(item) + "</li>").join("") + "</" + listTag + ">");
-      list.length = 0; listTag = "";
+      if (list.length) out.push("<" + listTag + (listTag === "ol" && listStart !== 1 ? ' start="' + listStart + '"' : "") + ">" + list.map(item => "<li>" + inline(item) + "</li>").join("") + "</" + listTag + ">");
+      list.length = 0; listTag = ""; listStart = 1;
     };
     while (i < lines.length) {
       const line = lines[i], trimmed = line.trim();
-      if (!trimmed) { flushParagraph(); flushList(); i++; continue; }
+      if (!trimmed) {
+        flushParagraph();
+        // Loose lists may contain blank lines between matching list markers.
+        let next = i + 1;
+        while (next < lines.length && !lines[next].trim()) next++;
+        const marker = /^ {0,12}([-*+]|\d+[.)])\s+(.+)$/.exec(lines[next] || "");
+        const nextTag = marker ? (/^\d/.test(marker[1]) ? "ol" : "ul") : "";
+        if (!list.length || nextTag !== listTag) flushList();
+        i++; continue;
+      }
       const fence = /^ {0,3}\x60{3,}([\w+-]*)\s*$/.exec(line);
       if (fence) {
         flushParagraph(); flushList(); i++;
@@ -111,6 +120,10 @@
         flushParagraph();
         const type = /^\d/.test(bullet[1]) ? "ol" : "ul";
         if (listTag && type !== listTag) flushList();
+        if (!list.length && type === "ol") {
+          const n = Number.parseInt(bullet[1], 10);
+          listStart = Number.isSafeInteger(n) && n >= 0 && n <= 999999999 ? n : 1;
+        }
         listTag = type; list.push(bullet[2].trim()); i++; continue;
       }
       const quote = /^ {0,3}>\s?(.*)$/.exec(line);
