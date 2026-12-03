@@ -1060,7 +1060,7 @@ function appendSources(links){
       if(l.sourceType==="news"||l.sourceType==="search"){
         if(l.pageRead)item.append(document.createTextNode(" · Isi halaman berhasil dibaca"+(l.pageTruncated?" (cuplikan dipotong)":"")));
         else if(l.providerExcerpt===true)item.append(document.createTextNode(" · Ekstrak artikel dari penyedia pencarian"));
-        else if(l.pageRead===false)item.append(document.createTextNode(" · Cuplikan pencarian"+(l.pageReason?": "+l.pageReason:"")));
+        else if(l.pageRead===false)item.append(document.createTextNode(" · Hanya cuplikan pencarian"+(l.pageReason?": "+l.pageReason:"")));
       }
       if(l.publishedAt){const date=new Date(l.publishedAt);if(!Number.isNaN(date.getTime()))item.append(document.createTextNode(" · Terbit "+date.toLocaleDateString()));}
       else if(l.sourceType==="news"||l.sourceType==="search")item.append(document.createTextNode(" · Tanggal publikasi tidak tersedia"));
