@@ -7,6 +7,7 @@ import { safeAiBindingFailure } from "./safe-error.js";
 import { TextInferenceBudgetError } from "./text-inference-budget.js";
 import { readLunaCompletionStream } from "./luna-completion-stream.js";
 import { createGuardedDraft } from "./guarded-answer-preview.js";
+import { readWorkersTextStream } from "./workers-text-stream.js";
 
 export const BACKUP_MODEL = "gpt-6-luna";
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
@@ -180,7 +181,29 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           const answer = await tryLuna(payload, signal, value => { reason = value; },options);
           if (answer) return answer;
           signal?.throwIfAborted();
-          const fallback = options?.lunaLongOutput === true ? await env.AI.run(model, {...payload,max_tokens:Math.min(payload.max_tokens,2200)}, {signal}) : await env.AI.run(model,payload,options);
+          const fallbackPayload=options?.lunaLongOutput===true?{...payload,max_tokens:Math.min(payload.max_tokens,2200)}:payload;
+          // The server-issued preview callback is required: no public or tool
+          // request gains streaming access through the fallback route.
+          const previewFallback=env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&options?.lunaLongOutput===true&&typeof options.onDraft==="function"&&!payload.tools?.length&&payload.messages?.every(m=>typeof m.content==="string"&&!m.tool_calls&&m.role!=="tool");
+          let fallback;
+          if(previewFallback){
+            const draft=createGuardedDraft(env,payload.messages.filter(m=>m.role==="system").map(m=>m.content),event=>{if(!signal?.aborted)options.onDraft(event);});
+            let providerChunks=0;
+            try{
+              // Same metered binding and cap as before; no new call or bypass.
+              const upstream=await env.AI.run(model,{...fallbackPayload,stream:true},{signal});
+              signal?.throwIfAborted();
+              if(typeof upstream?.getReader==="function"){
+                const answer=await readWorkersTextStream(upstream,{signal,onDelta:delta=>{providerChunks++;draft.push(delta);}});
+                const allowed=draft.finish(answer);
+                fallback={response:allowed?answer:"",...(allowed?{}:{borProtectedOutput:true}),borStreamMetrics:{admittedTokens:fallbackPayload.max_tokens,providerChunks,guard:draft.diagnosticStatus(),outputTokens:null}};
+              }else if(typeof upstream?.response==="string"){
+                // Some provider environments return a final JSON answer rather
+                // than a stream. Never simulate streaming in that case.
+                fallback={...upstream,borStreamMetrics:{admittedTokens:fallbackPayload.max_tokens,providerChunks:0,guard:"provider_final_only",outputTokens:null}};
+              }else throw Error("unexpected workers fallback envelope");
+            }catch(error){draft.reset();throw error;}
+          }else fallback=await env.AI.run(model,fallbackPayload,options?.lunaLongOutput===true?{signal}:options);
           try { console.log({ event: "BOR_AI_LUNA_FALLBACK", reason }); } catch {}
           return fallback && typeof fallback === "object" && !Array.isArray(fallback) && typeof fallback.getReader !== "function" ? { ...fallback, borLunaFallbackReason: reason } : fallback;
         }
