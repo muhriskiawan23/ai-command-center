@@ -3,6 +3,15 @@ name: BOR AI production deploy
 on:
   workflow_dispatch:
     inputs:
+      luna_owner_stream:
+        description: "Owner-only streaming canary; explicit opt-in or rollback, never public activation"
+        type: choice
+        required: true
+        default: unchanged
+        options:
+          - unchanged
+          - CONFIRM_OWNER_STREAM_CANARY
+          - disable
       exa_owner_smoke:
         description: "Enable or disable the owner-only bounded Exa diagnostic; never enable public Exa search"
         type: choice
@@ -100,6 +109,7 @@ jobs:
     timeout-minutes: 15
     environment: production
     env:
+      LUNA_OWNER_STREAM_ACTION: ${{ inputs.luna_owner_stream }}
       EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
       FREE_FEATURE_QUOTAS: ${{ inputs.free_feature_quotas }}
       EXA_PUBLIC_ROLLOUT: ${{ inputs.exa_public_rollout }}
@@ -199,6 +209,7 @@ jobs:
           import { prepareExaOwnerSmoke } from "./scripts/exa-owner-smoke-release.mjs";
           import { prepareExaPublicRelease } from "./scripts/exa-public-release.mjs";
           import { prepareFreeFeatureRelease } from "./scripts/free-feature-release.mjs";
+          import { prepareOwnerStream } from "./scripts/luna-owner-stream-release.mjs";
           const config=JSON.parse(fs.readFileSync("wrangler.jsonc","utf8"));
           const desired=config.vars?.URL_READER_ENABLED;
           if (!["true","false"].includes(desired)) throw Error("Candidate URL Reader flag is missing/invalid");
@@ -240,6 +251,9 @@ jobs:
             throw Error("Exa owner smoke change or preservation requires the standalone Reader-preserving release");
           const lunaPrimary=process.env.BOR_TEXT_LUNA_PRIMARY==="true";
           const allowCombined=process.env.ALLOW_LUNA_WITH_PRESERVED_READER==="true";
+          const streamAction=process.env.LUNA_OWNER_STREAM_ACTION;
+          const streamContext={preserveReader,lunaPrimary,freeAction,publicAction,smokeAction};
+          if(!preserveReader)prepareOwnerStream(config,bindings,streamAction,streamContext);
           if (allowCombined !== (preserveReader && lunaPrimary))
             throw Error("Luna with Reader preservation requires both features and explicit combined release approval");
           if (preserveReader) {
@@ -253,7 +267,8 @@ jobs:
             const reviewed=prepareExaOwnerSmoke(preserved,bindings,smokeAction);
             const rollout=prepareExaPublicRelease(reviewed,bindings,publicAction,smokeAction,process.env.EXA_PUBLIC_CONFIRMATION);
             const quotaConfig=prepareFreeFeatureRelease(rollout.config,bindings,freeAction,publicAction,smokeAction);
-            fs.writeFileSync(path,JSON.stringify(quotaConfig,null,2)+"\n");
+            const streamConfig=prepareOwnerStream(quotaConfig,bindings,streamAction,streamContext);
+            fs.writeFileSync(path,JSON.stringify(streamConfig,null,2)+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_RELEASE_SIGNED_GUEST="+rollout.signedGuest+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_UPLOAD_GUEST_SECRET="+rollout.uploadGuestSecret+"\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_READER_DEPLOY_CONFIG="+path+"\n");
@@ -601,6 +616,7 @@ jobs:
             BOR_RELEASE_CANDIDATE_VERSION="$version_id" node --input-type=module <<'NODE'
           import { assertExaOwnerSmokeParity } from "./scripts/exa-owner-smoke-release.mjs";
           import { assertFreeFeatureParity } from "./scripts/free-feature-release.mjs";
+          import { assertOwnerStreamParity } from "./scripts/luna-owner-stream-release.mjs";
           const account=process.env.CLOUDFLARE_ACCOUNT_ID, token=process.env.CLOUDFLARE_API_TOKEN;
           const activeId=process.env.BOR_EXPECTED_ACTIVE_VERSION, candidateId=process.env.BOR_RELEASE_CANDIDATE_VERSION;
           const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -615,9 +631,9 @@ jobs:
             return json.result;
           }
           const [activeVersion,candidateVersion]=await Promise.all([getVersion(activeId),getVersion(candidateId)]);
-          const result=process.env.BOR_READER_DEPLOY_CONFIG
-            ? assertFreeFeatureParity(activeVersion,candidateVersion,process.env.FREE_FEATURE_QUOTAS,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
-            : assertExaOwnerSmokeParity(activeVersion,candidateVersion,process.env.EXA_OWNER_SMOKE_ACTION);
+          const result=assertOwnerStreamParity(activeVersion,candidateVersion,process.env.LUNA_OWNER_STREAM_ACTION,(a,b)=>process.env.BOR_READER_DEPLOY_CONFIG
+            ? assertFreeFeatureParity(a,b,process.env.FREE_FEATURE_QUOTAS,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
+            : assertExaOwnerSmokeParity(a,b,process.env.EXA_OWNER_SMOKE_ACTION));
           console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
           NODE
           fi

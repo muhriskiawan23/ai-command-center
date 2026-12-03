@@ -1,0 +1,42 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {STREAM_FLAGS,prepareOwnerStream,assertOwnerStreamParity} from "../scripts/luna-owner-stream-release.mjs";
+import {assertRoutineBindingParity} from "../scripts/routine-release-binding-parity.mjs";
+const base={BOR_FEEDBACK_REPORT_OWNER_ID:"synthetic-owner",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_AI_DAILY_USD_LIMIT:"0.10",BOR_IMAGES_ENABLED:"false",URL_READER_ENABLED:"true",URL_READER_PROVIDER:"tavily",TAVILY_EXTRACT_DAILY_URL_LIMIT:"8"};
+const active={...base,...Object.fromEntries(STREAM_FLAGS.map(n=>[n,"true"]))};
+const version=vars=>({resources:{bindings:[...Object.entries(vars).map(([name,text])=>({name,text,type:"plain_text"})),{name:"DB",type:"d1",id:"synthetic"},{name:"BOR_TEXT_BACKUP_API_KEY",type:"secret_text"}]}});
+const config={name:"ai-command-center",vars:{...base}};
+const context={preserveReader:true,lunaPrimary:true,freeAction:"unchanged",publicAction:"unchanged",smokeAction:"unchanged"};
+const prepare=(vars,action,ctx=context)=>prepareOwnerStream(config,version(vars).resources.bindings,action,ctx);
+const attest=(a,b,action)=>assertOwnerStreamParity(version(a),version(b),action,assertRoutineBindingParity);
+test("owner streaming activation adds exactly two flags; routine deployment preserves both and rollback removes both",()=>{
+ assert.deepEqual(prepare(base,"unchanged"),config);
+ assert.deepEqual(prepare(base,"CONFIRM_OWNER_STREAM_CANARY").vars,active);
+ assert.deepEqual(prepare(active,"unchanged").vars,active);
+ assert.deepEqual(prepare(active,"disable"),config);
+ assert.equal(attest(base,active,"CONFIRM_OWNER_STREAM_CANARY").bindingCount,version(active).resources.bindings.length);
+ assert.doesNotThrow(()=>attest(active,active,"unchanged"));
+ assert.doesNotThrow(()=>attest(active,base,"disable"));
+});
+test("owner streaming fails closed on partial flags, missing owner, altered budgets or combined release",()=>{
+ assert.throws(()=>prepare({...base,[STREAM_FLAGS[0]]:"true"},"unchanged"));
+ assert.throws(()=>prepare({...base,BOR_FEEDBACK_REPORT_OWNER_ID:""},"CONFIRM_OWNER_STREAM_CANARY"));
+ assert.throws(()=>prepare({...base,BOR_TEXT_AI_DAILY_USD_LIMIT:"0.11"},"CONFIRM_OWNER_STREAM_CANARY"));
+ assert.throws(()=>prepare(base,"CONFIRM_OWNER_STREAM_CANARY",{...context,publicAction:"enable"}));
+ assert.throws(()=>prepare(base,"CONFIRM_OWNER_STREAM_CANARY",{...context,preserveReader:false}));
+ assert.throws(()=>prepare(active,"disable",{...context,preserveReader:false}));
+ assert.throws(()=>attest(base,active,"unchanged"));
+ assert.throws(()=>attest(base,{...active,UNRELATED:"true"},"CONFIRM_OWNER_STREAM_CANARY"));
+ assert.throws(()=>attest(active,base,"unchanged"));
+});
+test("production workflow retains previous parity and uses reviewed stream transition before upload",()=>{
+ const s=readFileSync(new URL("../.github/workflows/bor-ai-deploy.yml",import.meta.url),"utf8");
+ assert.ok(s.includes("default: unchanged"));
+ assert.ok(s.includes("prepareOwnerStream(quotaConfig,bindings,streamAction,streamContext)"));
+ assert.ok(s.includes("assertOwnerStreamParity(activeVersion,candidateVersion"));
+ assert.ok(s.includes("assertFreeFeatureParity(a,b,"));
+ assert.ok(s.includes("assertExaOwnerSmokeParity(a,b,"));
+ assert.ok(s.indexOf("prepareOwnerStream(quotaConfig")<s.indexOf("wrangler versions upload"));
+ assert.ok(s.indexOf("assertOwnerStreamParity(activeVersion")<s.indexOf("wrangler versions deploy"));
+});
