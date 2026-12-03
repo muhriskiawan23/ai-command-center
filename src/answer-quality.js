@@ -31,3 +31,15 @@ export function visualAnswerOutputLimit(base, agentId, message, observation, pre
   const denseProblem = numericFields.length >= 6 || (explicitProblem && numericFields.length >= 2);
   return denseProblem ? Math.min(2200, Math.max(base, 1800)) : base;
 }
+
+
+// Interactive final answers get room proportional to the request, never above
+// the already validated provider ceiling. Internal agents keep their own caps.
+export function adaptiveChatOutputLimit(base,message,preference,hasEvidence=false){
+  const text=String(message||"").trim();
+  const depth=answerDepth(text,preference);
+  if(depth==="compact"||/^(?:hi|hey|hai|halo|hello|thanks|terima kasih|makasih|oke|ok|sip)[!.?\s]*$/i.test(text))return base;
+  const substantial=/\b(?:jelaskan|uraikan|analisis|analisa|rancang|bandingkan|panduan|tutorial|essay|esai|laporan|artikel|cerita|proposal|kode|code|program|implementasi|explain|analy[sz]e|compare|guide|report|write|design)\b/i.test(text);
+  if(depth==="detailed"||hasEvidence)return Math.min(2200,Math.max(base,2200));
+  return Math.min(2200,Math.max(base,substantial?1800:1400));
+}
