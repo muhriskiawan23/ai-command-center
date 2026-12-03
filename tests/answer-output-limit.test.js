@@ -27,3 +27,26 @@ test('chat discloses known truncation without a second inference; completed outp
     assert.equal(response.status,200);const body=await response.json();assert.equal(calls,1);assert.equal(body.response,finish_reason==='length'?'**Jawaban belum lengkap:** model mencapai batas keluaran. Sebagian detail mungkin belum tercakup.\n\n'+text:text);assert.equal(body.agentModels[0].outcome,finish_reason==='length'?'partial':'success');
   }
 });
+
+
+test("counted list requests use bounded metered continuation and merge exactly 200 entries",async t=>{
+  const {createD1,seedSession}=await import("./e2e/harness.js");
+  const DB=createD1();t.after(()=>DB.sqlite.close());
+  const cookie=seedSession(DB,{id:"list-fixture",email:"list@example.invalid"});
+  const lines=(a,b)=>Array.from({length:b-a+1},(_,i)=>(a+i)+". Nama contoh "+(a+i)).join("\n");
+  let calls=0;
+  const env={DB,BOR_WEB_SEARCH_MODE:"off",BOR_TEXT_AI_DAILY_USD_LIMIT:"0.10",AI:{async run(_model,payload){
+    calls++;
+    assert.ok(payload.max_tokens<=2200);
+    if(calls===1)return {choices:[{finish_reason:"length",message:{role:"assistant",content:lines(1,121)}}]};
+    assert.match(payload.messages.at(-1).content,/121 through 200/);
+    return {choices:[{finish_reason:"stop",message:{role:"assistant",content:lines(121,200)}}]};
+  }}};
+  const res=await worker.fetch(new Request("https://bor.example/api/chat",{method:"POST",headers:{"Content-Type":"application/json",Origin:"https://bor.example",Cookie:"__Host-borai_session="+cookie},body:JSON.stringify({message:"sebutkan 200 nama nama orang indonesia apapun",language:"id"})}),env);
+  assert.equal(res.status,200);
+  const body=await res.json();
+  assert.equal(calls,2);
+  assert.equal(body.response,lines(1,200));
+  assert.equal(body.agentModels[0].outcome,"success");
+  assert.ok(DB.sqlite.prepare("SELECT units FROM daily_usage WHERE subject='provider:workers-ai:text:global:micro-usd'").get().units>0);
+});
