@@ -10,7 +10,7 @@ export async function runIsolatedChatStream({apiKey,fetcher=fetch}={}){
  const db=createD1(),originalFetch=globalThis.fetch,origin="https://bor.example";
  let providerCalls=0,fallbackCalls=0,providerCap=0,providerStart=0,firstPreviewMs=null,draftCount=0,preview="",final=null,resetCount=0;
  const started=Date.now(),abort=AbortSignal.timeout(140000);
- const env={DB:db,BOR_WEB_SEARCH_MODE:"off",BOR_TEXT_AI_DAILY_USD_LIMIT:"0.02",BOR_TEXT_BACKUP_ENABLED:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_API_KEY:apiKey,BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"0.02",BOR_LUNA_PROVIDER_STREAM_ENABLED:"true",BOR_LUNA_BROWSER_STREAM_ENABLED:"true",AI:{async run(){fallbackCalls++;throw Error("fallback forbidden in isolated live test");}}};
+ const env={DB:db,BOR_FEEDBACK_REPORT_OWNER_ID:"isolated-stream-fixture",BOR_WEB_SEARCH_MODE:"off",BOR_TEXT_AI_DAILY_USD_LIMIT:"0.02",BOR_TEXT_BACKUP_ENABLED:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_API_KEY:apiKey,BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"0.02",BOR_LUNA_PROVIDER_STREAM_ENABLED:"true",BOR_LUNA_BROWSER_STREAM_ENABLED:"true",AI:{async run(){fallbackCalls++;throw Error("fallback forbidden in isolated live test");}}};
  try{
   const cookie=seedSession(db,{id:"isolated-stream-fixture",email:"stream@example.invalid"});
   globalThis.fetch=async(input,init)=>{
