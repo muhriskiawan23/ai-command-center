@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 const yaml=readFileSync('.github/workflows/bor-ai-private-chat-backup-release.yml','utf8');
 
-test('private D1 backup release is manual only, defaults to non-writing PLAN with production lock',()=>{
+test('private D1 backup release has the approved schedule, a manual PLAN default, and the production lock',()=>{
   assert.match(yaml,/workflow_dispatch:/);
   assert.match(yaml,/options: \[plan, preflight, deploy, trigger, trigger-third\]/);
   assert.match(yaml,/default: plan/);
@@ -14,7 +15,8 @@ test('private D1 backup release is manual only, defaults to non-writing PLAN wit
   assert.match(yaml,/reviewed_main_sha:/);
   assert.match(yaml,/\"\$SHA_APPROVED\" == \"\$GITHUB_SHA\"/);
   assert.match(yaml,/git ls-remote origin refs\/heads\/main/);
-  assert.doesNotMatch(yaml,/^\s+(?:push|pull_request|schedule):/m);
+  assert.match(yaml,/schedule:\s*\n\s*- cron: '15 19 3 12 \*'/);
+  assert.doesNotMatch(yaml,/^\s+(?:push|pull_request):/m);
 });
 test('deploy can only target separate backup Worker after private bucket GET audit, no auto provisioning',()=>{
   const gate=yaml.indexOf('- name: Verify existing dedicated R2 backup bucket is private (GET only)');
@@ -34,13 +36,13 @@ test('deploy can only target separate backup Worker after private bucket GET aud
   assert.doesNotMatch(yaml,/r2 bucket create|r2 object put|queue create|OPENAI_API_KEY/);
 });
 test('trigger has separate low-traffic owner consent and never logs SQL, R2 object or signed download URL',()=>{
-  const trigger=yaml.indexOf('- name: Manually trigger exactly one owner-approved Cloudflare backup instance');
+  const trigger=yaml.indexOf('- name: Trigger exactly one owner-approved Cloudflare backup instance');
   const plan=yaml.indexOf('- name: Report PLAN only, no real backups');
   assert.ok(trigger>0&&plan>trigger);
   const run=yaml.slice(trigger,plan);
   assert.match(yaml,/TRIGGER_BOR_PRIVATE_CHAT_BACKUP/);
   assert.match(yaml,/I_ACCEPT_BRIEF_D1_EXPORT_UNAVAILABILITY/);
-  assert.match(yaml,/if: \$\{\{ inputs\.phase == 'trigger-third' \}\}/);
+  assert.ok(run.includes("if: ${{ github.event_name == 'schedule' || inputs.phase == 'trigger-third' }}"));
   assert.match(run,/wrangler@4\.165\.0 workflows trigger bor-ai-chat-private-backup-v1/);
   assert.match(run,/owner-approved-private-backup/);
   assert.match(yaml,/"\$GITHUB_RUN_ATTEMPT" == "1"/);
@@ -66,7 +68,7 @@ test('both dedicated secrets are required BEFORE backup Worker deployment, not c
   const deploy=yaml.indexOf('- name: Deploy ONLY the isolated backup Worker and Cloudflare Workflow');
   assert.ok(audit>=0&&gate>audit&&deploy>gate,'strict audit, credential gate, deploy order');
   const step=yaml.slice(gate,deploy);
-  assert.ok(step.includes("if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}"));
+  assert.ok(step.includes("if: ${{ github.event_name == 'schedule' || inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}"));
   assert.match(step,/CLOUDFLARE_BACKUP_DEPLOY_TOKEN: \$\{\{ secrets\.CLOUDFLARE_BACKUP_DEPLOY_TOKEN \}\}/);
   assert.match(step,/BOR_PRIVATE_D1_EXPORT_TOKEN: \$\{\{ secrets\.BOR_PRIVATE_D1_EXPORT_TOKEN \}\}/);
   assert.match(step,/Dedicated Worker deploy AND D1 export credentials are required before deploy/);
@@ -101,7 +103,7 @@ test('manual PREFLIGHT uses scoped read-only API checks without deployment or ex
   const gate=yaml.indexOf('- name: Fail before deploy if either dedicated backup credential is unavailable');
   const readonly=yaml.indexOf('- name: Read-only verify dedicated Cloudflare credentials and exact pinned D1 metadata');
   const deploy=yaml.indexOf('- name: Deploy ONLY the isolated backup Worker and Cloudflare Workflow');
-  const trigger=yaml.indexOf('- name: Manually trigger exactly one owner-approved Cloudflare backup instance');
+  const trigger=yaml.indexOf('- name: Trigger exactly one owner-approved Cloudflare backup instance');
   const report=yaml.indexOf('- name: Report read-only PREFLIGHT only, no exports or releases');
   assert.ok(gate>=0&&readonly>gate&&deploy>readonly&&trigger>deploy&&report>trigger);
   for(const step of [yaml.slice(gate,readonly),yaml.slice(readonly,deploy)])
@@ -110,7 +112,7 @@ test('manual PREFLIGHT uses scoped read-only API checks without deployment or ex
   assert.ok(deployStep.includes("if: ${{ inputs.phase == 'deploy' }}"));
   assert.ok(!deployStep.includes("inputs.phase == 'preflight'"));
   const triggerStep=yaml.slice(trigger,report);
-  assert.ok(triggerStep.includes("if: ${{ inputs.phase == 'trigger-third' }}"));
+  assert.ok(triggerStep.includes("if: ${{ github.event_name == 'schedule' || inputs.phase == 'trigger-third' }}"));
   assert.ok(!triggerStep.includes("inputs.phase == 'preflight'"));
   assert.ok(yaml.slice(report).includes("if: ${{ inputs.phase == 'preflight' }}"));
   assert.ok(yaml.slice(report).includes('no D1 export, no R2 writes, no restore'));
@@ -138,4 +140,28 @@ test('manual PLAN and CI compile the same isolated enabled-shaped release candid
   );
   assert.doesNotMatch(dryStep,/\$\{\{ secrets\.|workflows trigger|wrangler@4\.165\.0 deploy --config/);
   assert.match(dryStep,/wrangler@4\.165\.0 deploy --dry-run/);
+});
+
+test('scheduled backup gate allows just the approved date, cron, first attempt, and main',()=>{
+  const start=yaml.indexOf('          set -euo pipefail');
+  const stop=yaml.indexOf('      - uses: actions/checkout',start);
+  assert.ok(start>=0&&stop>start);
+  const gate=yaml.slice(start,stop);
+  const env={...process.env,GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',
+    GITHUB_RUN_ATTEMPT:'1',PHASE:'trigger-third',SCHEDULE_CRON:'15 19 3 12 *'};
+  const cases=[
+    ['202612031914',{},1],
+    ['202612031915',{},0],
+    ['202612032044',{},0],
+    ['202612032045',{},1],
+    ['202712031915',{},1],
+    ['202612031915',{GITHUB_RUN_ATTEMPT:'2'},1],
+    ['202612031915',{GITHUB_REF:'refs/heads/other'},1],
+    ['202612031915',{SCHEDULE_CRON:'20 19 3 12 *'},1]
+  ];
+  for(const [now,overrides,expected] of cases){
+    const result=spawnSync('bash',['-c',`date(){ printf '%s' "$TEST_NOW"; }\n${gate}`],
+      {env:{...env,...overrides,TEST_NOW:now},encoding:'utf8'});
+    assert.equal(result.status,expected,result.stderr||result.stdout);
+  }
 });
