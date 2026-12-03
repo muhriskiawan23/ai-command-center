@@ -2075,7 +2075,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }, fairAdmission.unavailable ? 503 : 429);
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
-      const streamPilot = env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&Boolean(user)&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
+      const streamPilot = env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&Boolean(user)&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
       const perCallMs = streamPilot ? 105_000 : positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
       const budgetMs = streamPilot ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVision ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
       const deadline = Date.now() + budgetMs;
