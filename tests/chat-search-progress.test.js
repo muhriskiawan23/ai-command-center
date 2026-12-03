@@ -30,3 +30,22 @@ test('allowlisted activity streams before result without forwarding private payl
   {type:'result',status:200,data:{response:'fixture'}}
  ]);
 });
+
+
+test("guarded draft is transported before final canonical result; reset has no private payload",async()=>{
+ let release;const gate=new Promise(r=>release=r);
+ const r=streamChatSearch(request(),async(_req,_search,_activity,draft)=>{
+   draft({type:"draft_delta",text:"first chunk"});
+   await gate;
+   draft({type:"draft_reset",private:"never expose"});
+   draft({type:"internal",text:"never expose"});
+   return Response.json({response:"canonical"});
+ });
+ const reader=r.body.getReader();
+ const decode=value=>JSON.parse(new TextDecoder().decode(value));
+ assert.deepEqual(decode((await reader.read()).value),{type:"draft_delta",text:"first chunk"});
+ release();
+ assert.deepEqual(decode((await reader.read()).value),{type:"draft_reset"});
+ assert.deepEqual(decode((await reader.read()).value),{type:"result",status:200,data:{response:"canonical"}});
+ assert.equal((await reader.read()).done,true);
+});
