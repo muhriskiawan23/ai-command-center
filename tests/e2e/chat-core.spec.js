@@ -45,6 +45,26 @@ test("akun melihat jatah Web Search terpisah ketika fitur diaktifkan", async ({ 
   await expect(page.locator("#usageSummary")).toContainText("/ 150 unit");
 });
 
+test("tiered search displays only the combined Web Search quota, not the internal Exa allowance", async ({ page, app, context }) => {
+  Object.assign(app.env,{
+    BOR_WEB_SEARCH_MODE:"tiered",BOR_TIERED_SEARCH_ENABLED:"true",BOR_SEPARATE_WEB_SEARCH_QUOTA:"true",
+    SEARCH_SHARED_BUDGET_ENABLED:"true",BOR_SEARCH_TURN_DAILY_LIMIT_USER:"10"
+  });
+  await loginAs(context, app, ALICE);
+  await page.goto(app.url);
+  await expect(page.locator("#prompt")).toBeVisible();
+  if (page.viewportSize().width <= 1024) await page.locator("#menuBtn").click();
+  await page.locator("#userProfile").click();
+  await expect(page.locator("#accountDialog")).toBeVisible();
+  const usage=await page.evaluate(async()=>{const r=await fetch("/api/usage");return r.json();});
+  expect(usage.features.exaSearch.limit).toBe(3);
+  expect(usage.features.webSearch.limit).toBe(10);
+  await page.locator("#openUsage").click();
+  await expect(page.locator("#usageRemaining")).toContainText("Web Search: 0 / 10 giliran.");
+  await expect(page.locator("#usageRemaining")).not.toContainText("Exa:");
+  await expect(page.locator("#usageRemaining")).not.toContainText("Web Search (gabungan)");
+});
+
 test.describe("CHAT — memori percakapan, kegagalan, batas laju", () => {
   test("guest: pesan kedua membawa konteks pesan pertama (multi-turn)", async ({ page, app }) => {
     await enterGuest(page, app);
