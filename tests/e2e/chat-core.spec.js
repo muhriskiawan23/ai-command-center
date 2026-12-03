@@ -500,3 +500,64 @@ test("guarded browser stream renders early text, resets draft and renders canoni
   await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
   await expect(page.locator("#typing")).toHaveCount(0);
 });
+
+test("live draft is painted incrementally, preserves manual scrolling, and jump-to-latest returns to bottom",async({page,app,context})=>{
+  await loginAs(context,app,ALICE);
+  await page.addInitScript(()=>{
+    const original=window.fetch.bind(window);
+    window.fetch=(input,init)=>{
+      const path=typeof input==="string"?input:input.url;
+      if(!path?.endsWith("/api/chat"))return original(input,init);
+      const encoder=new TextEncoder();
+      return Promise.resolve(new Response(new ReadableStream({start(controller){
+        const send=event=>controller.enqueue(encoder.encode(JSON.stringify(event)+"\n"));
+        const first="Streaming paragraph with detail and examples.\n".repeat(120);
+        window.__firstDraftLength=first.length;
+        window.__addDraft=()=>send({type:"draft_delta",text:"More verified text.\n".repeat(20)});
+        window.__finishDraft=()=>{send({type:"result",status:200,data:{response:"**Canonical answer**",saved:false}});controller.close();};
+        send({type:"draft_delta",text:first});
+      }}),{headers:{"Content-Type":"application/x-ndjson"}}));
+    };
+  });
+  await page.setViewportSize({width:390,height:740});
+  await page.goto(app.url);
+  await send(page,"Jelaskan secara lengkap.");
+  const draft=page.locator("#typing .live-answer-draft");
+  await expect.poll(()=>page.evaluate(()=>{const n=document.querySelector(".live-answer-draft")?.textContent.length||0;return n>0&&n<window.__firstDraftLength;})).toBe(true);
+  await expect.poll(()=>page.evaluate(()=>{const c=document.querySelector("#conversation");return c.scrollHeight-c.clientHeight>400;})).toBe(true);
+  await page.evaluate(()=>document.querySelector("#conversation").scrollTo({top:0,behavior:"instant"}));
+  const arrow=page.locator("#jumpToLatest");
+  await expect(arrow).toBeVisible();
+  await page.evaluate(()=>window.__addDraft());
+  await expect.poll(()=>page.evaluate(()=>document.querySelector("#conversation").scrollTop)).toBeLessThan(100);
+  await arrow.click();
+  await expect.poll(()=>page.evaluate(()=>{const c=document.querySelector("#conversation");return c.scrollHeight-c.scrollTop-c.clientHeight;})).toBeLessThan(100);
+  await page.evaluate(()=>window.__finishDraft());
+  await expect(page.locator(".message.assistant:not(#typing) .message-text strong")).toHaveText("Canonical answer");
+  await expect(draft).toHaveCount(0);
+});
+
+test("interrupted NDJSON keeps already visible preview labelled unsaved without persisting it",async({page,app,context})=>{
+  await loginAs(context,app,ALICE);
+  await page.addInitScript(()=>{
+    const original=window.fetch.bind(window);
+    window.fetch=(input,init)=>{
+      const path=typeof input==="string"?input:input.url;
+      if(!path?.endsWith("/api/chat"))return original(input,init);
+      const encoder=new TextEncoder();
+      return Promise.resolve(new Response(new ReadableStream({start(controller){
+        controller.enqueue(encoder.encode(JSON.stringify({type:"draft_delta",text:"Already verified partial text."})+"\n"));
+        window.__interruptDraft=()=>controller.close();
+      }}),{headers:{"Content-Type":"application/x-ndjson"}}));
+    };
+  });
+  await page.goto(app.url);
+  await send(page,"Jelaskan contoh.");
+  await expect(page.locator("#typing .live-answer-draft")).toHaveText("Already verified partial text.");
+  await page.evaluate(()=>window.__interruptDraft());
+  await expect(page.locator(".interrupted-preview")).toHaveText("Already verified partial text.");
+  await expect(page.locator(".interrupted-label")).toContainText("belum dikonfirmasi tersimpan");
+  await expect(page.locator(".message.assistant.failed .message-text")).toContainText("Aliran jawaban terputus");
+  await expect(page.locator(".retry-btn")).toBeVisible();
+  await expect(page.locator("#typing")).toHaveCount(0);
+});
