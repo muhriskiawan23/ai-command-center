@@ -23,6 +23,7 @@ export function streamChatSearch(request, handle) {
       // A lightweight idle heartbeat keeps the transport active while the
       // model is producing or the final response is being persisted.
       heartbeat=setInterval(()=>send({type:"heartbeat"}),10000);
+      signal.addEventListener("abort",stopHeartbeat,{once:true});
       (async () => {
         try {
           const response = await handle(new Request(request, { signal }), provider => send({ type: "searching", provider }), (tool, status, provider) => { const event = publicActivity(tool, status, provider); if (event) send(event); }, event => { if(event?.type==="draft_reset")send({type:"draft_reset"}); else if(event?.type==="draft_delta"&&typeof event.text==="string"&&event.text.length<=160000)send({type:"draft_delta",text:event.text}); });
@@ -30,7 +31,7 @@ export function streamChatSearch(request, handle) {
         } catch {
           send({ type: "result", status: 503, data: { error: "Chat belum dapat diproses." } });
         } finally {
-          stopHeartbeat();
+          stopHeartbeat();signal.removeEventListener("abort",stopHeartbeat);
           if (!disconnected.signal.aborted) {try{controller.close();}catch{}}
         }
       })();
