@@ -25,7 +25,9 @@ test("direct Workers AI calls in main Worker require paid-gate inventory review 
   assert.match(main,/withTextProviderFailover\(withTextInferenceBudget\(rawTextEnv,textBucket,usage\.identitySubject\),fetch,textBucket,usage\.identitySubject\)/);
   assert.match(main,/const streamPilot = env\.__borLunaStreamReady===true/);
   const provider=source("text-provider-failover.js");
-  assert.match(provider,/outputTokens: payload\.max_tokens/);
+  assert.match(provider,/let admittedTokens=payload\.max_tokens/);
+  assert.match(provider,/await reserveProviderBudget\(env, day, "luna", COUNTER, costFor\(admittedTokens\)/);
+  assert.match(provider,/max_completion_tokens: admittedTokens/);
   assert.ok(provider.indexOf("await reserveProviderBudget(")<provider.indexOf("await fetcher(ENDPOINT,"));
   assert.match(provider,/max_tokens:Math\.min\(payload\.max_tokens,2200\)/);
   assert.match(main,/fallback=await env\.AI\.run\(selection\.model\.id,\{\.\.\.payload,max_tokens:baselineMaxTokens\}\)/);

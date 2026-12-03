@@ -209,3 +209,41 @@ test("local account exhaustion uses only independently reserved alternate capaci
   assert.deepEqual(snapshot(),invalidBefore);
   assert.equal(luna,2);
 });
+
+test("owner streaming reduces output allowance only after rejected reservations, never exceeds budget or retries inference",async()=>{
+ const text="A useful synthetic answer with enough words for the guarded preview. ".repeat(45);
+ const frame=x=>"data: "+(typeof x==="string"?x:JSON.stringify(x))+"\n\n";
+ const chunk=(delta,finish_reason=null)=>({id:"adaptive-budget-fixture",model:"gpt-6-luna",object:"chat.completion.chunk",choices:[{index:0,delta,finish_reason}]});
+ const counter="provider:openai:backup:text:global:micro-usd";
+ for(const [cap,expected] of [["0.010",8192],["0.003",4096],["0.002",2200],["0.001",0]]){
+  const DB=createD1();let calls=0,fallbacks=0;const events=[];
+  try{
+   const env=withTextProviderFailover({DB,BOR_TEXT_BACKUP_ENABLED:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:cap,BOR_LUNA_PROVIDER_STREAM_ENABLED:"true",BOR_LUNA_BROWSER_STREAM_ENABLED:"true",AI:{async run(_model,p){fallbacks++;assert.equal(p.max_tokens,2200);return {response:"Fallback"};}}},async(_url,req)=>{
+    calls++;const body=JSON.parse(req.body);
+    assert.equal(body.max_completion_tokens,expected);assert.equal(body.stream,true);
+    const reserved=DB.sqlite.prepare("SELECT units FROM daily_usage WHERE subject=?").get(counter).units;
+    assert.ok(reserved<=Math.round(Number(cap)*1e6));
+    assert.equal(reserved,Math.ceil((new TextEncoder().encode(JSON.stringify({messages:body.messages})).length+8192)*0.1+expected*0.5));
+    return new Response(frame(chunk({content:text}))+frame(chunk({},"stop"))+frame("[DONE]"),{headers:{"Content-Type":"text/event-stream"}});
+   });
+   const result=await env.AI.run(DEFAULT_MODEL_ID,{...payload,max_tokens:8192},{lunaLongOutput:true,onDraft:e=>events.push(e)});
+   assert.equal(calls,expected?1:0);assert.equal(fallbacks,expected?0:1);
+   if(expected){
+    assert.equal(result.response,text);assert.equal(result.borStreamMetrics.admittedTokens,expected);
+    assert.ok(events.some(e=>e.type==="draft_delta"));
+   }else{
+    assert.equal(result.borLunaFallbackReason,"budget_limit");
+    assert.equal(DB.sqlite.prepare("SELECT units FROM daily_usage WHERE subject=?").get(counter),undefined);
+    assert.deepEqual(events,[]);
+   }
+  }finally{DB.sqlite.close();}
+ }
+});
+
+test("budget storage errors do not trigger smaller reservations or provider requests",async()=>{
+ let attempts=0,calls=0;
+ const env=withTextProviderFailover({BOR_TEXT_BACKUP_ENABLED:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"0.10",BOR_LUNA_PROVIDER_STREAM_ENABLED:"true",BOR_LUNA_BROWSER_STREAM_ENABLED:"true",DB:{prepare(){attempts++;throw Error("storage unavailable");}},AI:{async run(){return {response:"Fallback"};}}},async()=>{calls++;throw Error("unexpected dispatch");});
+ const result=await env.AI.run(DEFAULT_MODEL_ID,{...payload,max_tokens:8192},{lunaLongOutput:true,onDraft:()=>{}});
+ assert.equal(result.borLunaFallbackReason,"budget_error");
+ assert.equal(attempts,1);assert.equal(calls,0);
+});
