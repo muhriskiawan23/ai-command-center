@@ -586,7 +586,8 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       if(previewCall){
         const metrics=generated?.borStreamMetrics;
         options.onStreamMetric?.({provider:generated?.borProtectedOutput?"protected_output":generated?.borLunaFallbackReason?"fallback":generated?.borTextBackupModel?"luna":"other",finishReason:isOutputTokenLimited(generated)?"length":"not_length",
-          ...(metrics?{providerChunks:metrics.providerChunks,guard:metrics.guard,outputTokens:metrics.outputTokens}:{})});
+          ...(metrics?{admittedTokens:metrics.admittedTokens,providerChunks:metrics.providerChunks,guard:metrics.guard,outputTokens:metrics.outputTokens}:{}),
+          ...(["unsupported_input","unsupported_tools","input_limit","cancelled","budget_limit","budget_error","provider_access","provider_limit","provider_unavailable","provider_request","provider_other","provider_timeout","provider_transport","invalid_response","empty_response","unknown"].includes(generated?.borLunaFallbackReason)?{fallbackReason:generated.borLunaFallbackReason}:{})});
       }
       let toolMessages = modelMessages.map((message) => ({ ...message }));
       let toolExecutions = 0;
