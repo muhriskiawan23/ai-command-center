@@ -1,8 +1,10 @@
 name: BOR AI isolated private chat D1 backup release (manual gated)
 
-# PREPARE ONLY: no automatic deployment, scheduled export, SQL download,
-# Worker cutover, migration, restore or paid-provider call.
+# The owner approved one scheduled trigger for 4 Dec 2026 at 02:15 WIB.
+# The full-date gate below prevents exports on later cron matches.
 on:
+  schedule:
+    - cron: '15 19 3 12 *'
   workflow_dispatch:
     inputs:
       phase:
@@ -49,7 +51,8 @@ jobs:
       - name: Reject unreviewed branch, phase and confirmation before any secrets or API calls
         shell: bash
         env:
-          PHASE: ${{ inputs.phase }}
+          PHASE: ${{ github.event_name == 'schedule' && 'trigger-third' || inputs.phase }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
           SHA_APPROVED: ${{ inputs.reviewed_main_sha }}
           APPROVAL: ${{ inputs.owner_confirmation }}
           HOST: ${{ inputs.signed_host }}
@@ -64,7 +67,15 @@ jobs:
             echo "::error::THIRD PRODUCTION D1 EXPORT LOCKED: prior approvals exhausted; requires separately approved code change."
             exit 1
           fi
-          if [[ "$PHASE" == "plan" || "$PHASE" == "preflight" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            now="$(date -u +%Y%m%d%H%M)"
+            if [[ "$PHASE" != "trigger-third" || "$SCHEDULE_CRON" != "15 19 3 12 *" ||
+                  "$GITHUB_RUN_ATTEMPT" != "1" ]] ||
+               (( now < 202612031915 || now >= 202612032045 )); then
+              echo "::error::Outside the one approved scheduled backup or its start window"
+              exit 1
+            fi
+          elif [[ "$PHASE" == "plan" || "$PHASE" == "preflight" ]]; then
             [[ -z "$SHA_APPROVED" && -z "$APPROVAL" && -z "$HOST" && -z "$TRAFFIC_ACK" ]] || {
               echo "::error::PLAN/PREFLIGHT must not receive mutation or export confirmations"; exit 1;
             }
@@ -140,7 +151,7 @@ jobs:
         run: node scripts/verify-private-backup-r2-preflight.mjs
 
       - name: Fail before deploy if either dedicated backup credential is unavailable
-        if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}
+        if: ${{ github.event_name == 'schedule' || inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -160,7 +171,7 @@ jobs:
           echo 'Dedicated backup credentials present (values never logged); no Cloudflare changes in this gate.'
 
       - name: Read-only verify dedicated Cloudflare credentials and exact pinned D1 metadata
-        if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}
+        if: ${{ github.event_name == 'schedule' || inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -253,8 +264,8 @@ jobs:
               --config wrangler.chat-private-backup.generated.jsonc
           echo 'Restricted export token installed in isolated Worker (no chat exported).'
 
-      - name: Manually trigger exactly one owner-approved Cloudflare backup instance
-        if: ${{ inputs.phase == 'trigger-third' }}
+      - name: Trigger exactly one owner-approved Cloudflare backup instance
+        if: ${{ github.event_name == 'schedule' || inputs.phase == 'trigger-third' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
