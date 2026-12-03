@@ -1,6 +1,6 @@
 // Consume provider SSE as it arrives. No raw event is sent to the browser.
 // The existing final-output confidentiality check remains authoritative.
-export async function readLunaCompletionStream(response,{signal,onDelta,maxBytes=512_000}={}){
+export async function readLunaCompletionStream(response,{signal,onDelta,maxBytes=4_000_000,maxTextChars=96_000}={}){
   if(!response.body||!/^text\/event-stream(?:;|$)/i.test(response.headers.get("content-type")||""))throw Error("invalid stream");
   const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
   let pending="",data=[],bytes=0,text="",finish=null,done=false,id=null,model=null,usage=null;
@@ -25,7 +25,7 @@ export async function readLunaCompletionStream(response,{signal,onDelta,maxBytes
       if(d.content!=null){
         if(typeof d.content!=="string")throw Error("invalid content");
         text+=d.content;
-        if(text.length>maxBytes)throw Error("stream output too large");
+        if(text.length>maxTextChars)throw Error("stream output too large");
         if(d.content)onDelta?.(d.content);
       }
       if(choice.finish_reason!=null){
