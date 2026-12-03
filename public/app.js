@@ -68,7 +68,7 @@ function markdown(input) {
     }
     row.append(avatar,body);messagesEl.append(row);if(scroll)conversation.scrollTop=conversation.scrollHeight;
   }
-function showTyping(){const row=document.createElement("article");row.className="message assistant";row.id="typing";row.innerHTML='<div class="avatar">✳</div><div class="message-body"><span class="typing"><span></span><span></span><span></span></span></div>' ;messagesEl.append(row);conversation.scrollTop=conversation.scrollHeight}
+function showTyping(){clearDraftQueue();draftFollow=true;const row=document.createElement("article");row.className="message assistant";row.id="typing";row.innerHTML='<div class="avatar">✳</div><div class="message-body"><span class="typing"><span></span><span></span><span></span></span></div>' ;messagesEl.append(row);jumpChatBottom()}
 const LIVE_TOOL_LABELS = Object.freeze({
   web_search:["search","Menelusuri web","Searching the web"],
   read_links:["link","Memeriksa tautan","Reading links"],
@@ -79,17 +79,33 @@ const LIVE_TOOL_LABELS = Object.freeze({
   answer_review:["shield-check","Memeriksa jawaban","Reviewing answer"],
   compose:["write","Menyusun jawaban","Preparing answer"]
 });
+let draftFrame=0,draftQueue="",draftNode=null,draftFollow=true;
+function nearChatBottom(){return conversation.scrollHeight-conversation.scrollTop-conversation.clientHeight<100;}
+function jumpChatBottom(){conversation.scrollTo({top:conversation.scrollHeight,behavior:"instant"});updateJumpButton();}
+function updateJumpButton(){const button=$("jumpToLatest");if(button)button.hidden=messagesEl.hidden||nearChatBottom();}
+function clearDraftQueue(){if(draftFrame)cancelAnimationFrame(draftFrame);draftFrame=0;draftQueue="";draftNode=null;}
+function paintDraft(){
+  draftFrame=0;
+  if(!draftNode?.isConnected){clearDraftQueue();return;}
+  if(!draftQueue)return;
+  const follow=nearChatBottom();
+  const chars=Array.from(draftQueue.slice(0,Math.min(draftQueue.length,128)));
+  const take=matchMedia("(prefers-reduced-motion: reduce)").matches?draftQueue.length:chars.slice(0,Math.max(1,Math.min(24,Math.ceil(draftQueue.length/30)))).join("").length;
+  draftNode.appendData(draftQueue.slice(0,take));draftQueue=draftQueue.slice(take);
+  if(follow)jumpChatBottom();else updateJumpButton();
+  if(draftQueue)draftFrame=requestAnimationFrame(paintDraft);
+}
 function updateChatDraft(event){
   const body=$("typing")?.querySelector(".message-body");if(!body)return;
   let draft=body.querySelector(".live-answer-draft");
-  if(event.type==="draft_reset"){draft?.remove();const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=false;return;}
+  if(event.type==="draft_reset"){clearDraftQueue();draft?.remove();const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=false;return;}
   if(event.type!=="draft_delta"||typeof event.text!=="string"||!event.text)return;
   if(!draft){draft=document.createElement("div");draft.className="message-text live-answer-draft";draft.style.whiteSpace="pre-wrap";draft.setAttribute("aria-label","Jawaban sedang dibuat");body.append(draft);}
-  if(draft.textContent.length+event.text.length>160000)return;
-  const nearBottom=conversation.scrollHeight-conversation.scrollTop-conversation.clientHeight<100;
-  draft.append(document.createTextNode(event.text));
+  if(draft.textContent.length+draftQueue.length+event.text.length>160000)return;
+  if(!draftNode||draftNode.parentNode!==draft){clearDraftQueue();draftNode=document.createTextNode("");draft.append(draftNode);}
+  draftQueue+=event.text;
   const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=true;
-  if(nearBottom)conversation.scrollTop=conversation.scrollHeight;
+  if(!draftFrame)draftFrame=requestAnimationFrame(paintDraft);
 }
 function updateLiveActivity(event){
   if(event?.type==="draft_delta"||event?.type==="draft_reset"){updateChatDraft(event);return;}
@@ -106,7 +122,7 @@ function updateLiveActivity(event){
   row.dataset.status=event.status;
   const suffix=event.status==="running"?"…":event.status==="unavailable"?(indonesian?" · Tidak tersedia":" · Unavailable"):event.status==="partial"?(indonesian?" · Sebagian":" · Partial"):(indonesian?" · Selesai":" · Completed");
   row.lastElementChild.textContent=(indonesian?idLabel:enLabel)+(row.dataset.provider?" ("+row.dataset.provider+")":"")+suffix;
-  conversation.scrollTop=conversation.scrollHeight;
+  if(draftFollow)jumpChatBottom();else updateJumpButton();
 }
 function renderWorkflow(steps){const items=$("workflowItems");items.replaceChildren();if(!Array.isArray(steps)||!steps.length){$("workflow").hidden=true;return}$("workflow").hidden=false;for(const step of steps){const block=document.createElement("div");block.className="workflow-step";const label=document.createElement("strong");label.textContent=step.agent||"Langkah";const status=document.createElement("span");status.textContent=step.status||"completed";status.className="workflow-status";block.append(label,status);const output=document.createElement("pre");output.textContent=step.output||"";block.append(output);items.append(block)}}
 /* Textarea tumbuh mengikuti isi (scrollHeight) sampai max-height dari CSS, lalu berhenti dan scroll di dalam. */
@@ -139,7 +155,7 @@ async function api(path,opts={}){
   }
   catch(error){
     if(externalSignal?.aborted)throw Object.assign(new Error("Generasi dihentikan."),{name:"AbortError",cancelled:true,status:0});
-    throw Object.assign(new Error(timedOut?"Server terlalu lama merespons (lebih dari "+Math.round(timeoutMs/1000)+" detik). Coba lagi.":"Tidak dapat terhubung ke server. Periksa koneksi Anda."),{status:0});
+    throw Object.assign(new Error(timedOut?"Server terlalu lama merespons (lebih dari "+Math.round(timeoutMs/1000)+" detik). Coba lagi.":error.streamInterrupted?"Aliran jawaban terputus sebelum hasil akhir diterima.":"Tidak dapat terhubung ke server. Periksa koneksi Anda."),{status:0,streamInterrupted:Boolean(error.streamInterrupted)});
   }finally{clearTimeout(timer)}
   if(status<200||status>=300){
     const err=new Error((data&&data.error)||"HTTP "+status);err.status=status;err.code=data&&data.code;err.data=data;
@@ -154,11 +170,11 @@ async function readChatProgress(body,onSearch){
   try{
     while(true){
       const {value,done}=await reader.read();
-      if(done)throw new Error("Incomplete chat response");
+      if(done)throw Object.assign(new Error("Incomplete chat response"),{streamInterrupted:true});
       buffer+=value;
-      if(buffer.length>512000)throw new Error("Chat response too large");
       let end;
       while((end=buffer.indexOf("\n"))>=0){
+        if(end>2_000_000)throw new Error("Chat event too large");
         const event=JSON.parse(buffer.slice(0,end));
         buffer=buffer.slice(end+1);
         if(event.type==="result")return event;
@@ -167,8 +183,10 @@ async function readChatProgress(body,onSearch){
         if(event.type==="draft_delta"&&typeof event.text==="string"&&event.text.length<=160000)onSearch(event);
         if(event.type==="draft_reset")onSearch(event);
       }
+      if(buffer.length>2_000_000)throw new Error("Chat event too large");
     }
-  }finally{reader.cancel().catch(()=>{});reader.releaseLock();}
+  }catch(error){throw Object.assign(new Error("Chat stream interrupted"),{streamInterrupted:true});}
+  finally{reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 const postJson=(path,body,timeoutMs,signal,vision=false,onSearch)=>api(path,{method:"POST",headers:{"Content-Type":"application/json",...(vision?{"X-BOR-Vision":"1"}:{}),...(onSearch?{"X-BOR-Chat-Progress":"1","X-BOR-Activity-Progress":"1"}:{})},body:JSON.stringify(body),timeoutMs,signal,onSearch});
 function copyText(value){
@@ -256,6 +274,9 @@ function exportConversationFile(){
 /* ---------- 2. State aplikasi ---------- */
 const AppState={INIT:"initializing",UNAUTH:"unauthenticated",GUEST:"guest",AUTH:"authenticated",EXPIRED:"session-expired",ERROR:"error"};
 const promptEl=$("prompt"),messagesEl=$("messages"),welcomeEl=$("welcome"),conversation=$("conversation");
+conversation.addEventListener("scroll",()=>{draftFollow=nearChatBottom();updateJumpButton();},{passive:true});
+$("jumpToLatest")?.addEventListener("click",()=>{draftFollow=true;conversation.scrollTo({top:conversation.scrollHeight,behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});});
+if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(()=>updateJumpButton());scrollObserver.observe(conversation);scrollObserver.observe(messagesEl);}
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
@@ -288,6 +309,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
+  clearDraftQueue();
   resetComposerIntent();
   navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();lockComposer();
   activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
@@ -1542,10 +1564,11 @@ function clearSelectedAttachment(){
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;
   renderAttachmentPreview();lockComposer();
 }
-function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentData=null,previewUrl=null,agent="coordinator"){
+function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentData=null,previewUrl=null,agent="coordinator",partial=""){
   appendMessage("assistant",message);
   const row=messagesEl.lastElementChild;const body=row&&row.querySelector(".message-body");if(!body)return;
   row.classList.add("failed");
+  if(partial){const preview=document.createElement("div");preview.className="interrupted-preview";preview.textContent=partial;const label=document.createElement("p");label.className="interrupted-label";label.textContent="Pratinjau belum selesai · belum dikonfirmasi tersimpan";body.prepend(label,preview);}
   if(noRetry)return; /* batas harian: mencoba lagi sekarang percuma */
   const btn=document.createElement("button");btn.type="button";btn.className="retry-btn";btn.textContent="↻ Coba lagi";
   btn.addEventListener("click",()=>{
@@ -1596,7 +1619,7 @@ async function submit(options={}){
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
-    if(stillActive()){$("typing")?.remove();appendMessage("assistant",data.response,true,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
+    if(stillActive()){const follow=draftFollow||nearChatBottom();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
@@ -1624,6 +1647,10 @@ async function submit(options={}){
       return;
     }
     const message="Maaf, permintaan gagal diproses. "+(e.message||"Periksa koneksi lalu coba lagi.");
+    // Only already-rendered guarded text, never queued or raw provider data.
+    // A reset (including security rejection) always removes the preview.
+    const partial=stillActive()&&e.streamInterrupted&&!replacing?$("typing")?.querySelector(".live-answer-draft")?.textContent||"":"";
+    clearDraftQueue();
     const at=chat.messages.indexOf(userEntry);if(at>=0)chat.messages.splice(at,1); /* giliran gagal tidak disimpan */
     if(replacing&&previousTurn){
       pendingRetryRequest={text,requestId,conversationId:startId};
@@ -1635,10 +1662,10 @@ async function submit(options={}){
       }
       promptEl.value=text;resizePrompt();toast(message);
     }else{
-      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,e.code==="daily_limit",requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent);if(e.data?.links?.length)appendSources(e.data.links)}
+      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,e.code==="daily_limit",requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent,partial);if(e.data?.links?.length)appendSources(e.data.links)}
       toast("Permintaan gagal");
     }
-  }finally{busy=false;activeChatController=null;lockComposer();renderHistory();if(!isDrawerMode())promptEl.focus()}
+  }finally{clearDraftQueue();busy=false;activeChatController=null;lockComposer();renderHistory();updateJumpButton();if(!isDrawerMode())promptEl.focus({preventScroll:true})}
 }
 function addEditActionToLastUser(){
   const row=messagesEl.children[messagesEl.children.length-2];if(!row?.classList.contains("user"))return;
