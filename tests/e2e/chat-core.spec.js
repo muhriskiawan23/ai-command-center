@@ -468,3 +468,35 @@ test("news headline is a clickable exact-source link in the response, without a 
   await expect(reply.locator(".message-link-sources")).toHaveCount(0);
   await expect(reply.locator(".message-text ol li")).toHaveCount(2);
 });
+
+
+test("guarded browser stream renders early text, resets draft and renders canonical Markdown once",async({page,app,context})=>{
+  await loginAs(context,app,ALICE);
+  await page.addInitScript(()=>{
+    const original=window.fetch.bind(window);
+    window.fetch=(input,init)=>{
+      const path=typeof input==="string"?input:input.url;
+      if(!path?.endsWith("/api/chat"))return original(input,init);
+      const encoder=new TextEncoder();
+      return Promise.resolve(new Response(new ReadableStream({start(controller){
+        const send=event=>controller.enqueue(encoder.encode(JSON.stringify(event)+"\n"));
+        send({type:"draft_delta",text:"Early <b>literal</b> text"});
+        window.__resetDraftFixture=()=>send({type:"draft_reset"});
+        window.__finishDraftFixture=()=>{send({type:"result",status:200,data:{response:"**Canonical answer**",saved:false}});controller.close();};
+      }}),{headers:{"Content-Type":"application/x-ndjson"}}));
+    };
+  });
+  await page.goto(app.url);
+  await expect(page.locator("#prompt")).toBeVisible();
+  await send(page,"Jelaskan contoh secara lengkap.");
+  const preview=page.locator("#typing .live-answer-draft");
+  await expect(preview).toHaveText("Early <b>literal</b> text");
+  await expect(preview.locator("b")).toHaveCount(0);
+  await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(0);
+  await page.evaluate(()=>window.__resetDraftFixture());
+  await expect(preview).toHaveCount(0);
+  await page.evaluate(()=>window.__finishDraftFixture());
+  await expect(page.locator(".message.assistant:not(#typing) .message-text strong")).toHaveText("Canonical answer");
+  await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
+  await expect(page.locator("#typing")).toHaveCount(0);
+});
