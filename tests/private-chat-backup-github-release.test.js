@@ -5,7 +5,7 @@ const yaml=readFileSync('.github/workflows/bor-ai-private-chat-backup-release.ym
 
 test('private D1 backup release is manual only, defaults to non-writing PLAN with production lock',()=>{
   assert.match(yaml,/workflow_dispatch:/);
-  assert.match(yaml,/options: \[plan, preflight, deploy, trigger\]/);
+  assert.match(yaml,/options: \[plan, preflight, deploy, trigger, trigger-third\]/);
   assert.match(yaml,/default: plan/);
   assert.match(yaml,/environment: production/);
   assert.match(yaml,/group: bor-ai-production-deploy/);
@@ -40,9 +40,13 @@ test('trigger has separate low-traffic owner consent and never logs SQL, R2 obje
   const run=yaml.slice(trigger,plan);
   assert.match(yaml,/TRIGGER_BOR_PRIVATE_CHAT_BACKUP/);
   assert.match(yaml,/I_ACCEPT_BRIEF_D1_EXPORT_UNAVAILABILITY/);
-  assert.match(yaml,/if: \$\{\{ inputs\.phase == 'trigger' \}\}/);
+  assert.match(yaml,/if: \$\{\{ inputs\.phase == 'trigger-third' \}\}/);
   assert.match(run,/wrangler@4\.165\.0 workflows trigger bor-ai-chat-private-backup-v1/);
   assert.match(run,/owner-approved-private-backup/);
+  assert.match(yaml,/"\$GITHUB_RUN_ATTEMPT" == "1"/);
+  assert.match(run,/now < 202612031900 \|\| now >= 202612032045/);
+  assert.match(run,/instance="bor-ai-private-backup-47060427261-1"/);
+  assert.doesNotMatch(run,/GITHUB_RUN_ID/);
   assert.match(run,/--id "\$instance" > "\$RUNNER_TEMP\/bor-ai-backup-trigger\.txt"/);
   assert.match(run,/Trigger is not backup completion or independently proven recovery/);
   assert.doesNotMatch(run,/cat "\$RUNNER_TEMP|d1 export|\.sql|R2_BUCKET\.get\(/);
@@ -62,7 +66,7 @@ test('both dedicated secrets are required BEFORE backup Worker deployment, not c
   const deploy=yaml.indexOf('- name: Deploy ONLY the isolated backup Worker and Cloudflare Workflow');
   assert.ok(audit>=0&&gate>audit&&deploy>gate,'strict audit, credential gate, deploy order');
   const step=yaml.slice(gate,deploy);
-  assert.ok(step.includes("if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' }}"));
+  assert.ok(step.includes("if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}"));
   assert.match(step,/CLOUDFLARE_BACKUP_DEPLOY_TOKEN: \$\{\{ secrets\.CLOUDFLARE_BACKUP_DEPLOY_TOKEN \}\}/);
   assert.match(step,/BOR_PRIVATE_D1_EXPORT_TOKEN: \$\{\{ secrets\.BOR_PRIVATE_D1_EXPORT_TOKEN \}\}/);
   assert.match(step,/Dedicated Worker deploy AND D1 export credentials are required before deploy/);
@@ -91,7 +95,7 @@ test('dedicated deployment and D1 export token status + pinned metadata are read
 });
 
 test('manual PREFLIGHT uses scoped read-only API checks without deployment or export',()=>{
-  assert.ok(yaml.includes('options: [plan, preflight, deploy, trigger]'));
+  assert.ok(yaml.includes('options: [plan, preflight, deploy, trigger, trigger-third]'));
   assert.ok(yaml.includes('if [[ "$PHASE" == "plan" || "$PHASE" == "preflight" ]]'));
   assert.ok(yaml.includes('PLAN/PREFLIGHT must not receive mutation or export confirmations'));
   const gate=yaml.indexOf('- name: Fail before deploy if either dedicated backup credential is unavailable');
@@ -106,7 +110,7 @@ test('manual PREFLIGHT uses scoped read-only API checks without deployment or ex
   assert.ok(deployStep.includes("if: ${{ inputs.phase == 'deploy' }}"));
   assert.ok(!deployStep.includes("inputs.phase == 'preflight'"));
   const triggerStep=yaml.slice(trigger,report);
-  assert.ok(triggerStep.includes("if: ${{ inputs.phase == 'trigger' }}"));
+  assert.ok(triggerStep.includes("if: ${{ inputs.phase == 'trigger-third' }}"));
   assert.ok(!triggerStep.includes("inputs.phase == 'preflight'"));
   assert.ok(yaml.slice(report).includes("if: ${{ inputs.phase == 'preflight' }}"));
   assert.ok(yaml.slice(report).includes('no D1 export, no R2 writes, no restore'));

@@ -7,19 +7,19 @@ on:
     inputs:
       phase:
         type: choice
-        options: [plan, preflight, deploy, trigger]
+        options: [plan, preflight, deploy, trigger, trigger-third]
         required: true
         default: plan
       reviewed_main_sha:
         type: string
         required: false
         default: ''
-        description: "DEPLOY/TRIGGER: current 40-character main SHA reviewed after successful PLAN"
+        description: "DEPLOY/TRIGGER-THIRD: current 40-character main SHA reviewed after successful PLAN"
       owner_confirmation:
         type: string
         required: false
         default: ''
-        description: "DEPLOY: DEPLOY_BOR_PRIVATE_CHAT_BACKUP ; TRIGGER: TRIGGER_BOR_PRIVATE_CHAT_BACKUP"
+        description: "DEPLOY: DEPLOY_BOR_PRIVATE_CHAT_BACKUP ; TRIGGER-THIRD: TRIGGER_BOR_PRIVATE_CHAT_BACKUP_ONCE_20261204"
       signed_host:
         type: string
         required: false
@@ -29,7 +29,7 @@ on:
         type: string
         required: false
         default: ''
-        description: "TRIGGER only: I_ACCEPT_BRIEF_D1_EXPORT_UNAVAILABILITY"
+        description: "TRIGGER-THIRD only: I_ACCEPT_BRIEF_D1_EXPORT_UNAVAILABILITY"
 
 permissions:
   contents: read
@@ -73,9 +73,10 @@ jobs:
                -z "$TRAFFIC_ACK" && "$HOST" =~ ^[a-z0-9.-]+\.r2\.cloudflarestorage\.com$ ]] || {
               echo "::error::DEPLOY requires exact reviewed main SHA, owner approval and vetted signed host"; exit 1;
             }
-          elif [[ "$PHASE" == "trigger" ]]; then
-            [[ "$SHA_APPROVED" == "$GITHUB_SHA" && "$APPROVAL" == "TRIGGER_BOR_PRIVATE_CHAT_BACKUP" &&
-               "$TRAFFIC_ACK" == "I_ACCEPT_BRIEF_D1_EXPORT_UNAVAILABILITY" && -z "$HOST" ]] || {
+          elif [[ "$PHASE" == "trigger-third" ]]; then
+            [[ "$SHA_APPROVED" == "$GITHUB_SHA" && "$APPROVAL" == "TRIGGER_BOR_PRIVATE_CHAT_BACKUP_ONCE_20261204" &&
+               "$TRAFFIC_ACK" == "I_ACCEPT_BRIEF_D1_EXPORT_UNAVAILABILITY" && -z "$HOST" &&
+               "$GITHUB_RUN_ATTEMPT" == "1" ]] || {
               echo "::error::TRIGGER requires exact SHA, separately reviewed export/availability approval"; exit 1;
             }
           else
@@ -139,7 +140,7 @@ jobs:
         run: node scripts/verify-private-backup-r2-preflight.mjs
 
       - name: Fail before deploy if either dedicated backup credential is unavailable
-        if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' }}
+        if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -159,7 +160,7 @@ jobs:
           echo 'Dedicated backup credentials present (values never logged); no Cloudflare changes in this gate.'
 
       - name: Read-only verify dedicated Cloudflare credentials and exact pinned D1 metadata
-        if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' }}
+        if: ${{ inputs.phase == 'deploy' || inputs.phase == 'preflight' || inputs.phase == 'trigger-third' }}
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -253,7 +254,7 @@ jobs:
           echo 'Restricted export token installed in isolated Worker (no chat exported).'
 
       - name: Manually trigger exactly one owner-approved Cloudflare backup instance
-        if: ${{ inputs.phase == 'trigger' }}
+        if: ${{ inputs.phase == 'trigger-third' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -263,13 +264,27 @@ jobs:
           [[ -n "${CLOUDFLARE_API_TOKEN:-}" && -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]] || {
             echo "::error::No dedicated Cloudflare backup trigger credential"; exit 1;
           }
-          # One intentionally unique ID per Github run. Never set cron or
-          # emit any R2 object content, signed export URL or workflow steps.
-          instance="bor-ai-private-backup-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # Recheck the window at dispatch, including time spent queued for CI.
+          # 4 Dec 2026, 02:00–04:00 WIB. Stop accepting starts at 03:45 WIB
+          # to leave time for the bounded export and verification.
+          now="$(date -u +%Y%m%d%H%M)"
+          if (( now < 202612031900 || now >= 202612032045 )); then
+            echo "::error::Outside the approved backup start window (4 Dec 2026, 02:00–03:45 WIB)"
+            exit 1
+          fi
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          [[ "$current" == "$GITHUB_SHA" ]] || {
+            echo "::error::main changed during checks; review the current commit before dispatch"
+            exit 1
+          }
+          # Use the successful preflight run as a fixed receipt reference, not
+          # the current run ID. Cloudflare rejects duplicate instance IDs.
+          instance="bor-ai-private-backup-47060427261-1"
           npx --yes wrangler@4.165.0 workflows trigger bor-ai-chat-private-backup-v1 \
             '{"purpose":"owner-approved-private-backup"}' \
             --id "$instance" > "$RUNNER_TEMP/bor-ai-backup-trigger.txt"
           echo "Cloudflare private backup instance accepted: $instance"
+          echo 'For the read-only receipt audit, use reference 47060427261.'
           echo 'Trigger is not backup completion or independently proven recovery.'
 
       - name: Report read-only PREFLIGHT only, no exports or releases
