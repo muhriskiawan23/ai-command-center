@@ -5,6 +5,7 @@ import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { safeAiBindingFailure } from "./safe-error.js";
 import { TextInferenceBudgetError } from "./text-inference-budget.js";
+import { readLunaCompletionStream } from "./luna-completion-stream.js";
 
 export const BACKUP_MODEL = "gpt-6-luna";
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
@@ -95,7 +96,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         env.BOR_TEXT_LUNA_REASONING_LOW_ENABLED === "true" && payload.max_tokens >= 1800 && !tools &&
         !messages.some(message => message.role === "tool" || message.tool_calls);
       // Allow a bounded connection/response window while preserving the outer request deadline.
+      const stream = env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && !tools && !messages.some(m=>m.role==="tool"||m.tool_calls);
       const timeout = AbortSignal.timeout(enhancedReasoning ? 20000 : 15000);
+      const providerSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
       const response = await fetcher(ENDPOINT, {
         method: "POST",
         redirect: "manual",
@@ -106,9 +109,10 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         body: JSON.stringify({
           model: BACKUP_MODEL, messages, store: false, reasoning_effort: enhancedReasoning ? "low" : "none",
           max_completion_tokens: payload.max_tokens,
+          ...(stream ? { stream:true,stream_options:{include_usage:true} } : {}),
           ...(tools ? { tools, tool_choice: "auto" } : {})
         }),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+        signal: providerSignal
       });
       if (!response.ok) {
         const status = response.status;
@@ -121,7 +125,8 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         return null;
       }
       stage = "response";
-      const result = await response.json();
+      // Keep provider chunks internal until the complete answer passes the existing output guard.
+      const result = stream ? await readLunaCompletionStream(response,{signal:providerSignal}) : await response.json();
       const message = result.choices?.[0]?.message;
       const answer = message?.content;
       if ((typeof answer === "string" && answer.trim()) || (Array.isArray(message?.tool_calls) && message.tool_calls.length)) {
