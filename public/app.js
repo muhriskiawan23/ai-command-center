@@ -1861,6 +1861,12 @@ promptEl.addEventListener("input",resizePrompt);
 window.addEventListener("resize",resizePrompt);
 window.visualViewport?.addEventListener("resize",resizePrompt);
 $("newChat").addEventListener("click",newChat);
+$("topbarNewChat").addEventListener("click",newChat);
+$("sidebarMemory").addEventListener("click",()=>{
+  if(state!==AppState.AUTH){openMemory();return;}
+  if(drawerOpen)closeDrawerDom(false);
+  openMemory();
+});
 $("exportConversation").addEventListener("click",exportConversationFile);
 $("printConversation").addEventListener("click",printConversation);
 $("clearHistory").addEventListener("click",clearHistory);
