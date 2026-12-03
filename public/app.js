@@ -323,7 +323,7 @@ function renderAuth(){
     const settings=readProfileSettings(),displayName=settings.username||String(currentUser.name||"Akun Google").trim()||"Akun Google",picture=settings.photo||currentUser.picture||"";
     const wrap=document.createElement("div");wrap.className="auth-user";
     if(picture){const img=document.createElement("img");img.src=picture;img.alt="";wrap.append(img)}else{const avatar=document.createElement("span");avatar.className="account-initials";avatar.textContent=(displayName.trim().slice(0,1)||"A").toLocaleUpperCase();avatar.setAttribute("aria-hidden","true");wrap.append(avatar)}
-    const info=document.createElement("div");info.className="auth-user-info";const name=document.createElement("strong");name.textContent=displayName;info.append(name);wrap.append(info);$("userProfile").append(wrap);
+    const info=document.createElement("div");info.className="auth-user-info";const name=document.createElement("strong");name.textContent=displayName;info.append(name);wrap.append(info,sidebarIcon("chevron",16));$("userProfile").append(wrap);
   }
   $("accountName").textContent=logged?profileDisplayName():"Akun Google";$("accountTitle").textContent=logged?profileDisplayName():"Profil pengguna";$("accountEmail").textContent=logged?String(currentUser.email||""):"";$("accountEmail").hidden=!logged||!currentUser.email;
   if(logged)renderProfileEditor();
@@ -877,21 +877,36 @@ $("memoryClearAll").addEventListener("click",async()=>{
 });
 
 /* ---------- 6. Chat ---------- */
+function sidebarIcon(name,size=18){
+  const namespace="http://www.w3.org/2000/svg";
+  const icon=document.createElementNS(namespace,"svg");
+  icon.setAttribute("class","ui-icon");
+  icon.setAttribute("aria-hidden","true");
+  icon.setAttribute("width",size);
+  icon.setAttribute("height",size);
+  const use=document.createElementNS(namespace,"use");
+  use.setAttribute("href","/workspace-icons.svg#"+name);
+  icon.append(use);
+  return icon;
+}
 const sortedConversations=()=>[...conversations].sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned))||(b.updated||0)-(a.updated||0)||String(b.id).localeCompare(String(a.id)));
 function renderHistory(){
   const nav=$("history");nav.replaceChildren();
   if(!inChatView()){$("historyCount").textContent="";return}
   $("historyLabel").textContent=archivedView?"Arsip":state===AppState.AUTH?"Riwayat akun":"Sesi ini · Guest Mode";
   $("historyCount").textContent=conversations.length?String(conversations.length):"";
-  $("toggleArchived").textContent=(archivedView?"▤ ":"▣ ")+(window.BORLocale?.translate?.(archivedView?"Lihat riwayat":"Lihat arsip")||(archivedView?"Lihat riwayat":"Lihat arsip"));
-  $("toggleArchived").setAttribute("aria-pressed",String(archivedView));
+  const archiveToggle=$("toggleArchived");
+  const archiveLabel=archivedView?"Lihat riwayat":"Lihat arsip";
+  archiveToggle.querySelector("use").setAttribute("href",archivedView?"/workspace-icons.svg#clock":"/workspace-icons.svg#archive");
+  archiveToggle.querySelector("span").textContent=window.BORLocale?.translate?.(archiveLabel)||archiveLabel;
+  archiveToggle.setAttribute("aria-pressed",String(archivedView));
   const query=historyQuery.toLocaleLowerCase();
   const visible=sortedConversations().filter(c=>Boolean(c.archived)===archivedView&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||(state===AppState.GUEST&&c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query)))));
   for(const c of visible){
     const row=document.createElement("div");row.className="history-row";
     const b=document.createElement("button");b.className="history-item"+(c.id===activeId?" active":"");b.type="button";
     if(c.id===activeId)b.setAttribute("aria-current","page");
-    const icon=document.createElement("span");icon.textContent="▤";icon.setAttribute("aria-hidden","true");
+    const icon=sidebarIcon(c.pinned?"pin":"messages-square",16);
     const title=document.createElement("span");title.textContent=window.BORLocale?.translateTitle?.(c.title||"Percakapan baru")||(c.title||"Percakapan baru");
     b.append(icon,title);b.title=c.title||"Percakapan baru";b.onclick=()=>selectChat(c.id);
     const pin=document.createElement("button");pin.className="pin-chat";pin.type="button";pin.textContent=c.pinned?"★":"☆";pin.title=c.pinned?"Lepas sematan":"Sematkan";pin.setAttribute("aria-label",(c.pinned?"Lepas sematan ":"Sematkan ")+(c.title||"chat"));pin.setAttribute("aria-pressed",String(Boolean(c.pinned)));pin.onclick=e=>{e.stopPropagation();pinChat(c.id)};
@@ -901,7 +916,7 @@ function renderHistory(){
     const del=document.createElement("button");del.className="delete-chat";del.type="button";del.textContent="×";del.title="Hapus chat";del.setAttribute("aria-label","Hapus "+(c.title||"chat"));
     del.onclick=e=>{e.stopPropagation();deleteChat(c.id)};
     const menu=document.createElement("details");menu.className="history-menu";
-    const summary=document.createElement("summary");summary.textContent="⋯";summary.setAttribute("aria-label","Opsi percakapan "+(c.title||"chat"));
+    const summary=document.createElement("summary");summary.append(sidebarIcon("dots"));summary.setAttribute("aria-label","Opsi percakapan "+(c.title||"chat"));
     const actions=document.createElement("div");actions.className="history-actions";
     for(const [button,label] of [[pin,c.pinned?"Lepas sematan":"Sematkan"],[archive,archivedView?"Pulihkan dari arsip":"Arsipkan"],[rename,"Ubah judul"],[del,"Hapus chat"]]){button.textContent=label;actions.append(button);}
     menu.append(summary,actions);row.append(b,menu);nav.append(row);
