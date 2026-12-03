@@ -53,3 +53,23 @@ test("opt-in Luna provider SSE retains reservation and complete result; default 
     assert.equal(result.response,"fixture answer");assert.equal(result.choices[0].finish_reason,"length");assert.equal(calls,1);
   }
 });
+
+
+test("capacity benchmark verifies both requested limits using measured receipts and stops on incomplete proof",async()=>{
+  const {runCapacityPreflight}=await import("../scripts/luna-stream-capacity-preflight.mjs");
+  for(const full of [true,false]){
+    const calls=[];
+    const result=await runCapacityPreflight({apiKey:"synthetic",fetcher:async(url,init)=>{
+      assert.equal(url,"https://api.openai.com/v1/chat/completions");
+      assert.equal(init.redirect,"error");
+      const body=JSON.parse(init.body),cap=body.max_completion_tokens;
+      calls.push(cap);
+      assert.equal(body.model,"gpt-6-luna");assert.equal(body.store,false);assert.equal(body.stream,true);
+      const actual=full?cap:100;
+      return response([chunk({content:"1 ".repeat(actual)}),chunk({content:"2 ".repeat(actual)}),chunk({},full?"length":"stop"),{...receipt,usage:{prompt_tokens:20,completion_tokens:actual,total_tokens:20+actual}},"[DONE]"].map(frame));
+    }});
+    assert.deepEqual(calls,full?[8192,16384]:[8192]);
+    assert.equal(result.complete,full);assert.ok(result.reservedUpperBoundMicroUsd<=20000);
+    assert.equal(result.outcomes[0].verified,full);
+  }
+});
