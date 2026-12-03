@@ -163,7 +163,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           const answer = await tryLuna(payload, signal, value => { reason = value; },options);
           if (answer) return answer;
           signal?.throwIfAborted();
-          const fallback = await env.AI.run(model, {...payload,max_tokens:Math.min(payload.max_tokens,2200)}, {...options,onDraft:undefined,lunaLongOutput:undefined});
+          const fallback = options?.lunaLongOutput === true ? await env.AI.run(model, {...payload,max_tokens:Math.min(payload.max_tokens,2200)}, {signal}) : await env.AI.run(model,payload,options);
           try { console.log({ event: "BOR_AI_LUNA_FALLBACK", reason }); } catch {}
           return fallback && typeof fallback === "object" && !Array.isArray(fallback) && typeof fallback.getReader !== "function" ? { ...fallback, borLunaFallbackReason: reason } : fallback;
         }
