@@ -25,7 +25,7 @@ const resourceState=(bindings,name,type)=>{
   return entries.length===1?(entries[0].type===type?'present':'unexpected_type'):statusFor(entries);
 };
 
-export function summarizeImageReadiness({bindings,activeTraffic,publicHealth,mediaLabStatus,imageConfig,inventory}){
+export function summarizeImageReadiness({bindings,activeTraffic,publicHealth,imageComposerReady,imageConfig,inventory}){
   if (!Array.isArray(bindings)) throw Error('Active Worker bindings not verifiable');
   const reader=textBinding(bindings,'URL_READER_ENABLED');
   const quota=textBinding(bindings,'TAVILY_EXTRACT_DAILY_URL_LIMIT');
@@ -33,7 +33,7 @@ export function summarizeImageReadiness({bindings,activeTraffic,publicHealth,med
   const readerPreservable=reader==='true'&&tavily==='tavily'&&/^[1-9][0-9]?$/.test(quota||'')&&Number(quota)<=8&&secretState(bindings,'TAVILY_API_KEY')==='present';
   const features={
     productionHealth:publicHealth===true?'pass':'unverifiable',
-    mediaLabDeployed:mediaLabStatus===200?'yes':mediaLabStatus===404?'no':'unverifiable',
+    imageComposerDeployed:imageComposerReady===true?'yes':imageComposerReady===false?'no':'unverifiable',
     paidImagesLive:imageConfig?.enabled===false?'off':imageConfig?.enabled===true?'on':'unverifiable',
     activeWorkerTraffic:activeTraffic===100?'verified_100_percent':'unverifiable',
     readerState:reader==='true'?'on':reader==='false'?'off':'unverifiable',
@@ -56,7 +56,7 @@ export function summarizeImageReadiness({bindings,activeTraffic,publicHealth,med
     urlReaderProviderSecurity:'pending_independent_review_issues_156_351'
   };
   const blockers=[];
-  if(features.mediaLabDeployed!=='yes')blockers.push('local_media_assets_not_deployed');
+  if(features.imageComposerDeployed!=='yes')blockers.push('chat_image_controls_not_deployed');
   if(features.paidImagesLive!=='on')blockers.push('paid_image_feature_off');
   if(features.imageSecretBound!=='present')blockers.push('image_api_secret_not_bound');
   if(features.imageFilesBound!=='present'||features.imageQueueBound!=='present')blockers.push('active_worker_missing_image_bindings');
@@ -104,8 +104,14 @@ export async function runAudit({fetcher=fetch,env=process.env}={}){
   };
   const health=await publicGet('/api/health?deep=1');
   const img=await publicGet('/api/images/config');
-  let mediaLabStatus=null;
-  try {const res=await fetcher(publicBase+'/media-lab.html',{method:'GET',redirect:'error',signal:AbortSignal.timeout(20000)});mediaLabStatus=res.status;}
+  let imageComposerReady=null;
+  try {
+    const response=await fetcher(publicBase+'/',{method:'GET',redirect:'error',signal:AbortSignal.timeout(20000)});
+    if(response.ok){
+      const html=await response.text();
+      imageComposerReady=html.includes('id="attachmentMenu"')&&html.includes('id="createImage"');
+    }
+  }
   catch{}
   const probeError=error=>{
     // Diagnostic codes only. Never print response bodies, access tokens or IDs.
@@ -164,7 +170,7 @@ export async function runAudit({fetcher=fetch,env=process.env}={}){
   return summarizeImageReadiness({
     bindings,activeTraffic:versions[0].percentage,
     publicHealth:health.status===200&&health.data?.ok===true&&health.data?.checks?.database===true,
-    mediaLabStatus,imageConfig:img.data,inventory:{bucket,privacy,queue,d1,bookmark,bucketProbe,privacyProbe,queueProbe,d1Probe,bookmarkProbe}
+    imageComposerReady,imageConfig:img.data,inventory:{bucket,privacy,queue,d1,bookmark,bucketProbe,privacyProbe,queueProbe,d1Probe,bookmarkProbe}
   });
 }
 

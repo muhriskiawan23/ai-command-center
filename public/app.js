@@ -246,6 +246,7 @@ let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=nu
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
 /* navSeq: setiap navigasi chat menaikkan penghitung ini; pemuatan yang tertimpa navigasi lebih baru dibatalkan. */
 let navSeq=0,loadingChat=false;
+let composeAgent="coordinator",composeImageMode="auto";
 function lockComposer(){const lock=busy||loadingChat;const send=$("send"),stop=$("stopGeneration");send.disabled=lock||Boolean(attachmentPending);send.hidden=busy;stop.hidden=!busy;stop.disabled=!busy;promptEl.readOnly=lock;$("exportConversation").disabled=lock;$("printConversation").disabled=lock;$("attachPdf").setAttribute("aria-disabled",String(lock));$("pdfFile").disabled=lock;$("attachCsv").disabled=lock;}
 
 /* Yang disimpan di sessionStorage HANYA penanda "sudah memilih Guest" (agar refresh tidak kembali ke Welcome).
@@ -272,6 +273,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
+  resetComposerIntent();
   navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();lockComposer();
   activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
   $("workflow").hidden=true;promptEl.value="";resizePrompt();
@@ -963,6 +965,7 @@ async function showChat(cid){
     finally{if(seq===navSeq){loadingChat=false;lockComposer()}}
   }
   if(seq!==navSeq)return null;
+  resetComposerIntent();
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
   for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
   $("workflow").hidden=true;renderHistory();conversation.scrollTop=conversation.scrollHeight;
@@ -1334,7 +1337,6 @@ function renderAttachmentPreview(){
   const preview=$("attachmentPreview"),progress=$("attachmentProgress");
   const pending=attachmentPending;
   const pdf=pending||activePdf,csv=pending?null:activeCsv;
-  $("editLocalPhoto").hidden=Boolean(pending)||!(csv?.kind==="image-vision"&&csv.originalFile);
   const pWrap=$("pdfAttachment"),cWrap=$("csvAttachment");
   preview.hidden=!pdf&&!csv;
   pWrap.hidden=!pdf;cWrap.hidden=!csv;
@@ -1350,7 +1352,7 @@ function renderAttachmentPreview(){
   const isImage=name=>/\.(?:jpe?g|png|webp)$/i.test(String(name||""));
   showImageThumbnail($("pdfThumbnail"),attachmentThumbnailUrl,Boolean(pdf&&isImage(pdf.name)));
   showImageThumbnail($("csvThumbnail"),attachmentThumbnailUrl,Boolean(csv&&isImage(csv.name)));
-  $("attachPdf").textContent=pdf||csv?"＋ Ganti lampiran":"＋ Unggah file";
+  $("attachPdf").querySelector("span").textContent=pdf||csv?"Ganti lampiran":"Unggah file atau foto";
 }
 function renderPdfAttachment(){renderAttachmentPreview();}
 function appendSpreadsheetSource(spreadsheet){
@@ -1473,7 +1475,7 @@ function clearSelectedAttachment(){
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;
   renderAttachmentPreview();lockComposer();
 }
-function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentData=null,previewUrl=null){
+function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentData=null,previewUrl=null,agent="coordinator"){
   appendMessage("assistant",message);
   const row=messagesEl.lastElementChild;const body=row&&row.querySelector(".message-body");if(!body)return;
   row.classList.add("failed");
@@ -1482,7 +1484,7 @@ function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentDa
   btn.addEventListener("click",()=>{
     if(busy||loadingChat)return;
     const prev=row.previousElementSibling;row.remove();if(prev&&prev.classList.contains("user"))prev.remove();
-    promptEl.value=text;resizePrompt();submit({requestId,attachmentData,previewUrl});
+    promptEl.value=text;resizePrompt();submit({requestId,attachmentData,previewUrl,agent});
   });
   body.append(btn);
 }
@@ -1490,7 +1492,7 @@ async function submit(options={}){
   if(busy||routingImageRequest||loadingChat||!inChatView()||attachmentPending)return;
   const selectedPdf=options.attachmentData?.pdf||activePdf;
   const selectedCsv=options.attachmentData?.csv||activeCsv;
-  const text=promptEl.value.trim()||((selectedPdf||selectedCsv)?"Tolong analisis isi file terlampir.":"");
+  const text=promptEl.value.trim()||(composeImageMode==="auto"&&(selectedPdf||selectedCsv)?"Tolong analisis isi file terlampir.":"");
   if(!text)return;
   if(!options.imageApproved){
     routingImageRequest=true;
@@ -1499,9 +1501,9 @@ async function submit(options={}){
       const selectedSource=Boolean(selectedCsv?.originalFile);
       const chosenJob=imageFollowupChatId===activeId?imageFollowupSource:null;
       const priorJob=mostRecentCompletedChatImageId();
-      const implicitPrior=priorJob&&(referencesEarlierImage(text)||imageIntent(text,false,$("imageTask").value)==="edit")?priorJob:null;
+      const implicitPrior=priorJob&&(referencesEarlierImage(text)||imageIntent(text,false,composeImageMode)==="edit")?priorJob:null;
       const sourceJobId=selectedSource?null:(chosenJob||implicitPrior);
-      const mode=imageIntent(text,Boolean(selectedSource||sourceJobId),$("imageTask").value);
+      const mode=imageIntent(text,Boolean(selectedSource||sourceJobId),composeImageMode);
       if(mode){await prepareImageRequest(text,mode,selectedCsv,mode==="edit"?sourceJobId:null);return;}
     }finally{routingImageRequest=false;}
   }
@@ -1509,7 +1511,7 @@ async function submit(options={}){
   if(savedText.length>12000){toast("Pesan terlalu panjang. Pendekkan teks sebelum mengirim lampiran.");return;}
   const replacing=options.replaceLastTurn===true;const previousTurn=options.previousTurn||null;
   const requestId=options.requestId||(pendingRetryRequest?.text===text&&pendingRetryRequest.conversationId===activeId?pendingRetryRequest.requestId:crypto.randomUUID());
-  busy=true;activeChatController=new AbortController();lockComposer();const agent=$("agent").value;
+  busy=true;activeChatController=new AbortController();lockComposer();const agent=options.agent||composeAgent;composeAgent="coordinator";
   let createdNew=false;
   if(!activeId){activeId=id();createdNew=true;conversations.push({id:activeId,serverId:null,title:text.replace(/\s+/g," ").slice(0,72),messages:[],updated:Date.now(),loaded:true})}
   const chat=conversations.find(c=>c.id===activeId);$("exportConversation").hidden=false;$("printConversation").hidden=false;const startId=chat.id;
@@ -1521,7 +1523,7 @@ async function submit(options={}){
   if(createdNew)replaceRoute({name:"chat",id:chat.id});
   const stillActive=()=>activeId===startId;const start=Date.now();
   try{
-    const payload={message:savedText,agent,requestId,imageMode:$("imageTask").value,language:window.BORLocale?.current||"en"};const customization=readCustomization();if(customization)payload.customization=customization;if(selectedPdf)payload.document={name:selectedPdf.name,content:selectedPdf.content,truncated:selectedPdf.truncated};if(selectedCsv?.kind==="image-vision")payload.imageVision={name:selectedCsv.name,dataUrl:selectedCsv.dataUrl};else if(selectedCsv?.kind==="image-ocr")payload.imageOcr={name:selectedCsv.name,content:selectedCsv.content,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="word-document")payload.wordDocument={name:selectedCsv.name,content:selectedCsv.content,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="presentation")payload.presentation={name:selectedCsv.name,content:selectedCsv.content,slideCount:selectedCsv.slideCount,truncated:selectedCsv.truncated};else if(selectedCsv)payload.spreadsheet={name:selectedCsv.name,content:selectedCsv.content,rowCount:selectedCsv.rowCount,columnCount:selectedCsv.columnCount,truncated:selectedCsv.truncated};if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
+    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en"};const customization=readCustomization();if(customization)payload.customization=customization;if(selectedPdf)payload.document={name:selectedPdf.name,content:selectedPdf.content,truncated:selectedPdf.truncated};if(selectedCsv?.kind==="image-vision")payload.imageVision={name:selectedCsv.name,dataUrl:selectedCsv.dataUrl};else if(selectedCsv?.kind==="image-ocr")payload.imageOcr={name:selectedCsv.name,content:selectedCsv.content,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="word-document")payload.wordDocument={name:selectedCsv.name,content:selectedCsv.content,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="presentation")payload.presentation={name:selectedCsv.name,content:selectedCsv.content,slideCount:selectedCsv.slideCount,truncated:selectedCsv.truncated};else if(selectedCsv)payload.spreadsheet={name:selectedCsv.name,content:selectedCsv.content,rowCount:selectedCsv.rowCount,columnCount:selectedCsv.columnCount,truncated:selectedCsv.truncated};if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
     if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000,signal:activeChatController.signal});
     const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedCsv?.kind==="image-vision",event=>{if(stillActive())updateLiveActivity(event);});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
@@ -1558,7 +1560,7 @@ async function submit(options={}){
       }
       promptEl.value=text;resizePrompt();toast(message);
     }else{
-      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,e.code==="daily_limit",requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl);if(e.data?.links?.length)appendSources(e.data.links)}
+      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,e.code==="daily_limit",requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent);if(e.data?.links?.length)appendSources(e.data.links)}
       toast("Permintaan gagal");
     }
   }finally{busy=false;activeChatController=null;lockComposer();renderHistory();if(!isDrawerMode())promptEl.focus()}
@@ -1675,30 +1677,11 @@ async function boot(){
 }
 $("openEmailDraft")?.addEventListener("click",()=>{if(busy||loadingChat)return;$("emailDraftPanel").hidden=!$("emailDraftPanel").hidden;if(!$("emailDraftPanel").hidden)$("emailPurpose").focus()});
 $("closeEmailDraft")?.addEventListener("click",()=>{$("emailDraftPanel").hidden=true});
-$("prepareEmailDraft")?.addEventListener("click",()=>{const r=window.BOREmailDraft?.buildPrompt({recipient:$("emailRecipient").value,subject:$("emailSubject").value,purpose:$("emailPurpose").value,points:$("emailPoints").value,tone:$("emailTone").value,language:$("emailLanguage").value});if(!r?.ok){toast(r?.error||"Generator email tidak tersedia.");$("emailPurpose").focus();return;}promptEl.value=r.prompt;$("agent").value="writer";$("emailDraftPanel").hidden=true;resizePrompt();promptEl.focus();toast("Instruksi draft email siap. Periksa lalu tekan tombol kirim.");});
+$("prepareEmailDraft")?.addEventListener("click",()=>{const r=window.BOREmailDraft?.buildPrompt({recipient:$("emailRecipient").value,subject:$("emailSubject").value,purpose:$("emailPurpose").value,points:$("emailPoints").value,tone:$("emailTone").value,language:$("emailLanguage").value});if(!r?.ok){toast(r?.error||"Generator email tidak tersedia.");$("emailPurpose").focus();return;}promptEl.value=r.prompt;composeAgent="writer";$("emailDraftPanel").hidden=true;resizePrompt();promptEl.focus();toast("Instruksi draft email siap. Periksa lalu tekan tombol kirim.");});
 $("continueGuest").addEventListener("click",()=>{writeGuestFlag(true);currentUser=null;setState(AppState.GUEST);enterChat();loadGoogle()});
 $("gateRetry").addEventListener("click",boot);
 $("googleRetry").addEventListener("click",()=>loadGoogle(true));
 $("chatForm").addEventListener("submit",e=>{e.preventDefault();submit()});
-$("editLocalPhoto").addEventListener("click",()=>{
-  const file=activeCsv?.kind==="image-vision"?activeCsv.originalFile:null;
-  if(!file||busy||loadingChat){toast("Pilih foto yang sudah siap sebelum mengedit.");return;}
-  // A user gesture opens the same-origin studio. The File is posted only to
-  // this exact child Window after a validated ready handshake; never stored
-  // in sessionStorage/localStorage, sent to a server, or passed to another host.
-  const child=window.open("/media-lab.html","_blank");
-  if(!child){toast("Izinkan pembukaan tab Studio gambar pada browser ini.");return;}
-  let complete=false;
-  const onReady=event=>{
-    if(complete||event.origin!==location.origin||event.source!==child||
-       event.data?.type!=="bor-media-lab-ready")return;
-    complete=true;window.removeEventListener("message",onReady);
-    try{child.postMessage({type:"bor-media-lab-photo",file},location.origin);}
-    catch{toast("Transfer foto gagal. Pilih ulang foto di Studio gambar.");}
-  };
-  window.addEventListener("message",onReady);
-  setTimeout(()=>window.removeEventListener("message",onReady),15_000);
-});
 
 // A native <label for="pdfFile"> opens the browser's file picker directly.
 // Programmatic .click() on a hidden input can be blocked on mobile WebViews.
@@ -1791,7 +1774,7 @@ async function refreshPluginCapabilities(){
     const imagesAvailable=Boolean(data?.tools?.imageGeneration?.available);
     imageStatus.textContent=pluginText(imagesAvailable?"Available":"Not available");
     imageButton.disabled=!imagesAvailable;
-    imageButton.textContent=pluginText(imagesAvailable?"Open image tools":"Image generation unavailable");
+    imageButton.textContent=pluginText(imagesAvailable?"Create image":"Image generation unavailable");
     imageGalleryButton.hidden=!imagesAvailable||state!==AppState.AUTH;
   }catch{
     githubChatToolsEnabled=false;
@@ -1822,7 +1805,7 @@ $("pluginSearch").addEventListener("input",()=>{
   });
 });
 $("pluginFilesUse").addEventListener("click",()=>{pluginsDialog.close();$("pdfFile").click()});
-$("pluginImagesUse").addEventListener("click",()=>{pluginsDialog.close();$("toolsMenu").open=true;$("imageTask").focus()});
+$("pluginImagesUse").addEventListener("click",()=>{pluginsDialog.close();selectImageCreation();});
 $("pluginImagesGallery").addEventListener("click",()=>{pluginsDialog.close();openImageGallery()});
 $("pluginEmailUse").addEventListener("click",()=>{pluginsDialog.close();$("emailDraftPanel").hidden=false;$("emailPurpose").focus()});
 pluginsDialog.addEventListener("close",()=>{$("pluginSearch").value="";pluginsDialog.querySelectorAll(".plugin-section, [data-plugin-card]").forEach(el=>el.hidden=false)});
@@ -1840,13 +1823,41 @@ aboutDialog.addEventListener("click",event=>{
 aboutDialog.addEventListener("close",restoreAccountAfterChildDialog);
 document.querySelectorAll("[data-prompt]").forEach(b=>b.addEventListener("click",()=>{promptEl.value=b.dataset.prompt;resizePrompt();promptEl.focus()}));
 history.scrollRestoration="manual";
-syncInert();health();boot();
 
 // Image jobs live independently from text history and survive reloads in Gambar saya.
 let pendingImageRequest=null;
 let imageFollowupSource=null;
 let imageFollowupChatId=null;
 const imageJobsWatching=new Set();
+function setComposerImageMode(mode){
+  composeImageMode=mode;
+  $("clearImageMode").hidden=mode==="auto";
+  $("imageModeLabel").textContent=mode==="edit"?"Edit gambar":"Buat gambar";
+}
+function resetComposerIntent(){
+  composeAgent="coordinator";
+  imageFollowupSource=null;
+  imageFollowupChatId=null;
+  setComposerImageMode("auto");
+}
+async function selectImageCreation(){
+  if(busy||loadingChat)return;
+  if(state!==AppState.AUTH){toast("Masuk dengan akun Google untuk membuat atau mengedit gambar.");return;}
+  const navigation=navSeq;
+  try{
+    const config=await api("/api/images/config");
+    if(navigation!==navSeq||busy||!inChatView())return;
+    if(!config.enabled){toast("Fitur buat/edit gambar belum aktif di BOR AI saat ini.");return;}
+    resetComposerIntent();
+    setComposerImageMode("generate");
+    promptEl.focus();
+  }catch(error){
+    if(navigation===navSeq)toast(error.message);
+  }
+}
+$("createImage").addEventListener("click",selectImageCreation);
+$("clearImageMode").addEventListener("click",()=>{resetComposerIntent();promptEl.focus();});
+
 function mostRecentCompletedChatImageId(){
   const chat=conversations.find(c=>c.id===activeId);
   if(!chat)return null;
@@ -1886,7 +1897,7 @@ function imageResultCard(job){
     const download=document.createElement('a');download.href='/api/files/'+job.id+'/download';download.textContent='Download';download.className='message-action';download.download=file.name;card.append(download);
     for(const [label,mode,prompt] of [['Edit lagi','edit',''],['Buat variasi','edit','Buat variasi dari gambar ini. '+job.prompt],['Buat ulang','generate',job.prompt]]){
       const button=document.createElement('button');button.type='button';button.className='message-action';button.textContent=label;
-      button.addEventListener('click',()=>{$('imageDialog').close();imageFollowupSource=mode==='edit'?job.id:null;imageFollowupChatId=activeId;$('imageTask').value=mode;promptEl.value=prompt;resizePrompt();promptEl.focus();toast('Tulis instruksi, lalu kirim untuk melihat biaya.');});card.append(button);
+      button.addEventListener('click',()=>{$('imageDialog').close();imageFollowupSource=mode==='edit'?job.id:null;imageFollowupChatId=activeId;setComposerImageMode(mode);promptEl.value=prompt;resizePrompt();promptEl.focus();toast('Tulis instruksi, lalu kirim untuk melihat biaya.');});card.append(button);
     }
   }
   if(!['queued','processing','expired'].includes(job.status)){
@@ -1958,13 +1969,15 @@ $('imageConfirm').addEventListener('click',async()=>{
     }else{
       toast('Pekerjaan gambar diterima. Buka Gambar saya untuk memantau hasil.');
     }
-    promptEl.value='';resizePrompt();clearSelectedAttachment();imageFollowupSource=null;imageFollowupChatId=null;$('imageTask').value='auto';
+    promptEl.value='';resizePrompt();clearSelectedAttachment();resetComposerIntent();
   }catch(error){$('imageQuote').textContent=error.message+' Jika mengulang, gunakan tombol ini agar job tidak ditagih dua kali.';$('imageConfirm').disabled=false;}
 });
 async function openImageGallery(){
   if(state!==AppState.AUTH){toast('Masuk untuk membuka gambar Anda.');return;}
-  $('imageConfirm').hidden=true;$('imageQuote').textContent='Memuat gambar…';$('imageGallery').replaceChildren();$('imageDialog').showModal();$('toolsMenu').open=false;
+  $('imageConfirm').hidden=true;$('imageQuote').textContent='Memuat gambar…';$('imageGallery').replaceChildren();$('imageDialog').showModal();$('attachmentMenu').open=false;
   try{const data=await api('/api/images/jobs');$('imageQuote').textContent='Saldo: '+data.balance+' kredit gambar · '+data.jobs.length+' job terbaru';for(const job of data.jobs){$('imageGallery').append(imageResultCard(job));watchImageJob(job);}}
   catch(error){$('imageQuote').textContent=error.message;}
 }
 $('openImageGallery')?.addEventListener('click',openImageGallery);
+
+syncInert();health();boot();

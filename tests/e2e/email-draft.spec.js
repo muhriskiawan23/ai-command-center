@@ -22,8 +22,10 @@ test("email draft helper prepares a Writer prompt without sending automatically"
   await panel.locator("#prepareEmailDraft").click();
 
   await expect(panel).toBeHidden();
-  await expect(page.locator("#agent")).toHaveValue("writer");
   await expect(page.locator("#prompt")).toHaveValue(/Meminta jadwal ulang rapat proyek/);
   await expect(page.locator("#prompt")).toHaveValue(/Jangan mengirim email/);
   await expect(page.locator("#send")).toBeEnabled();
+  const sent = page.waitForRequest(r => r.url().endsWith("/api/chat") && r.method() === "POST");
+  await page.locator("#send").click();
+  expect((await sent).postDataJSON().agent).toBe("writer");
 });

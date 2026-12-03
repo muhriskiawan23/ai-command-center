@@ -621,21 +621,25 @@ jobs:
           console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
           NODE
           fi
-          smoke_media() {
+          smoke_chat_composer() {
             local base_url="$1"
-            # Cloudflare static assets canonicalize /media-lab.html to /media-lab.
-            curl --fail --silent --show-error --max-time 20 "$base_url/media-lab" |
+            curl --fail --silent --show-error --max-time 20 "$base_url/" |
               node --input-type=module -e '
                 let html="";for await(const chunk of process.stdin)html+=chunk;
-                if(!html.includes("id=\"photoCanvas\"") || !html.includes("id=\"extractFrames\"")) {
-                  throw Error("Media Lab HTML is missing expected local photo/video controls");
+                if(!html.includes("id=\"attachmentMenu\"") || !html.includes("id=\"createImage\"") ||
+                   html.includes("id=\"toolsMenu\"") || html.includes("href=\"/media-lab")) {
+                  throw Error("Chat composer must contain the unified attachment and image menu");
                 }
-                console.log("Local Media Lab page is present");
+                console.log("Chat composer controls verified without paid inference");
               '
-            for asset in /media-lab.js /media-lab.css /media-validation.js; do
-              curl --fail --silent --show-error --max-time 20 --output /dev/null "$base_url$asset"
+            for path in /media-lab /media-lab.html; do
+              local status
+              status="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$base_url$path")"
+              if [[ "$status" != 404 ]]; then
+                echo "::error::Retired Studio route returned HTTP $status ($path)"
+                return 1
+              fi
             done
-            echo "Local Media Lab assets are present (no paid image call)"
           }
           smoke_reader_preservation() {
             local base_url="$1"
@@ -655,7 +659,7 @@ jobs:
               '
           }
           smoke_chat "$candidate_url" "${{ inputs.allow_luna_with_preserved_reader && 'true' || 'false' }}"
-          smoke_media "$candidate_url"
+          smoke_chat_composer "$candidate_url"
           smoke_reader_preservation "$candidate_url"
           if [[ "$BOR_BILLING_SHADOW_ENABLED" == "true" ]]; then
             smoke_billing_shadow_auth_guard "$candidate_url"
@@ -679,7 +683,7 @@ jobs:
             --message "github-sha:$GITHUB_SHA"
           wrangler triggers deploy --config "$BOR_DEPLOY_CONFIG"
           smoke_chat "https://ai-command-center.muhriskiawan23.workers.dev"
-          smoke_media "https://ai-command-center.muhriskiawan23.workers.dev"
+          smoke_chat_composer "https://ai-command-center.muhriskiawan23.workers.dev"
           smoke_reader_preservation "https://ai-command-center.muhriskiawan23.workers.dev"
           if [[ "$BOR_BILLING_SHADOW_ENABLED" == "true" ]]; then
             smoke_billing_shadow_auth_guard "https://ai-command-center.muhriskiawan23.workers.dev"
