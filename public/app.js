@@ -35,6 +35,14 @@ function markdown(input) {
     const markdownBtn=document.createElement("button");markdownBtn.type="button";markdownBtn.className="message-action";markdownBtn.textContent="Markdown";markdownBtn.addEventListener("click",()=>downloadMarkdown(visibleContent,role));
     const plainBtn=document.createElement("button");plainBtn.type="button";plainBtn.className="message-action";plainBtn.textContent="Teks";plainBtn.addEventListener("click",()=>downloadText(visibleContent,role));const printBtn=document.createElement("button");printBtn.type="button";printBtn.className="message-action print-message";printBtn.textContent="PDF / Cetak";printBtn.addEventListener("click",()=>printMessage(visibleContent,role));actions.append(copyBtn,markdownBtn,plainBtn,printBtn);
     if(role==="assistant"){
+      if(String(visibleContent??"").trim()){
+        const shareBtn=document.createElement("button");
+        shareBtn.type="button";
+        shareBtn.className="message-action";
+        shareBtn.textContent="Bagikan";
+        shareBtn.addEventListener("click",()=>shareAnswer(rendered,body));
+        actions.insertBefore(shareBtn,markdownBtn);
+      }
       const checklistBtn=document.createElement("button");checklistBtn.type="button";checklistBtn.className="message-action checklist-action";checklistBtn.textContent="Checklist";
       checklistBtn.addEventListener("click",()=>showChecklistExport(content,actions));actions.append(checklistBtn);
     }
@@ -239,10 +247,41 @@ async function readChatProgress(body,onSearch){
   finally{reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 const postJson=(path,body,timeoutMs,signal,vision=false,onSearch)=>api(path,{method:"POST",headers:{"Content-Type":"application/json",...(vision?{"X-BOR-Vision":"1"}:{}),...(onSearch?{"X-BOR-Chat-Progress":"1","X-BOR-Activity-Progress":"1"}:{})},body:JSON.stringify(body),timeoutMs,signal,onSearch});
-function copyText(value){
+async function copyText(value){
   const text=String(value||"").trim();
   if(!text){toast("Tidak ada konten untuk disalin.");return;}
-  navigator.clipboard?.writeText(text).then(()=>toast("Konten tersalin."),()=>toast("Clipboard tidak tersedia."));
+  try{
+    await navigator.clipboard.writeText(text);
+    toast("Konten tersalin.");
+  }catch{
+    toast("Clipboard tidak tersedia.");
+  }
+}
+async function shareAnswer(rendered,body){
+  const answer=rendered.innerText.trim();
+  if(!answer)return;
+
+  const sources=new Map();
+  // Read the rendered citations after appendSources has attached them to the answer.
+  const links=body.querySelectorAll(".message-text a.web-citation[href], .message-link-sources .source.ok a[href]");
+  for(const link of links){
+    const url=link.href;
+    if(!["https:","http:"].includes(link.protocol)||link.username||link.password||sources.has(url))continue;
+    const caption=link.textContent.trim();
+    const label=/^\[\d+\]$/.test(caption)?`${caption} ${link.title}`.trim():caption;
+    sources.set(url,label&&!label.startsWith(url)?`${label}\n${url}`:label||url);
+  }
+  const text=sources.size?`${answer}\n\nSumber\n${[...sources.values()].join("\n\n")}`:answer;
+
+  if(typeof navigator.share==="function"){
+    try{
+      await navigator.share({text});
+      return;
+    }catch(error){
+      if(error?.name==="AbortError")return;
+    }
+  }
+  await copyText(text);
 }
 function downloadText(value, role="assistant"){
   const text=String(value||"").trim();

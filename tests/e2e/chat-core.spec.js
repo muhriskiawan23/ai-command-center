@@ -13,6 +13,48 @@ async function send(page, text) {
   await page.locator("#send").click();
 }
 
+test("Bagikan mengekspor satu jawaban beserta sumbernya dan menyalin ketika menu berbagi tidak tersedia", async ({ page, app }) => {
+  const sourceUrl = "https://example.com/bukti";
+  await page.addInitScript(() => {
+    window.shareCalls = [];
+    window.clipboardWrites = [];
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: async (data) => {
+        window.shareCalls.push(data);
+        if (window.cancelShare) throw new DOMException("Dibatalkan", "AbortError");
+      },
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text) => window.clipboardWrites.push(text) },
+    });
+  });
+  await page.route("**/api/chat", (route) => route.fulfill({ json: {
+    response: "**Jawaban uji** didukung sumber. ⟦1⟧",
+    links: [{ sourceId: 1, sourceType: "web_search_v2", ok: true, url: sourceUrl, title: "Bukti resmi" }],
+  } }));
+  await enterGuest(page, app);
+  await send(page, "Pertanyaan pribadi");
+
+  const share = page.getByRole("button", { name: "Bagikan", exact: true });
+  const expected = `Jawaban uji didukung sumber. [1]\n\nSumber\n[1] Bukti resmi\n${sourceUrl}`;
+  await expect(share).toHaveCount(1);
+  await expect(page.locator(".message-text .web-citation")).toHaveAttribute("href", sourceUrl);
+  await share.click();
+  await expect.poll(() => page.evaluate(() => window.shareCalls)).toEqual([{ text: expected }]);
+
+  await page.evaluate(() => { window.cancelShare = true; });
+  await share.click();
+  await expect.poll(() => page.evaluate(() => window.shareCalls.length)).toBe(2);
+  expect(await page.evaluate(() => window.clipboardWrites)).toEqual([]);
+
+  await page.evaluate(() => Object.defineProperty(navigator, "share", { value: undefined }));
+  await share.click();
+  await expect(page.locator("#toast")).toHaveText("Konten tersalin.");
+  expect(await page.evaluate(() => window.clipboardWrites)).toEqual([expected]);
+});
+
 test("akun dapat melihat ringkasan kuota harian dari sidebar, termasuk di mobile", async ({ page, app, context }) => {
   await loginAs(context, app, ALICE);
   await page.goto(app.url);
