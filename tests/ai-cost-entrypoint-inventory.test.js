@@ -19,7 +19,15 @@ test("direct Workers AI calls in main Worker require paid-gate inventory review 
   const markdownCalls=[...main.matchAll(/\benv\.AI\.toMarkdown\s*\(/g)];
   assert.equal(runCalls.length,7,"AI.run callsites changed: review billing-gate wiring and all wrappers");
   assert.equal(markdownCalls.length,1,"PDF conversion route changed: review conversion-cost treatment");
-  assert.match(main,/generated=await env\.AI\.run\(modelId,payload\)/);
+  // The same metered generation call now carries server-only preview options.
+  // No provider dispatch is added; both the normal and pilot paths use env.AI.
+  assert.match(main,/generated=await env\.AI\.run\(modelId,payload,previewCall\?\{onDraft:options\.onDraft,lunaLongOutput:true\}:undefined\)/);
+  assert.match(main,/withTextProviderFailover\(withTextInferenceBudget\(rawTextEnv,textBucket,usage\.identitySubject\),fetch,textBucket,usage\.identitySubject\)/);
+  assert.match(main,/const streamPilot = env\.__borLunaStreamReady===true/);
+  const provider=source("text-provider-failover.js");
+  assert.match(provider,/outputTokens: payload\.max_tokens/);
+  assert.ok(provider.indexOf("await reserveProviderBudget(")<provider.indexOf("await fetcher(ENDPOINT,"));
+  assert.match(provider,/max_tokens:Math\.min\(payload\.max_tokens,2200\)/);
   assert.match(main,/fallback=await env\.AI\.run\(selection\.model\.id,\{\.\.\.payload,max_tokens:baselineMaxTokens\}\)/);
   assert.match(main,/reserveGptOssCall\(env, modelMessages, gptMaxTokens\)/);
   assert.match(main,/reserveGitHubToolInferenceBudget\(env, toolMessages, maxTokens, calls\.length\)/);
