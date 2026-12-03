@@ -748,6 +748,13 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     emitTelemetry();
     // Keep the partial content, including any unfinished code block, without
     // silently making another billable call. The notice precedes the content.
+    if(outputLimited&&listTarget){
+      const delivered=numberedListPrefix(cleaned,listTarget).length;
+      const notice=env.BOR_RESPONSE_LANGUAGE==="id"
+        ? "**Daftar belum lengkap:** "+delivered+" dari "+listTarget+" item tersedia dalam batas pemrosesan giliran ini."
+        : "**Incomplete list:** "+delivered+" of "+listTarget+" items are available within this turn's processing limits.";
+      return notice+"\n\n"+cleaned;
+    }
     return outputLimited ? localizedChatNotice(env.BOR_RESPONSE_LANGUAGE, "outputLimited") + "\n\n" + cleaned : cleaned;
   } catch (error) {
     traceEntry.outcome = "error";
