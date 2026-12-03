@@ -99,7 +99,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         env.BOR_TEXT_LUNA_REASONING_LOW_ENABLED === "true" && payload.max_tokens >= 1800 && !tools &&
         !messages.some(message => message.role === "tool" || message.tool_calls);
       // Allow a bounded connection/response window while preserving the outer request deadline.
-      const stream = env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && !tools && !messages.some(m=>m.role==="tool"||m.tool_calls);
+      const stream = env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && (env.BOR_LUNA_BROWSER_STREAM_ENABLED !== "true" || previewEnabled) && !tools && !messages.some(m=>m.role==="tool"||m.tool_calls);
       const timeout = AbortSignal.timeout(previewEnabled ? 105000 : enhancedReasoning ? 20000 : 15000);
       if(previewEnabled && stream) draft=createGuardedDraft(env,messages.filter(m=>m.role==="system").map(m=>m.content),event=>{if(!signal?.aborted)options.onDraft(event);});
       const providerSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
