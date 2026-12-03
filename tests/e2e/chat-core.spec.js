@@ -450,3 +450,24 @@ test("akun: riwayat lebih dari 100 percakapan dapat dimuat bertahap dari sidebar
   await expect(more).toHaveCount(0);
   await expect(page.locator(".history-item").filter({ hasText: "Riwayat paginasi 0" })).toHaveCount(1);
 });
+
+
+test("news headline is a clickable exact-source link in the response, without a duplicate article panel",async({page,app,context})=>{
+  const url="https://publisher.example/berita/article-1";
+  const second="https://publisher.example/berita/article-2";
+  const answer="1. **Berita ekonomi pertama.** Ringkasan laporan pertama yang tersedia. [1]\n\n2. **Berita ekonomi kedua.** Ringkasan laporan kedua yang tersedia. [2]";
+  Object.assign(app.env,{BOR_WEB_SEARCH_MODE:"tiered",BOR_TIERED_SEARCH_ENABLED:"true",BOR_EXA_SEARCH_ENABLED:"true",BOR_SEPARATE_WEB_SEARCH_QUOTA:"true",SEARCH_SHARED_BUDGET_ENABLED:"true",BOR_SEARCH_TURN_DAILY_LIMIT_USER:"10",SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY:"12",TAVILY_API_KEY:"synthetic"});
+  app.env.AI={async run(_model,payload){
+    if(payload.messages[0].content.includes("Decide if the latest message needs a public web lookup"))return {response:JSON.stringify({search:true,category:"news",query:"Berita ekonomi Indonesia hari ini"})};
+    return {response:answer};
+  }};
+  app.env.SEARCH_FETCHER=async()=>Response.json({results:[{url,title:"Artikel pertama",content:"Laporan pertama yang tersedia.",published_date:new Date().toISOString()},{url:second,title:"Artikel kedua",content:"Laporan kedua yang tersedia.",published_date:new Date().toISOString()}]});
+  await loginAs(context,app,ALICE);
+  await page.goto(app.url);
+  await send(page,"Berita ekonomi Indonesia hari ini");
+  const reply=page.locator(".message.assistant").last();
+  await expect(reply.locator(".message-text").getByRole("link",{name:"Berita ekonomi pertama.",exact:true})).toHaveAttribute("href",url);
+  await expect(reply.locator(".message-text").getByRole("link",{name:"Berita ekonomi kedua.",exact:true})).toHaveAttribute("href",second);
+  await expect(reply.locator(".message-link-sources")).toHaveCount(0);
+  await expect(reply.locator(".message-text ol li")).toHaveCount(2);
+});
