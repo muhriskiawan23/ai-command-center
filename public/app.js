@@ -79,7 +79,20 @@ const LIVE_TOOL_LABELS = Object.freeze({
   answer_review:["shield-check","Memeriksa jawaban","Reviewing answer"],
   compose:["write","Menyusun jawaban","Preparing answer"]
 });
+function updateChatDraft(event){
+  const body=$("typing")?.querySelector(".message-body");if(!body)return;
+  let draft=body.querySelector(".live-answer-draft");
+  if(event.type==="draft_reset"){draft?.remove();const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=false;return;}
+  if(event.type!=="draft_delta"||typeof event.text!=="string"||!event.text)return;
+  if(!draft){draft=document.createElement("div");draft.className="message-text live-answer-draft";draft.style.whiteSpace="pre-wrap";draft.setAttribute("aria-label","Jawaban sedang dibuat");body.append(draft);}
+  if(draft.textContent.length+event.text.length>160000)return;
+  const nearBottom=conversation.scrollHeight-conversation.scrollTop-conversation.clientHeight<100;
+  draft.append(document.createTextNode(event.text));
+  const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=true;
+  if(nearBottom)conversation.scrollTop=conversation.scrollHeight;
+}
 function updateLiveActivity(event){
+  if(event?.type==="draft_delta"||event?.type==="draft_reset"){updateChatDraft(event);return;}
   if(!event||!Object.hasOwn(LIVE_TOOL_LABELS,event.tool)||!["running","completed","partial","unavailable"].includes(event.status))return;
   const body=$("typing")?.querySelector(".message-body");if(!body)return;
   let list=body.querySelector(".live-tool-activity");
@@ -151,6 +164,8 @@ async function readChatProgress(body,onSearch){
         if(event.type==="result")return event;
         if(event.type==="searching")onSearch({tool:"web_search",status:"running",provider:event.provider});
         if(event.type==="activity")onSearch(event);
+        if(event.type==="draft_delta"&&typeof event.text==="string"&&event.text.length<=160000)onSearch(event);
+        if(event.type==="draft_reset")onSearch(event);
       }
     }
   }finally{reader.cancel().catch(()=>{});reader.releaseLock();}
