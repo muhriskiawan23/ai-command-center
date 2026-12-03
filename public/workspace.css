@@ -396,6 +396,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  text-align:start;font-size:13px;font-weight:600;text-decoration:none;
 }
 .plugins-nav:hover,.plugins-nav:focus-visible{background:var(--hover);border-color:var(--line)}
+.plugins-nav[hidden]{display:none}
 .plugins-nav-icon{
  display:grid;place-items:center;flex:0 0 32px;height:32px;border-radius:10px;
  background:var(--plugin-tint);color:var(--plugin-ink);

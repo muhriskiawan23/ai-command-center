@@ -40,6 +40,7 @@ import { COMMUNICATION_NOTICE, CAPABILITY_NOTICE, AGENTS } from "./prompts.js";
 import { voiceAdmissionStatus } from "./voice-admission.mjs";
 import { json, sha256Hex } from "./http.js";
 import { handleBillingShadowAccountRequest } from "./billing-account-shadow.js";
+import { handleForgeRoute } from "./forge-route.js";
 import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage, reserveFairChatAttempt, fileQuotaSubject, fileDailyLimit } from "./daily-limits.js";
 import { selectVisionModel, VisionInferenceError, validateImageVision, analyzeImageWithVision, buildImageVisionContext, reserveVisionDailyUsage, visionDailyLimit, VISION_MAX_REQUEST_BYTES } from "./image-vision.js";
 
@@ -1793,6 +1794,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       ? withTextInferenceBudget(env,"other").AI : env.AI;
     env = withTextProviderFailover(withTextInferenceBudget(env));
     const url = new URL(request.url);
+    if (url.pathname === "/api/forge" || url.pathname.startsWith("/api/forge/")) {
+      return handleForgeRoute(request, rawTextEnv, url, { getSession, sameOrigin, readJsonRequest,
+        sessionCookie: req => readCookie(req, SESSION_COOKIE) });
+    }
     if (url.pathname === "/internal/exa-smoke") return handleExaOwnerSmoke(request, rawTextEnv, getSession);
     if (url.pathname === "/api/voice/admission/status") {
       return voiceAdmissionStatus(request, env, { getSession, json });

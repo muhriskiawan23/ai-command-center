@@ -334,6 +334,7 @@ if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
+let forgeNavSeq=0;
 /* navSeq: setiap navigasi chat menaikkan penghitung ini; pemuatan yang tertimpa navigasi lebih baru dibatalkan. */
 let navSeq=0,loadingChat=false;
 let composeAgent="coordinator",composeImageMode="auto";
@@ -408,6 +409,13 @@ function renderProfileEditor(){
 }
 function renderAuth(){
   const logged=state===AppState.AUTH&&Boolean(currentUser);
+  const forgeLink=$("openForge"),forgeCheck=++forgeNavSeq;
+  if(forgeLink){
+    forgeLink.hidden=true;
+    if(logged)api("/api/forge/status",{timeoutMs:4500}).then(data=>{
+      if(forgeCheck===forgeNavSeq&&state===AppState.AUTH)forgeLink.hidden=data.enabled!==true;
+    }).catch(()=>{});
+  }
   $("authTitle").textContent=logged?"Masuk sebagai":"Guest Mode";
   $("authDescription").textContent=logged?"Riwayat chat tersimpan di akun Google.":"Chat guest hanya ada di halaman ini dan hilang saat dimuat ulang. Masuk dengan Google untuk menyimpan riwayat permanen.";
   $("googleButton").hidden=logged;$("userProfile").hidden=!logged;$("signOut").hidden=!logged;

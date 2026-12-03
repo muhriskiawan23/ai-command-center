@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'">
+  <title>Workspace Coding · BOR Forge</title>
+  <script src="/workspace-theme.js"></script>
+  <link rel="stylesheet" href="/forge.css">
+  <script defer src="/forge.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">BOR <span>Forge</span></a>
+    <a class="quiet return" href="/">Kembali ke chat</a>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="title">
+      <p id="repo" class="repo" hidden>muhriskiawan23 / bor-ai-coding-lab</p>
+      <h1 id="title">Workspace coding</h1>
+      <p class="muted">Berikan instruksi, periksa perubahan, dan setujui langkah berikutnya.</p>
+    </section>
+    <p id="status" class="notice" role="status" aria-live="polite">Memeriksa sesi Forge…</p>
+    <div id="workspace" class="layout" hidden>
+      <div class="main-column">
+        <section class="card" aria-labelledby="compose-title">
+          <h2 id="compose-title">Instruksi coding</h2>
+          <form id="compose">
+            <label for="task">Perubahan yang kamu inginkan</label>
+            <textarea id="task" name="task" rows="4" maxlength="4000" required placeholder="Misalnya, tambahkan pilihan bahasa Inggris untuk sapaan."></textarea>
+            <label for="paths">File yang boleh diubah</label>
+            <textarea id="paths" name="paths" rows="2" maxlength="1200" required aria-describedby="path-help" placeholder="greet.mjs&#10;greet.test.mjs"></textarea>
+            <p id="path-help" class="help">Satu path per baris. Maksimal empat file.</p>
+            <button class="primary" id="prepare">Buat usulan kode</button>
+          </form>
+        </section>
+        <section id="review" class="card" hidden aria-labelledby="review-title">
+          <div class="review-heading">
+            <h2 id="review-title" tabindex="-1">Review perubahan</h2>
+            <span id="test-summary" class="test-summary"></span>
+          </div>
+          <p id="review-task"></p>
+          <ul class="files" id="files" aria-label="File yang berubah"></ul>
+          <pre tabindex="0" aria-label="Diff kode"><code id="review-diff"></code></pre>
+        </section>
+      </div>
+      <aside class="card steps" aria-labelledby="steps-title">
+        <h2 id="steps-title">Persetujuan</h2>
+        <ol>
+          <li><span id="state-commit">Commit lokal</span><button class="quiet" type="button" data-action="commit">Tinjau</button></li>
+          <li><span id="state-draft">Draft PR</span><button class="quiet" type="button" data-action="draft">Tinjau</button></li>
+          <li><span id="state-merge">Merge</span><button class="quiet" type="button" data-action="merge">Tinjau</button></li>
+          <li><span id="state-deploy">Deploy staging</span><button class="quiet" type="button" data-action="deploy">Tinjau</button></li>
+        </ol>
+        <div id="version-field" hidden>
+          <label for="version">ID versi staging</label>
+          <input id="version" maxlength="36" spellcheck="false" placeholder="UUID versi Cloudflare">
+        </div>
+        <a id="pull-link" hidden rel="noopener noreferrer" target="_blank">Buka pull request</a>
+        <p id="steps-help" class="help">Tinjau usulan untuk menyetujui commit.</p>
+      </aside>
+    </div>
+  </main>
+  <dialog id="approval" aria-labelledby="approval-title">
+    <div class="dialog-head"><h2 id="approval-title">Tinjau aksi</h2></div>
+    <dl id="approval-details"></dl>
+    <p id="approval-status" role="status" aria-live="polite"></p>
+    <form method="dialog" class="dialog-actions">
+      <button id="approval-cancel" class="quiet" autofocus>Batal</button>
+      <button id="approval-confirm" class="primary" type="button">Setujui dan jalankan</button>
+    </form>
+  </dialog>
+</body>
+</html>
