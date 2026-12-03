@@ -51,4 +51,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      # Full browser coverage remains mandatory in BOR AI e2e on every PR.
+      # Keep this independently named check and all viewport projects, but
+      # focus it on workspace behavior. Preserve the legacy release push suite.
+      - name: Focused workspace browser matrix (PR)
+        if: github.event_name == 'pull_request'
+        run: npm run test:e2e -- workspace-redesign.spec.js
+      - name: Full browser matrix (release push)
+        if: github.event_name != 'pull_request'
+        run: npm run test:e2e
