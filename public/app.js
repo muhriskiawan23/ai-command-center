@@ -1037,7 +1037,7 @@ function appendSources(links){
   const inlineIds=renderArticleCitations(body.querySelector(".message-text"),articleSources);
   // Keep detailed provenance accessible, but do not repeat cited articles in
   // a large panel beneath the answer. Non-web and failure diagnostics remain.
-  const remainingLinks=links.filter(link=>!(inlineIds.size&&articleSources.includes(link)));
+  const remainingLinks=links.filter(link=>!(inlineIds.size&&["news","search"].includes(link?.sourceType)));
   for(const previous of body.querySelectorAll(":scope > .message-link-sources"))previous.remove();
   if(!remainingLinks.length)return;
   const head=document.createElement("strong");
