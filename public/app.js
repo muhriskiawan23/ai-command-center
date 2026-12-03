@@ -1046,7 +1046,7 @@ function appendSources(links){
       item.append(document.createTextNode("✓ ["+l.sourceId+"] "));
       if(typeof l.url==="string"&&/^https?:\/\//i.test(l.url)){
         const link=document.createElement("a");link.href=l.url;link.target="_blank";link.rel="noopener noreferrer";
-        if(l.sourceType==="web_search_v2"){
+        if(["web_search_v2","news","search"].includes(l.sourceType)){
           let host=l.host||"";try{host=new URL(link.href).hostname}catch{}
           link.textContent=l.title||host;link.title=link.href;
           const domain=document.createElement("small");domain.className="web-source-domain";domain.textContent=host;
@@ -1059,6 +1059,7 @@ function appendSources(links){
       else if(l.sourceType==="curated")item.append(document.createTextNode(" · Basis pengetahuan resmi"));
       if(l.sourceType==="news"||l.sourceType==="search"){
         if(l.pageRead)item.append(document.createTextNode(" · Isi halaman berhasil dibaca"+(l.pageTruncated?" (cuplikan dipotong)":"")));
+        else if(l.providerExcerpt===true)item.append(document.createTextNode(" · Ekstrak artikel dari penyedia pencarian"));
         else if(l.pageRead===false)item.append(document.createTextNode(" · Hanya cuplikan pencarian"+(l.pageReason?": "+l.pageReason:"")));
       }
       if(l.publishedAt){const date=new Date(l.publishedAt);if(!Number.isNaN(date.getTime()))item.append(document.createTextNode(" · Terbit "+date.toLocaleDateString()));}

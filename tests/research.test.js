@@ -635,3 +635,46 @@ test("Tavily transport diagnostics find allowlisted codes in nested causes only"
   assert.equal(result.diagnostics.causeCode, "UND_ERR_CONNECT_TIMEOUT");
   assert.doesNotMatch(JSON.stringify(result), /private transport detail|private nested detail|secret/);
 });
+
+
+test("tiered news excludes stale, undated, future and nonarticle pages and includes bounded provider excerpts",async()=>{
+  const now=Date.parse("2026-12-03T00:45:00Z");
+  let sent;
+  const item=(url,published_date,extra={})=>({url,title:"Synthetic news",content:"A public report.",published_date,...extra});
+  const result=await searchExternal("Berita ekonomi Indonesia saat ini","news",{BOR_WEB_SEARCH_MODE:"tiered",TAVILY_API_KEY:"test"},{
+    now,fetcher:async(_url,init)=>{
+      sent=JSON.parse(init.body);
+      return jsonResponse({results:[
+        item("https://market.example/","2026-12-03"),
+        item("https://market.example/site-map","2026-12-03"),
+        item("https://market.example/ekonomi","2026-12-03"),
+        item("https://market.example/article/old","2026-11-13"),
+        item("https://market.example/article/unknown",null),
+        item("https://market.example/article/future","2026-12-05"),
+        item("https://youtube.com/watch?v=x","2026-12-03"),
+        item("https://market.example/article/yesterday","2026-12-02"),
+        item("https://market.example/article/today","2026-12-03",{raw_content:"<untrusted>"+"x".repeat(2500)})
+      ]});
+    }
+  });
+  assert.equal(sent.search_depth,"basic");assert.equal(sent.time_range,"day");
+  assert.equal(sent.auto_parameters,false);assert.equal(sent.include_raw_content,"markdown");
+  const good=result.results.filter(x=>x.ok);
+  assert.equal(good.length,2);assert.match(good[0].url,/today$/);
+  assert.equal(good[0].providerExcerpt.length,2200);
+  assert.match(good[1].url,/yesterday$/);
+  const context=buildResearchContext(result);
+  assert.equal(context.sources[0].providerExcerpt,true);assert.equal(context.sources[0].pageRead,false);
+  assert.match(context.context,/Provider-extracted article excerpt/);
+  assert.doesNotMatch(context.context,/<untrusted>/);
+  assert.match(context.context,/not an independent direct page fetch/);
+});
+test("tiered news with only broad landing pages yields no usable evidence",async()=>{
+  const result=await searchExternal("berita ekonomi terbaru","news",{BOR_WEB_SEARCH_MODE:"tiered",TAVILY_API_KEY:"test"},{
+    now:Date.parse("2026-12-03T00:45:00Z"),fetcher:async()=>jsonResponse({results:[
+      {url:"https://publisher.example/",title:"All news",content:"Various headlines",published_date:"2026-12-02"}
+    ]})
+  });
+  assert.equal(result.reason,"provider_no_usable_results");
+  assert.equal(result.results.some(x=>x.ok),false);
+});

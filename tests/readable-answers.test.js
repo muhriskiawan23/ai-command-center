@@ -66,3 +66,11 @@ test("Markdown: tables escape HTML, preserve literal pipes, and reject invalid d
   assert.doesNotMatch(render("A | B\n-- | x\nordinary prose"), /<table/);
   assert.doesNotMatch(render("\x60\x60\x60\nA | B\n--- | ---\n\x60\x60\x60"), /<table/);
 });
+
+
+test("Markdown: news list with blank lines between items preserves continuous numbering",()=>{
+  assert.equal(render("1. Pertama\n\n2. Kedua\n\n3. Ketiga"),"<ol><li>Pertama</li><li>Kedua</li><li>Ketiga</li></ol>");
+  assert.equal(render("1. Pertama\n\n1. Kedua"),"<ol><li>Pertama</li><li>Kedua</li></ol>");
+  assert.equal(render("4. Empat\n\n5. Lima"),'<ol start="4"><li>Empat</li><li>Lima</li></ol>');
+  assert.equal(render("1. Satu\n\nParagraf lain.\n\n1. Daftar baru"),"<ol><li>Satu</li></ol>\n<p>Paragraf lain.</p>\n<ol><li>Daftar baru</li></ol>");
+});
