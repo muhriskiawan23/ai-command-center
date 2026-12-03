@@ -66,7 +66,7 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       ? `user:${user.id}`
       : guestSession?.subject || "guest:" + (await sha256Hex(`${day}|${request.headers.get("CF-Connecting-IP") || "unknown-client"}|${env.USAGE_SALT || ""}`)).slice(0, 32);
     const subjectLimit = dailyLimit(env, scope);
-    const accountUnits = searchAccountUnits(env, units, legacySearchCharge);
+    const accountUnits = user && env.BOR_FREE_FEATURE_ISOLATION === "true" ? 1 : searchAccountUnits(env, units, legacySearchCharge);
     if (attachmentFeature === "reasoning") {
       // Separate Free reasoning admission, with the full weighted global charge.
       // Do not accept this mode unless it was selected server-side and opted in.
