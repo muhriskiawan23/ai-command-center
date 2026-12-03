@@ -1,0 +1,29 @@
+// UMI-006: pure ranking over trusted, independently verified server evidence.
+// This is not an entitlement check, authorization, reservation or dispatcher.
+// All-in cost estimates must include every cost component relevant to the step.
+const integer = n => Number.isSafeInteger(n) && n >= 0;
+const identifier = s => typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}$/.test(s);
+export function selectModelCandidate(candidates, requirements) {
+  const r = requirements;
+  if (!Array.isArray(candidates) || candidates.length > 256 || !r ||
+      !identifier(r.capability) || !integer(r.minQuality) || r.minQuality > 100 ||
+      !integer(r.remainingMicroUsd) || !integer(r.now) || !integer(r.deadlineAt) ||
+      typeof r.allowAlternative !== 'boolean') throw new TypeError('invalid_model_selection');
+  if (r.deadlineAt <= r.now) return Object.freeze({status:'unavailable',reason:'deadline'});
+  const eligible = candidates.filter(c => c && identifier(c.id) && identifier(c.provider) &&
+    c.entitlementVerified === true && c.policyAllowed === true && c.available === true &&
+    c.qualityCapability === r.capability && integer(c.quality) && c.quality <= 100 && c.quality >= r.minQuality &&
+    integer(c.evidenceExpiresAt) && c.evidenceExpiresAt > r.now &&
+    integer(c.allInCostMicroUsd) && c.allInCostMicroUsd <= r.remainingMicroUsd &&
+    integer(c.estimatedLatencyMs) && c.estimatedLatencyMs < r.deadlineAt-r.now &&
+    (c.provider === 'openai' || r.allowAlternative && c.alternativeApproved === true));
+  const preferred = eligible.filter(c => c.provider === 'openai');
+  const pool = preferred.length ? preferred : eligible;
+  const compare = (a,b) => a.allInCostMicroUsd-b.allInCostMicroUsd || b.quality-a.quality ||
+    a.estimatedLatencyMs-b.estimatedLatencyMs || (a.id<b.id?-1:a.id>b.id?1:0) ||
+    (a.provider<b.provider?-1:a.provider>b.provider?1:0);
+  const best = pool.sort(compare)[0];
+  if (!best) return Object.freeze({status:'unavailable',reason:'no_eligible_model'});
+  return Object.freeze({status:'candidate',provider:best.provider,modelId:best.id,
+    estimatedCostMicroUsd:best.allInCostMicroUsd,requiresReservation:true});
+}
