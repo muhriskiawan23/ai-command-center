@@ -2,6 +2,7 @@
 // Caller must authenticate owner and verify admission/approval/receipt evidence.
 import {buildTaskPlan} from '../src/core/task-plan.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
+import {createApprovalStore} from './core-approval.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const fields = new Map([
   ['cancel_requested',[]],['wait_for_approval',['stepId']],
@@ -42,6 +43,34 @@ export function createTaskJournal(db){
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
+  function appendEvent(s,eventId,event,approval=null){
+    const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
+    const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
+    return transaction(()=>{
+      const state=load(s);
+      const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
+      // No replay of an approved start is an instruction to execute again.
+      if(prior){
+        if(approval||clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='forge'))throw Error('approved_start_already_recorded');
+        if(prior.event_json!==json)throw Error('event_id_conflict');
+        return state;
+      }
+      if(state.revision!==clean.expectedRevision)throw Error('stale_revision');
+      const step=state.steps.find(x=>x.id===clean.stepId);
+      if(approval){
+        const {proposal,approvalId,now}=approval;
+        if(clean.type!=='start'||step?.capability!=='forge'||step.action!==proposal?.action||
+           proposal.userId!==s.userId||proposal.workspaceId!==s.workspaceId||proposal.taskId!==s.taskId||
+           proposal.stepId!==step.id||step.approvalRef!==approvalId)throw Error('approval_binding_mismatch');
+      }else if(clean.type==='start'&&step?.capability==='forge')throw Error('forge_approval_required');
+      const next=applyTaskEvent(state,clean);
+      if(approval&&!createApprovalStore(db).consume(approval.proposal,approval.approvalId,approval.now))throw Error('approval_not_consumable');
+      const result=db.prepare('UPDATE core_task_journals SET revision=? WHERE '+where+' AND revision=?').run(next.revision,...keys,state.revision);
+      if(result.changes!==1)throw Error('stale_revision');
+      db.prepare('INSERT INTO core_task_events VALUES (?,?,?,?,?,?)').run(...keys,next.revision,eventId,json);
+      return next;
+    });
+  }
   return Object.freeze({
     create(s,plan){
       const keys=scope(s),checked=buildTaskPlan(plan?.steps);
@@ -50,20 +79,12 @@ export function createTaskJournal(db){
       return createTaskState(s.taskId,checked);
     },
     read(s){return transaction(()=>load(s));},
-    append(s,eventId,event){
-      const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
-      const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
-      return transaction(()=>{
-        const state=load(s);
-        const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
-        if(prior){if(prior.event_json!==json)throw Error('event_id_conflict');return state;}
-        if(state.revision!==clean.expectedRevision)throw Error('stale_revision');
-        const next=applyTaskEvent(state,clean);
-        const result=db.prepare('UPDATE core_task_journals SET revision=? WHERE '+where+' AND revision=?').run(next.revision,...keys,state.revision);
-        if(result.changes!==1)throw Error('stale_revision');
-        db.prepare('INSERT INTO core_task_events VALUES (?,?,?,?,?,?)').run(...keys,next.revision,eventId,json);
-        return next;
-      });
+    append(s,eventId,event){return appendEvent(s,eventId,event);},
+    // Local-only recorded start. Not a permit to dispatch. Admission and actual
+    // action bytes must be verified by trusted runtime before any external call.
+    appendApprovedStart(s,eventId,event,approval){
+      if(!approval||typeof approval!=='object'||!approval.proposal||!id(approval.approvalId))throw Error('invalid_approval');
+      return appendEvent(s,eventId,event,approval);
     }
   });
 }
