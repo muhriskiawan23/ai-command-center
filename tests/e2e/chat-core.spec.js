@@ -458,7 +458,7 @@ test("news headline is a clickable exact-source link in the response, without a 
     if(payload.messages[0].content.includes("Decide if the latest message needs a public web lookup"))return {response:JSON.stringify({search:true,category:"news",query:"Berita ekonomi Indonesia hari ini"})};
     return {response:answer};
   }};
-  app.env.SEARCH_FETCHER=async()=>Response.json({results:[{url,title:"Artikel pertama",content:"Laporan pertama yang tersedia.",published_date:new Date().toISOString()},{url:second,title:"Artikel kedua",content:"Laporan kedua yang tersedia.",published_date:new Date().toISOString()}]});
+  app.env.SEARCH_FETCHER=async()=>{const now=Date.now();return Response.json({results:[{url,title:"Artikel pertama",content:"Laporan pertama yang tersedia.",published_date:new Date(now-60_000).toISOString()},{url:second,title:"Artikel kedua",content:"Laporan kedua yang tersedia.",published_date:new Date(now-120_000).toISOString()}]});};
   await loginAs(context,app,ALICE);
   await page.goto(app.url);
   await send(page,"Berita ekonomi Indonesia hari ini");
