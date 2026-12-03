@@ -153,6 +153,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
 
   return {
     ...env,
+    __borLunaStreamReady: preferLuna && env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && env.BOR_LUNA_BROWSER_STREAM_ENABLED === "true",
     AI: {
       async run(model, payload, options) {
         const signal = options?.signal;
