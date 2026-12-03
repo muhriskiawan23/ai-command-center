@@ -18,7 +18,7 @@ export function streamChatSearch(request, handle) {
       };
       (async () => {
         try {
-          const response = await handle(new Request(request, { signal }), provider => send({ type: "searching", provider }), (tool, status, provider) => { const event = publicActivity(tool, status, provider); if (event) send(event); });
+          const response = await handle(new Request(request, { signal }), provider => send({ type: "searching", provider }), (tool, status, provider) => { const event = publicActivity(tool, status, provider); if (event) send(event); }, event => { if(event?.type==="draft_reset")send({type:"draft_reset"}); else if(event?.type==="draft_delta"&&typeof event.text==="string"&&event.text.length<=160000)send({type:"draft_delta",text:event.text}); });
           send({ type: "result", status: response.status, data: await response.json() });
         } catch {
           send({ type: "result", status: 503, data: { error: "Chat belum dapat diproses." } });
