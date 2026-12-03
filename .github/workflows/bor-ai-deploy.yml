@@ -3,6 +3,15 @@ name: BOR AI production deploy
 on:
   workflow_dispatch:
     inputs:
+      text_budget_action:
+        description: "Text provider daily cap (both providers); explicit owner-approved increase or rollback"
+        type: choice
+        required: true
+        default: unchanged
+        options:
+          - unchanged
+          - increase_015
+          - rollback_010
       luna_owner_stream:
         description: "Owner-only streaming canary; explicit opt-in or rollback, never public activation"
         type: choice
@@ -109,6 +118,7 @@ jobs:
     timeout-minutes: 15
     environment: production
     env:
+      TEXT_BUDGET_ACTION: ${{ inputs.text_budget_action }}
       LUNA_OWNER_STREAM_ACTION: ${{ inputs.luna_owner_stream }}
       EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
       FREE_FEATURE_QUOTAS: ${{ inputs.free_feature_quotas }}
@@ -210,6 +220,7 @@ jobs:
           import { prepareExaPublicRelease } from "./scripts/exa-public-release.mjs";
           import { prepareFreeFeatureRelease } from "./scripts/free-feature-release.mjs";
           import { prepareOwnerStream } from "./scripts/luna-owner-stream-release.mjs";
+          import { chooseTextBudget } from "./scripts/text-budget-release.mjs";
           const config=JSON.parse(fs.readFileSync("wrangler.jsonc","utf8"));
           const desired=config.vars?.URL_READER_ENABLED;
           if (!["true","false"].includes(desired)) throw Error("Candidate URL Reader flag is missing/invalid");
@@ -253,6 +264,13 @@ jobs:
           const allowCombined=process.env.ALLOW_LUNA_WITH_PRESERVED_READER==="true";
           const streamAction=process.env.LUNA_OWNER_STREAM_ACTION;
           const streamContext={preserveReader,lunaPrimary,freeAction,publicAction,smokeAction};
+          const budgetAction=process.env.TEXT_BUDGET_ACTION;
+          if(!["unchanged","increase_015","rollback_010"].includes(budgetAction))throw Error("Invalid text budget choice");
+          if(budgetAction!=="unchanged"&&(!allowCombined||!preserveReader||!lunaPrimary))throw Error("Text budget change requires reviewed Luna and Reader preservation");
+          if(preserveReader&&lunaPrimary){
+            const dailyLimit=chooseTextBudget(bindings,budgetAction,{...streamContext,streamAction});
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_REVIEWED_TEXT_BUDGET="+dailyLimit+"\n");
+          }
           if(!preserveReader)prepareOwnerStream(config,bindings,streamAction,streamContext);
           if (allowCombined !== (preserveReader && lunaPrimary))
             throw Error("Luna with Reader preservation requires both features and explicit combined release approval");
@@ -385,10 +403,11 @@ jobs:
           node --input-type=module <<'NODE'
           import fs from "node:fs";
           import { parseUsdMicro } from "./src/credit-metering.js";
-          const dailyLimit = process.env.BOR_TEXT_LUNA_DAILY_USD_LIMIT;
+          const reviewed = process.env.BOR_REVIEWED_TEXT_BUDGET;
+          const dailyLimit = reviewed || process.env.BOR_TEXT_LUNA_DAILY_USD_LIMIT;
           const microUsd = parseUsdMicro(dailyLimit);
-          if (microUsd <= 0n || microUsd > 100000n) {
-            throw Error("Set a positive Luna recovery budget of at most USD 0.10 per UTC day");
+          if (microUsd <= 0n || microUsd > (reviewed ? 150000n : 100000n) || (reviewed && !["0.10","0.15"].includes(reviewed))) {
+            throw Error("Text provider budget exceeds the reviewed UTC-day limit");
           }
           const config = JSON.parse(fs.readFileSync(process.env.BOR_DEPLOY_CONFIG, "utf8"));
           if (config.name !== "ai-command-center") throw Error("Unexpected production Worker");
@@ -617,6 +636,7 @@ jobs:
           import { assertExaOwnerSmokeParity } from "./scripts/exa-owner-smoke-release.mjs";
           import { assertFreeFeatureParity } from "./scripts/free-feature-release.mjs";
           import { assertOwnerStreamParity } from "./scripts/luna-owner-stream-release.mjs";
+          import { assertTextBudgetParity } from "./scripts/text-budget-release.mjs";
           const account=process.env.CLOUDFLARE_ACCOUNT_ID, token=process.env.CLOUDFLARE_API_TOKEN;
           const activeId=process.env.BOR_EXPECTED_ACTIVE_VERSION, candidateId=process.env.BOR_RELEASE_CANDIDATE_VERSION;
           const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -631,9 +651,16 @@ jobs:
             return json.result;
           }
           const [activeVersion,candidateVersion]=await Promise.all([getVersion(activeId),getVersion(candidateId)]);
-          const result=assertOwnerStreamParity(activeVersion,candidateVersion,process.env.LUNA_OWNER_STREAM_ACTION,(a,b)=>process.env.BOR_READER_DEPLOY_CONFIG
+          const streamParity=(activeVersion,candidateVersion)=>assertOwnerStreamParity(activeVersion,candidateVersion,process.env.LUNA_OWNER_STREAM_ACTION,(a,b)=>process.env.BOR_READER_DEPLOY_CONFIG
             ? assertFreeFeatureParity(a,b,process.env.FREE_FEATURE_QUOTAS,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
             : assertExaOwnerSmokeParity(a,b,process.env.EXA_OWNER_SMOKE_ACTION));
+          const result=process.env.BOR_REVIEWED_TEXT_BUDGET
+            ? assertTextBudgetParity(activeVersion,candidateVersion,process.env.TEXT_BUDGET_ACTION,{
+                preserveReader:Boolean(process.env.BOR_READER_DEPLOY_CONFIG),lunaPrimary:process.env.BOR_TEXT_LUNA_PRIMARY==="true",
+                freeAction:process.env.FREE_FEATURE_QUOTAS,publicAction:process.env.EXA_PUBLIC_ROLLOUT,
+                smokeAction:process.env.EXA_OWNER_SMOKE_ACTION,streamAction:process.env.LUNA_OWNER_STREAM_ACTION
+              },streamParity)
+            : streamParity(activeVersion,candidateVersion);
           console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
           NODE
           fi
