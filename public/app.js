@@ -838,7 +838,7 @@ async function loadUsage(){
       $("usageRemaining").textContent+=(isolated?" Reasoning / Multi-agent: ":" Multi-agent: ")+feature.used+" / "+feature.limit+" giliran; mode standar tetap mengikuti kuota akun dan kapasitas layanan.";
     }
     if(d.scope==="user"){
-      for(const [key,label] of [["files","Analisis file"],["vision","Analisis foto"],["webSearch",d.features?.exaSearch?"Web Search (gabungan)":"Web Search"],["exaSearch","Exa"]]){
+      for(const [key,label] of [["files","Analisis file"],["vision","Analisis foto"],["webSearch","Web Search"]]){
         const feature=d.features?.[key];
         if(feature)$( "usageRemaining").textContent+=" "+label+": "+feature.used+" / "+feature.limit+" giliran.";
       }
