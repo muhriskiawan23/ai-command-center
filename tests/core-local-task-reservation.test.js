@@ -259,3 +259,28 @@ test('usage verifier must bind completion digest and completion cannot change du
  await assert.rejects(settlement(f.db,async b=>{f.db.exec('DELETE FROM core_task_budget_completions');return measured(b);}).settle(session,settleTarget),/completion_provenance_required|settlement_binding_changed/);
  assert.deepEqual(f.snapshot(),before);assert.deepEqual(records(f.db),[]);
 });
+
+test('stopping recovery records only verified uncertainty after reopen, retaining all charges',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const before=f.snapshot();
+ f.journal.append(scope,'cancel-running',{taskId:'t1',expectedRevision:1,type:'cancel_requested'});
+ f.db.close();const db=f.open(),stopped={...completionTarget,expectedRevision:2};
+ await assert.rejects(completion(db).record(session,stopped),/completion_not_ready/);
+ const r=await completion(db,async b=>{assert.equal(b.stopping,true);assert.equal(b.expectedRevision,2);return {...verifiedOutcome(b),outcome:'uncertain'};}).recordStopping(session,stopped);
+ assert.deepEqual(r,{status:'reconciliation_required',revision:3,authorization:'not_granted'});
+ assert.equal(completionRows(db)[0].finish_revision,3);assert.equal(completionRows(db)[0].outcome,'uncertain');assert.deepEqual(f.snapshot(db),before);
+ await assert.rejects(settlement(db).settle(session,settleTarget),/settlement_evidence_unavailable/);assert.deepEqual(f.snapshot(db),before);
+});
+test('stopping path denies definitive success or cancelled claims and stale or foreign proof',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const before=f.snapshot();let calls=0;
+ await assert.rejects(completion(f.db,async b=>{calls++;return verifiedOutcome(b);}).recordStopping(session,completionTarget),/completion_not_ready/);assert.equal(calls,0);
+ f.journal.append(scope,'cancel-running',{taskId:'t1',expectedRevision:1,type:'cancel_requested'});const stopped={...completionTarget,expectedRevision:2};
+ for(const extra of [{outcome:'succeeded'},{outcome:'cancelled'},{stopping:false},{expectedRevision:1},{runId:'wrong'},{verified:false}])await assert.rejects(completion(f.db,async b=>({...verifiedOutcome(b),outcome:'uncertain',...extra})).recordStopping(session,stopped),/completion_evidence_unverified/);
+ await assert.rejects(completion(f.db).recordStopping({id:'u2'},stopped),/journal_not_found/);assert.equal(f.journal.read(scope).status,'stopping');assert.deepEqual(completionRows(f.db),[]);assert.deepEqual(f.snapshot(),before);
+});
+test('stopping recovery cannot overwrite a competing finish or commit after insertion failure',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);f.journal.append(scope,'cancel-running',{taskId:'t1',expectedRevision:1,type:'cancel_requested'});const stopped={...completionTarget,expectedRevision:2},before=f.snapshot();
+ const verify=async b=>({...verifiedOutcome(b),outcome:'uncertain'});
+ f.db.exec("CREATE TRIGGER reject_recovery BEFORE INSERT ON core_task_events BEGIN SELECT RAISE(ABORT,'recovery_failure'); END");
+ await assert.rejects(completion(f.db,verify).recordStopping(session,stopped),/recovery_failure/);assert.deepEqual(completionRows(f.db),[]);assert.equal(f.journal.read(scope).revision,2);assert.deepEqual(f.snapshot(),before);f.db.exec('DROP TRIGGER reject_recovery');
+ const db=f.open();const outcomes=await Promise.allSettled([completion(f.db,verify).recordStopping(session,stopped),completion(db,verify).recordStopping(session,stopped)]);assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);assert.equal(completionRows(db).length,1);assert.equal(f.journal.read(scope).revision,3);assert.deepEqual(f.snapshot(),before);
+});
