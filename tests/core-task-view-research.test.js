@@ -38,3 +38,9 @@ test('combined list is ordered and capped globally, with independent source flag
 test('enabled missing schema fails closed without SQL details',async t=>{
  const f=fixture(t);f.db.exec('DROP TABLE core_chat_research');const r=await handleCoreTasksRequest(request,f.env,opts);assert.equal(r.status,503);assert.doesNotMatch(await r.text(),/core_chat_research|no such table/);
 });
+
+test('journal detail reference is opt-in and belongs only to the signed-in owner',async t=>{
+ const f=fixture(t);f.put(1);f.put(2,'u2');
+ const off=await (await handleCoreTasksRequest(request,f.env,opts)).json();assert.equal(Object.hasOwn(off.tasks[0],'workspaceId'),false);
+ const on=await (await handleCoreTasksRequest(request,{...f.env,BOR_CORE_JOURNAL_READ_ENABLED:'true'},opts)).json();assert.deepEqual(on.tasks.map(({id,workspaceId})=>({id,workspaceId})),[{id:'r1',workspaceId:'wu1'}]);
+});

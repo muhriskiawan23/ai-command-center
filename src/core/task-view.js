@@ -15,9 +15,9 @@ export async function listStudioTasks(db, ownerId, now) {
       createdAt:row.created_at,updatedAt:row.updated_at});
   }));
 }
-export async function listSavedResearchTasks(db, ownerId) {
+export async function listSavedResearchTasks(db, ownerId, includeDetail = false) {
   if(!id(ownerId)) throw new TypeError('invalid_task_read_scope');
-  const result=await db.prepare(`SELECT h.producer_task_id AS id,m.created_at FROM core_chat_research h
+  const result=await db.prepare(`SELECT h.producer_task_id AS id,h.workspace_id,m.created_at FROM core_chat_research h
     JOIN messages m ON m.id=h.response_id AND m.user_id=h.user_id AND m.conversation_id=h.conversation_id AND m.role='assistant'
     JOIN core_artifact_versions v ON v.user_id=h.user_id AND v.workspace_id=h.workspace_id AND v.artifact_id=h.artifact_id AND v.version=1 AND v.digest=h.digest AND v.producer_task_id=h.producer_task_id
     JOIN core_research_evidence e ON e.user_id=v.user_id AND e.workspace_id=v.workspace_id AND e.artifact_id=v.artifact_id AND e.version=v.version
@@ -25,7 +25,9 @@ export async function listSavedResearchTasks(db, ownerId) {
   if(!Array.isArray(result?.results)||result.results.length>50)throw Error('invalid_task_rows');
   return Object.freeze(result.results.map(row=>{
     if(!id(row?.id)||!seconds(row.created_at))throw Error('invalid_task_row');
-    return Object.freeze({id:row.id,capability:'research',kind:'saved_evidence',status:'succeeded',createdAt:row.created_at,updatedAt:row.created_at});
+    if(includeDetail===true&&!id(row.workspace_id))throw Error('invalid_task_row');
+    return Object.freeze({id:row.id,capability:'research',kind:'saved_evidence',status:'succeeded',createdAt:row.created_at,updatedAt:row.created_at,
+      ...(includeDetail===true?{workspaceId:row.workspace_id}:{})});
   }));
 }
 export async function handleCoreTasksRequest(request, env, {getSession, now=()=>Math.floor(Date.now()/1000)}={}) {
@@ -44,7 +46,7 @@ export async function handleCoreTasksRequest(request, env, {getSession, now=()=>
     const limit=await env.CHAT_LIMITER.limit({key:'core-tasks:'+user.id});
     if(!limit||typeof limit.success!=='boolean') throw Error('task_read_unavailable');
     if(!limit.success) return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
-    const tasks=[...(studio?await listStudioTasks(env.DB,user.id,now()):[]),...(research?await listSavedResearchTasks(env.DB,user.id):[])];
+    const tasks=[...(studio?await listStudioTasks(env.DB,user.id,now()):[]),...(research?await listSavedResearchTasks(env.DB,user.id,env.BOR_CORE_JOURNAL_READ_ENABLED==='true'):[])];
     tasks.sort((a,b)=>b.createdAt-a.createdAt||(a.id<b.id?1:a.id>b.id?-1:0)||(a.capability<b.capability?-1:a.capability>b.capability?1:0));
     return json({version:1,tasks:tasks.slice(0,50),sources});
   } catch { return json({error:'Riwayat tugas belum tersedia.',code:'core_tasks_unavailable'},503); }

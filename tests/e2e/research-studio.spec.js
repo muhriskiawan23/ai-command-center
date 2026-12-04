@@ -6,6 +6,7 @@ test('a saved Research answer opens its Studio evidence before and after reload'
   Object.assign(app.env, {
     BOR_CORE_RESEARCH_HANDOFF_ENABLED: 'true',
     BOR_CORE_TASKS_READ_ENABLED: 'true',
+    BOR_CORE_JOURNAL_READ_ENABLED: 'true',
     BOR_WEB_SEARCH_MODE: 'legacy',
     SEARCH_PROVIDER: 'tavily',
     TAVILY_API_KEY: 'fixture',
@@ -47,6 +48,8 @@ test('a saved Research answer opens its Studio evidence before and after reload'
   const tasks=page.getByRole('dialog',{name:'Tasks'});
   await expect(tasks.getByText('Research · Bukti tersimpan',{exact:true})).toBeVisible();
   await expect(tasks).not.toContainText('publisher.example');
+  await tasks.getByRole('button',{name:'Detail tugas',exact:true}).click();
+  await expect(tasks.getByText('Status tercatat: Berhasil · 1 langkah',{exact:true})).toBeVisible();
   await tasks.getByRole('button',{name:'Muat ulang'}).click();
   await expect(tasks.getByText('Research · Bukti tersimpan',{exact:true})).toBeVisible();
   expect(app.aiCalls).toHaveLength(callsBeforeTasks);

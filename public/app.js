@@ -365,6 +365,40 @@ async function refreshCoreTasksAvailability(){
   }catch{/* Leave the feature unavailable if configuration is unverified. */}
 }
 const coreTaskLabels=Object.freeze({pending:"Menunggu",running:"Berjalan",succeeded:"Berhasil",failed:"Gagal",reconciliation_required:"Perlu pemeriksaan"});
+const coreJournalLabels=Object.freeze({...coreTaskLabels,awaiting_approval:"Menunggu persetujuan",stopping:"Menghentikan",cancelled:"Dibatalkan",blocked:"Terblokir",uncertain:"Perlu pemeriksaan"});
+const coreJournalCapabilities=new Set(["chat","research","memory","automations","agent","forge","studio"]);
+function addCoreJournalDetail(item,task,active){
+  const button=document.createElement("button"),output=document.createElement("span");
+  button.type="button";button.textContent="Detail tugas";output.setAttribute("role","status");
+  button.addEventListener("click",async()=>{
+    const visible=()=>active()&&item.isConnected;
+    if(!visible()||button.disabled)return;
+    button.disabled=true;output.textContent="Memuat detail…";
+    try{
+      const query=new URLSearchParams({workspaceId:task.workspaceId,taskId:task.id});
+      const response=await fetch(API+"/api/core/tasks/detail?"+query,{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+      if(!visible())return;
+      if(response.status===401){expireSession();return;}
+      if(!response.ok)throw Error("task detail failed");
+      const data=await response.json();
+      if(!visible())return;
+      const detail=data?.task;
+      if(data?.version!==1||detail?.taskId!==task.id||!Object.hasOwn(coreJournalLabels,detail.status)||
+         !Number.isSafeInteger(detail.revision)||detail.revision<0||detail.revision>512||
+         !Array.isArray(detail.steps)||!detail.steps.length||detail.steps.length>64)throw Error("invalid task detail");
+      const ids=new Set();
+      for(const step of detail.steps){
+        if(typeof step?.id!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(step.id)||
+           ids.has(step.id)||!coreJournalCapabilities.has(step.capability)||!Object.hasOwn(coreJournalLabels,step.status))throw Error("invalid task step");
+        ids.add(step.id);
+      }
+      output.textContent="Status tercatat: "+coreJournalLabels[detail.status]+" · "+detail.steps.length+" langkah";
+      button.textContent="Muat ulang detail";
+    }catch{if(visible())output.textContent="Detail tugas tidak dapat dimuat.";}
+    finally{if(visible())button.disabled=false;}
+  });
+  item.append(button,output);
+}
 async function loadCoreTasks(){
   if(!coreTasksEnabled||state!==AppState.AUTH||!currentUser?.id||!$("coreTasksDialog").open)return;
   const owner=currentUser.id,epoch=coreTasksEpoch,seq=++coreTasksLoadSeq;
@@ -402,7 +436,12 @@ async function loadCoreTasks(){
       const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
       heading.textContent=research?"Research · Bukti tersimpan":"Studio · Gambar — "+coreTaskLabels[task.status];
       detail.textContent=new Date(task.createdAt*1000).toLocaleString()+" · "+task.id;
-      item.append(heading,detail);fragment.append(item);
+      item.append(heading,detail);
+      if(research&&Object.hasOwn(task,"workspaceId")){
+        if(typeof task.workspaceId!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(task.workspaceId))throw Error("invalid task workspace");
+        addCoreJournalDetail(item,task,active);
+      }
+      fragment.append(item);
     }
     list.replaceChildren(fragment);
     status.textContent=data.tasks.length?"Menampilkan "+data.tasks.length+" pekerjaan terbaru (maksimum 50).":available.has("research")?"Belum ada pekerjaan tersimpan.":"Belum ada pekerjaan Studio.";
