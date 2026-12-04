@@ -24,8 +24,8 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
   if(!target||![target.workspaceId,target.taskId].every(id))throw Error('invalid_settlement_target');
   const scope=Object.freeze({userId:session.id,workspaceId:target.workspaceId,taskId:target.taskId});
   const keys=[scope.userId,scope.workspaceId,scope.taskId];
-  const read=()=>{
-   const state=journal.read(scope),claim=lookup.get(...keys);
+  const readState=state=>{
+   const claim=lookup.get(...keys);
    if(!claim)throw Error('reservation_not_found');
    if(settled.get(claim.operation_key))throw Error('already_settled');
    const step=state.steps.find(s=>s.id===claim.step_id);
@@ -37,8 +37,9 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
    if(claim.rate_version!==pricing.rateVersion||claim.pricing_digest!==pricing.digest(binding))throw Error('pricing_binding_mismatch');
    const completion=completed.get(op);
    if(!completion||completion.run_id!==step.runId||completion.finish_revision!==state.revision||completion.outcome!=='succeeded'||typeof completion.evidence_digest!=='string'||!/^[a-f0-9]{64}$/.test(completion.evidence_digest)||step.receiptRef!=='completion:'+completion.evidence_digest)throw Error('completion_provenance_required');
-   return {claim,completion,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision};
+   return {claim,completion,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision,state};
   };
+  const read=()=>journal.withSnapshot(scope,readState);
   const initial=read(),{claim,completion,runId,receiptRef}=initial;
   const binding=Object.freeze({scope,operationKey:claim.operation_key,bindingDigest:claim.binding_digest,rateVersion:claim.rate_version,pricingDigest:claim.pricing_digest,modelId,runId,receiptRef,completionDigest:completion.evidence_digest});
   const evidence=await verifyUsage(binding);
@@ -53,11 +54,10 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
   const snapshot=JSON.stringify(initial);let invoked=false;
   const adapter={prepare(sql){return {bind(...args){return {all(){
    if(invoked)throw Error('settlement_statement_repeated');invoked=true;
-   if(JSON.stringify(read())!==snapshot)throw Error('settlement_binding_changed');
-   db.exec('BEGIN IMMEDIATE');
-   try{
-    const current=lookup.get(...keys),head=db.prepare('SELECT revision FROM core_task_journals WHERE user_id=? AND workspace_id=? AND task_id=?').get(...keys);
-    if(JSON.stringify(current)!==JSON.stringify(claim)||head?.revision!==initial.revision||JSON.stringify(completed.get(claim.operation_key))!==JSON.stringify(completion)||settled.get(claim.operation_key))throw Error('settlement_binding_changed');
+   // Replay the complete scoped lifecycle and verify the binding inside the
+   // same write lock used for the counter and settlement mutations.
+   return journal.withSnapshot(scope,state=>{
+    if(JSON.stringify(readState(state))!==snapshot)throw Error('settlement_binding_changed');
     const results=db.prepare(sql).all(Object.fromEntries(args.map((v,i)=>['?'+(i+1),v])));
     if(results.length){
      const expected=new Set([...receipt.keys,receipt.marker]);
@@ -65,8 +65,8 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
      db.prepare('INSERT INTO core_task_budget_response_guard VALUES(?,?)').run(requestDigest,claim.day);
      db.prepare('INSERT INTO core_task_budget_settlements VALUES(?,?,?,?)').run(claim.operation_key,requestDigest,actual,evidenceDigest);
     }
-    db.exec('COMMIT');return {success:true,results};
-   }catch(e){db.exec('ROLLBACK');throw e;}
+    return {success:true,results};
+   });
   }}}}}};
   const ok=await settleProviderBudget({DB:adapter},receipt,actual);
   if(!ok||!invoked)throw Error('settlement_unavailable');
