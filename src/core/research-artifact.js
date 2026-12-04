@@ -1,0 +1,151 @@
+import { json } from '../http.js';
+
+const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+const validDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const providers = new Set(['brave', 'exa', 'tavily']);
+const coverage = new Set(['page_read', 'provider_excerpt', 'citation_only']);
+const encoder = new TextEncoder();
+
+async function hash(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(text));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function encodeEvidence(evidence) {
+  if (evidence?.version !== 1 || !providers.has(evidence.provider) ||
+      !['sources_available', 'partial'].includes(evidence.status) ||
+      !Array.isArray(evidence.sources) || evidence.sources.length === 0 ||
+      !Number.isSafeInteger(evidence.excludedCount) || evidence.excludedCount < 0 ||
+      evidence.excludedCount + evidence.sources.length > 128) {
+    throw new TypeError('invalid_research_evidence');
+  }
+  const seen = new Set();
+  const sources = evidence.sources.map(source => {
+    if (!Number.isSafeInteger(source?.sourceId) || source.sourceId < 1 || seen.has(source.sourceId) ||
+        !coverage.has(source.coverage) || typeof source.truncated !== 'boolean') {
+      throw new TypeError('invalid_research_source');
+    }
+    seen.add(source.sourceId);
+    return { sourceId: source.sourceId, coverage: source.coverage, truncated: source.truncated };
+  });
+  return JSON.stringify({ version: 1, provider: evidence.provider, status: evidence.status, sources, excludedCount: evidence.excludedCount });
+}
+
+// Common provenance check against the persisted BOR Core plan and finish event.
+const researchFinish = `
+  json_extract(e.event_json,'$.type')='finish'
+  AND json_extract(e.event_json,'$.outcome')='succeeded'
+  AND json_extract(e.event_json,'$.taskId')=e.task_id
+  AND json_extract(e.event_json,'$.expectedRevision')=e.revision-1
+  AND EXISTS (SELECT 1 FROM core_task_events started
+    WHERE started.user_id=e.user_id AND started.workspace_id=e.workspace_id AND started.task_id=e.task_id
+      AND started.revision<e.revision
+      AND json_extract(started.event_json,'$.type')='start'
+      AND json_extract(started.event_json,'$.taskId')=e.task_id
+      AND json_extract(started.event_json,'$.expectedRevision')=started.revision-1
+      AND json_extract(started.event_json,'$.runId')=json_extract(e.event_json,'$.runId')
+      AND json_extract(started.event_json,'$.stepId')=json_extract(e.event_json,'$.stepId'))
+  AND EXISTS (SELECT 1 FROM json_each(j.plan_json) step
+    WHERE json_extract(step.value,'$.id')=json_extract(e.event_json,'$.stepId')
+      AND json_extract(step.value,'$.capability')='research')`;
+
+const receiptScope = `
+  FROM core_task_events e JOIN core_task_journals j USING (user_id,workspace_id,task_id)
+  WHERE e.user_id=?1 AND e.workspace_id=?2 AND e.task_id=?3 AND e.revision=?4
+    AND j.revision>=e.revision AND json_extract(e.event_json,'$.receiptRef')=?5
+    AND ${researchFinish}`;
+
+// Internal entry point for a trusted Research completion handler. The caller
+// supplies server-derived scope and validator output, never a client receipt.
+export async function publishResearchEvidence(db, scope, evidence) {
+  const { userId, workspaceId, taskId, revision, receiptRef } = scope ?? {};
+  if (![userId, workspaceId, taskId, receiptRef].every(validId) ||
+      !Number.isSafeInteger(revision) || revision < 1 || revision > 512) {
+    throw new TypeError('invalid_research_producer_scope');
+  }
+  const evidenceJson = encodeEvidence(evidence);
+  const digest = await hash(evidenceJson);
+  const artifactId = 'research:' + await hash(JSON.stringify([userId, workspaceId, taskId, revision, receiptRef]));
+  const now = Math.floor(Date.now() / 1000);
+  const scopeArgs = [userId, workspaceId, taskId, revision, receiptRef];
+  const result = await db.batch([
+    db.prepare(`INSERT INTO core_artifacts(id,user_id,workspace_id,task_id,kind,created_at)
+      SELECT ?6,?1,?2,?3,'research',?7 ${receiptScope}
+      ON CONFLICT(id) DO NOTHING`).bind(...scopeArgs, artifactId, now),
+    db.prepare(`INSERT INTO core_artifact_versions(user_id,workspace_id,artifact_id,version,producer_task_id,producer_revision,digest)
+      SELECT ?1,?2,?6,1,?3,?4,?7 ${receiptScope}
+      AND EXISTS (SELECT 1 FROM core_artifacts a WHERE a.id=?6 AND a.user_id=?1
+        AND a.workspace_id=?2 AND a.task_id=?3 AND a.kind='research')
+      ON CONFLICT(user_id,workspace_id,artifact_id,version) DO NOTHING`).bind(...scopeArgs, artifactId, digest),
+    db.prepare(`INSERT INTO core_research_evidence(user_id,workspace_id,artifact_id,version,evidence_json)
+      SELECT ?1,?2,?6,1,?8 ${receiptScope}
+      AND EXISTS (SELECT 1 FROM core_artifact_versions v WHERE v.user_id=?1 AND v.workspace_id=?2
+        AND v.artifact_id=?6 AND v.version=1 AND v.producer_task_id=?3 AND v.producer_revision=?4 AND v.digest=?7)
+      ON CONFLICT(user_id,workspace_id,artifact_id,version) DO NOTHING`).bind(...scopeArgs, artifactId, digest, evidenceJson),
+    db.prepare(`SELECT p.evidence_json
+      FROM core_artifact_versions v JOIN core_research_evidence p USING (user_id,workspace_id,artifact_id,version)
+      WHERE v.user_id=?1 AND v.workspace_id=?2 AND v.artifact_id=?6 AND v.version=1 AND v.digest=?7
+        AND EXISTS (SELECT 1 ${receiptScope})`)
+      .bind(...scopeArgs, artifactId, digest)
+  ]);
+  if (!result.every(row => row.success === true) || result[3].results?.[0]?.evidence_json !== evidenceJson) {
+    throw new Error('research_evidence_publication_rejected');
+  }
+  return { artifactId, version: 1, digest };
+}
+
+function validReference(scope, ref) {
+  return [scope?.userId, scope?.workspaceId, scope?.targetTaskId, ref?.artifactId].every(validId) &&
+    ref.version === 1 && validDigest(ref.digest);
+}
+
+export async function readStudioResearchEvidence(db, scope, ref) {
+  if (!validReference(scope, ref)) throw new TypeError('invalid_research_handoff');
+  const row = await db.prepare(`
+    SELECT p.evidence_json, v.producer_task_id, v.producer_revision,
+      json_extract(e.event_json,'$.receiptRef') AS receipt_ref
+    FROM core_artifact_versions v
+    JOIN core_research_evidence p USING (user_id,workspace_id,artifact_id,version)
+    JOIN core_artifacts a ON a.id=v.artifact_id AND a.user_id=v.user_id AND a.workspace_id=v.workspace_id
+      AND a.task_id=v.producer_task_id AND a.kind='research'
+    JOIN core_task_events e ON e.user_id=v.user_id AND e.workspace_id=v.workspace_id
+      AND e.task_id=v.producer_task_id AND e.revision=v.producer_revision
+    JOIN core_task_journals j ON j.user_id=e.user_id AND j.workspace_id=e.workspace_id AND j.task_id=e.task_id
+    JOIN core_task_journals target ON target.user_id=v.user_id AND target.workspace_id=v.workspace_id
+      AND target.task_id=?1 AND target.task_id<>v.producer_task_id
+    WHERE v.user_id=?2 AND v.workspace_id=?3 AND v.artifact_id=?4 AND v.version=1 AND v.digest=?5
+      AND j.revision>=e.revision AND ${researchFinish}
+      AND EXISTS (SELECT 1 FROM json_each(target.plan_json) step WHERE json_extract(step.value,'$.capability')='studio')`)
+    .bind(scope.targetTaskId, scope.userId, scope.workspaceId, ref.artifactId, ref.digest).first();
+  if (!row) return null;
+  if (!validId(row.receipt_ref) || typeof row.evidence_json !== 'string' ||
+      row.evidence_json.length > 16384 || await hash(row.evidence_json) !== ref.digest) {
+    throw new Error('research_evidence_integrity_failed');
+  }
+  const evidence = JSON.parse(row.evidence_json);
+  if (encodeEvidence(evidence) !== row.evidence_json) throw new Error('research_evidence_integrity_failed');
+  return { ...ref, producerTaskId: row.producer_task_id, producerRevision: row.producer_revision, receiptRef: row.receipt_ref, evidence };
+}
+
+export async function handleStudioResearchArtifact(request, env, getSession) {
+  if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED !== 'true') return json({ error: 'Endpoint belum tersedia.' }, 404);
+  if (request.method !== 'GET') return json({ error: 'Metode tidak didukung.' }, 405, { Allow: 'GET' });
+  try {
+    const user = await getSession(request, env);
+    if (!user) return json({ error: 'Masuk untuk melihat bukti riset.' }, 401);
+    const params = new URL(request.url).searchParams;
+    const scope = { userId: user.id, workspaceId: params.get('workspaceId'), targetTaskId: params.get('taskId') };
+    const ref = { artifactId: params.get('artifactId'), version: 1, digest: params.get('digest') };
+    if (params.size !== 5 || !['workspaceId', 'taskId', 'artifactId', 'version', 'digest'].every(key => params.has(key)) ||
+        params.get('version') !== '1' || !validReference(scope, ref)) {
+      return json({ error: 'Referensi bukti riset tidak valid.' }, 400);
+    }
+    const limit = await env.CHAT_LIMITER?.limit({ key: 'core-research-artifact:' + user.id });
+    if (typeof limit?.success !== 'boolean') throw new Error('research_evidence_rate_limit_unavailable');
+    if (!limit.success) return json({ error: 'Terlalu banyak permintaan.' }, 429, { 'Retry-After': '60' });
+    const artifact = await readStudioResearchEvidence(env.DB, scope, ref);
+    return artifact ? json({ version: 1, artifact }) : json({ error: 'Bukti riset tidak ditemukan.' }, 404);
+  } catch {
+    return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
+  }
+}

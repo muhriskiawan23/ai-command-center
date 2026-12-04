@@ -15,6 +15,7 @@ import { TextInferenceBudgetError, withTextInferenceBudget } from "./text-infere
 import { chatCapacityStatus } from "./chat-capacity-status.js";
 import { handleImageRoute, imageConfig, consumeImageQueue, cleanupImageJobs, listChatImageJobs } from "./image-jobs.js";
 import { handleCoreTasksRequest } from "./core/task-view.js";
+import { handleStudioResearchArtifact } from "./core/research-artifact.js";
 import { imageIntent } from "../public/image-intent.js";
 import { safeError, safeAiBindingFailure } from "./safe-error.js";
 import { validateCustomization, customizationNotice } from "./customization.js";
@@ -1815,6 +1816,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       } });
     }
     if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
+    if (url.pathname === "/api/core/studio/research-artifact") return handleStudioResearchArtifact(request, env, getSession);
     if (url.pathname.startsWith("/api/images/") || url.pathname.startsWith("/api/files/")) {
       try { return await handleImageRoute(request, env, url, { getSession, sameOrigin, readJsonRequest }); }
       catch { return json({ error: "Layanan gambar belum siap. Coba lagi nanti.", code: "image_service_error" }, 503); }
