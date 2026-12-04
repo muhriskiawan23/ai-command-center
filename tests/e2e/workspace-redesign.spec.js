@@ -132,4 +132,78 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
   await expect(page.locator('#coreTasksList li')).toHaveCount(0);
   expect(app.aiCalls).toHaveLength(0);
  });
+
+ async function openTasks(page){
+  if(drawerMode(page)&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
+  await expect(page.locator('#sidebarTasks')).toBeEnabled();
+  await page.locator('#sidebarTasks').click();
+  await expect(page.locator('#coreTasksDialog')).toBeVisible();
+ }
+ test('real Worker returns only signed-in owner job metadata from migrated SQLite',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  const now=Math.floor(Date.now()/1000);
+  app.db.sqlite.prepare('INSERT INTO users(id,email,name,picture,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('other-owner','other@example.test','Other','',now,now);
+  const wallet=app.db.sqlite.prepare('INSERT INTO image_wallets(user_id,balance,updated_at) VALUES(?,?,?)');
+  wallet.run('tasks-owner',100,now);wallet.run('other-owner',100,now);
+  const job=app.db.sqlite.prepare('INSERT INTO image_jobs(id,user_id,request_id,request_hash,mode,prompt,model,output_format,size,status,credits,tariff_version,error_code,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  for(const [id,owner,status,error,expiry] of [
+   ['owned-success','tasks-owner','completed',null,now+600],
+   ['owned-uncertain','tasks-owner','failed','image_provider_billing_unverified',now+600],
+   ['other-secret-job','other-owner','queued',null,now+600],
+   ['expired-owned-job','tasks-owner','completed',null,now-1]
+  ])job.run(id,owner,'request-'+id,'synthetic-hash','generate','synthetic-private-prompt','synthetic-model','png','1024x1024',status,1,'synthetic-tariff',error,now-10,now-5,expiry);
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();
+  await openTasks(page);
+  const list=page.locator('#coreTasksList');
+  await expect(list.locator('li')).toHaveCount(2);
+  await expect(list).toContainText('owned-success');await expect(list).toContainText('Berhasil');
+  await expect(list).toContainText('owned-uncertain');await expect(list).toContainText('Perlu pemeriksaan');
+  await expect(list).not.toContainText('other-secret-job');await expect(list).not.toContainText('expired-owned-job');await expect(list).not.toContainText('synthetic-private-prompt');
+  const response=await context.request.get(app.url+'/api/core/tasks');
+  expect(response.status()).toBe(200);expect(response.headers()['cache-control']).toContain('no-store');
+  const body=await response.json();
+  expect(body.tasks.map(x=>x.id).sort()).toEqual(['owned-success','owned-uncertain']);
+  for(const item of body.tasks)expect(Object.keys(item).sort()).toEqual(['capability','createdAt','id','kind','status','updatedAt'].sort());
+  expect(app.aiCalls).toHaveLength(0);
+ });
+ test('API failure and malformed results clear the view and allow manual retry',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  let calls=0;
+  await page.route('**/api/core/tasks',async route=>{
+   calls++;
+   if(calls===1)return route.fulfill({status:503,json:{error:'synthetic-private-error'}});
+   if(calls===2)return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'available'}],tasks:[{id:'bad',capability:'studio',kind:'image',status:'unknown',createdAt:100}]}});
+   return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'available'}],tasks:[]}});
+  });
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+  for(let i=0;i<2;i++){
+   await expect(page.locator('#coreTasksStatus')).toHaveText('Riwayat tugas tidak dapat dimuat. Coba lagi.');
+   await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+   await expect(page.locator('#coreTasksRefresh')).toBeEnabled();await page.locator('#coreTasksRefresh').click();
+  }
+  await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+  expect(calls).toBe(3);expect(app.aiCalls).toHaveLength(0);
+ });
+ test('late 401 from a closed Tasks dialog does not expire the active session',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  let release,started;const gate=new Promise(r=>{release=r}),arrived=new Promise(r=>{started=r});
+  let calls=0;
+  await page.route('**/api/core/tasks',async route=>{
+   if(++calls===1){started();await gate;return route.fulfill({status:401,json:{error:'synthetic stale response'}});}
+   return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'available'}],tasks:[]}});
+  });
+  try{
+   await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+   await arrived;await page.locator('#coreTasksClose').click();
+   await openTasks(page);await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+   const response=page.waitForResponse(res=>res.url().endsWith('/api/core/tasks')&&res.status()===401);
+   release();await response;
+   await expect(page.locator('#coreTasksDialog')).toBeVisible();
+   await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+   await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+   await page.locator('#coreTasksClose').click();
+   await expect(page.locator('#userProfile')).toBeAttached();await expect(page.locator('#prompt')).toBeVisible();
+   expect(app.aiCalls).toHaveLength(0);
+  }finally{release();}
+ });
 });
