@@ -1,3 +1,4 @@
+import {forgeReleaseProposal} from '../evaluation/core-forge-release-binding.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -41,13 +42,16 @@ test('synthetic Research -> Studio -> Forge approval uses one scoped journal and
  assert.equal(ref.producerStepId,'research');assert.equal(sha(bytes),ref.digest);
  simulateRead('studio');assert.equal(inspect().steps[0].disposition,'approval_required');
  append('wait_for_approval',{stepId:'merge'});
- const proposal={...s,stepId:'merge',action:'forge.merge',targetDigest:sha('synthetic-repository'),actionDigest:sha('synthetic-merge')};
+ const intent={githubUserId:'101',appId:'102',installationId:'103',repositoryId:'104',pullRequest:1,
+   baseRef:'refs/heads/main',baseSha:'a'.repeat(40),headSha:'b'.repeat(40),mergeMethod:'squash'};
+ const proposal=forgeReleaseProposal(s,'merge','forge.merge',intent);
  approvals.recordVerifiedApproval(proposal,'ap1',100,200);
  append('approval_observed',{stepId:'merge',approvalRef:'ap1'});
  assert.equal(inspect().steps[0].disposition,'approval_verification_required');
- const start=event('start',{stepId:'merge',runId:'run-merge',admissionRef:'synthetic-merge'});
+ const start=event('start',{stepId:'merge',runId:'run-merge',admissionRef:'forge-release:'+proposal.actionDigest});
  assert.throws(()=>j.append(s,'forge-start',start),/forge_approval_required/);
- j.appendApprovedStart(s,'forge-start',start,{proposal,approvalId:'ap1',now:150});
+ j.appendApprovedReleaseStart(s,'forge-start',start,{proposal,approvalId:'ap1',now:150},intent,
+   {...intent,verified:true,userId:s.userId,action:'forge.merge',observedAt:149});
  // A synthetic ambiguous outcome, not a real GitHub mutation, must stop work.
  append('finish',{stepId:'merge',runId:'run-merge',receiptRef:'synthetic-uncertain',outcome:'uncertain'});
  assert.equal(inspect().status,'reconciliation_required');

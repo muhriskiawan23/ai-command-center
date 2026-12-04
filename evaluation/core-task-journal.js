@@ -5,6 +5,7 @@ import {buildTaskPlan} from '../src/core/task-plan.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {createApprovalStore} from './core-approval.js';
 import {bindDraftAdmission} from './core-forge-draft-binding.js';
+import {assertForgeReleaseBinding,isForgeReleaseAction} from './core-forge-release-binding.js';
 import {projectForgeDraftReceipt} from './core-forge-draft-receipt.js';
 import {authenticateForgeReceipt,forgeReceiptSigningBytes} from './core-forge-receipt-auth.js';
 import {createHash} from 'node:crypto';
@@ -52,7 +53,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
-  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false,reservedFinish=false){
+  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false,reservedFinish=false,release=null){
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
     return transaction(()=>{
       const state=load(s);
@@ -95,6 +96,12 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
         }
         if(clean.type==='finish'&&!draftReceipt)throw Error('draft_receipt_required');
       }else if(draftIntent||draftReceipt)throw Error('draft_action_required');
+      const releaseAction=step?.capability==='forge'&&isForgeReleaseAction(step.action);
+      if(releaseAction&&clean.type==='start'){
+        if(!release)throw Error('forge_release_evidence_required');
+        assertForgeReleaseBinding(s,clean,step.action,approval,release.intent,release.observation);
+      }else if(release)throw Error('forge_release_action_required');
+      if(releaseAction&&clean.type==='finish'&&clean.outcome!=='uncertain')throw Error('forge_release_outcome_unverified');
       if(reservedStart){
         if(clean.type!=='start'||step?.capability==='forge'||step?.approvalRef!==null||typeof localReservedStartGuard!=='function'||localReservedStartGuard(Object.freeze({...s}),state,Object.freeze({...clean}))!==true)throw Error('reserved_start_not_admitted');
       }
@@ -141,6 +148,12 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     appendApprovedStart(s,eventId,event,approval){
       if(!approval||typeof approval!=='object'||!approval.proposal||!id(approval.approvalId))throw Error('invalid_approval');
       return appendEvent(s,eventId,event,approval);
+    },
+    // Local bookkeeping only. Scope, exact action bytes, and trusted observed
+    // effect target are checked before approval is consumed.
+    appendApprovedReleaseStart(s,eventId,event,approval,intent,observation){
+      if(!approval?.proposal||!id(approval.approvalId)||!intent)throw Error('invalid_approval');
+      return appendEvent(s,eventId,event,approval,null,null,null,null,false,false,{intent,observation});
     },
     // Same transaction consumes the exact approval and persists draft admission.
     appendApprovedDraftStart(s,eventId,event,approval,intent,identity){

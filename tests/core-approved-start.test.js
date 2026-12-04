@@ -6,7 +6,7 @@ import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createApprovalStore} from '../evaluation/core-approval.js';
 import {createTaskOutbox} from '../evaluation/core-task-outbox.js';
 const s={userId:'u1',workspaceId:'w1',taskId:'t1'};
-const proposal={...s,stepId:'merge',action:'forge.merge',targetDigest:'a'.repeat(64),actionDigest:'b'.repeat(64)};
+const proposal={...s,stepId:'merge',action:'forge.commit',targetDigest:'a'.repeat(64),actionDigest:'b'.repeat(64)};
 const start={taskId:'t1',expectedRevision:2,type:'start',stepId:'merge',runId:'run1',admissionRef:'admit1'};
 const approval={proposal,approvalId:'ap1',now:150};
 function fixture(t){
@@ -14,7 +14,7 @@ function fixture(t){
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('u1');");
  for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
  db.exec("INSERT INTO core_workspaces VALUES ('w1','u1','One',1); INSERT INTO core_tasks VALUES ('t1','u1','w1','r1',1);");
- const j=createTaskJournal(db),a=createApprovalStore(db);j.create(s,{steps:[{id:'merge',capability:'forge',action:'forge.merge',dependsOn:[]}]});
+ const j=createTaskJournal(db),a=createApprovalStore(db);j.create(s,{steps:[{id:'merge',capability:'forge',action:'forge.commit',dependsOn:[]}]});
  j.append(s,'wait',{taskId:'t1',expectedRevision:0,type:'wait_for_approval',stepId:'merge'});
  a.recordVerifiedApproval(proposal,'ap1',100,200);
  j.append(s,'observe',{taskId:'t1',expectedRevision:1,type:'approval_observed',stepId:'merge',approvalRef:'ap1'});

@@ -1,6 +1,6 @@
 # BOR Core decision record for pre-start budget recovery
 
-Status: Offline evaluation for F4 and G4.
+Status: F4/G4 synthetic rehearsal verified locally and in Cloudflare. Provider-backed runtime remains open.
 
 ## Decision
 
@@ -25,7 +25,17 @@ WRANGLER_SEND_METRICS=false node tests/fixtures/probe-core-cancelled-budget-d1.m
   "$bor_recovery_tools/node_modules/wrangler/wrangler-dist/cli.js"
 ```
 
-Protected staging still needs the equivalent rehearsal with the actual D1 journal admission path and the staging Worker limits.
+## Cloudflare rehearsal evidence
+
+The synthetic rehearsal used the exact integration candidate `a2329cf7` in a temporary Worker and an isolated `g4_` namespace in the empty, unbound billing-shadow D1. Workers.dev and preview URLs were disabled. Five checks passed against Cloudflare D1:
+
+- Atomic start and persisted dispatch intent.
+- Acceptance replay with unknown usage held.
+- Pre-start cancellation and release.
+- Rollback when intent persistence fails.
+- Reservation conservation across the three fixtures.
+
+The recorded result counted zero provider calls. Afterward, the schedule and Worker were removed. The D1 schema matched the pre-rehearsal inventory with zero `g4_` objects. V3 traffic stayed on v9. The run exercised the candidate adapters with synthetic policy and responses.
 
 ## Provider evidence after admission
 
