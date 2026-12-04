@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {createForgeEvidenceJournal} from '../evaluation/core-forge-evidence-journal.js';
+import {createTaskJournal} from '../evaluation/core-task-journal.js';
+import {createApprovalStore} from '../evaluation/core-approval.js';
+import {draftProposal} from '../evaluation/core-forge-draft-binding.js';
+import {forgeReceiptSigningBytes} from '../evaluation/core-forge-receipt-auth.js';
 import {withForgeDraftEvidenceReader} from '../src/github-oauth.js';
 import {verifyForgeDraftWithGitHub} from '../evaluation/core-forge-github-effect.js';
 const user={id:'owner'};
@@ -68,3 +75,53 @@ test('invalid owner or reviewed paths denied before network access',async t=>{
  assert.equal(await verifyForgeDraftWithGitHub(user,env,admission,receipt,['../bad']),false);
  assert.equal(calls.length,0);
 });
+
+const reviewBytes=Buffer.from(JSON.stringify([[path,body]]));
+async function journalFixture(t,{artifact=true,corrupt=false,producerOutcome='succeeded',duplicate=false}={}){
+ const {env,calls,control}=await fixture(t);
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner');");
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql','core-artifact-handoff.sql'])
+  db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces VALUES ('work','owner','Workspace',1); INSERT INTO core_tasks VALUES ('review','owner','work','r1',1),('task','owner','work','r2',1);");
+ const scope={userId:'owner',workspaceId:'work',taskId:'task'},producer={...scope,taskId:'review'};
+ const producerJournal=createTaskJournal(db);
+ producerJournal.create(producer,{steps:[{id:'review-code',capability:'agent',action:'agent.review',dependsOn:[]}]});
+ producerJournal.append(producer,'start-review',{taskId:'review',expectedRevision:0,type:'start',stepId:'review-code',runId:'review-run',admissionRef:'review-admit'});
+ producerJournal.append(producer,'finish-review',{taskId:'review',expectedRevision:1,type:'finish',stepId:'review-code',runId:'review-run',receiptRef:'review-receipt',outcome:producerOutcome});
+ if(artifact){
+  db.exec("INSERT INTO core_artifacts VALUES ('code-review','owner','work','review','code',1)");
+  db.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)').run('owner','work','code-review',1,'review',2,patchDigest);
+  if(duplicate)db.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)').run('owner','work','code-review',2,'review',2,patchDigest);
+ }
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ const reads=[];
+ const j=createForgeEvidenceJournal(db,{user,env,receiptTrust:{issuer:'runner',audience:'core',keyId:'test-key',publicKey,now:()=>1500,verifyEffect:()=>true},
+  readArtifactBytes:async ref=>{assert.equal(db.isTransaction,false);reads.push(ref);return corrupt?Buffer.from('changed bytes'):reviewBytes;}});
+ j.create(scope,{steps:[{id:'draft',capability:'forge',action:'forge.pull_request',dependsOn:[]}]});
+ const proposal=draftProposal(scope,'draft',admission);
+ const a=createApprovalStore(db);a.recordVerifiedApproval(proposal,'approval',100,200);
+ j.append(scope,'wait',{taskId:'task',expectedRevision:0,type:'wait_for_approval',stepId:'draft'});
+ j.append(scope,'approve',{taskId:'task',expectedRevision:1,type:'approval_observed',stepId:'draft',approvalRef:'approval'});
+ j.appendApprovedDraftStart(scope,'start',{taskId:'task',expectedRevision:2,type:'start',stepId:'draft',runId:'run',admissionRef:'admit'},
+  {proposal,approvalId:'approval',now:150},admission,{verified:true,userId:'owner',githubUserId:'101',appId:'202',installationId:'303',repositoryId:'404'});
+ const claim={...receipt,actionDigest:proposal.actionDigest,externalEffect:null};
+ const e={version:1,issuer:'runner',audience:'core',keyId:'test-key',issuedAt:1000,expiresAt:2000,receipt:claim,signature:''};
+ e.signature=sign(null,forgeReceiptSigningBytes(e),privateKey).toString('base64url');
+ const finish=()=>j.appendForgeDraftReceipt(scope,'finish',3,e);
+ return {db,calls,reads,finish};
+}
+test('signed receipt, reviewed artifact bytes, scoped GitHub reads and journal complete one offline flow',async t=>{
+ const {db,calls,reads,finish}=await journalFixture(t);
+ const state=await finish();assert.equal(state.status,'succeeded');assert.equal(calls.length,12);
+ assert.deepEqual(reads,[{userId:'owner',workspaceId:'work',artifactId:'code-review',version:1,digest:patchDigest}]);
+ const row=db.prepare('SELECT * FROM core_forge_draft_admissions').get();
+ assert.equal(row.verified_head_sha,receipt.headSha);assert.equal(row.verified_pr_number,1);assert.match(row.evidence_digest,/^[a-f0-9]{64}$/);
+});
+for(const [label,options] of [['missing artifact',{artifact:false}],['changed bytes',{corrupt:true}],['failed producer',{producerOutcome:'failed'}],['ambiguous versions',{duplicate:true}]]){
+ test(label+' prevents external verification and definitive journal completion',async t=>{
+  const {db,calls,finish}=await journalFixture(t,options);const state=await finish();
+  assert.equal(state.status,'reconciliation_required');assert.equal(calls.length,0);
+  assert.equal(db.prepare('SELECT evidence_digest FROM core_forge_draft_admissions').get().evidence_digest,null);
+ });
+}
