@@ -22,7 +22,7 @@ export function syncLocalTaskProjection(db,session,target,{limit=16}={}){
   const {delivery}=inspect();
   if(revision<=delivery.projectedRevision)continue;
   if(delivery.pendingRevisions[0]!==revision)throw Error('projection_reconciliation_required');
-  if(inbox.consume(scope,revision))consumed++;
+  if(inbox.consume(scope,revision,{expectedJournalRevision:expectedRevision}))consumed++;
  }
  const {state,delivery}=inspect();
  return Object.freeze({taskId:scope.taskId,journalRevision:state.revision,projectedRevision:delivery.projectedRevision,
