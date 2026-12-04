@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {selectModelCandidate} from '../src/core/model-selection.js';
 const req=()=>({capability:'coding',minQuality:80,remainingMicroUsd:100,now:1000,deadlineAt:2000,allowAlternative:true});
-const model=(id,patch={})=>({id,provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,qualityCapability:'coding',quality:90,evidenceExpiresAt:1500,allInCostMicroUsd:20,estimatedLatencyMs:100,...patch});
+const model=(id,patch={})=>({id,provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'coding',quality:90,evidenceExpiresAt:1500,allInCostMicroUsd:20,estimatedLatencyMs:100,...patch});
 test('OpenAI-first selects least costly eligible OpenAI candidate',()=>{
  const result=selectModelCandidate([model('expensive',{allInCostMicroUsd:50}),model('economy'),model('external',{provider:'other',alternativeApproved:true,allInCostMicroUsd:1})],req());
  assert.equal(result.modelId,'economy');assert.equal(result.requiresReservation,true);assert.ok(Object.isFrozen(result));
@@ -25,4 +25,14 @@ test('unknown costs, expired deadline and invalid constraints fail closed',()=>{
 test('tie breaks deterministically without mutating source order',()=>{
  const models=[model('z'),model('a')];
  assert.equal(selectModelCandidate(models,req()).modelId,'a');assert.equal(models[0].id,'z');
+});
+test('measured task score is insufficient without verified modality evidence',()=>{
+ const r={...req(),capability:'multimodal_vision'};
+ for(const verifiedCapabilities of [undefined,[],['text'],['vision'],['text','vision',null]])
+  assert.equal(selectModelCandidate([model('x',{qualityCapability:r.capability,verifiedCapabilities})],r).status,'unavailable');
+ assert.equal(selectModelCandidate([model('x',{qualityCapability:r.capability,verifiedCapabilities:['text','vision']})],r).modelId,'x');
+});
+test('duplicate model identity and unknown semantic profile fail closed',()=>{
+ assert.throws(()=>selectModelCandidate([model('x'),model('x',{available:false})],req()),/duplicate_model_candidate/);
+ assert.throws(()=>selectModelCandidate([],{...req(),capability:'constructor'}),/Unknown task profile/);
 });

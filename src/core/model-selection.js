@@ -1,6 +1,7 @@
 // UMI-006: pure ranking over trusted, independently verified server evidence.
 // This is not an entitlement check, authorization, reservation or dispatcher.
 // All-in cost estimates must include every cost component relevant to the step.
+import {getTaskProfile} from './task-profiles.js';
 const integer = n => Number.isSafeInteger(n) && n >= 0;
 const identifier = s => typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}$/.test(s);
 export function selectModelCandidate(candidates, requirements) {
@@ -9,9 +10,19 @@ export function selectModelCandidate(candidates, requirements) {
       !identifier(r.capability) || !integer(r.minQuality) || r.minQuality > 100 ||
       !integer(r.remainingMicroUsd) || !integer(r.now) || !integer(r.deadlineAt) ||
       typeof r.allowAlternative !== 'boolean') throw new TypeError('invalid_model_selection');
+  const profile = getTaskProfile(r.capability);
+  const identities = new Set();
+  for (const candidate of candidates) {
+    if (!candidate || !identifier(candidate.id) || !identifier(candidate.provider)) continue;
+    const key = JSON.stringify([candidate.provider,candidate.id]);
+    if (identities.has(key)) throw new TypeError('duplicate_model_candidate');
+    identities.add(key);
+  }
   if (r.deadlineAt <= r.now) return Object.freeze({status:'unavailable',reason:'deadline'});
   const eligible = candidates.filter(c => c && identifier(c.id) && identifier(c.provider) &&
     c.entitlementVerified === true && c.policyAllowed === true && c.available === true &&
+    Array.isArray(c.verifiedCapabilities) && c.verifiedCapabilities.length <= 32 &&
+    c.verifiedCapabilities.every(identifier) && profile.requiredCapabilities.every(k=>c.verifiedCapabilities.includes(k)) &&
     c.qualityCapability === r.capability && integer(c.quality) && c.quality <= 100 && c.quality >= r.minQuality &&
     integer(c.evidenceExpiresAt) && c.evidenceExpiresAt > r.now &&
     integer(c.allInCostMicroUsd) && c.allInCostMicroUsd <= r.remainingMicroUsd &&
