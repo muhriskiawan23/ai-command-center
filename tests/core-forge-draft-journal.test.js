@@ -6,11 +6,12 @@ import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createApprovalStore} from '../evaluation/core-approval.js';
 import {draftProposal} from '../evaluation/core-forge-draft-binding.js';
 const scope={userId:'owner',workspaceId:'workspace',taskId:'task'};
-const intent={repositoryId:'synthetic-repo',baseSha:'a'.repeat(40),patchDigest:'b'.repeat(64)};
+const intent={githubUserId:'101',appId:'202',installationId:'303',repositoryId:'404',baseRef:'refs/heads/main',baseSha:'a'.repeat(40),patchDigest:'b'.repeat(64)};
+const identity={verified:true,userId:scope.userId,githubUserId:'101',appId:'202',installationId:'303',repositoryId:'404'};
 const proposal=draftProposal(scope,'draft',intent);
 const approval={proposal,approvalId:'approval',now:150};
 const start={taskId:'task',expectedRevision:2,type:'start',stepId:'draft',runId:'run',admissionRef:'admit'};
-const receipt={...scope,...intent,stepId:'draft',action:'forge.pull_request',actionDigest:proposal.actionDigest,runId:'run',admissionRef:'admit',approvalRef:'approval',version:1,receiptRef:'receipt',outcome:'draft_verified',draft:true,merged:false,parentSha:intent.baseSha,headSha:'c'.repeat(40),pullRequest:1};
+const receipt={...scope,...intent,bindingVersion:2,stepId:'draft',action:'forge.pull_request',actionDigest:proposal.actionDigest,runId:'run',admissionRef:'admit',approvalRef:'approval',version:1,receiptRef:'receipt',outcome:'draft_verified',draft:true,merged:false,parentSha:intent.baseSha,headSha:'c'.repeat(40),pullRequest:1};
 function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner');");
@@ -25,7 +26,7 @@ function fixture(t){
 }
 const row=db=>db.prepare('SELECT * FROM core_forge_draft_admissions').get();
 const consumed=db=>db.prepare('SELECT consumed_at FROM core_action_approvals').get().consumed_at;
-const begin=j=>j.appendApprovedDraftStart(scope,'start',start,approval,intent);
+const begin=j=>j.appendApprovedDraftStart(scope,'start',start,approval,intent,identity);
 const finish=(j,r=receipt)=>j.appendForgeDraftReceipt(scope,'finish',3,r);
 test('exact approved draft admission and receipt persist with journal and outbox',t=>{
  const {db,j}=fixture(t);begin(j);assert.equal(consumed(db),150);assert.equal(row(db).start_revision,3);
@@ -42,14 +43,14 @@ test('generic approved start and generic finish cannot bypass draft binding',t=>
 });
 test('wrong base, repository, patch or expired approval cannot record admission',t=>{
  const {db,j}=fixture(t);
- for(const change of [{repositoryId:'other'},{baseSha:'d'.repeat(40)},{patchDigest:'d'.repeat(64)}])
-  assert.throws(()=>j.appendApprovedDraftStart(scope,'start',start,approval,{...intent,...change}),/draft_approval_mismatch/);
- assert.throws(()=>j.appendApprovedDraftStart(scope,'start',start,{...approval,now:200},intent),/approval_not_consumable/);
+ for(const change of [{repositoryId:'405'},{githubUserId:'102'},{appId:'203'},{installationId:'304'},{baseSha:'d'.repeat(40)},{patchDigest:'d'.repeat(64)}])
+  assert.throws(()=>j.appendApprovedDraftStart(scope,'start',start,approval,{...intent,...change},identity),/draft_approval_mismatch/);
+ assert.throws(()=>j.appendApprovedDraftStart(scope,'start',start,{...approval,now:200},intent,identity),/approval_not_consumable/);
  assert.equal(consumed(db),null);assert.equal(row(db),undefined);assert.equal(j.read(scope).revision,2);
 });
 test('mismatched or stale receipt does not finish; repeated finish rejected',t=>{
  const {db,j}=fixture(t);begin(j);
- for(const change of [{userId:'other'},{repositoryId:'other'},{approvalRef:'other'},{patchDigest:'d'.repeat(64)}])
+ for(const change of [{userId:'other'},{repositoryId:'405'},{githubUserId:'102'},{appId:'203'},{installationId:'304'},{baseRef:'refs/heads/other'},{approvalRef:'other'},{patchDigest:'d'.repeat(64)}])
   assert.throws(()=>finish(j,{...receipt,...change}),/forge_receipt_mismatch/);
  assert.throws(()=>j.appendForgeDraftReceipt(scope,'finish',2,receipt),/stale_or_invalid_draft_receipt/);
  assert.equal(j.read(scope).revision,3);assert.equal(row(db).finish_revision,null);
@@ -69,4 +70,15 @@ test('admission and finish write failures roll back event, outbox and approval w
  assert.throws(()=>finish(j),/synthetic_finish_failure/);assert.equal(j.read(scope).revision,3);assert.equal(row(db).finish_revision,null);
  assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_outbox').get().n,3);
  db.exec('DROP TRIGGER fail_finish');assert.equal(finish(j).revision,4);
+});
+test('trusted identity evidence must match the approved target before approval consumption',t=>{
+ const {db,j}=fixture(t);
+ for(const proof of [undefined,{...identity,verified:false},{...identity,userId:'other'},{...identity,githubUserId:'102'},{...identity,appId:'203'},{...identity,installationId:'304'},{...identity,repositoryId:'405'}])
+  assert.throws(()=>j.appendApprovedDraftStart(scope,'start',start,approval,intent,proof),/draft_identity_mismatch/);
+ assert.throws(()=>j.appendApprovedDraftStart(scope,'start',start,approval,{...intent,baseRef:'refs/heads/other'},identity),/invalid_draft_intent/);
+ assert.equal(consumed(db),null);assert.equal(row(db),undefined);assert.equal(j.read(scope).revision,2);
+ begin(j);const saved=JSON.parse(row(db).admission_json);assert.equal(saved.bindingVersion,2);
+ for(const key of ['githubUserId','appId','installationId','repositoryId'])assert.equal(saved[key],identity[key]);
+ assert.equal(saved.baseRef,intent.baseRef);
+ assert.equal(finish(j).revision,4);
 });

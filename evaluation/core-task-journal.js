@@ -45,7 +45,7 @@ export function createTaskJournal(db){
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
-  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null){
+  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null){
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
     return transaction(()=>{
       const state=load(s);
@@ -76,7 +76,7 @@ export function createTaskJournal(db){
       if(step?.capability==='forge'&&step.action==='forge.pull_request'){
         if(clean.type==='start'){
           if(!approval||!draftIntent)throw Error('draft_intent_required');
-          admission=bindDraftAdmission(s,clean,approval,draftIntent);
+          admission=bindDraftAdmission(s,clean,approval,draftIntent,draftIdentity);
         }
         if(clean.type==='finish'&&!draftReceipt)throw Error('draft_receipt_required');
       }else if(draftIntent||draftReceipt)throw Error('draft_action_required');
@@ -113,9 +113,9 @@ export function createTaskJournal(db){
       return appendEvent(s,eventId,event,approval);
     },
     // Same transaction consumes the exact approval and persists draft admission.
-    appendApprovedDraftStart(s,eventId,event,approval,intent){
+    appendApprovedDraftStart(s,eventId,event,approval,intent,identity){
       if(!approval?.proposal||!id(approval.approvalId)||!intent)throw Error('invalid_draft_approval');
-      return appendEvent(s,eventId,event,approval,intent);
+      return appendEvent(s,eventId,event,approval,intent,null,identity);
     },
     // Caller supplies independently verified evidence, not untrusted runner JSON.
     appendForgeDraftReceipt(s,eventId,expectedRevision,receipt){

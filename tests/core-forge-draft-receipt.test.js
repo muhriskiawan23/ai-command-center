@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {projectForgeDraftReceipt} from '../evaluation/core-forge-draft-receipt.js';
 const scope={userId:'owner',workspaceId:'workspace',taskId:'task'};
-const admission={...scope,stepId:'draft',runId:'run',admissionRef:'admit',approvalRef:'approval',repositoryId:'synthetic-repo',action:'forge.pull_request',baseSha:'a'.repeat(40),patchDigest:'b'.repeat(64),actionDigest:'c'.repeat(64)};
+const admission={...scope,bindingVersion:2,stepId:'draft',runId:'run',admissionRef:'admit',approvalRef:'approval',githubUserId:'101',appId:'202',installationId:'303',repositoryId:'404',baseRef:'refs/heads/main',action:'forge.pull_request',baseSha:'a'.repeat(40),patchDigest:'b'.repeat(64),actionDigest:'c'.repeat(64)};
 const receipt={...admission,version:1,receiptRef:'receipt',outcome:'draft_verified',draft:true,merged:false,parentSha:admission.baseSha,headSha:'d'.repeat(40),pullRequest:1};
 function running(){
  let s=createTaskState(scope.taskId,{steps:[{id:'draft',capability:'forge',action:'forge.pull_request',dependsOn:[]},{id:'report',capability:'chat',action:'chat.answer',dependsOn:['draft']}]});
