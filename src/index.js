@@ -27,6 +27,7 @@ import { validateCitationReferences } from "./citations.js";
 import { summarizeTieredResearch } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
+import { readCoreMemory } from "./core/memory-bridge.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
 import { handleTelegramWebhook } from "./telegram.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -2102,21 +2103,25 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const deadline = Date.now() + budgetMs;
       // Opt-in memory: only for signed-in users who switched it on. A failure here never blocks the chat.
       let memoryNote = "";
-      let memoryItems = [];
+      let memoryContext = "";
       let pendingRememberText = null;
       const rememberText = parseRememberCommand(message);
       try {
         if (user && env.DB) {
-          const memory = await getMemoryState(env, user.id);
+          const memory = await readCoreMemory({
+            principal: { kind: "user", subjectId: user.id },
+            readState: id => getMemoryState(env, id),
+            renderContext: buildMemoryBlock
+          });
           if (rememberText !== null) {
             if (!memory.available || !memory.enabled) memoryNote = localizedChatNotice(language, "memoryDisabled");
             else pendingRememberText = rememberText; // persist only after the AI has produced a successful answer
           }
-          if (memory.available && memory.enabled) memoryItems = memory.items;
+          memoryContext = memory.context;
         } else if (!user && rememberText !== null) {
           memoryNote = localizedChatNotice(language, "memoryGuest");
         }
-      } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryItems = []; }
+      } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryContext = ""; pendingRememberText = null; }
       const modelTrace = [];
       // Classification is derived from validated server-side route state, not
       // a request-supplied plan or tier. Special workloads use the other pool.
@@ -2127,7 +2132,6 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const pooledEnv = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
         ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject) : env;
       const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
-      const memoryContext = buildMemoryBlock(memoryItems);
       const memoryEnv = withSystemExtra(requestEnv, memoryContext);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
       const aiEnv = withAiDeadline(streamPilot?{...localizedEnv,AI_CALL_TIMEOUT_MS:"105000"}:localizedEnv, deadline, request.signal);
