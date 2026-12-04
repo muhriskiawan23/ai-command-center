@@ -17,11 +17,18 @@ export function createTaskInbox(db) {
       const p=projection(keys(s));
       return p?Object.freeze({revision:p.revision,eventType:p.event_type}):null;
     },
-    consume(s,revision) {
+    consume(s,revision,{expectedJournalRevision=null}={}) {
       const k=keys(s);
       if(!Number.isSafeInteger(revision)||revision<1||revision>512)throw Error('invalid_revision');
+      if(expectedJournalRevision!==null&&(!Number.isSafeInteger(expectedJournalRevision)||expectedJournalRevision<revision||expectedJournalRevision>512))throw Error('invalid_journal_revision');
       db.exec('BEGIN IMMEDIATE');
       try {
+        // Fence the recovery caller's audited journal head inside the same
+        // transaction as projection and acknowledgement, not before the lock.
+        if(expectedJournalRevision!==null){
+          const head=db.prepare('SELECT revision FROM core_task_journals WHERE '+where).get(...k);
+          if(head?.revision!==expectedJournalRevision)throw Error('stale_revision');
+        }
         const row=db.prepare('SELECT receipt_ref FROM core_task_outbox WHERE '+where+' AND revision=?').get(...k,revision);
         if(!row)throw Error('outbox_not_found');
         const seen=db.prepare('SELECT revision FROM core_task_inbox WHERE '+where+' AND revision=?').get(...k,revision);
