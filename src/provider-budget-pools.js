@@ -74,7 +74,8 @@ export async function reserveProviderBudget(env,day,provider,counter,units,total
       ), blocked AS (
         SELECT 1 FROM requested r LEFT JOIN daily_usage d
         ON d.day=?9 AND d.subject=r.subject
-        WHERE COALESCE(d.units,0)+r.units>r.cap OR (?15=1 AND r.subject=?14 AND d.subject IS NOT NULL)
+        WHERE (d.subject IS NOT NULL AND (typeof(d.units)!='integer' OR d.units<0 OR d.units>9007199254740991))
+          OR COALESCE(d.units,0)+r.units>r.cap OR (?15=1 AND r.subject=?14 AND d.subject IS NOT NULL)
         UNION ALL
         SELECT 1 FROM stats
         WHERE ?8=1 AND (
@@ -123,7 +124,7 @@ export async function settleProviderBudget(env,receipt,actual){
   const r=await env.DB.prepare(`WITH eligible AS MATERIALIZED (
     SELECT 1 FROM daily_usage WHERE day=?1 AND subject=?2 AND units=?3
       AND (SELECT COUNT(*) FROM daily_usage WHERE day=?1
-        AND subject IN (?4,?5,?6) AND units>=?3)=?7
+        AND subject IN (?4,?5,?6) AND typeof(units)='integer' AND units>=?3 AND units<=9007199254740991)=?7
     )
     UPDATE daily_usage SET units=CASE WHEN subject=?2 THEN 0 ELSE units-?8 END,
       updated_at=?9

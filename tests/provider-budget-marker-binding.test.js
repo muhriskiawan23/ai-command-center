@@ -14,9 +14,9 @@ function fixture(t){
   BOR_WORKERS_TEXT_POOL_GUEST_FIRST_COUNT:'2',BOR_WORKERS_TEXT_POOL_GUEST_FIRST_USD:'0.01',BOR_WORKERS_TEXT_POOL_GUEST_ACCOUNT_USD:'0.015'};
  const reserve=(id,bucket='user',d=day,units=10000)=>reserveProviderBudget(env,d,'workers',counter,units,100000,bucket,bucket+':'+id,true);
  const settle=(receipt,actual=1000)=>settleProviderBudget(env,receipt,actual);
- const snapshot=()=>db.prepare('SELECT day,subject,units FROM daily_usage ORDER BY day,subject').all();
+ const snapshot=()=>db.prepare('SELECT day,subject,CAST(units AS TEXT) AS units,typeof(units) AS storage_type FROM daily_usage ORDER BY day,subject').all();
  const units=(key,d=day)=>db.prepare('SELECT units FROM daily_usage WHERE day=? AND subject=?').get(d,key)?.units;
- return {db,reserve,settle,snapshot,units};
+ return {db,env,reserve,settle,snapshot,units};
 }
 test('marker binds account and partition, rejecting substitution even with adequate counters',async t=>{
  const f=fixture(t),a=(await f.reserve('a')).receipt,b=(await f.reserve('b')).receipt,g=(await f.reserve('g','guest')).receipt;
@@ -58,4 +58,24 @@ test('two-counter reservation still settles; missing counters do not release cap
  assert.equal(await f.settle(a),true);assert.equal(f.units(a.keys[1]),1000);
  const b=(await f.reserve('b')).receipt;f.db.prepare('DELETE FROM daily_usage WHERE day=? AND subject=?').run(day,b.keys[2]);
  const before=f.snapshot();assert.equal(await f.settle(b),false);assert.deepEqual(f.snapshot(),before);
+});
+
+test('malformed existing counters deny a pooled reservation without changing any row',async t=>{
+ for(const index of [0,1,2])for(const invalid of [-1,10000.5,'invalid',9007199254740992]){
+  const f=fixture(t),a=(await f.reserve('a')).receipt;
+  f.db.prepare('UPDATE daily_usage SET units=? WHERE day=? AND subject=?').run(invalid,day,a.keys[index]);
+  const before=f.snapshot();assert.equal(await f.reserve('a'),null);assert.deepEqual(f.snapshot(),before);
+ }
+});
+test('settlement refuses malformed participating counters without releasing capacity',async t=>{
+ for(const index of [0,1,2])for(const invalid of [-1,10000.5,'invalid',9007199254740992]){
+  const f=fixture(t),a=(await f.reserve('a')).receipt;
+  f.db.prepare('UPDATE daily_usage SET units=? WHERE day=? AND subject=?').run(invalid,day,a.keys[index]);
+  const before=f.snapshot();assert.equal(await f.settle(a),false);assert.deepEqual(f.snapshot(),before);
+ }
+});
+test('untracked pooled admissions still obey the existing partition and global limits',async t=>{
+ const f=fixture(t),take=()=>reserveProviderBudget(f.env,day,'workers',counter,5000,100000,'other',null,false);
+ assert.equal(await take(),5000);assert.equal(await take(),10000);const before=f.snapshot();assert.equal(await take(),null);assert.deepEqual(f.snapshot(),before);
+ assert.equal(f.units(counter),10000);assert.equal(f.units(counter+':pool:other'),10000);assert.equal(before.length,2);
 });
