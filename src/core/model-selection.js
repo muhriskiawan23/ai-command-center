@@ -10,6 +10,11 @@ export function selectModelCandidate(candidates, requirements) {
       !identifier(r.capability) || !integer(r.minQuality) || r.minQuality > 100 ||
       !integer(r.remainingMicroUsd) || !integer(r.now) || !integer(r.deadlineAt) ||
       typeof r.allowAlternative !== 'boolean') throw new TypeError('invalid_model_selection');
+  // Optional exact identity comes only from trusted server policy. A pin is
+  // a restriction, never proof of availability or permission to spend.
+  const pin = r.requiredModel;
+  if (pin !== undefined && (!pin || typeof pin !== 'object' || Array.isArray(pin) ||
+      !identifier(pin.provider) || !identifier(pin.id))) throw new TypeError('invalid_required_model');
   const profile = getTaskProfile(r.capability);
   const identities = new Set();
   for (const candidate of candidates) {
@@ -20,6 +25,7 @@ export function selectModelCandidate(candidates, requirements) {
   }
   if (r.deadlineAt <= r.now) return Object.freeze({status:'unavailable',reason:'deadline'});
   const eligible = candidates.filter(c => c && identifier(c.id) && identifier(c.provider) &&
+    (pin === undefined || (c.provider === pin.provider && c.id === pin.id)) &&
     c.entitlementVerified === true && c.policyAllowed === true && c.available === true &&
     Array.isArray(c.verifiedCapabilities) && c.verifiedCapabilities.length <= 32 &&
     c.verifiedCapabilities.every(identifier) && profile.requiredCapabilities.every(k=>c.verifiedCapabilities.includes(k)) &&
