@@ -120,3 +120,26 @@ test('atomic publication rolls back on payload failure and read rejects changed 
   assert.equal((await read(env, query(ref), owner)).status, 404);
   assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_research_evidence').get().n, 0);
 });
+
+test('inconsistent producer revision blocks Worker handoff and new publication', async t => {
+  const { DB, env, owner } = fixture(t);
+  const ref = await publishResearchEvidence(DB, producer, evidence);
+  DB.sqlite.exec("UPDATE core_task_journals SET revision=3 WHERE task_id='research-task'");
+  assert.equal((await read(env, query(ref), owner)).status, 404);
+  await assert.rejects(publishResearchEvidence(DB, producer, evidence), /publication_rejected/);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_research_evidence').get().n, 1);
+  DB.sqlite.exec("UPDATE core_task_journals SET revision=2 WHERE task_id='research-task'");
+  assert.equal((await read(env, query(ref), owner)).status, 200);
+});
+test('surplus event or missing revision prevents a first publication', async t => {
+  for (const corrupt of [
+    "INSERT INTO core_task_events SELECT user_id,workspace_id,task_id,3,'surplus',event_json FROM core_task_events WHERE task_id='research-task' AND revision=1",
+    "UPDATE core_task_events SET revision=3 WHERE task_id='research-task' AND revision=1"
+  ]) {
+    const { DB } = fixture(t);
+    DB.sqlite.exec(corrupt);
+    await assert.rejects(publishResearchEvidence(DB, producer, evidence), /publication_rejected/);
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_artifacts').get().n, 0);
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_research_evidence').get().n, 0);
+  }
+});
