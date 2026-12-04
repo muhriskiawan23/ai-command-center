@@ -1,4 +1,4 @@
-import {test,expect,openSettings,drawerMode} from './fixtures.js';
+import {test,expect,openSettings,drawerMode,loginAs} from './fixtures.js';
 async function enter(page,app){await page.goto(app.url);await page.locator('#continueGuest').click();await expect(page.locator('#prompt')).toBeVisible();}
 test('workspace uses the original logo, readable light surfaces and a bounded viewport',async({page,app})=>{
  await enter(page,app);
@@ -111,4 +111,25 @@ test('unified starters only prepare prompts and planned modules remain disabled'
  await page.locator('#sidebarMemory').click();
  await expect(page.locator('#memoryPanel')).toBeHidden();
  expect(app.aiCalls).toHaveLength(0);
+});
+
+test.describe('explicitly enabled shared Tasks read view',()=>{
+ test.use({harnessOptions:{extraEnv:{BOR_CORE_TASKS_READ_ENABLED:'true',BOR_IMAGE_CHAT_HISTORY_ENABLED:'true'}}});
+ test('signed-in user reads Studio coverage, guest cannot open Tasks',async({page,app,context})=>{
+  await enter(page,app);
+  if(drawerMode(page))await page.locator('#menuBtn').click();
+  await expect(page.locator('#sidebarTasks')).toBeDisabled();
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  await page.reload();await expect(page.locator('#prompt')).toBeVisible();
+  if(drawerMode(page)&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
+  await expect(page.locator('#sidebarTasks')).toBeEnabled();
+  await page.locator('#sidebarTasks').click();
+  await expect(page.locator('#coreTasksDialog')).toBeVisible();
+  await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+  await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+  await page.locator('#coreTasksClose').click();
+  await expect(page.locator('#coreTasksDialog')).toBeHidden();
+  await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+  expect(app.aiCalls).toHaveLength(0);
+ });
 });

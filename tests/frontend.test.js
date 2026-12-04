@@ -178,9 +178,13 @@ test("appendWordDocumentSource does not shadow the browser document", () => {
 
 
 test("unified navigation keeps unfinished modules disabled and existing actions wired", () => {
-  for(const label of ["Projects","Workspace","BOR Forge","Tasks"]){
+  for(const label of ["Projects","Workspace","BOR Forge"]){
     assert.match(page,new RegExp('class="unified-nav-item" type="button" disabled[^>]*>.*?<span>'+label+'</span><small>Coming soon</small>'));
   }
+  assert.match(page,/id="sidebarTasks" type="button" disabled/);
+  assert.match(page,/id="coreTasksDialog"/);
+  assert.match(appJs,/\$\("sidebarTasks"\)\.addEventListener\("click",openCoreTasks\)/);
+  assert.match(appJs,/config\.coreTasksReadEnabled===true/);
   assert.match(appJs,/\$\("topbarNewChat"\)\.addEventListener\("click",newChat\)/);
   assert.match(appJs,/\$\("sidebarMemory"\)\.addEventListener\("click"/);
   assert.match(appJs,/history\.replaceState\(\{borai:1,overlay:"memory",route:currentRoute\(\)\}/);

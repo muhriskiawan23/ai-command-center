@@ -76,7 +76,7 @@
 <button class="unified-nav-item" type="button" disabled title="Coming soon"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#notebook"></use></svg><span>Projects</span><small>Coming soon</small></button>
 <button class="unified-nav-item" type="button" disabled title="Coming soon"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg><span>Workspace</span><small>Coming soon</small></button>
 <button class="unified-nav-item" type="button" disabled title="Coming soon"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#code"></use></svg><span>BOR Forge</span><small>Coming soon</small></button>
-<button class="unified-nav-item" type="button" disabled title="Coming soon"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#clock"></use></svg><span>Tasks</span><small>Coming soon</small></button>
+<button class="unified-nav-item" id="sidebarTasks" type="button" disabled title="Coming soon"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#clock"></use></svg><span>Tasks</span><small id="sidebarTasksState">Coming soon</small></button>
 <button class="plugins-nav" id="openPlugins" type="button" aria-haspopup="dialog" aria-controls="pluginsDialog"><span class="plugins-nav-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#puzzle"></use></svg></span><span>Connections</span></button>
 <button class="unified-nav-item" id="sidebarMemory" type="button"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#brain"></use></svg><span>Memori</span></button>
 </nav>
@@ -303,6 +303,16 @@
       <span>BOR AI · Independent AI project</span>
       <a href="https://github.com/muhriskiawan23/ai-command-center" target="_blank" rel="noopener noreferrer">Repository resmi ↗</a>
     </footer>
+  </div>
+</dialog>
+
+<dialog class="plugins-dialog core-tasks-dialog" id="coreTasksDialog" aria-labelledby="coreTasksTitle">
+  <header class="core-tasks-head"><h2 id="coreTasksTitle">Tasks</h2><button id="coreTasksClose" type="button" aria-label="Tutup">✕</button></header>
+  <div class="core-tasks-body">
+    <p>Riwayat pekerjaan Studio (gambar). Kemampuan lain belum terhubung.</p>
+    <p id="coreTasksStatus" role="status" aria-live="polite"></p>
+    <ul id="coreTasksList"></ul>
+    <button id="coreTasksRefresh" type="button">Muat ulang</button>
   </div>
 </dialog>
 

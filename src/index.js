@@ -1304,7 +1304,8 @@ async function handleAuthRoute(request, env, url) {
     return json({
       googleClientId: env.GOOGLE_CLIENT_ID || null,
       googleSignInEnabled: Boolean(env.GOOGLE_CLIENT_ID && env.DB),
-      ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true })
+      ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
+      ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true })
     });
   }
   const authRateLimit = async (scope) => {

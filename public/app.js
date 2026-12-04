@@ -334,6 +334,73 @@ if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
+/* Shared Tasks: a read-only, session-bound Studio view. No automatic polling. */
+let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false;
+function resetCoreTasks(){
+  coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;
+  $("sidebarTasks").disabled=true;$("sidebarTasks").title="Coming soon";$("sidebarTasksState").textContent="Coming soon";
+  $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";
+  $("coreTasksRefresh").disabled=false;
+  if($("coreTasksDialog").open)$("coreTasksDialog").close();
+}
+async function refreshCoreTasksAvailability(){
+  const epoch=coreTasksEpoch,owner=currentUser?.id;
+  if(state!==AppState.AUTH||!owner)return;
+  try{
+    const config=await api("/api/config",{timeoutMs:10000});
+    if(epoch!==coreTasksEpoch||state!==AppState.AUTH||currentUser?.id!==owner)return;
+    coreTasksEnabled=config.coreTasksReadEnabled===true;
+    $("sidebarTasks").disabled=!coreTasksEnabled;
+    $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan Studio":"Coming soon";
+    $("sidebarTasksState").textContent=coreTasksEnabled?"Studio":"Coming soon";
+  }catch{/* Leave the feature unavailable if configuration is unverified. */}
+}
+const coreTaskLabels=Object.freeze({pending:"Menunggu",running:"Berjalan",succeeded:"Berhasil",failed:"Gagal",reconciliation_required:"Perlu pemeriksaan"});
+async function loadCoreTasks(){
+  if(!coreTasksEnabled||state!==AppState.AUTH||!currentUser?.id||!$("coreTasksDialog").open)return;
+  const owner=currentUser.id,epoch=coreTasksEpoch,seq=++coreTasksLoadSeq;
+  const active=()=>epoch===coreTasksEpoch&&seq===coreTasksLoadSeq&&state===AppState.AUTH&&currentUser?.id===owner&&$("coreTasksDialog").open;
+  const list=$("coreTasksList"),status=$("coreTasksStatus"),refresh=$("coreTasksRefresh");
+  list.replaceChildren();status.textContent="Memuat riwayat pekerjaan…";refresh.disabled=true;
+  try{
+    const data=await api("/api/core/tasks",{timeoutMs:10000});
+    if(!active())return;
+    if(data.version!==1||!Array.isArray(data.tasks)||data.tasks.length>50||
+       !Array.isArray(data.sources)||data.sources.length!==1||data.sources[0]?.capability!=="studio"||
+       !["available","disabled"].includes(data.sources[0]?.status))throw Error("invalid task view");
+    if(data.sources[0].status==="disabled"){
+      if(data.tasks.length)throw Error("invalid disabled source");
+      status.textContent="Riwayat pekerjaan Studio belum tersedia.";return;
+    }
+    const seen=new Set(),fragment=document.createDocumentFragment();
+    for(const task of data.tasks){
+      if(!task||task.capability!=="studio"||task.kind!=="image"||
+         typeof task.id!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(task.id)||
+         seen.has(task.id)||!Object.hasOwn(coreTaskLabels,task.status)||
+         !Number.isSafeInteger(task.createdAt)||task.createdAt<0||task.createdAt>8640000000000)throw Error("invalid task");
+      seen.add(task.id);
+      const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
+      heading.textContent="Studio · Gambar — "+coreTaskLabels[task.status];
+      detail.textContent=new Date(task.createdAt*1000).toLocaleString()+" · "+task.id;
+      item.append(heading,detail);fragment.append(item);
+    }
+    list.replaceChildren(fragment);
+    status.textContent=data.tasks.length?"Menampilkan "+data.tasks.length+" pekerjaan terbaru (maksimum 50).":"Belum ada pekerjaan Studio.";
+  }catch{
+    if(active()){list.replaceChildren();status.textContent="Riwayat tugas tidak dapat dimuat. Coba lagi.";}
+  }finally{if(active())refresh.disabled=false;}
+}
+function openCoreTasks(){
+  if(!coreTasksEnabled||state!==AppState.AUTH||!currentUser||$("coreTasksDialog").open)return;
+  if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
+  $("coreTasksDialog").showModal();loadCoreTasks();
+}
+function closeCoreTasks(){
+  coreTasksLoadSeq++;$("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";
+  $("coreTasksRefresh").disabled=false;
+  if($("coreTasksDialog").open)$("coreTasksDialog").close();
+}
+
 /* navSeq: setiap navigasi chat menaikkan penghitung ini; pemuatan yang tertimpa navigasi lebih baru dibatalkan. */
 let navSeq=0,loadingChat=false;
 let composeAgent="coordinator",composeImageMode="auto";
@@ -353,6 +420,7 @@ function setState(next,notice=""){
     $("recoveryLoginStatus").textContent="";
   }
   if(next!==AppState.AUTH)clearIssuedRecoveryCode();
+  if(next!==AppState.AUTH||state!==AppState.AUTH)resetCoreTasks();
   state=next;document.body.dataset.state=next;
   $("boot").hidden=next!==AppState.INIT;
   $("gate").hidden=!(next===AppState.UNAUTH||next===AppState.EXPIRED||next===AppState.ERROR);
@@ -369,7 +437,7 @@ function resetChatView(){
   activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
   $("workflow").hidden=true;promptEl.value="";resizePrompt();
 }
-function clearSessionData(){historyRequestSeq++;historyCursor=null;historyHasMore=false;historyLoadingMore=false;currentUser=null;conversations=[];resetChatView();renderHistory()}
+function clearSessionData(){resetCoreTasks();historyRequestSeq++;historyCursor=null;historyHasMore=false;historyLoadingMore=false;currentUser=null;conversations=[];resetChatView();renderHistory()}
 function expireSession(){
   if(state!==AppState.AUTH)return;
   clearSessionData();writeGuestFlag(false);
@@ -810,6 +878,7 @@ async function openRemoteChat(cid){
   }catch{return false}
 }
 window.addEventListener("popstate",e=>{
+  if($("coreTasksDialog").open)closeCoreTasks();
   const s=e.state;
   if(memoryOpen&&s?.overlay!=="memory"){
     closeMemoryDom(s?.overlay!=="account");
@@ -864,7 +933,7 @@ function closeDrawer(){
 menuBtn.addEventListener("click",()=>drawerOpen?closeDrawer():openDrawer());
 $("drawerClose").addEventListener("click",closeDrawer);
 backdrop.addEventListener("click",closeDrawer);
-document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;if(memoryOpen){e.preventDefault();closeMemory()}else if(drawerOpen){e.preventDefault();closeDrawer()}});
+document.addEventListener("keydown",e=>{if(e.key!=="Escape"||$("coreTasksDialog").open)return;if(memoryOpen){e.preventDefault();closeMemory()}else if(drawerOpen){e.preventDefault();closeDrawer()}});
 mq.addEventListener("change",()=>{if(!isDrawerMode())closeDrawerDom(false);syncInert()});
 
 /* ---------- 5b. Memori (opsional, hanya akun login) ---------- */
@@ -1071,6 +1140,7 @@ function newChat(){
   if(!isDrawerMode())promptEl.focus();
 }
 async function enterChat(){
+  resetCoreTasks();if(state===AppState.AUTH)void refreshCoreTasksAvailability();
   conversations=[];resetChatView();
   /* Kunci composer selama riwayat dimuat: applyRoute() akan mereset tampilan, sehingga pesan yang dikirim lebih awal akan hilang. */
   loadingChat=true;lockComposer();
@@ -1862,6 +1932,10 @@ window.addEventListener("resize",resizePrompt);
 window.visualViewport?.addEventListener("resize",resizePrompt);
 $("newChat").addEventListener("click",newChat);
 $("topbarNewChat").addEventListener("click",newChat);
+$("sidebarTasks").addEventListener("click",openCoreTasks);
+$("coreTasksClose").addEventListener("click",closeCoreTasks);
+$("coreTasksRefresh").addEventListener("click",loadCoreTasks);
+$("coreTasksDialog").addEventListener("cancel",e=>{e.preventDefault();closeCoreTasks()});
 $("sidebarMemory").addEventListener("click",()=>{
   if(state!==AppState.AUTH){openMemory();return;}
   // Replace the drawer history entry with Memory instead of stacking a stale overlay.

@@ -587,3 +587,12 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .unified-starters .suggestion{min-height:44px}
 @media(max-width:1024px){.workspace:has(#welcome:not([hidden])) .composer-tools :is(.composer-menu-panel,.model-picker-panel){max-height:min(30dvh,240px)}}
 @media(max-width:420px){.topbar-actions{gap:3px}.unified-new-chat{min-width:40px}.topbar .model-label{font-size:16px}}
+/* Read-only Shared Tasks uses the existing responsive dialog surface. */
+.core-tasks-head{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line);gap:12px}
+.core-tasks-head h2{margin:0;font-size:1.25rem}
+.core-tasks-body{padding:16px 20px}
+.core-tasks-body p{color:var(--muted)}
+.core-tasks-dialog button{min-height:40px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}
+#coreTasksList{list-style:none;padding:0;margin:12px 0}
+#coreTasksList li{display:grid;gap:4px;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#coreTasksList li span{font-size:.85rem;color:var(--muted)}
