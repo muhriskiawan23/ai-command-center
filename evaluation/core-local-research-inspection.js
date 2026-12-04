@@ -6,6 +6,7 @@ import {createCoreRegistry} from '../src/core/registry.js';
 import {inspectTaskReadiness} from '../src/core/task-scheduler.js';
 import {readStudioResearchEvidence} from '../src/core/research-artifact.js';
 import {createTaskJournal} from './core-task-journal.js';
+import {resolveArtifactHandoff} from './core-artifact-handoff.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const action='studio.inspect_research';
 const registry=createCoreRegistry([{key:action,permission:action,effect:'read',dataClass:'private',inputSchemaId:'research.saved-reference.v1',outputSchemaId:'research.inspection-status.v1',maxCostMicroUsd:0}]);
@@ -48,7 +49,13 @@ export function createLocalResearchInspection(db,{readPolicy,clock=Date.now}={})
   try{
    const artifact=await readStudioResearchEvidence(reader,{userId:scope.userId,workspaceId:scope.workspaceId,targetTaskId:scope.taskId},ref);
    const currentRef=reference(scope);
-   if(artifact?.producerTaskId===ref.producerTaskId&&artifact.digest===ref.digest&&JSON.stringify(currentRef)===JSON.stringify(ref))outcome='succeeded';
+   // The SQL reader checks the finish and evidence hash; also require the
+   // entire producer journal to replay, using the shared offline handoff gate.
+   const proof=resolveArtifactHandoff(db,{userId:scope.userId,workspaceId:scope.workspaceId,targetTaskId:scope.taskId},ref);
+   if(proof?.kind==='research'&&proof.producerTaskId===ref.producerTaskId&&
+      artifact?.producerTaskId===proof.producerTaskId&&artifact.producerRevision===proof.producerRevision&&
+      artifact.receiptRef===proof.producerReceiptRef&&artifact.digest===proof.digest&&
+      JSON.stringify(currentRef)===JSON.stringify(ref))outcome='succeeded';
    // Recheck consent/clock before publishing even the small status result.
    const latestPolicy=policyFor(scope,requestId);
    if(latestPolicy.now>=policy.context.deadlineAt)outcome='cancelled';
