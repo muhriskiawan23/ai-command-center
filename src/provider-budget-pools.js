@@ -4,6 +4,13 @@ import {sha256Hex} from "./http.js";
 const buckets=["guest","user","other"];
 const configPrefix={workers:"BOR_WORKERS_TEXT_POOL_",luna:"BOR_LUNA_TEXT_POOL_"};
 
+// Bind the stored marker to the exact day, counters, amount and unique nonce.
+// This is an integrity binding to an existing DB row, not an auth credential.
+async function receiptMarker(day,keys,reserved,nonce){
+  const digest=await sha256Hex(JSON.stringify(["provider-reservation-v2",day,keys,reserved,nonce]));
+  return keys[0]+":receipt:v2:"+nonce+":"+digest;
+}
+
 // Explicit, server-assigned partitions of an existing total. Never increase
 // the provider budget or infer paid entitlements. All monetary values use
 // integer micro-USD. No borrowing between partitions in this pilot.
@@ -51,7 +58,7 @@ export async function reserveProviderBudget(env,day,provider,counter,units,total
     accountKey=accountPrefix+await sha256Hex(JSON.stringify([day,identity,env.USAGE_SALT]));
   }
   const keys=Object.freeze(protect?[counter,pool,accountKey]:[counter,pool]);
-  const receipt=trackReceipt?Object.freeze({day,keys,reserved:units,marker:counter+":receipt:"+crypto.randomUUID()}):null;
+  const receipt=trackReceipt?Object.freeze({day,keys,reserved:units,marker:await receiptMarker(day,keys,units,crypto.randomUUID())}):null;
   // Atomically check global, partition and (when enabled) account ceilings,
   // reserving first-call headroom for identities not yet served. A tracked
   // reservation has an atomic single-use marker. A denied call writes nothing.
@@ -105,7 +112,14 @@ export async function settleProviderBudget(env,receipt,actual){
     typeof receipt.marker!=="string"||receipt.keys.includes(receipt.marker)||
     !receipt.marker.startsWith(receipt.keys[0]+":receipt:")||
     !/^\d{4}-\d{2}-\d{2}$/.test(receipt.day))return false;
-  const [global,pool,account=pool]=receipt.keys;
+  // Copy the validated values before awaiting the integrity check. Legacy
+  // unbound markers are deliberately retained, never released speculatively.
+  const day=receipt.day,keys=Object.freeze([...receipt.keys]),reserved=receipt.reserved,marker=receipt.marker;
+  const [global,pool,account=pool]=keys;
+  const prefix=global+":receipt:v2:";
+  if(!marker.startsWith(prefix))return false;
+  const match=/^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}):[a-f0-9]{64}$/.exec(marker.slice(prefix.length));
+  if(!match||marker!==await receiptMarker(day,keys,reserved,match[1]))return false;
   const r=await env.DB.prepare(`WITH eligible AS MATERIALIZED (
     SELECT 1 FROM daily_usage WHERE day=?1 AND subject=?2 AND units=?3
       AND (SELECT COUNT(*) FROM daily_usage WHERE day=?1
@@ -115,12 +129,12 @@ export async function settleProviderBudget(env,receipt,actual){
       updated_at=?9
     WHERE day=?1 AND subject IN (?2,?4,?5,?6)
       AND EXISTS(SELECT 1 FROM eligible)
-    RETURNING subject,units`).bind(receipt.day,receipt.marker,receipt.reserved,global,pool,account,
-      receipt.keys.length,receipt.reserved-actual,Math.floor(Date.now()/1000)).all();
+    RETURNING subject,units`).bind(day,marker,reserved,global,pool,account,
+      keys.length,reserved-actual,Math.floor(Date.now()/1000)).all();
   if(!Array.isArray(r?.results))throw Error("provider_settlement_unavailable");
   if(r.results.length===0)return false;
-  if(r.results.length!==receipt.keys.length+1||
-    !r.results.some(row=>row.subject===receipt.marker&&Number(row.units)===0))
+  if(r.results.length!==keys.length+1||
+    !r.results.some(row=>row.subject===marker&&Number(row.units)===0))
       throw Error("provider_settlement_unavailable");
   return true;
 }
