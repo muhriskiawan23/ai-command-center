@@ -309,6 +309,27 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
     assert.equal(await receipts().readDispatchReceipt(fixture.binding), null);
   });
 
+  await t.test('inconsistent journal head blocks acceptance and receipt readback without touching budget', async () => {
+    const fixture = await admitted(19);
+    const service = receipts();
+    const before = await snapshot();
+    const setHead = revision => db.prepare('UPDATE core_task_journals SET revision=? WHERE user_id=? AND workspace_id=? AND task_id=?')
+      .bind(revision, ...fixture.keys).run();
+    await setHead(2);
+    assert.equal((await service.inspect(fixture.session, fixture.target)).status, 'dispatch_intent_unavailable');
+    await assert.rejects(accept(fixture), /dispatch_intent_unavailable/);
+    assert.equal(await service.readDispatchReceipt(fixture.binding), null);
+    await setHead(1);
+    assert.equal((await service.inspect(fixture.session, fixture.target)).status, 'acceptance_unknown');
+    assert.equal((await accept(fixture)).status, 'acceptance_recorded');
+    await setHead(2);
+    assert.equal(await service.readDispatchReceipt(fixture.binding), null);
+    await assert.rejects(accept(fixture), /dispatch_intent_unavailable/);
+    assert.deepEqual(await snapshot(), before);
+    await setHead(1);
+    assert.equal((await service.readDispatchReceipt(fixture.binding)).responseId, fixture.observation.id);
+  });
+
   function starter(fixture, binding = db, {allowedPermissions = [action], ...overrides} = {}) {
     const {target} = fixture;
     const now = Date.parse(day + 'T12:00:00Z');
