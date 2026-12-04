@@ -121,7 +121,12 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
   await expect(page.locator('#sidebarTasks')).toBeDisabled();
   await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
   await page.reload();await expect(page.locator('#prompt')).toBeVisible();
-  if(drawerMode(page)&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
+  if(drawerMode(page)){
+   const toggle=page.locator('#menuBtn');
+   if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+   await expect(toggle).toHaveAttribute('aria-expanded','true');
+   await expect(page.locator('#sidebarTasks')).toBeVisible();
+  }
   await expect(page.locator('#sidebarTasks')).toBeEnabled();
   await page.locator('#sidebarTasks').click();
   await expect(page.locator('#coreTasksDialog')).toBeVisible();
@@ -134,7 +139,12 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
  });
 
  async function openTasks(page){
-  if(drawerMode(page)&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
+  if(drawerMode(page)){
+   const toggle=page.locator('#menuBtn');
+   if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+   await expect(toggle).toHaveAttribute('aria-expanded','true');
+   await expect(page.locator('#sidebarTasks')).toBeVisible();
+  }
   await expect(page.locator('#sidebarTasks')).toBeEnabled();
   await page.locator('#sidebarTasks').click();
   await expect(page.locator('#coreTasksDialog')).toBeVisible();
@@ -195,6 +205,8 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
   try{
    await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
    await arrived;await page.locator('#coreTasksClose').click();
+   await expect(page.locator('#coreTasksDialog')).toBeHidden();
+   if(drawerMode(page))await expect(page.locator('#menuBtn')).toHaveAttribute('aria-expanded','false');
    await openTasks(page);await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
    const response=page.waitForResponse(res=>res.url().endsWith('/api/core/tasks')&&res.status()===401);
    release();await response;
