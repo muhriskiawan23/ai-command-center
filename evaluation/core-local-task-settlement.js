@@ -18,6 +18,7 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
  const journal=createTaskJournal(db);
  const lookup=db.prepare('SELECT * FROM core_task_budget_reservations WHERE user_id=? AND workspace_id=? AND task_id=?');
  const settled=db.prepare('SELECT 1 FROM core_task_budget_settlements WHERE operation_key=?');
+ const completed=db.prepare('SELECT * FROM core_task_budget_completions WHERE operation_key=?');
  return Object.freeze({async settle(session,target){
   if(!id(session?.id))throw Error('authentication_required');
   if(!target||![target.workspaceId,target.taskId].every(id))throw Error('invalid_settlement_target');
@@ -34,17 +35,19 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
    const binding=hash(['core-budget-intent-v1',op,step.action,claim.day,claim.provider,claim.model_id,claim.reserved_micro_usd]);
    if(claim.operation_key!==op||claim.binding_digest!==binding||claim.provider!=='openai'||claim.model_id!==modelId||!safe(claim.reserved_micro_usd)||claim.reserved_micro_usd<1)throw Error('invalid_reservation_binding');
    if(claim.rate_version!==pricing.rateVersion||claim.pricing_digest!==pricing.digest(binding))throw Error('pricing_binding_mismatch');
-   return {claim,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision};
+   const completion=completed.get(op);
+   if(!completion||completion.run_id!==step.runId||completion.finish_revision!==state.revision||completion.outcome!=='succeeded'||typeof completion.evidence_digest!=='string'||!/^[a-f0-9]{64}$/.test(completion.evidence_digest)||step.receiptRef!=='completion:'+completion.evidence_digest)throw Error('completion_provenance_required');
+   return {claim,completion,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision};
   };
-  const initial=read(),{claim,runId,receiptRef}=initial;
-  const binding=Object.freeze({scope,operationKey:claim.operation_key,bindingDigest:claim.binding_digest,rateVersion:claim.rate_version,pricingDigest:claim.pricing_digest,modelId,runId,receiptRef});
+  const initial=read(),{claim,completion,runId,receiptRef}=initial;
+  const binding=Object.freeze({scope,operationKey:claim.operation_key,bindingDigest:claim.binding_digest,rateVersion:claim.rate_version,pricingDigest:claim.pricing_digest,modelId,runId,receiptRef,completionDigest:completion.evidence_digest});
   const evidence=await verifyUsage(binding);
-  if(evidence?.verified!==true||evidence.operationKey!==binding.operationKey||evidence.bindingDigest!==binding.bindingDigest||evidence.rateVersion!==binding.rateVersion||evidence.pricingDigest!==binding.pricingDigest||evidence.runId!==runId||evidence.receiptRef!==receiptRef)throw Error('usage_unverified');
+  if(evidence?.verified!==true||evidence.operationKey!==binding.operationKey||evidence.bindingDigest!==binding.bindingDigest||evidence.rateVersion!==binding.rateVersion||evidence.pricingDigest!==binding.pricingDigest||evidence.runId!==runId||evidence.receiptRef!==receiptRef||evidence.completionDigest!==binding.completionDigest)throw Error('usage_unverified');
   const usage=normalizeTextUsageReceipt(evidence.response,modelId);
   if(!usage||usage.requestId.length>256||!safe(evidence.inputBound)||!safe(evidence.outputBound)||usage.inputTokens>evidence.inputBound||usage.outputTokens>evidence.outputBound)throw Error('usage_unverified');
   const actual=Number(calculateProviderCostMicroUsd({inputTokens:usage.inputTokens,outputTokens:usage.outputTokens,inputRateMicroUsdPerMillion,outputRateMicroUsdPerMillion}));
   if(!safe(actual)||actual<1||actual>claim.reserved_micro_usd)throw Error('usage_outside_reservation');
-  const requestDigest=hash(['openai',usage.requestId]),evidenceDigest=hash([binding.operationKey,binding.bindingDigest,binding.rateVersion,binding.pricingDigest,runId,receiptRef,usage,actual]);
+  const requestDigest=hash(['openai',usage.requestId]),evidenceDigest=hash([binding.operationKey,binding.bindingDigest,binding.rateVersion,binding.pricingDigest,runId,receiptRef,binding.completionDigest,usage,actual]);
   const pool=counter+':pool:user',account=pool+':account:'+hash([claim.day,'user:'+scope.userId,usageSalt]);
   const receipt=Object.freeze({day:claim.day,keys:Object.freeze([counter,pool,account]),reserved:claim.reserved_micro_usd,marker:claim.receipt_marker});
   const snapshot=JSON.stringify(initial);let invoked=false;
@@ -54,7 +57,7 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
    db.exec('BEGIN IMMEDIATE');
    try{
     const current=lookup.get(...keys),head=db.prepare('SELECT revision FROM core_task_journals WHERE user_id=? AND workspace_id=? AND task_id=?').get(...keys);
-    if(JSON.stringify(current)!==JSON.stringify(claim)||head?.revision!==initial.revision||settled.get(claim.operation_key))throw Error('settlement_binding_changed');
+    if(JSON.stringify(current)!==JSON.stringify(claim)||head?.revision!==initial.revision||JSON.stringify(completed.get(claim.operation_key))!==JSON.stringify(completion)||settled.get(claim.operation_key))throw Error('settlement_binding_changed');
     const results=db.prepare(sql).all(Object.fromEntries(args.map((v,i)=>['?'+(i+1),v])));
     if(results.length){
      const expected=new Set([...receipt.keys,receipt.marker]);
