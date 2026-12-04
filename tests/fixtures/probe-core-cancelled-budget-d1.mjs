@@ -9,6 +9,10 @@ import {pathToFileURL} from 'node:url';
 import {releaseCancelledD1Reservation} from '../../evaluation/core-d1-cancelled-budget-recovery.js';
 import {createD1OpenAIDispatchReceipts} from '../../evaluation/core-d1-openai-dispatch.js';
 import {createOpenAIResponseEvidence} from '../../evaluation/core-openai-response-evidence.js';
+import {createD1OpenAIReservedStart} from '../../evaluation/core-d1-openai-start.js';
+import {createTaskBudgetPricing} from '../../evaluation/core-task-budget-pricing.js';
+import {createCoreRegistry} from '../../src/core/registry.js';
+import {createConfiguredTaskModelInspector} from '../../src/core/task-model-config.js';
 
 const wranglerPath = process.argv[2];
 if (!wranglerPath) throw Error('Pass the path to the installed Wrangler module');
@@ -38,6 +42,7 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
     'migrations/0002_daily_usage.sql',
     'evaluation/core-workspace-schema.sql',
     'evaluation/core-task-journal.sql',
+    'evaluation/core-task-outbox.sql',
     'evaluation/core-task-budget-reservation.sql',
     'evaluation/core-local-openai-dispatch.sql'
   ].map(file => readFile(new URL(file, root), 'utf8')));
@@ -57,25 +62,29 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
     const event = {type};
     const runId = 'run:' + taskId;
     if (type === 'start') Object.assign(event, {stepId: 's1', runId, admissionRef: operation});
+    const events = type === 'pending' ? priorEvents : [...priorEvents, event];
+    const pricingDigest = type === 'pending' ? createTaskBudgetPricing({
+      rateVersion: 'fixture-v1', rates: [1000000n, 1000000n]
+    }).digest(binding) : 'f'.repeat(64);
     const addUsage = (key, amount, on = day) => db.prepare(`INSERT INTO daily_usage VALUES(?,?,?,1)
       ON CONFLICT(day,subject) DO UPDATE SET units=units+excluded.units`).bind(on, key, amount);
     await db.batch([
       db.prepare('INSERT INTO users VALUES(?)').bind(user),
       db.prepare('INSERT INTO core_workspaces VALUES(?,?,?,1)').bind(workspaceId, user, workspaceId),
       db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,1)').bind(taskId, user, workspaceId, 'request-' + taskId),
-      db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').bind(...keys, JSON.stringify(steps), reservedRevision + 1),
-      ...[...priorEvents, event].map((entry, index) => db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)')
+      db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').bind(...keys, JSON.stringify(steps), events.length),
+      ...events.map((entry, index) => db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)')
         .bind(...keys, index + 1, 'event-' + taskId + '-' + index, JSON.stringify({taskId, expectedRevision: index, ...entry}))),
       db.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(
-        ...keys, 's1', reservedRevision, operation, binding, day, 'openai', model, units, marker, 'fixture-v1', 'f'.repeat(64)),
+        ...keys, 's1', reservedRevision, operation, binding, day, 'openai', model, units, marker, 'fixture-v1', pricingDigest),
       ...(dispatch ? [db.prepare(`INSERT INTO core_local_openai_dispatches
         (operation_key,run_id,binding_digest,pricing_digest,model_id,project_ref,correlation,input_bound,output_bound)
         VALUES (?,?,?,?,?,?,?,?,?)`).bind(operation, runId, binding, 'f'.repeat(64), model, dispatch.projectRef, dispatch.correlation, 7, 3)] : []),
       ...[global, pool, account, marker].map(key => addUsage(key, units)),
       addUsage(account, 7, '2026-12-05')
     ]);
-    return {keys, operation, binding, marker, account, runId, model, session: {id: user},
-      target: {workspaceId, taskId, expectedRevision: reservedRevision + 1}};
+    return {keys, operation, binding, marker, account, runId, model, pricingDigest, session: {id: user},
+      target: {workspaceId, taskId, expectedRevision: events.length}};
   }
 
   const release = (fixture, binding = db) =>
@@ -298,5 +307,103 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
     ]);
     await assert.rejects(accept(fixture), /dispatch_intent_unavailable/);
     assert.equal(await receipts().readDispatchReceipt(fixture.binding), null);
+  });
+
+  function starter(fixture, binding = db, {allowedPermissions = [action], ...overrides} = {}) {
+    const {target} = fixture;
+    const now = Date.parse(day + 'T12:00:00Z');
+    const registry = createCoreRegistry([{key: action, permission: action, effect: 'read', dataClass: 'private',
+      inputSchemaId: 'in', outputSchemaId: 'out', maxCostMicroUsd: 20}]);
+    const inspector = createConfiguredTaskModelInspector({policies: [
+      {action, profile: 'research_synthesis', minQuality: 80, allowAlternative: false}
+    ]});
+    const policy = {
+      channel: 'api', deadlineAt: now + 1000, maxCostMicroUsd: 20, maxSteps: 1, allowedPermissions,
+      remainingMicroUsd: 20, candidates: [{id: fixture.model, provider: 'openai', entitlementVerified: true,
+        policyAllowed: true, available: true, verifiedCapabilities: ['text'], qualityCapability: 'research_synthesis',
+        quality: 90, evidenceExpiresAt: now + 1000, allInCostMicroUsd: 10, estimatedLatencyMs: 10}]
+    };
+    const service = createD1OpenAIReservedStart(binding, {
+      projectRef, usageSalt, registry, inspector, modelId: fixture.model, rateVersion: 'fixture-v1',
+      rates: [1000000n, 1000000n], inputBound: 7, outputBound: 3, clock: () => now, counterCaps: [1000, 1000, 1000],
+      readPolicyInputs: () => policy, ...overrides
+    });
+    return () => service.record(fixture.session, {...target, stepId: 's1', requestId: 'request-' + target.taskId});
+  }
+  const headFor = fixture => db.prepare('SELECT revision FROM core_task_journals WHERE user_id=? AND workspace_id=? AND task_id=?')
+    .bind(...fixture.keys).first('revision');
+  const dispatchFor = fixture => db.prepare('SELECT run_id FROM core_local_openai_dispatches WHERE operation_key=?')
+    .bind(fixture.operation).first('run_id');
+
+  await t.test('atomic D1 start creates an intent once and composes with acceptance', async () => {
+    const fixture = await seed(15, 'pending');
+    const before = await snapshot();
+    const race = await Promise.allSettled([starter(fixture)(), starter(fixture)()]);
+    const [started] = race.filter(item => item.status === 'fulfilled');
+    assert.equal(race.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(started.value.authorization, 'not_granted');
+    assert.equal(await headFor(fixture), 1);
+    assert.equal(await dispatchFor(fixture), started.value.runId);
+    const target = {...fixture.target, runId: started.value.runId, operationKey: fixture.operation};
+    assert.equal((await receipts().inspect(fixture.session, target)).status, 'acceptance_unknown');
+    assert.equal((await receipts().recordAcceptance(fixture.session, target, {
+      projectRef, id: 'resp_started_15', object: 'response', model: fixture.model, correlation: started.value.dispatchCorrelation
+    })).status, 'acceptance_recorded');
+    assert.deepEqual(await snapshot(), before);
+  });
+
+  await t.test('a cancellation racing the guarded start wins without recording a dispatch intent', async () => {
+    const fixture = await seed(16, 'pending');
+    let batches = 0;
+    const interleaved = {
+      prepare: db.prepare.bind(db),
+      async batch(statements) {
+        if (++batches === 2) {
+          await db.batch([
+            db.prepare('INSERT INTO core_task_events VALUES(?,?,?,1,?,?)').bind(...fixture.keys, 'cancel-before-start',
+              JSON.stringify({taskId: fixture.target.taskId, expectedRevision: 0, type: 'cancel_requested'})),
+            db.prepare('UPDATE core_task_journals SET revision=1 WHERE user_id=? AND workspace_id=? AND task_id=?').bind(...fixture.keys)
+          ]);
+        }
+        return db.batch(statements);
+      }
+    };
+    await assert.rejects(starter(fixture, interleaved)(), /reserved_start_unavailable/);
+    assert.equal(await dispatchFor(fixture), null);
+    assert.equal((await release({...fixture, target: {...fixture.target, expectedRevision: 1}})).budget, 'released');
+  });
+
+  await t.test('a failed intent insert rolls back start, outbox and journal head', async () => {
+    const fixture = await seed(17, 'pending');
+    const before = await snapshot();
+    await db.prepare(`CREATE TRIGGER reject_intent BEFORE INSERT ON core_local_openai_dispatches
+      BEGIN SELECT RAISE(ABORT,'synthetic intent failure'); END`).run();
+    await assert.rejects(starter(fixture)(), /synthetic intent failure/);
+    assert.equal(await headFor(fixture), 0);
+    assert.equal(await dispatchFor(fixture), null);
+    for (const table of ['core_task_events', 'core_task_outbox']) {
+      const count = await db.prepare(`SELECT count(*) AS n FROM ${table} WHERE user_id=? AND workspace_id=? AND task_id=?`)
+        .bind(...fixture.keys).first('n');
+      assert.equal(count, 0);
+    }
+    assert.deepEqual(await snapshot(), before);
+    await db.prepare('DROP TRIGGER reject_intent').run();
+    await db.prepare(`CREATE TRIGGER ignore_intent BEFORE INSERT ON core_local_openai_dispatches
+      BEGIN SELECT RAISE(IGNORE); END`).run();
+    await assert.rejects(starter(fixture)(), /malformed JSON/);
+    assert.equal(await headFor(fixture), 0);
+    assert.equal(await dispatchFor(fixture), null);
+    await db.prepare('DROP TRIGGER ignore_intent').run();
+    assert.equal((await starter(fixture)()).status, 'start_recorded');
+  });
+
+  await t.test('pricing, policy, and reservation counter checks fail closed', async () => {
+    const fixture = await seed(18, 'pending');
+    await assert.rejects(starter(fixture, db, {outputBound: 4})(), /reserved_start_bounds_unavailable/);
+    await assert.rejects(starter(fixture, db, {allowedPermissions: []})(), /reserved_start_policy_rejected/);
+    await db.prepare('UPDATE daily_usage SET units=0 WHERE day=? AND subject=?').bind(day, fixture.account).run();
+    await assert.rejects(starter(fixture)(), /reserved_start_unavailable/);
+    assert.equal(await headFor(fixture), 0);
+    assert.equal(await dispatchFor(fixture), null);
   });
 });
