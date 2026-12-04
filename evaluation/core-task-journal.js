@@ -5,6 +5,7 @@ import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {createApprovalStore} from './core-approval.js';
 import {bindDraftAdmission} from './core-forge-draft-binding.js';
 import {projectForgeDraftReceipt} from './core-forge-draft-receipt.js';
+import {authenticateForgeReceipt} from './core-forge-receipt-auth.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const fields = new Map([
   ['cancel_requested',[]],['wait_for_approval',['stepId']],
@@ -25,7 +26,11 @@ function normalize(e,taskId){
   return out;
 }
 const where='user_id=? AND workspace_id=? AND task_id=?';
-export function createTaskJournal(db){
+// Trust configuration belongs to the server, never the request. The synchronous
+// evidence lookup reads independently verified local evidence; no network I/O
+// inside the SQLite transaction. This remains an offline prototype.
+export function createTaskJournal(db,{draftReceiptTrust=null}={}){
+  const trust=draftReceiptTrust&&Object.freeze({...draftReceiptTrust});
   if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
   function load(s){
     const keys=scope(s);
@@ -56,6 +61,10 @@ export function createTaskJournal(db){
         if(!row||row.finish_revision!==null)throw Error('draft_admission_unavailable');
         admission=JSON.parse(row.admission_json);
         event=projectForgeDraftReceipt({scope:s,state,admission,receipt:draftReceipt});
+        // Signature authenticates the runner, not the external effect. Only
+        // independently verified local evidence permits a definitive outcome.
+        if(event.outcome!=='uncertain'&&trust.verifyEffect(draftReceipt,Object.freeze(admission))!==true)
+          event=Object.freeze({...event,outcome:'uncertain'});
       }
       const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
       const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
@@ -117,9 +126,13 @@ export function createTaskJournal(db){
       if(!approval?.proposal||!id(approval.approvalId)||!intent)throw Error('invalid_draft_approval');
       return appendEvent(s,eventId,event,approval,intent,null,identity);
     },
-    // Caller supplies independently verified evidence, not untrusted runner JSON.
-    appendForgeDraftReceipt(s,eventId,expectedRevision,receipt){
-      if(!receipt||typeof receipt!=='object'||Array.isArray(receipt))throw Error('invalid_draft_receipt');
+    // There is no raw-receipt append method for draft completion. Verification
+    // configuration and local effect evidence come from the trusted journal owner.
+    appendForgeDraftReceipt(s,eventId,expectedRevision,envelope){
+      if(!trust||typeof trust.now!=='function'||typeof trust.verifyEffect!=='function')
+        throw Error('draft_receipt_trust_unavailable');
+      const receipt=authenticateForgeReceipt(envelope,{issuer:trust.issuer,audience:trust.audience,keyId:trust.keyId,publicKey:trust.publicKey,now:trust.now()});
+      if(!receipt)throw Error('draft_receipt_auth_failed');
       return appendEvent(s,eventId,{expectedRevision},null,null,receipt);
     }
   });
