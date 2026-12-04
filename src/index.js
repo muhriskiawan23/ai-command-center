@@ -24,6 +24,7 @@ import { createVerifiedLinkFetcher } from "./verified-egress.js";
 import { extractWithTavily } from "./tavily-extract.js";
 import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
 import { validateCitationReferences } from "./citations.js";
+import { summarizeTieredResearch } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
@@ -2223,10 +2224,12 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
               const search = await runTieredSearch(env, usage, user, plan, { signal: searchSignal, onSearch: provider => { onSearch?.(provider); onActivity?.("web_search", "running", provider); } });
               throwIfCancelled(request.signal);
               const provider = search.provider === "exa" ? "Exa" : search.provider === "tavily" ? "Tavily" : undefined;
-              const count = search.results.filter(item => item.ok).length;
-              tieredEvidence = count > 0;
+              const evidence = search.results.some(item => item.ok)
+                ? buildResearchContext(search, links.length + 1) : null;
+              const summary = summarizeTieredResearch(search, evidence ?? { sources: [] });
+              const count = summary.count;
+              tieredEvidence = summary.available;
               if (tieredEvidence) {
-                const evidence = buildResearchContext(search, links.length + 1);
                 pages = [pages, evidence.context].filter(Boolean).join("\n\n");
                 links.push(...evidence.sources);
               } else {
