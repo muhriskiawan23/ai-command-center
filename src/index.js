@@ -25,7 +25,7 @@ import { createVerifiedLinkFetcher } from "./verified-egress.js";
 import { extractWithTavily } from "./tavily-extract.js";
 import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
 import { validateCitationReferences } from "./citations.js";
-import { summarizeTieredResearch } from "./core/tiered-research-bridge.js";
+import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
 import { readCoreMemory } from "./core/memory-bridge.js";
@@ -2167,8 +2167,6 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         const search = allowed
           ? await searchExternal(message, researchMode, env)
           : { configured: true, mode: researchMode, results: [], reason: "search_turn_limit_or_unavailable", diagnostics: { attempts: 0 } };
-        onActivity?.("web_search", search.reason || !search.configured ? "unavailable" : "completed", search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined);
-        toolActivity.push({ tool: "web_search", status: search.reason || !search.configured ? "unavailable" : "completed", provider: search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : "Other", count: (search.results || []).filter(item => item.ok).length });
         // Read up to three eligible result pages through the same SSRF-safe link reader used for user URLs.
         // Keep the Brave result as a citable source even when the destination page cannot be read.
         const pageCandidates = search.results.filter((item) => item?.ok && typeof item.url === "string").slice(0, 3);
@@ -2202,6 +2200,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           item.pageReason = page?.ok ? "" : (page?.reason || "Halaman sumber tidak berhasil dibaca.");
         }
         const research = buildResearchContext(search, links.length + 1);
+        const summary = summarizeResearchEvidence(search, research);
+        const provider = search.provider === "exa" ? "Exa" : search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined;
+        onActivity?.("web_search", summary.available ? "completed" : "unavailable", provider);
+        toolActivity.push({ tool: "web_search", status: summary.available ? "completed" : "unavailable", provider: provider || "Other", count: summary.count });
         pages = [pages, research.context].filter(Boolean).join("\n\n");
         links.push(...research.sources);
       }
@@ -2233,7 +2235,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
               const provider = search.provider === "exa" ? "Exa" : search.provider === "tavily" ? "Tavily" : undefined;
               const evidence = search.results.some(item => item.ok)
                 ? buildResearchContext(search, links.length + 1) : null;
-              const summary = summarizeTieredResearch(search, evidence ?? { sources: [] });
+              const summary = summarizeResearchEvidence(search, evidence ?? { sources: [] });
               const count = summary.count;
               tieredEvidence = summary.available;
               if (tieredEvidence) {
