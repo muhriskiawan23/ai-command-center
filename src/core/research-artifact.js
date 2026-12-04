@@ -26,11 +26,18 @@ function encodeEvidence(evidence) {
 }
 
 // Common provenance check against the persisted BOR Core plan and finish event.
+// The scoped revision primary key plus count/min/max reject gaps or surplus
+// events in the same SQL snapshot. Structural check, not full lifecycle replay.
 const researchFinish = `
   json_extract(e.event_json,'$.type')='finish'
   AND json_extract(e.event_json,'$.outcome')='succeeded'
   AND json_extract(e.event_json,'$.taskId')=e.task_id
   AND json_extract(e.event_json,'$.expectedRevision')=e.revision-1
+  AND j.revision BETWEEN 1 AND 512
+  AND EXISTS (SELECT 1 FROM core_task_events history
+    WHERE history.user_id=j.user_id AND history.workspace_id=j.workspace_id AND history.task_id=j.task_id
+    GROUP BY history.user_id,history.workspace_id,history.task_id
+    HAVING COUNT(*)=j.revision AND MIN(history.revision)=1 AND MAX(history.revision)=j.revision)
   AND EXISTS (SELECT 1 FROM core_task_events started
     WHERE started.user_id=e.user_id AND started.workspace_id=e.workspace_id AND started.task_id=e.task_id
       AND started.revision<e.revision
