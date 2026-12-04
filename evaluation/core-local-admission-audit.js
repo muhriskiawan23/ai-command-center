@@ -3,6 +3,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createTaskJournal} from './core-task-journal.js';
 import {createTaskBudgetIntentInspector} from './core-task-budget-intent.js';
 import {createTaskBudgetPricing} from './core-task-budget-pricing.js';
+import {recordLocalOpenAIDispatchIntent} from './core-local-openai-dispatch.js';
 import {parseUsdMicro} from '../src/credit-metering.js';
 import {providerPoolPlan,accountPoolPlan} from '../src/provider-budget-pools.js';
 const global='provider:openai:backup:text:global:micro-usd',pool=global+':pool:user';
@@ -54,6 +55,7 @@ export function createLocalAdmissionAudit(db,config){
 // and counters; no async verifier, network request or dispatch authorization.
 export function createLocalReservedStart(db,config){
  const fixedConfig=Object.freeze({...config,budgetEnv:Object.freeze({...config?.budgetEnv}),rates:Object.freeze([...(config?.rates??[])])});
+ const dispatchEvidence=config?.dispatchEvidence && Object.freeze({...config.dispatchEvidence});
  const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
  return Object.freeze({record(session,target){
   if(!id(session?.id))throw Error('authentication_required');
@@ -61,14 +63,20 @@ export function createLocalReservedStart(db,config){
   const scope=Object.freeze({userId:session.id,workspaceId:target.workspaceId,taskId:target.taskId});
   const fixed=Object.freeze({workspaceId:scope.workspaceId,taskId:scope.taskId,stepId:target.stepId,requestId:target.requestId,expectedRevision:target.expectedRevision});
   const op='task-budget:'+hash(['core-budget-operation-v1',scope.userId,scope.workspaceId,scope.taskId,fixed.stepId,fixed.expectedRevision]);
+  let correlation;
   const journal=createTaskJournal(db,{localReservedStartGuard(s,state,event){
    const snapshot={read(q){if(q.userId!==s.userId||q.workspaceId!==s.workspaceId||q.taskId!==s.taskId)throw Error('journal_scope_mismatch');return state;}};
    const checks=createAdmissionChecks(db,fixedConfig,snapshot);
    const intent=checks.plan({id:s.userId},fixed),audit=checks.check(intent);
    if(audit.status!=='review_required'||intent.operationKey!==event.admissionRef)throw Error('reserved_start_blocked:'+audit.reason);
+   if(dispatchEvidence){
+    const claim=db.prepare('SELECT * FROM core_task_budget_reservations WHERE operation_key=?').get(event.admissionRef);
+    correlation=recordLocalOpenAIDispatchIntent(db,intent,event,claim,dispatchEvidence,fixedConfig.rates);
+   }
    return true;
   }});
   const next=journal.appendReservedStart(scope,'start:'+randomUUID(),{taskId:scope.taskId,expectedRevision:fixed.expectedRevision,type:'start',stepId:fixed.stepId,runId:'run:'+randomUUID(),admissionRef:op});
-  return Object.freeze({status:'start_recorded',taskId:scope.taskId,revision:next.revision,authorization:'not_granted'});
+  return Object.freeze({status:'start_recorded',taskId:scope.taskId,revision:next.revision,authorization:'not_granted',
+   ...(correlation && {dispatchCorrelation:correlation})});
  }});
 }

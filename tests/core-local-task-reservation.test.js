@@ -10,6 +10,8 @@ import {createLocalAdmissionAudit,createLocalReservedStart} from '../evaluation/
 import {createLocalTaskCompletion} from '../evaluation/core-local-task-completion.js';
 import {createLocalBudgetRecovery} from '../evaluation/core-local-budget-recovery.js';
 import {createLocalTaskSettlement} from '../evaluation/core-local-task-settlement.js';
+import {createLocalOpenAIDispatchReceipts} from '../evaluation/core-local-openai-dispatch.js';
+import {createOpenAIResponseEvidence} from '../evaluation/core-openai-response-evidence.js';
 import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.js';
 import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
@@ -20,7 +22,7 @@ function fixture(t){
  t.after(()=>{for(const db of handles)if(db.isOpen)db.close();rmSync(dir,{recursive:true,force:true});});
  const open=()=>{const db=new DatabaseSync(path);handles.push(db);db.exec('PRAGMA foreign_keys=ON');return db;};
  const db=open();db.exec("CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
- for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-task-budget-reservation.sql'])db.exec(readFileSync(new URL('../'+name,import.meta.url),'utf8'));
+ for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-local-openai-dispatch.sql'])db.exec(readFileSync(new URL('../'+name,import.meta.url),'utf8'));
  db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1),('w2','u2','Two',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u1','w1','r2',1);");
  const journal=createTaskJournal(db);for(const taskId of ['t1','t2'])journal.create({...scope,taskId},{steps:[{id:'s1',capability:'research',action,dependsOn:[]}]});
  const registry=createCoreRegistry([{key:action,permission:action,effect:'read',dataClass:'private',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
@@ -30,7 +32,7 @@ function fixture(t){
  const config=(extra={},pricing={rateVersion:'fixture-v1',rates:[1000000n,1000000n]})=>({registry,inspector,clock:()=>now,lunaModelId:'fixture-luna',...pricing,budgetEnv:{...env,...extra},readPolicyInputs(s,workload){reads++;assert.equal(s.userId,'u1');assert.equal(workload.action,action);return {channel:'api',deadlineAt:now+1000,maxCostMicroUsd:20,maxSteps:1,allowedPermissions:allowed?[action]:[],remainingMicroUsd:20,candidates:[{id:'fixture-luna',provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'research_synthesis',quality:90,evidenceExpiresAt:now+1000,allInCostMicroUsd:cost,estimatedLatencyMs:10}]};}});
  const service=(db2=db,extra={},pricing)=>createLocalTaskReservation(db2,config(extra,pricing));
  const audit=(db2=db,extra={},pricing)=>createLocalAdmissionAudit(db2,config(extra,pricing));
- const start=(db2=db,extra={},pricing)=>createLocalReservedStart(db2,config(extra,pricing));
+ const start=(db2=db,extra={},pricing,dispatchEvidence)=>createLocalReservedStart(db2,{...config(extra,pricing),dispatchEvidence});
  const snapshot=(db2=db)=>db2.prepare('SELECT day,subject,units FROM daily_usage ORDER BY day,subject').all();
  const claims=(db2=db)=>db2.prepare('SELECT * FROM core_task_budget_reservations').all();
  return {db,open,journal,service,audit,start,snapshot,claims,reads:()=>reads,setAllowed:x=>allowed=x,setCost:x=>cost=x,advance:()=>now+=120000};
@@ -407,4 +409,108 @@ test('an older SQLite fixture keeps read-only diagnosis until the additive relea
   const schema = readFileSync(new URL('../evaluation/core-task-budget-reservation.sql', import.meta.url), 'utf8');
   f.db.exec(schema.slice(schema.indexOf('CREATE TABLE IF NOT EXISTS core_task_budget_cancellation_releases')));
   assert.equal(recovery(f.db).releaseCancelled(session, cancelledTarget).budget, 'released');
+});
+
+const evidenceConfig = {projectRef: 'proj_fixture', inputBound: 7, outputBound: 3};
+const dispatchReceipts = db => createLocalOpenAIDispatchReceipts(db, evidenceConfig);
+const dispatchRows = db => db.prepare('SELECT * FROM core_local_openai_dispatches').all();
+
+async function recordDispatchIntent(f, task = target) {
+  await f.service().reserve(session, task);
+  const started = f.start(f.db, {}, undefined, evidenceConfig).record(session, task);
+  const keys = {...scope, taskId: task.taskId};
+  const claim = f.claims().find(row => row.task_id === task.taskId);
+  const step = f.journal.read(keys).steps[0];
+  return {
+    binding: {scope: keys, stepId: step.id, runId: step.runId, operationKey: claim.operation_key,
+      bindingDigest: claim.binding_digest, pricingDigest: claim.pricing_digest, modelId: claim.model_id},
+    target: {workspaceId: task.workspaceId, taskId: task.taskId, runId: step.runId, operationKey: claim.operation_key},
+    response: {projectRef: evidenceConfig.projectRef, id: 'resp_fixture_' + task.taskId, object: 'response',
+      model: claim.model_id, correlation: started.dispatchCorrelation}
+  };
+}
+
+test('unknown provider acceptance survives a restart and replay cannot submit another task', async t => {
+  const f = fixture(t);
+  const intent = await recordDispatchIntent(f);
+  const before = f.snapshot();
+  assert.match(intent.response.correlation, /^[a-f0-9]{64}$/);
+  f.db.close();
+
+  const db = f.open(), receipts = dispatchReceipts(db);
+  assert.deepEqual(receipts.inspect(session, intent.target), {status: 'acceptance_unknown', authorization: 'not_granted'});
+  assert.throws(() => f.start(db, {}, undefined, evidenceConfig).record(session, target), /stale_revision/);
+  assert.equal(receipts.readDispatchReceipt({...intent.binding.scope, ...intent.binding}), null);
+  assert.deepEqual(f.snapshot(db), before);
+  assert.equal(dispatchRows(db).length, 1);
+  assert.equal(dispatchRows(db)[0].response_id, null);
+});
+
+test('a trusted acceptance after cancellation is durable and composes with the response evaluator', async t => {
+  const f = fixture(t);
+  const intent = await recordDispatchIntent(f);
+  f.journal.append(scope, 'cancel', {taskId: 't1', expectedRevision: 1, type: 'cancel_requested'});
+  await completion(f.db, async binding => ({...verifiedOutcome(binding), outcome: 'uncertain'}))
+    .recordStopping(session, {...completionTarget, expectedRevision: 2});
+  const before = f.snapshot();
+  const first = dispatchReceipts(f.open()).recordAcceptance(session, intent.target, intent.response);
+  assert.deepEqual(first, {status: 'acceptance_recorded', authorization: 'not_granted'});
+
+  f.db.close();
+  const db = f.open(), receipts = dispatchReceipts(db);
+  assert.deepEqual(receipts.recordAcceptance(session, intent.target, intent.response), first);
+  const evaluator = createOpenAIResponseEvidence({projectRef: evidenceConfig.projectRef,
+    readDispatchReceipt: receipts.readDispatchReceipt,
+    readResponse: async request => {
+      assert.deepEqual(request, {projectRef: evidenceConfig.projectRef, responseId: intent.response.id});
+      return {object: 'response', id: request.responseId, model: intent.response.model,
+        metadata: {bor_dispatch_correlation: intent.response.correlation}, status: 'cancelled', usage: null};
+    }
+  });
+  assert.deepEqual(await evaluator.inspect(intent.binding),
+    {status: 'terminal_usage_unverified', providerStatus: 'cancelled', authorization: 'not_granted'});
+  assert.equal(createTaskJournal(db).read(scope).status, 'reconciliation_required');
+  assert.deepEqual(f.snapshot(db), before);
+  assert.equal(dispatchRows(db).length, 1);
+});
+
+test('acceptance exact replay is allowed but another response ID, run or owner cannot replace it', async t => {
+  const f = fixture(t);
+  const first = await recordDispatchIntent(f);
+  const second = await recordDispatchIntent(f, {...target, taskId: 't2'});
+  const receipts = dispatchReceipts(f.db);
+  assert.throws(() => receipts.recordAcceptance({id: 'u2'}, first.target, first.response), /journal_not_found/);
+  assert.throws(() => receipts.recordAcceptance(session, {...first.target, runId: 'wrong'}, first.response), /dispatch_intent_unavailable/);
+  for (const change of [{projectRef: 'wrong'}, {model: 'wrong'}, {correlation: second.response.correlation}]) {
+    assert.throws(() => receipts.recordAcceptance(session, first.target, {...first.response, ...change}), /dispatch_acceptance_unverified/);
+  }
+  receipts.recordAcceptance(session, first.target, first.response);
+  assert.throws(() => receipts.recordAcceptance(session, first.target, {...first.response, id: 'resp_other'}), /dispatch_acceptance_conflict/);
+  assert.throws(() => dispatchReceipts(f.open()).recordAcceptance(session, second.target,
+    {...second.response, id: first.response.id}), /UNIQUE constraint failed/);
+  assert.equal(receipts.inspect(session, second.target).status, 'acceptance_unknown');
+});
+
+test('over-budget bounds and journal failures roll back the dispatch intent with the start', async t => {
+  const f = fixture(t);
+  await f.service().reserve(session, target);
+  const before = f.snapshot();
+  assert.throws(() => f.start(f.db, {}, undefined, {...evidenceConfig, outputBound: 4}).record(session, target),
+    /dispatch_bounds_exceed_reservation/);
+  f.db.exec("CREATE TRIGGER reject_dispatch_start BEFORE INSERT ON core_task_events BEGIN SELECT RAISE(ABORT,'fixture_start_failure'); END");
+  assert.throws(() => f.start(f.db, {}, undefined, evidenceConfig).record(session, target), /fixture_start_failure/);
+  assert.equal(f.journal.read(scope).revision, 0);
+  assert.deepEqual(dispatchRows(f.db), []);
+  assert.deepEqual(f.snapshot(), before);
+});
+
+test('an acceptance write interrupted before commit leaves the same unresolved intent', async t => {
+  const f = fixture(t);
+  const intent = await recordDispatchIntent(f);
+  const receipts = dispatchReceipts(f.db);
+  f.db.exec("CREATE TRIGGER reject_acceptance BEFORE UPDATE ON core_local_openai_dispatches BEGIN SELECT RAISE(ABORT,'fixture_acceptance_failure'); END");
+  assert.throws(() => receipts.recordAcceptance(session, intent.target, intent.response), /fixture_acceptance_failure/);
+  assert.equal(dispatchReceipts(f.open()).inspect(session, intent.target).status, 'acceptance_unknown');
+  f.db.exec('DROP TRIGGER reject_acceptance');
+  assert.equal(dispatchReceipts(f.open()).recordAcceptance(session, intent.target, intent.response).status, 'acceptance_recorded');
 });
