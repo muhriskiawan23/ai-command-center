@@ -1,5 +1,6 @@
 // Offline synchronous SQLite adapter. No external actions or D1 runtime wiring.
 // Caller must authenticate owner and verify admission/approval/receipt evidence.
+import {assertSerialTaskStart} from '../src/core/task-admission.js';
 import {buildTaskPlan} from '../src/core/task-plan.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {createApprovalStore} from './core-approval.js';
@@ -77,6 +78,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null}={}){
         return state;
       }
       if(state.revision!==clean.expectedRevision)throw Error('stale_revision');
+      assertSerialTaskStart(state,clean);
       const step=state.steps.find(x=>x.id===clean.stepId);
       if(approval){
         const {proposal,approvalId,now}=approval;

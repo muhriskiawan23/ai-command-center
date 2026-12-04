@@ -2,6 +2,12 @@
 // No execution permission, reservation, clock scheduling or external dispatch.
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const integer=x=>Number.isSafeInteger(x)&&x>=0;
+// Revalidate registry metadata at the classifier boundary; a registry adapter is
+// not proof of authorization, and a malformed effect or cost must never be ready.
+const validDescriptor=d=>d?.version===1&&id(d.key)&&id(d.permission)&&
+  id(d.inputSchemaId)&&id(d.outputSchemaId)&&['public','private','restricted'].includes(d.dataClass)&&
+  ['read','write','execute','financial'].includes(d.effect)&&integer(d.maxCostMicroUsd)&&
+  d.requiresApproval===(d.effect!=='read');
 export function inspectTaskReadiness({context,state,registry,now,allowedPermissions}={}){
   if(context?.version!==1||state?.version!==1||context.principal?.kind!=='user'||
      !id(context.principal.subjectId)||!id(context.workspaceId)||!id(context.taskId)||context.taskId!==state.taskId||
@@ -23,6 +29,7 @@ export function inspectTaskReadiness({context,state,registry,now,allowedPermissi
     const d=registry.get(step.action);
     let disposition;
     if(!d||d.key!==step.action||!step.action.startsWith(step.capability+'.'))disposition='unknown_action';
+    else if(!validDescriptor(d))disposition='invalid_descriptor';
     else if(!permissions.has(d.permission))disposition='permission_required';
     else if(d.maxCostMicroUsd>context.maxCostMicroUsd)disposition='cost_ceiling';
     else if(d.requiresApproval||step.capability==='forge'||step.status==='awaiting_approval')
