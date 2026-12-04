@@ -5,7 +5,8 @@ import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {createApprovalStore} from './core-approval.js';
 import {bindDraftAdmission} from './core-forge-draft-binding.js';
 import {projectForgeDraftReceipt} from './core-forge-draft-receipt.js';
-import {authenticateForgeReceipt} from './core-forge-receipt-auth.js';
+import {authenticateForgeReceipt,forgeReceiptSigningBytes} from './core-forge-receipt-auth.js';
+import {createHash} from 'node:crypto';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const fields = new Map([
   ['cancel_requested',[]],['wait_for_approval',['stepId']],
@@ -26,9 +27,9 @@ function normalize(e,taskId){
   return out;
 }
 const where='user_id=? AND workspace_id=? AND task_id=?';
-// Trust configuration belongs to the server, never the request. The synchronous
-// evidence lookup reads independently verified local evidence; no network I/O
-// inside the SQLite transaction. This remains an offline prototype.
+// Trust configuration belongs to the server, never the request. Provider
+// evidence is obtained outside transactions, then the exact revision and
+// admission are rechecked atomically. Offline evaluation only.
 export function createTaskJournal(db,{draftReceiptTrust=null}={}){
   const trust=draftReceiptTrust&&Object.freeze({...draftReceiptTrust});
   if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
@@ -50,7 +51,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null}={}){
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
-  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null){
+  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null){
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
     return transaction(()=>{
       const state=load(s);
@@ -61,9 +62,10 @@ export function createTaskJournal(db,{draftReceiptTrust=null}={}){
         if(!row||row.finish_revision!==null)throw Error('draft_admission_unavailable');
         admission=JSON.parse(row.admission_json);
         event=projectForgeDraftReceipt({scope:s,state,admission,receipt:draftReceipt});
-        // Signature authenticates the runner, not the external effect. Only
-        // independently verified local evidence permits a definitive outcome.
-        if(event.outcome!=='uncertain'&&trust.verifyEffect(draftReceipt,Object.freeze(admission))!==true)
+        // The independently observed draft is the only definitive outcome
+        // supported by this pilot. No inferred no-effect or retry permission.
+        if(event.outcome!=='succeeded'||!evidence||evidence.admissionJson!==row.admission_json||
+           evidence.receiptRef!==draftReceipt.receiptRef)
           event=Object.freeze({...event,outcome:'uncertain'});
       }
       const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
@@ -99,8 +101,10 @@ export function createTaskJournal(db,{draftReceiptTrust=null}={}){
           .run(...keys,admission.runId,next.revision,JSON.stringify(admission));
       }
       if(draftReceipt){
-        const result=db.prepare('UPDATE core_forge_draft_admissions SET finish_revision=?,receipt_ref=?,verified_head_sha=?,verified_pr_number=? WHERE '+where+' AND run_id=? AND finish_revision IS NULL')
-          .run(next.revision,clean.receiptRef,clean.outcome==='succeeded'?draftReceipt.headSha:null,clean.outcome==='succeeded'?draftReceipt.pullRequest:null,...keys,admission.runId);
+        const verified=clean.outcome==='succeeded';
+        const result=db.prepare('UPDATE core_forge_draft_admissions SET finish_revision=?,receipt_ref=?,verified_head_sha=?,verified_pr_number=?,evidence_digest=?,evidence_observed_at=? WHERE '+where+' AND run_id=? AND finish_revision IS NULL')
+          .run(next.revision,clean.receiptRef,verified?draftReceipt.headSha:null,verified?draftReceipt.pullRequest:null,
+            verified?evidence.digest:null,verified?evidence.observedAt:null,...keys,admission.runId);
         if(result.changes!==1)throw Error('draft_receipt_conflict');
       }
       return next;
@@ -126,14 +130,39 @@ export function createTaskJournal(db,{draftReceiptTrust=null}={}){
       if(!approval?.proposal||!id(approval.approvalId)||!intent)throw Error('invalid_draft_approval');
       return appendEvent(s,eventId,event,approval,intent,null,identity);
     },
-    // There is no raw-receipt append method for draft completion. Verification
-    // configuration and local effect evidence come from the trusted journal owner.
-    appendForgeDraftReceipt(s,eventId,expectedRevision,envelope){
+    // Trusted server config supplies independent provider verification.
+    // Never call the verifier inside a write transaction.
+    async appendForgeDraftReceipt(s,eventId,expectedRevision,envelope){
       if(!trust||typeof trust.now!=='function'||typeof trust.verifyEffect!=='function')
         throw Error('draft_receipt_trust_unavailable');
-      const receipt=authenticateForgeReceipt(envelope,{issuer:trust.issuer,audience:trust.audience,keyId:trust.keyId,publicKey:trust.publicKey,now:trust.now()});
+      const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
+      const fixedScope=Object.freeze({userId:s.userId,workspaceId:s.workspaceId,taskId:s.taskId});
+      const auth=(e,now)=>authenticateForgeReceipt(e,{issuer:trust.issuer,audience:trust.audience,keyId:trust.keyId,publicKey:trust.publicKey,now});
+      const receipt=auth(envelope,trust.now());
       if(!receipt)throw Error('draft_receipt_auth_failed');
-      return appendEvent(s,eventId,{expectedRevision},null,null,receipt);
+      // Copy only the authenticated envelope fields, all metadata primitives.
+      const fixedEnvelope=Object.freeze({...envelope,receipt});
+      const receiptDigest=createHash('sha256').update(forgeReceiptSigningBytes(fixedEnvelope)).digest('hex');
+      const snapshot=transaction(()=>{
+        const state=load(fixedScope);
+        if(expectedRevision!==state.revision)throw Error('stale_or_invalid_draft_receipt');
+        const row=db.prepare('SELECT admission_json,finish_revision FROM core_forge_draft_admissions WHERE '+where+' AND run_id=?').get(...keys,receipt.runId);
+        if(!row||row.finish_revision!==null)throw Error('draft_admission_unavailable');
+        const admission=Object.freeze(JSON.parse(row.admission_json));
+        const event=projectForgeDraftReceipt({scope:fixedScope,state,admission,receipt});
+        return {admission,admissionJson:row.admission_json,outcome:event.outcome};
+      });
+      let evidence=null,verified=false;
+      if(snapshot.outcome==='succeeded'){
+        try{verified=await trust.verifyEffect(receipt,snapshot.admission)===true;}catch{/* No independent proof. */}
+      }
+      const observedAt=trust.now();
+      if(!auth(fixedEnvelope,observedAt))throw Error('draft_receipt_auth_failed');
+      if(verified){
+        evidence=Object.freeze({receiptRef:receipt.receiptRef,admissionJson:snapshot.admissionJson,observedAt,
+          digest:createHash('sha256').update(JSON.stringify([1,receiptDigest,snapshot.admissionJson,observedAt])).digest('hex')});
+      }
+      return appendEvent(fixedScope,eventId,{expectedRevision},null,null,receipt,null,evidence);
     }
   });
 }
