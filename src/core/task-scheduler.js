@@ -32,8 +32,8 @@ export function inspectTaskReadiness({context,state,registry,now,allowedPermissi
     else if(!validDescriptor(d))disposition='invalid_descriptor';
     else if(!permissions.has(d.permission))disposition='permission_required';
     else if(d.maxCostMicroUsd>context.maxCostMicroUsd)disposition='cost_ceiling';
-    else if(d.requiresApproval||step.capability==='forge'||step.status==='awaiting_approval')
-      disposition=step.approvalRef?'approval_verification_required':'approval_required';
+    else if(d.requiresApproval||step.capability==='forge'||step.status==='awaiting_approval'||step.approvalRef!==null)
+      disposition=id(step.approvalRef)?'approval_verification_required':'approval_required';
     else disposition='admission_required';
     ready.push({stepId:step.id,action:step.action,disposition});
   }
