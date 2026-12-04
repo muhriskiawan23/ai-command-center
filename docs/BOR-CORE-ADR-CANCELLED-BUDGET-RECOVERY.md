@@ -14,6 +14,15 @@ Existing SQLite fixtures retain read-only diagnosis. Enable the prototype releas
 
 ## D1 and post-start reconciliation
 
-The Worker binding requires D1-managed transactions. A future D1 candidate must bind the validated plan and cancel-event identity to the current journal head inside the SQL write condition, alongside the reservation, counter and marker predicates. Counter and release-record changes need a guarded statement and an ordered atomic batch or a trigger in the same database. A guarded statement affecting zero rows is a normal result, so the release record must also depend on the successful guarded transition. The [D1 SQL transaction documentation](https://developers.cloudflare.com/d1/sql-api/sql-statements/#transactions) describes the transaction model.
+The isolated D1 adapter reads and replays the journal, then binds the exact plan, head and event history to a guarded counter update. The same ordered D1 batch writes the cancellation proof and reads it back. A zero-row update creates no proof. A partial update makes the proof insert fail so the batch rolls back. Replay checks the current scoped history, reservation, consumed marker and stored proof digest. The [D1 SQL transaction documentation](https://developers.cloudflare.com/d1/sql-api/sql-statements/#transactions) describes the transaction model.
 
-Before enabling D1 recovery, rehearse contention with journal admission, replay after response loss, UTC rollover, rollback on metadata failure, and a missing or changed counter against isolated D1. A post-start release requires independent evidence for the exact provider operation and run. A verified usage outcome also needs the original pricing binding and replay protection. G4 stays open until these conditions are verified in the runtime.
+Run the workerd rehearsal with synthetic data in a fresh, temporary D1 database. The script disables remote bindings and loads only the evaluation schema and the existing daily usage table. It checks overlap between releases, replay after a lost response, original UTC day attribution, changed history, foreign scope, an already admitted task, missing counters, and rollback on proof failure or a partial counter write.
+
+```sh
+bor_recovery_tools="$(mktemp -d)"
+npm install --prefix "$bor_recovery_tools" --no-package-lock wrangler@4.165.0
+WRANGLER_SEND_METRICS=false node tests/fixtures/probe-core-cancelled-budget-d1.mjs \
+  "$bor_recovery_tools/node_modules/wrangler/wrangler-dist/cli.js"
+```
+
+Protected staging still needs the equivalent rehearsal with the actual D1 journal admission path and the staging Worker limits. A post-start release requires independent evidence for the exact provider operation and run. A verified usage outcome also needs the original pricing binding and replay protection. G4 stays open until these conditions are verified in the runtime.
