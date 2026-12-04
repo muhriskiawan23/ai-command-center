@@ -212,6 +212,58 @@ async function chatGitHubContext(user, env) {
   }
 }
 
+// Internal, read-only Forge identity evidence. The caller must supply a trusted
+// authenticated BOR session and server-owned expected target (not model/browser
+// claims). This does NOT authorize a write, issue a runner token or consume an
+// approval. Recheck at execution; a successful read is not a permission grant.
+// Do not refresh credentials here: expired connections fail closed, without writes.
+const forgeNumericId = value => typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
+const forgeProviderId = value => Number.isSafeInteger(value) && value > 0 ? String(value)
+  : forgeNumericId(value) ? value : null;
+export async function verifyForgeRepositoryIdentity(user, env, target) {
+  const denied = reason => Object.freeze({ verified: false, reason });
+  if (typeof user?.id !== "string" || !user.id || user.id.length > 128 ||
+      !target || !["githubUserId","appId","installationId","repositoryId"].every(key => forgeNumericId(target[key])) ||
+      !env?.DB?.prepare) return denied("invalid_scope");
+  // Snapshot the trusted input before asynchronous work.
+  const { githubUserId, appId, installationId, repositoryId } = target;
+  const ownerId = user.id;
+  try {
+    const connection = await loadConnection({ id: ownerId }, env);
+    const current = row => row?.user_id === ownerId && forgeProviderId(row.github_user_id) === githubUserId &&
+      typeof row.encrypted_access_token === "string" && row.encrypted_access_token.length > 0 &&
+      Number.isSafeInteger(row.access_token_expires_at) && row.access_token_expires_at > Math.floor(Date.now()/1000)+60;
+    if (!current(connection)) return denied("connection_unavailable");
+    const encrypted = connection.encrypted_access_token;
+    const expiresAt = connection.access_token_expires_at;
+    const updatedAt = connection.updated_at;
+    const token = await decryptToken(encrypted, env);
+    const read = path => githubJson(GITHUB_API + path, token, { method: "GET", redirect: "error" });
+    const profile = await read("/user");
+    if (profile.error || forgeProviderId(profile.data?.id) !== githubUserId) return denied("identity_unverified");
+    const installations = await read("/user/installations?per_page=100");
+    const items = installations.data?.installations;
+    if (installations.error || !Array.isArray(items) || items.length > 100) return denied("installation_unverified");
+    const matches = items.filter(item => forgeProviderId(item?.id) === installationId);
+    if (matches.length !== 1 || forgeProviderId(matches[0].app_id) !== appId || matches[0].suspended_at != null)
+      return denied("installation_unverified");
+    // Bounded positive membership only. A missing target is unverified, not
+    // proof of absence (the result may be paginated). Never widen scope or retry.
+    const repositories = await read("/user/installations/" + installationId + "/repositories?per_page=100");
+    const list = repositories.data?.repositories;
+    if (repositories.error || !Array.isArray(list) || list.length > 100) return denied("repository_unverified");
+    const found = list.filter(item => forgeProviderId(item?.id) === repositoryId);
+    if (found.length !== 1) return denied("repository_unverified");
+    const latest = await loadConnection({ id: ownerId }, env);
+    if (!current(latest) || latest.encrypted_access_token !== encrypted ||
+        latest.access_token_expires_at !== expiresAt || latest.updated_at !== updatedAt)
+      return denied("connection_changed");
+    // Only stable identifiers leave this adapter; never pass bearer tokens,
+    // provider payloads, permissions or repository content to BOR Core.
+    return Object.freeze({ verified: true, userId: ownerId, githubUserId, appId, installationId, repositoryId });
+  } catch { return denied("identity_unavailable"); }
+}
+
 export async function hasGitHubChatConnection(user, env) {
   if (!user?.id || !env?.DB?.prepare) return false;
   return Boolean(await loadConnection(user, env));
