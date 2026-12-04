@@ -12,7 +12,7 @@ const correlationFormat = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x)
 const statuses = new Set(['queued', 'in_progress', 'completed', 'cancelled', 'failed', 'incomplete']);
 const maxBytes = 128 * 1024;
 
-export function createOpenAIResponseReader({projectRef, organizationRef, apiKey, fetchImpl = fetch} = {}) {
+export function createOpenAIResponseReader({projectRef, organizationRef, apiKey, fetchImpl = (...args) => fetch(...args)} = {}) {
   if (!projectId(projectRef) || (organizationRef !== undefined && !organizationId(organizationRef)) ||
       !keyFormat(apiKey) || typeof fetchImpl !== 'function') throw Error('response_reader_config_required');
 
@@ -27,7 +27,7 @@ export function createOpenAIResponseReader({projectRef, organizationRef, apiKey,
     if (organizationRef) headers['OpenAI-Organization'] = organizationRef;
     try {
       const response = await fetchImpl(endpoint + expectedId, {
-        headers, method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5_000)
+        headers, method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5_000)
       });
       const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
       const length = response.headers.get('content-length');

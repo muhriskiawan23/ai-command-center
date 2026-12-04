@@ -18,7 +18,7 @@ test('reader makes a single fixed project GET and returns metering fields only',
     calls++;
     assert.equal(url, 'https://api.openai.com/v1/responses/resp_fixture');
     assert.equal(options.method, 'GET');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.deepEqual(options.headers, {Authorization: 'Bearer synthetic-key', 'OpenAI-Project': projectRef,
       'OpenAI-Organization': cfg.organizationRef, Accept: 'application/json'});
     assert.ok(options.signal instanceof AbortSignal);

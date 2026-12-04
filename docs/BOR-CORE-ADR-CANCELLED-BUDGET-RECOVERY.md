@@ -1,6 +1,6 @@
 # BOR Core decision record for pre-start budget recovery
 
-Status: F4/G4 synthetic rehearsal verified locally and in Cloudflare. Provider-backed runtime remains open.
+Status: F4/G4 synthetic recovery and a live OpenAI Background acceptance/readback were verified in staging. Provider cancellation and integration with the task journal remain open.
 
 ## Decision
 
@@ -53,4 +53,12 @@ The D1 admission rehearsal starts from a pending task with an existing reservati
 
 The opt-in response reader makes one bounded GET to the fixed OpenAI Responses endpoint using a project-scoped credential supplied by trusted code. It rejects redirects and oversized or mismatched responses and returns only response identity, status, correlation and token fields. Mocked transport exercises error handling and composition with the evidence evaluator.
 
-Protected staging still needs a reviewed Worker entry point and a transport that captures the response ID when the provider accepts the request. The local D1 adapter reuses the reservation planner with trusted policy inputs and does not dispatch to a provider. Review background mode and retention for current paths using `store: false`. The [OpenAI background mode guide](https://developers.openai.com/api/docs/guides/background) describes retrieval and storage behavior. G4 remains open for those runtime proofs.
+## One-shot provider proof on 2026-12-05 WIB
+
+An operator-only relay used the Luna staging Worker version override against v46 at 0% traffic. Normal Luna staging traffic stayed on v42. The preflight verified the exact Worker version, a 401 without the operator credential, and a 409 while the D1 gate was unarmed. An atomic conditional update admitted one generation. Earlier attempts stopped in the Worker before reaching OpenAI because the compatibility date rejected `redirect: 'error'`. The probe used `redirect: 'manual'` and rejected non-success responses. The read-only evidence transport likewise refuses redirect responses.
+
+The project-scoped request used `gpt-6-luna`, fixed synthetic text, standard service tier, `background: true`, `store: false`, no tools, and a 512-token output cap. OpenAI counted 15 input tokens before the generation. The upper allowance was US$0.004608 against an owner-approved US$0.10 maximum. OpenAI returned `queued` and the Worker persisted the response ID in the isolated D1 fixture. A separate invocation recovered that ID and retrieved the same response and correlation as `completed`, with 15 input and 5 output tokens. At documented standard rates this is an estimated US$0.000004 in inference usage.
+
+The relay, schedule, D1 fixture, and temporary Worker versions were removed. Luna staging returned to v42 as its sole active version. Cloudflare requires a newer upload to delete its latest version, so an undeployed v47 copy restored future binding inheritance. The 42 modules and 12 bindings matched v42, including version-pinned inheritance of existing secrets. V3 staging stayed on v9. No BOR task balance or production record was written by the probe.
+
+The probe establishes live provider acceptance and later retrieval. G4 still needs an authorized provider cancellation observed through the task journal and an end-to-end reconciliation of the bound reservation. The [OpenAI background mode guide](https://developers.openai.com/api/docs/guides/background) describes temporary retrieval and storage with `store: false`.
