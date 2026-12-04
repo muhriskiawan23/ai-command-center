@@ -340,7 +340,7 @@ if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
-/* Shared Tasks: a read-only, session-bound Studio view. No automatic polling. */
+/* Shared Tasks: a read-only, session-bound view. No automatic polling. */
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false;
 function resetCoreTasks(){
   closeStudioEvidence();
@@ -381,26 +381,31 @@ async function loadCoreTasks(){
     const data=await response.json();
     if(!active())return;
     if(data.version!==1||!Array.isArray(data.tasks)||data.tasks.length>50||
-       !Array.isArray(data.sources)||data.sources.length!==1||data.sources[0]?.capability!=="studio"||
-       !["available","disabled"].includes(data.sources[0]?.status))throw Error("invalid task view");
-    if(data.sources[0].status==="disabled"){
+       !Array.isArray(data.sources)||data.sources.length<1||data.sources.length>2||
+       data.sources[0]?.capability!=="studio"||!["available","disabled"].includes(data.sources[0]?.status)||
+       (data.sources.length===2&&(data.sources[1]?.capability!=="research"||data.sources[1]?.status!=="available")))throw Error("invalid task view");
+    const available=new Set(data.sources.filter(s=>s.status==="available").map(s=>s.capability));
+    if(!available.size){
       if(data.tasks.length)throw Error("invalid disabled source");
       status.textContent="Riwayat pekerjaan Studio belum tersedia.";return;
     }
     const seen=new Set(),fragment=document.createDocumentFragment();
     for(const task of data.tasks){
-      if(!task||task.capability!=="studio"||task.kind!=="image"||
+      const image=task?.capability==="studio"&&task.kind==="image";
+      const research=task?.capability==="research"&&task.kind==="saved_evidence"&&task.status==="succeeded";
+      const key=task?.capability+":"+task?.id;
+      if(!task||(!image&&!research)||!available.has(task.capability)||
          typeof task.id!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(task.id)||
-         seen.has(task.id)||!Object.hasOwn(coreTaskLabels,task.status)||
+         seen.has(key)||!Object.hasOwn(coreTaskLabels,task.status)||
          !Number.isSafeInteger(task.createdAt)||task.createdAt<0||task.createdAt>8640000000000)throw Error("invalid task");
-      seen.add(task.id);
+      seen.add(key);
       const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
-      heading.textContent="Studio · Gambar — "+coreTaskLabels[task.status];
+      heading.textContent=research?"Research · Bukti tersimpan":"Studio · Gambar — "+coreTaskLabels[task.status];
       detail.textContent=new Date(task.createdAt*1000).toLocaleString()+" · "+task.id;
       item.append(heading,detail);fragment.append(item);
     }
     list.replaceChildren(fragment);
-    status.textContent=data.tasks.length?"Menampilkan "+data.tasks.length+" pekerjaan terbaru (maksimum 50).":"Belum ada pekerjaan Studio.";
+    status.textContent=data.tasks.length?"Menampilkan "+data.tasks.length+" pekerjaan terbaru (maksimum 50).":available.has("research")?"Belum ada pekerjaan tersimpan.":"Belum ada pekerjaan Studio.";
   }catch{
     if(active()){list.replaceChildren();status.textContent="Riwayat tugas tidak dapat dimuat. Coba lagi.";}
   }finally{if(active())refresh.disabled=false;}

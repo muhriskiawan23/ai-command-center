@@ -5,6 +5,7 @@ test('a saved Research answer opens its Studio evidence before and after reload'
   app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
   Object.assign(app.env, {
     BOR_CORE_RESEARCH_HANDOFF_ENABLED: 'true',
+    BOR_CORE_TASKS_READ_ENABLED: 'true',
     BOR_WEB_SEARCH_MODE: 'legacy',
     SEARCH_PROVIDER: 'tavily',
     TAVILY_API_KEY: 'fixture',
@@ -33,4 +34,10 @@ test('a saved Research answer opens its Studio evidence before and after reload'
   await expect(action).toBeVisible();
   await action.click();
   await expect(dialog.getByRole('status')).toHaveText('Tavily · 1 sumber');
+  await dialog.getByRole('button', { name: 'Tutup' }).click();
+  await expect(page.locator('#sidebarTasks')).toBeEnabled();
+  await page.locator('#sidebarTasks').click();
+  const tasks=page.getByRole('dialog',{name:'Tasks'});
+  await expect(tasks.getByText('Research · Bukti tersimpan',{exact:true})).toBeVisible();
+  await expect(tasks).not.toContainText('publisher.example');
 });
