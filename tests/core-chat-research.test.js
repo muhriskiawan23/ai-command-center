@@ -16,7 +16,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   const other = seedSession(DB, { id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;
   const env = {
-    DB, BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    DB, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
     BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
     BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
     SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
@@ -67,10 +67,21 @@ for (const tiered of [false, true]) {
     const history = await (await fetch('/api/conversations/' + result.conversationId)).json();
     assert.equal(history.messages.find(message => message.id === result.responseId).researchEvidenceAvailable, true);
     assert.equal((await (await chat()).json()).researchEvidenceAvailable, true);
+    const tasksResponse=await fetch('/api/core/tasks');
+    assert.equal(tasksResponse.status,200);
+    const tasks=await tasksResponse.json();
+    assert.ok(tasks.sources.some(source=>source.capability==='research'&&source.status==='available'));
+    assert.deepEqual(tasks.tasks.filter(task=>task.capability==='research').map(task=>({id:task.id,kind:task.kind,status:task.status})),
+      [{id:'chat-research:'+result.responseId,kind:'saved_evidence',status:'succeeded'}]);
+    assert.doesNotMatch(JSON.stringify(tasks),/publisher\.example|Synthetic research excerpt/);
+    assert.deepEqual((await (await fetch('/api/core/tasks',other)).json()).tasks.filter(task=>task.capability==='research'),[]);
+    assert.equal((await fetch('/api/core/tasks',null)).status,401);
     assert.equal(searchCalls(), 1);
     assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_chat_research').get().count, 1);
     assert.equal((await fetch('/api/conversations/' + result.conversationId, undefined, { method: 'DELETE' })).status, 200);
     assert.equal((await fetch(studio(result))).status, 404);
+    assert.deepEqual((await (await fetch('/api/core/tasks')).json()).tasks.filter(task=>task.capability==='research'),[]);
+    assert.equal(searchCalls(),1);
     for (const table of ['core_chat_research', 'core_research_evidence', 'core_tasks', 'core_workspaces']) {
       assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM ' + table).get().count, 0);
     }

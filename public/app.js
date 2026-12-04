@@ -360,8 +360,8 @@ async function refreshCoreTasksAvailability(){
     if(epoch!==coreTasksEpoch||state!==AppState.AUTH||currentUser?.id!==owner)return;
     coreTasksEnabled=config.coreTasksReadEnabled===true;
     $("sidebarTasks").disabled=!coreTasksEnabled;
-    $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan Studio":"Coming soon";
-    $("sidebarTasksState").textContent=coreTasksEnabled?"Studio":"Coming soon";
+    $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan":"Coming soon";
+    $("sidebarTasksState").textContent=coreTasksEnabled?"Riwayat":"Coming soon";
   }catch{/* Leave the feature unavailable if configuration is unverified. */}
 }
 const coreTaskLabels=Object.freeze({pending:"Menunggu",running:"Berjalan",succeeded:"Berhasil",failed:"Gagal",reconciliation_required:"Perlu pemeriksaan"});

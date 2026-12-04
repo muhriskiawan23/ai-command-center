@@ -1,5 +1,5 @@
 import { loadCoreResearchStagingMigration } from '../../scripts/prepare-core-research-staging.mjs';
-import { expect, loginAs, test } from './fixtures.js';
+import { drawerMode, expect, loginAs, test } from './fixtures.js';
 
 test('a saved Research answer opens its Studio evidence before and after reload', async ({ page, context, app }) => {
   app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
@@ -35,9 +35,19 @@ test('a saved Research answer opens its Studio evidence before and after reload'
   await action.click();
   await expect(dialog.getByRole('status')).toHaveText('Tavily · 1 sumber');
   await dialog.getByRole('button', { name: 'Tutup' }).click();
+  if(drawerMode(page)){
+    const toggle=page.locator('#menuBtn');
+    if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded','true');
+    await expect(page.locator('#sidebarTasks')).toBeVisible();
+  }
+  const callsBeforeTasks=app.aiCalls.length;
   await expect(page.locator('#sidebarTasks')).toBeEnabled();
   await page.locator('#sidebarTasks').click();
   const tasks=page.getByRole('dialog',{name:'Tasks'});
   await expect(tasks.getByText('Research · Bukti tersimpan',{exact:true})).toBeVisible();
   await expect(tasks).not.toContainText('publisher.example');
+  await tasks.getByRole('button',{name:'Muat ulang'}).click();
+  await expect(tasks.getByText('Research · Bukti tersimpan',{exact:true})).toBeVisible();
+  expect(app.aiCalls).toHaveLength(callsBeforeTasks);
 });
