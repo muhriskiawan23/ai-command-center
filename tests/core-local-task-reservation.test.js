@@ -8,6 +8,7 @@ import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createLocalTaskReservation} from '../evaluation/core-local-task-reservation.js';
 import {createLocalAdmissionAudit,createLocalReservedStart} from '../evaluation/core-local-admission-audit.js';
 import {createLocalTaskCompletion} from '../evaluation/core-local-task-completion.js';
+import {createLocalBudgetRecovery} from '../evaluation/core-local-budget-recovery.js';
 import {createLocalTaskSettlement} from '../evaluation/core-local-task-settlement.js';
 import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.js';
 import {createCoreRegistry} from '../src/core/registry.js';
@@ -283,4 +284,25 @@ test('stopping recovery cannot overwrite a competing finish or commit after inse
  f.db.exec("CREATE TRIGGER reject_recovery BEFORE INSERT ON core_task_events BEGIN SELECT RAISE(ABORT,'recovery_failure'); END");
  await assert.rejects(completion(f.db,verify).recordStopping(session,stopped),/recovery_failure/);assert.deepEqual(completionRows(f.db),[]);assert.equal(f.journal.read(scope).revision,2);assert.deepEqual(f.snapshot(),before);f.db.exec('DROP TRIGGER reject_recovery');
  const db=f.open();const outcomes=await Promise.allSettled([completion(f.db,verify).recordStopping(session,stopped),completion(db,verify).recordStopping(session,stopped)]);assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);assert.equal(completionRows(db).length,1);assert.equal(f.journal.read(scope).revision,3);assert.deepEqual(f.snapshot(),before);
+});
+
+const diagnose=(db,expectedRevision,taskId='t1')=>createLocalBudgetRecovery(db,{usageSalt:'synthetic-only'}).inspect(session,{workspaceId:'w1',taskId,expectedRevision});
+test('budget recovery follows reserved, running, completed and settled snapshots without writing',async t=>{
+ const f=fixture(t);assert.equal(diagnose(f.db,0).status,'no_reservation_recorded');await f.service().reserve(session,target);
+ assert.equal(diagnose(f.db,0).status,'await_admission_review');f.start().record(session,target);assert.equal(diagnose(f.db,1).status,'await_execution_evidence');
+ await completion(f.db).record(session,completionTarget);assert.equal(diagnose(f.db,2).status,'await_usage_verification');await settlement(f.db).settle(session,settleTarget);
+ const before=f.snapshot();f.db.close();const db=f.open();assert.deepEqual(diagnose(db,2),{taskId:'t1',revision:2,status:'settlement_recorded',budget:'settled',authorization:'not_granted'});assert.deepEqual(f.snapshot(db),before);
+});
+test('recovery distinguishes pre-start cancellation, stopping and uncertain outcomes without refunds',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);await f.service().reserve(session,{...target,taskId:'t2'});f.journal.append(scope,'cancel',{taskId:'t1',expectedRevision:0,type:'cancel_requested'});
+ assert.equal(diagnose(f.db,1).status,'cancelled_reservation_review');f.start().record(session,{...target,taskId:'t2'});f.journal.append({...scope,taskId:'t2'},'cancel',{taskId:'t2',expectedRevision:1,type:'cancel_requested'});
+ assert.equal(diagnose(f.db,2,'t2').status,'await_cancellation_evidence');await completion(f.db,async b=>({...verifiedOutcome(b),outcome:'uncertain'})).recordStopping(session,{...completionTarget,taskId:'t2',expectedRevision:2});
+ const before=f.snapshot();assert.equal(diagnose(f.db,3,'t2').budget,'held');assert.equal(diagnose(f.db,3,'t2').status,'reconciliation_required');assert.deepEqual(f.snapshot(),before);
+});
+test('recovery fails closed for missing marker, raw success and missing replay guard',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const claim=f.claims()[0];f.db.prepare('UPDATE daily_usage SET units=0 WHERE subject=?').run(claim.receipt_marker);assert.equal(diagnose(f.db,0).budget,'unverified');f.db.prepare('UPDATE daily_usage SET units=10 WHERE subject=?').run(claim.receipt_marker);
+ recordFinish(f,claim);assert.equal(diagnose(f.db,2).budget,'unverified');await f.service().reserve(session,{...target,taskId:'t2'});await verifiedFinish(f,'t2');await settlement(f.db).settle(session,{...settleTarget,taskId:'t2'});f.db.exec('DELETE FROM core_task_budget_response_guard');assert.equal(diagnose(f.db,2,'t2').budget,'unverified');
+});
+test('recovery checks owner and exact revision and does not expose internal proof',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const svc=createLocalBudgetRecovery(f.db,{usageSalt:'synthetic-only'});assert.throws(()=>svc.inspect({id:'u2'},{...target}),/journal_not_found/);assert.throws(()=>diagnose(f.db,1),/stale_revision/);assert.doesNotMatch(JSON.stringify(diagnose(f.db,0)),/receipt|fixture-luna|provider:openai|operationKey/);
 });
