@@ -31,7 +31,7 @@ const where='user_id=? AND workspace_id=? AND task_id=?';
 // Trust configuration belongs to the server, never the request. Provider
 // evidence is obtained outside transactions, then the exact revision and
 // admission are rechecked atomically. Offline evaluation only.
-export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null}={}){
+export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null}={}){
   const trust=draftReceiptTrust&&Object.freeze({...draftReceiptTrust});
   if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
   function load(s){
@@ -52,7 +52,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
-  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false){
+  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false,reservedFinish=false){
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
     return transaction(()=>{
       const state=load(s);
@@ -74,6 +74,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       // No replay of an approved start is an instruction to execute again.
       if(prior){
         if(reservedStart)throw Error('reserved_start_already_recorded');
+        if(reservedFinish)throw Error('reserved_finish_already_recorded');
         if(approval||clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='forge'))throw Error('approved_start_already_recorded');
         if(prior.event_json!==json)throw Error('event_id_conflict');
         return state;
@@ -96,6 +97,9 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       }else if(draftIntent||draftReceipt)throw Error('draft_action_required');
       if(reservedStart){
         if(clean.type!=='start'||step?.capability==='forge'||step?.approvalRef!==null||typeof localReservedStartGuard!=='function'||localReservedStartGuard(Object.freeze({...s}),state,Object.freeze({...clean}))!==true)throw Error('reserved_start_not_admitted');
+      }
+      if(reservedFinish){
+        if(clean.type!=='finish'||step?.capability==='forge'||step?.approvalRef!==null||typeof localReservedFinishGuard!=='function'||localReservedFinishGuard(Object.freeze({...s}),state,Object.freeze({...clean}))!==true)throw Error('reserved_finish_not_verified');
       }
       const next=applyTaskEvent(state,clean);
       if(approval&&!createApprovalStore(db).consume(approval.proposal,approval.approvalId,approval.now))throw Error('approval_not_consumable');
@@ -128,6 +132,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     // Local-only guarded journal start; never a dispatch permit. The trusted
     // synchronous guard executes inside the same transaction as the event.
     appendReservedStart(s,eventId,event){return appendEvent(s,eventId,event,null,null,null,null,null,true);},
+    appendReservedFinish(s,eventId,event){return appendEvent(s,eventId,event,null,null,null,null,null,false,true);},
     // Local-only recorded start. Not a permit to dispatch. Admission and actual
     // action bytes must be verified by trusted runtime before any external call.
     appendApprovedStart(s,eventId,event,approval){

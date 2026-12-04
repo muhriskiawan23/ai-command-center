@@ -34,3 +34,12 @@ CREATE TABLE core_task_budget_response_guard (
   provider_request_digest TEXT PRIMARY KEY CHECK(length(provider_request_digest)=64),
   reservation_day TEXT NOT NULL
 );
+
+-- Local completion evidence; no provider response body or external action.
+CREATE TABLE core_task_budget_completions (
+  operation_key TEXT PRIMARY KEY REFERENCES core_task_budget_reservations(operation_key) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  finish_revision INTEGER NOT NULL CHECK(finish_revision BETWEEN 2 AND 512),
+  outcome TEXT NOT NULL CHECK(outcome IN ('succeeded','uncertain')),
+  evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64)
+);

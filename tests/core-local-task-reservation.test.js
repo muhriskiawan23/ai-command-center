@@ -7,6 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createLocalTaskReservation} from '../evaluation/core-local-task-reservation.js';
 import {createLocalAdmissionAudit,createLocalReservedStart} from '../evaluation/core-local-admission-audit.js';
+import {createLocalTaskCompletion} from '../evaluation/core-local-task-completion.js';
 import {createLocalTaskSettlement} from '../evaluation/core-local-task-settlement.js';
 import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.js';
 import {createCoreRegistry} from '../src/core/registry.js';
@@ -201,4 +202,38 @@ test('cancelled reserved task cannot record a start or automatically release its
  const f=fixture(t);await f.service().reserve(session,target);const before=f.snapshot();f.journal.append(scope,'cancel',{taskId:'t1',expectedRevision:0,type:'cancel_requested'});
  assert.throws(()=>f.start().record(session,target),/stale_revision/);assert.throws(()=>f.start().record(session,{...target,expectedRevision:1}),/reserved_start_blocked:stopped/);
  assert.equal(f.journal.read(scope).status,'cancelled');assert.deepEqual(f.snapshot(),before);assert.equal(f.db.prepare('SELECT count(*) AS n FROM core_task_events').get().n,1);
+});
+
+const completionTarget={workspaceId:'w1',taskId:'t1',expectedRevision:1};
+const verifiedOutcome=b=>({...b,verified:true,outcome:'succeeded',evidenceRef:'fixture-execution-evidence'});
+const completion=(db,verifyOutcome=async b=>verifiedOutcome(b))=>createLocalTaskCompletion(db,{verifyOutcome});
+const completionRows=db=>db.prepare('SELECT * FROM core_task_budget_completions').all();
+test('guarded completion binds exact run and records metadata atomically without changing costs',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const before=f.snapshot(),running=f.journal.read(scope);
+ const r=await completion(f.db).record(session,{...completionTarget,runId:'untrusted',outcome:'failed'});
+ assert.deepEqual(r,{status:'succeeded',revision:2,authorization:'not_granted'});const row=completionRows(f.db)[0];assert.equal(row.run_id,running.steps[0].runId);assert.equal(row.operation_key,f.claims()[0].operation_key);assert.equal(row.finish_revision,2);assert.equal(f.journal.read(scope).steps[0].receiptRef,'completion:'+row.evidence_digest);assert.deepEqual(f.snapshot(),before);
+ assert.equal((await settlement(f.db).settle(session,settleTarget)).actualMicroUsd,3);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('unverified or mismatched outcomes cannot finish or release a reservation',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const before=f.snapshot();
+ for(const extra of [{verified:false},{runId:'wrong'},{bindingDigest:'wrong'},{pricingDigest:'wrong'},{expectedRevision:2},{modelId:'wrong'},{outcome:'failed'},{evidenceRef:'bad ref'}])await assert.rejects(completion(f.db,async b=>({...verifiedOutcome(b),...extra})).record(session,completionTarget),/completion_evidence_unverified/);
+ assert.equal(f.journal.read(scope).revision,1);assert.deepEqual(completionRows(f.db),[]);assert.deepEqual(f.snapshot(),before);
+});
+test('verified uncertain outcome remains reconciliation_required after reopen and retains budget',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const before=f.snapshot();assert.equal((await completion(f.db,async b=>({...verifiedOutcome(b),outcome:'uncertain'})).record(session,completionTarget)).status,'reconciliation_required');
+ f.db.close();const db=f.open();assert.equal(createTaskJournal(db).read(scope).status,'reconciliation_required');assert.equal(completionRows(db)[0].outcome,'uncertain');await assert.rejects(settlement(db).settle(session,settleTarget),/settlement_evidence_unavailable/);assert.deepEqual(f.snapshot(db),before);
+});
+test('cancellation during async verification makes completion stale, retains reservation',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const before=f.snapshot();
+ await assert.rejects(completion(f.db,async b=>{f.journal.append(scope,'cancel-during-proof',{taskId:'t1',expectedRevision:1,type:'cancel_requested'});return verifiedOutcome(b);}).record(session,completionTarget),/stale_revision/);
+ assert.equal(f.journal.read(scope).status,'stopping');assert.deepEqual(completionRows(f.db),[]);assert.deepEqual(f.snapshot(),before);
+});
+test('completion and journal event rollback together after event insertion failure',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const before=f.snapshot();f.db.exec("CREATE TRIGGER reject_finish BEFORE INSERT ON core_task_events BEGIN SELECT RAISE(ABORT,'finish_failure'); END");
+ await assert.rejects(completion(f.db).record(session,completionTarget),/finish_failure/);assert.deepEqual(completionRows(f.db),[]);assert.equal(f.journal.read(scope).revision,1);assert.deepEqual(f.snapshot(),before);f.db.exec('DROP TRIGGER reject_finish');assert.equal((await completion(f.db).record(session,completionTarget)).revision,2);
+});
+test('wrong owner, missing guard and simultaneous completion attempts cannot add a second finish',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const run=f.journal.read(scope).steps[0].runId,before=f.snapshot();
+ await assert.rejects(completion(f.db).record({id:'u2'},completionTarget),/journal_not_found/);assert.throws(()=>f.journal.appendReservedFinish(scope,'unguarded-finish',{taskId:'t1',expectedRevision:1,type:'finish',stepId:'s1',runId:run,receiptRef:'unverified',outcome:'succeeded'}),/reserved_finish_not_verified/);
+ const db=f.open();const results=await Promise.allSettled([completion(f.db).record(session,completionTarget),completion(db).record(session,completionTarget)]);assert.equal(results.filter(x=>x.status==='fulfilled').length,1);assert.equal(completionRows(db).length,1);assert.equal(f.journal.read(scope).revision,2);assert.deepEqual(f.snapshot(),before);
 });
