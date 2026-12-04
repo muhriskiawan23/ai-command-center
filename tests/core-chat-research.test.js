@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
 import test from 'node:test';
 import worker from '../src/index.js';
 import { createD1, seedSession } from './e2e/harness.js';
@@ -7,13 +7,11 @@ import { createD1, seedSession } from './e2e/harness.js';
 const origin = 'https://bor.example';
 const question = 'Cari berita terbaru tentang penelitian AI';
 const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
-const schema = ['core-workspace-schema.sql', 'core-task-journal.sql', 'core-artifact-handoff.sql',
-  'core-research-evidence.sql', 'core-chat-research.sql'];
 
 function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false } = {}) {
   const DB = createD1();
   t.after(() => DB.sqlite.close());
-  if (migrated) for (const file of schema) DB.sqlite.exec(readFileSync(new URL('../evaluation/' + file, import.meta.url), 'utf8'));
+  if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
   const owner = seedSession(DB, { id: 'owner', email: 'owner@example.invalid' });
   const other = seedSession(DB, { id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;

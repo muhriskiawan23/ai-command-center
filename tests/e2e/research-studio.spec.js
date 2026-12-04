@@ -1,11 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { loadCoreResearchStagingMigration } from '../../scripts/prepare-core-research-staging.mjs';
 import { expect, loginAs, test } from './fixtures.js';
 
 test('a saved Research answer opens its Studio evidence before and after reload', async ({ page, context, app }) => {
-  for (const name of ['core-workspace-schema.sql', 'core-task-journal.sql', 'core-artifact-handoff.sql',
-    'core-research-evidence.sql', 'core-chat-research.sql']) {
-    app.db.sqlite.exec(readFileSync(new URL('../../evaluation/' + name, import.meta.url), 'utf8'));
-  }
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
   Object.assign(app.env, {
     BOR_CORE_RESEARCH_HANDOFF_ENABLED: 'true',
     BOR_WEB_SEARCH_MODE: 'legacy',
