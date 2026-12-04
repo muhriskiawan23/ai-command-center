@@ -1,5 +1,7 @@
 # BOR AI — Hybrid Intelligence Roadmap
 
+> **Roadmap terbaru (4 Desember 2026):** [BOR AI Master Roadmap V2.0](BOR-AI-MASTER-ROADMAP-V2.md) adalah acuan arah arsitektur, prioritas dan kebijakan owner yang terbaru. Dokumen di bawah dipertahankan sebagai catatan historis, detail dan bukti terdahulu; jangan gunakan status lama sebagai status production terkini. Persyaratan keamanan dan persetujuan rilis tetap berlaku.
+
 **Direction:** Hybrid + All Capabilities  
 **Repository:** `muhriskiawan23/ai-command-center`  
 **Code baseline:** PR #157 merged as `61ec5a40214e16484cb795ed6f56cc9843668be6`; includes PR #147–#152 provider redirect safety, whitespace-only secret readiness, evidence reconciliation, DNS-rebinding boundary clarification, untrusted-content prompt hardening, exact-commit release pinning and live prompt-injection smoke; PR #153–#154 add exact-release and production traffic/VPC-binding audits; PR #157 adds bounded transient-only search retries and refreshes live Tavily/prompt-injection evidence. PR #155 reconciled the PR #154 audit evidence.  
