@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createLocalTaskReservation} from '../evaluation/core-local-task-reservation.js';
+import {createLocalTaskSettlement} from '../evaluation/core-local-task-settlement.js';
 import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.js';
 import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
@@ -62,4 +63,45 @@ test('changed intent or revision during hash preparation cannot charge',async t=
 test('separate tasks share existing account cap; task deletion does not refund counters',async t=>{
  const f=fixture(t);assert.equal((await f.service().reserve(session,target)).status,'reserved');assert.equal((await f.service().reserve(session,{...target,taskId:'t2'})).status,'reserved');
  const before=f.snapshot();assert.equal(before.find(x=>x.subject===counter).units,20);assert.equal(f.claims().length,2);f.db.exec("DELETE FROM core_tasks WHERE id='t1'");assert.equal(f.claims().length,1);assert.deepEqual(f.snapshot(),before);
+});
+
+function recordFinish(f,claim,taskId='t1',outcome='succeeded',admissionRef=claim.operation_key){
+ const s={...scope,taskId};
+ f.journal.append(s,'start',{taskId,expectedRevision:0,type:'start',stepId:'s1',runId:'run:'+taskId,admissionRef});
+ f.journal.append(s,'finish',{taskId,expectedRevision:1,type:'finish',stepId:'s1',runId:'run:'+taskId,receiptRef:'receipt:'+taskId,outcome});
+}
+const measured=b=>({...b,verified:true,inputBound:10,outputBound:10,response:{id:'fixture-provider-response',model:'fixture-luna',usage:{prompt_tokens:2,completion_tokens:1,total_tokens:3}}});
+const settlement=(db,verifyUsage=async b=>measured(b),usageSalt='synthetic-only')=>createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId:'fixture-luna',rates:[1000000n,1000000n]});
+const settleTarget={workspaceId:'w1',taskId:'t1'};
+const records=db=>db.prepare('SELECT * FROM core_task_budget_settlements').all();
+test('verified synthetic measured receipt settles existing counters once across UTC rollover and reopen',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const claim=f.claims()[0];recordFinish(f,claim);f.advance();
+ const r=await settlement(f.db).settle(session,settleTarget);assert.deepEqual(r,{status:'settled',operationKey:claim.operation_key,actualMicroUsd:3,authorization:'not_granted'});
+ assert.equal(records(f.db).length,1);assert.equal(records(f.db)[0].actual_micro_usd,3);assert.ok(f.snapshot().every(x=>x.day===claim.day&&x.units===(x.subject===claim.receipt_marker?0:3)));
+ const before=f.snapshot();f.db.close();const db=f.open();await assert.rejects(settlement(db).settle(session,settleTarget),/already_settled/);assert.deepEqual(f.snapshot(db),before);assert.equal(createTaskJournal(db).read(scope).revision,2);
+});
+test('unverified, mismatched, incomplete and over-bound usage retain entire reservation',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);recordFinish(f,f.claims()[0]);const before=f.snapshot();
+ for(const modify of [b=>({...measured(b),verified:false}),b=>({...measured(b),runId:'wrong'}),b=>({...measured(b),bindingDigest:'wrong'}),b=>({...measured(b),receiptRef:'wrong'}),b=>({...measured(b),inputBound:1}),b=>({...measured(b),response:{...measured(b).response,model:'wrong'}}),b=>({...measured(b),response:{...measured(b).response,usage:{prompt_tokens:10,completion_tokens:1,total_tokens:11}}})]){
+  await assert.rejects(settlement(f.db,async b=>modify(b)).settle(session,settleTarget),/usage_(unverified|outside_reservation)/);assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+ }
+});
+test('pending, wrong admission and uncertain journal cannot reach trusted usage verification',async t=>{
+ for(const kind of ['pending','wrong','uncertain']){
+  const f=fixture(t);await f.service().reserve(session,target);const claim=f.claims()[0];if(kind!=='pending')recordFinish(f,claim,'t1',kind==='uncertain'?'uncertain':'succeeded',kind==='wrong'?'wrong':claim.operation_key);
+  const before=f.snapshot();let calls=0;const svc=settlement(f.db,async b=>{calls++;return measured(b);});await assert.rejects(svc.settle(session,settleTarget),/settlement_evidence_unavailable/);assert.equal(calls,0);assert.deepEqual(f.snapshot(),before);
+ }
+});
+test('duplicate measured provider response across tasks rolls back second settlement',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);await f.service().reserve(session,{...target,taskId:'t2'});
+ for(const claim of f.claims())recordFinish(f,claim,claim.task_id);await settlement(f.db).settle(session,settleTarget);const before=f.snapshot();
+ await assert.rejects(settlement(f.db).settle(session,{...settleTarget,taskId:'t2'}),/UNIQUE constraint failed/);assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,1);
+});
+test('settlement metadata insertion failure rolls back counters and marker',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);recordFinish(f,f.claims()[0]);const before=f.snapshot();f.db.exec("CREATE TRIGGER reject_settlement BEFORE INSERT ON core_task_budget_settlements BEGIN SELECT RAISE(ABORT,'settlement_failure'); END");
+ await assert.rejects(settlement(f.db).settle(session,settleTarget),/settlement_failure/);assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);f.db.exec('DROP TRIGGER reject_settlement');assert.equal((await settlement(f.db).settle(session,settleTarget)).status,'settled');
+});
+test('wrong scope, salt change and concurrent attempts cannot release extra capacity',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);recordFinish(f,f.claims()[0]);const before=f.snapshot();await assert.rejects(settlement(f.db).settle({id:'u2'},settleTarget),/journal_not_found/);await assert.rejects(settlement(f.db,undefined,'wrong-salt').settle(session,settleTarget),/settlement_unavailable/);assert.deepEqual(f.snapshot(),before);
+ const svc=settlement(f.db),results=await Promise.allSettled([svc.settle(session,settleTarget),svc.settle(session,settleTarget)]);assert.equal(results.filter(x=>x.status==='fulfilled').length,1);assert.equal(records(f.db).length,1);assert.equal(f.snapshot().find(x=>x.subject===counter).units,3);
 });

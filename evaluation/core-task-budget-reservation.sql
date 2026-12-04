@@ -17,3 +17,11 @@ CREATE TABLE core_task_budget_reservations (
   PRIMARY KEY(user_id,workspace_id,task_id),
   FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE
 );
+
+-- Verified usage metadata only; no second debit and no raw provider response.
+CREATE TABLE core_task_budget_settlements (
+  operation_key TEXT PRIMARY KEY REFERENCES core_task_budget_reservations(operation_key) ON DELETE CASCADE,
+  provider_request_digest TEXT NOT NULL UNIQUE CHECK(length(provider_request_digest)=64),
+  actual_micro_usd INTEGER NOT NULL CHECK(typeof(actual_micro_usd)='integer' AND actual_micro_usd BETWEEN 1 AND 9007199254740991),
+  evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64)
+);
