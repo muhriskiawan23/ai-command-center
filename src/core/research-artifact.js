@@ -1,15 +1,9 @@
-import { json } from '../http.js';
+import { json, sha256Hex } from '../http.js';
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const validDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const providers = new Set(['brave', 'exa', 'tavily']);
 const coverage = new Set(['page_read', 'provider_excerpt', 'citation_only']);
-const encoder = new TextEncoder();
-
-async function hash(text) {
-  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(text));
-  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-}
 
 function encodeEvidence(evidence) {
   if (evidence?.version !== 1 || !providers.has(evidence.provider) ||
@@ -57,18 +51,18 @@ const receiptScope = `
 
 // Internal entry point for a trusted Research completion handler. The caller
 // supplies server-derived scope and validator output, never a client receipt.
-export async function publishResearchEvidence(db, scope, evidence) {
+export async function prepareResearchPublication(db, scope, evidence) {
   const { userId, workspaceId, taskId, revision, receiptRef } = scope ?? {};
   if (![userId, workspaceId, taskId, receiptRef].every(validId) ||
       !Number.isSafeInteger(revision) || revision < 1 || revision > 512) {
     throw new TypeError('invalid_research_producer_scope');
   }
   const evidenceJson = encodeEvidence(evidence);
-  const digest = await hash(evidenceJson);
-  const artifactId = 'research:' + await hash(JSON.stringify([userId, workspaceId, taskId, revision, receiptRef]));
+  const digest = await sha256Hex(evidenceJson);
+  const artifactId = 'research:' + await sha256Hex(JSON.stringify([userId, workspaceId, taskId, revision, receiptRef]));
   const now = Math.floor(Date.now() / 1000);
   const scopeArgs = [userId, workspaceId, taskId, revision, receiptRef];
-  const result = await db.batch([
+  const statements = [
     db.prepare(`INSERT INTO core_artifacts(id,user_id,workspace_id,task_id,kind,created_at)
       SELECT ?6,?1,?2,?3,'research',?7 ${receiptScope}
       ON CONFLICT(id) DO NOTHING`).bind(...scopeArgs, artifactId, now),
@@ -87,11 +81,18 @@ export async function publishResearchEvidence(db, scope, evidence) {
       WHERE v.user_id=?1 AND v.workspace_id=?2 AND v.artifact_id=?6 AND v.version=1 AND v.digest=?7
         AND EXISTS (SELECT 1 ${receiptScope})`)
       .bind(...scopeArgs, artifactId, digest)
-  ]);
-  if (!result.every(row => row.success === true) || result[3].results?.[0]?.evidence_json !== evidenceJson) {
+  ];
+  return { statements, reference: { artifactId, version: 1, digest },
+    verified: result => result?.results?.[0]?.evidence_json === evidenceJson };
+}
+
+export async function publishResearchEvidence(db, scope, evidence) {
+  const publication = await prepareResearchPublication(db, scope, evidence);
+  const result = await db.batch(publication.statements);
+  if (!result.every(row => row.success === true) || !publication.verified(result.at(-1))) {
     throw new Error('research_evidence_publication_rejected');
   }
-  return { artifactId, version: 1, digest };
+  return publication.reference;
 }
 
 function validReference(scope, ref) {
@@ -119,7 +120,7 @@ export async function readStudioResearchEvidence(db, scope, ref) {
     .bind(scope.targetTaskId, scope.userId, scope.workspaceId, ref.artifactId, ref.digest).first();
   if (!row) return null;
   if (!validId(row.receipt_ref) || typeof row.evidence_json !== 'string' ||
-      row.evidence_json.length > 16384 || await hash(row.evidence_json) !== ref.digest) {
+      row.evidence_json.length > 16384 || await sha256Hex(row.evidence_json) !== ref.digest) {
     throw new Error('research_evidence_integrity_failed');
   }
   const evidence = JSON.parse(row.evidence_json);

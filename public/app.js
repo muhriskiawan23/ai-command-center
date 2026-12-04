@@ -40,6 +40,12 @@ function markdown(input) {
     }
     if(controls.edit&&!fileMessage.attachment){const editBtn=document.createElement("button");editBtn.type="button";editBtn.className="message-action edit-message";editBtn.textContent="Edit & kirim";editBtn.addEventListener("click",()=>replaceLastTurn("edit",visibleContent));actions.append(editBtn)}
     if(controls.regenerate){const regenBtn=document.createElement("button");regenBtn.type="button";regenBtn.className="message-action regenerate-message";regenBtn.textContent="Buat ulang";regenBtn.addEventListener("click",()=>replaceLastTurn("regenerate",content));actions.append(regenBtn)}
+    if(role==="assistant"&&state===AppState.AUTH&&controls.researchEvidenceAvailable===true&&controls.responseId&&controls.conversationId){
+      const studio=document.createElement("button");
+      studio.type="button";studio.className="message-action";studio.textContent="Bukti di Studio";
+      studio.addEventListener("click",()=>openStudioEvidence(controls.conversationId,controls.responseId));
+      actions.append(studio);
+    }
     body.append(actions);
     if(role==="assistant"&&state===AppState.AUTH&&controls.responseId&&controls.conversationId){
       const feedback=document.createElement("div");feedback.className="answer-feedback";
@@ -337,6 +343,7 @@ let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequ
 /* Shared Tasks: a read-only, session-bound Studio view. No automatic polling. */
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false;
 function resetCoreTasks(){
+  closeStudioEvidence();
   coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;
   $("sidebarTasks").disabled=true;$("sidebarTasks").title="Coming soon";$("sidebarTasksState").textContent="Coming soon";
   $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";
@@ -409,6 +416,53 @@ function closeCoreTasks(){
   if($("coreTasksDialog").open)$("coreTasksDialog").close();
 }
 
+let studioEvidenceRequest=null;
+function closeStudioEvidence(){
+  studioEvidenceRequest?.abort();
+  studioEvidenceRequest=null;
+  $("studioEvidenceList").replaceChildren();
+  $("studioEvidenceStatus").textContent="";
+  if($("studioEvidenceDialog").open)$("studioEvidenceDialog").close();
+}
+const studioCoverage=Object.freeze({page_read:"Halaman dibaca",provider_excerpt:"Cuplikan pencarian",citation_only:"Referensi sitasi"});
+const studioProviders=Object.freeze({brave:"Brave",exa:"Exa",tavily:"Tavily"});
+async function openStudioEvidence(conversationId,responseId){
+  if(state!==AppState.AUTH||!currentUser?.id)return;
+  closeStudioEvidence();
+  const owner=currentUser.id,controller=new AbortController();
+  studioEvidenceRequest=controller;
+  const dialog=$("studioEvidenceDialog"),status=$("studioEvidenceStatus"),list=$("studioEvidenceList");
+  const active=()=>studioEvidenceRequest===controller&&state===AppState.AUTH&&currentUser?.id===owner&&dialog.open;
+  status.textContent="Memuat bukti riset…";
+  dialog.showModal();
+  try{
+    const params=new URLSearchParams({conversationId,responseId});
+    const response=await fetch(API+"/api/core/studio/chat-evidence?"+params,{
+      credentials:"same-origin",cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
+    });
+    if(!active())return;
+    if(response.status===401){expireSession();return;}
+    if(response.status===404){status.textContent="Bukti riset tidak tersedia.";return;}
+    if(!response.ok)throw Error("evidence read failed");
+    const data=await response.json();
+    if(!active())return;
+    const evidence=data?.evidence;
+    if(data?.version!==1||evidence?.version!==1||!Object.hasOwn(studioProviders,evidence.provider)||
+       !Array.isArray(evidence.sources)||!evidence.sources.length||evidence.sources.length>128)throw Error("invalid evidence");
+    const fragment=document.createDocumentFragment();
+    for(const source of evidence.sources){
+      if(!Number.isSafeInteger(source?.sourceId)||source.sourceId<1||!Object.hasOwn(studioCoverage,source.coverage))throw Error("invalid source");
+      const item=document.createElement("li");
+      item.textContent="["+source.sourceId+"] "+studioCoverage[source.coverage]+(source.truncated===true?" · Terpotong":"");
+      fragment.append(item);
+    }
+    list.replaceChildren(fragment);
+    status.textContent=studioProviders[evidence.provider]+" · "+evidence.sources.length+" sumber";
+  }catch{
+    if(active())status.textContent="Bukti riset belum dapat dimuat.";
+  }
+}
+
 /* navSeq: setiap navigasi chat menaikkan penghitung ini; pemuatan yang tertimpa navigasi lebih baru dibatalkan. */
 let navSeq=0,loadingChat=false;
 let composeAgent="coordinator",composeImageMode="auto";
@@ -439,6 +493,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
+  closeStudioEvidence();
   clearDraftQueue();
   resetComposerIntent();
   navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();lockComposer();
@@ -887,6 +942,7 @@ async function openRemoteChat(cid){
 }
 window.addEventListener("popstate",e=>{
   if($("coreTasksDialog").open)closeCoreTasks();
+  closeStudioEvidence();
   const s=e.state;
   if(memoryOpen&&s?.overlay!=="memory"){
     closeMemoryDom(s?.overlay!=="account");
@@ -941,7 +997,7 @@ function closeDrawer(){
 menuBtn.addEventListener("click",()=>drawerOpen?closeDrawer():openDrawer());
 $("drawerClose").addEventListener("click",closeDrawer);
 backdrop.addEventListener("click",closeDrawer);
-document.addEventListener("keydown",e=>{if(e.key!=="Escape"||$("coreTasksDialog").open)return;if(memoryOpen){e.preventDefault();closeMemory()}else if(drawerOpen){e.preventDefault();closeDrawer()}});
+document.addEventListener("keydown",e=>{if(e.key!=="Escape"||$("coreTasksDialog").open||$("studioEvidenceDialog").open)return;if(memoryOpen){e.preventDefault();closeMemory()}else if(drawerOpen){e.preventDefault();closeDrawer()}});
 mq.addEventListener("change",()=>{if(!isDrawerMode())closeDrawerDom(false);syncInert()});
 
 /* ---------- 5b. Memori (opsional, hanya akun login) ---------- */
@@ -1121,6 +1177,7 @@ function hydrateChatImageTurns(messages,imageJobs){
   }).map(({item})=>item);
 }
 async function showChat(cid){
+  closeStudioEvidence();
   const c=conversations.find(x=>x.id===cid);if(!c)return false;
   const seq=++navSeq;
   if(state===AppState.AUTH&&!c.loaded&&c.serverId){
@@ -1135,7 +1192,7 @@ async function showChat(cid){
   if(seq!==navSeq)return null;
   clearDraftQueue();resetComposerIntent();
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
-  for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
+  for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,researchEvidenceAvailable:m.researchEvidenceAvailable,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
   $("workflow").hidden=true;renderHistory();draftFollow=true;jumpChatBottom();
   return true;
 }
@@ -1750,9 +1807,9 @@ async function submit(options={}){
     const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedCsv?.kind==="image-vision",event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
-    chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
+    chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,researchEvidenceAvailable:data.researchEvidenceAvailable===true,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
     if(stillActive())await finishDraftAnimation(data.response,stillActive);
-    if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
+    if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null,researchEvidenceAvailable:data.researchEvidenceAvailable});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
@@ -1944,6 +2001,8 @@ $("sidebarTasks").addEventListener("click",openCoreTasks);
 $("coreTasksClose").addEventListener("click",closeCoreTasks);
 $("coreTasksRefresh").addEventListener("click",loadCoreTasks);
 $("coreTasksDialog").addEventListener("cancel",e=>{e.preventDefault();closeCoreTasks()});
+$("studioEvidenceClose").addEventListener("click",closeStudioEvidence);
+$("studioEvidenceDialog").addEventListener("cancel",e=>{e.preventDefault();closeStudioEvidence()});
 $("sidebarMemory").addEventListener("click",()=>{
   if(state!==AppState.AUTH){openMemory();return;}
   // Replace the drawer history entry with Memory instead of stacking a stale overlay.

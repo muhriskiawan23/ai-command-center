@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import worker from '../src/index.js';
+import { createD1, seedSession } from './e2e/harness.js';
+
+const origin = 'https://bor.example';
+const question = 'Cari berita terbaru tentang penelitian AI';
+const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
+const schema = ['core-workspace-schema.sql', 'core-task-journal.sql', 'core-artifact-handoff.sql',
+  'core-research-evidence.sql', 'core-chat-research.sql'];
+
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false } = {}) {
+  const DB = createD1();
+  t.after(() => DB.sqlite.close());
+  if (migrated) for (const file of schema) DB.sqlite.exec(readFileSync(new URL('../evaluation/' + file, import.meta.url), 'utf8'));
+  const owner = seedSession(DB, { id: 'owner', email: 'owner@example.invalid' });
+  const other = seedSession(DB, { id: 'other', email: 'other@example.invalid' });
+  let searchCalls = 0;
+  const env = {
+    DB, BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
+    BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
+    SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
+    BOR_SEARCH_TURN_DAILY_LIMIT_USER: '10', USAGE_SALT: 'synthetic-usage-fixture',
+    TAVILY_API_KEY: 'fixture-key', EXA_API_KEY: 'fake-exa', URL_READER_ENABLED: 'false',
+    CHAT_LIMITER: { limit: async () => ({ success: true }) },
+    SEARCH_FETCHER: async () => {
+      searchCalls++;
+      return Response.json({ results: sources ? [{ title: 'Synthetic public study',
+        url: 'https://publisher.example/research', content: 'Synthetic research excerpt.',
+        highlights: ['Synthetic research excerpt.'], published_date: new Date().toISOString() }] : [] });
+    },
+    AI: { run: async (_model, payload) => {
+      if (payload.messages[0].content.includes('Decide if the latest message needs a public web lookup')) {
+        return { response: JSON.stringify({ search: true, category: 'technology', query: question }) };
+      }
+      return { response: 'Penelitian sintetis ini menguji alur bukti riset pada aplikasi BOR AI. Hasilnya berasal dari data uji deterministik dalam workspace yang sama.\nIni jawaban deterministik dari stub AI untuk pengujian antarmuka. Jawaban sengaja dibuat cukup panjang dan berisi kalimat lengkap agar lolos pemeriksaan kualitas agent pada alur multi-agent.' };
+    } }
+  };
+  const fetch = (path, token = owner, { method = 'GET', body } = {}) => worker.fetch(new Request(origin + path, {
+    method, headers: { Origin: origin, 'Content-Type': 'application/json', ...(token ? { Cookie: '__Host-borai_session=' + token } : {}) },
+    body: body && JSON.stringify(body)
+  }), env);
+  const chat = (body = {}, token = owner) => fetch('/api/chat', token, { method: 'POST', body: { message: question, language: 'id', requestId, ...body } });
+  return { DB, fetch, chat, owner, other, searchCalls: () => searchCalls };
+}
+
+function studio({ conversationId, responseId }) {
+  return '/api/core/studio/chat-evidence?' + new URLSearchParams({ conversationId, responseId });
+}
+
+for (const tiered of [false, true]) {
+  test('saved ' + (tiered ? 'tiered' : 'legacy') + ' Research turn can be opened in Studio and replayed without a new search', async t => {
+    const { chat, fetch, searchCalls, other, DB } = fixture(t, { tiered });
+    const sent = await chat();
+    const result = await sent.json();
+    assert.equal(sent.status, 200, JSON.stringify(result));
+    assert.equal(result.researchEvidenceAvailable, true);
+    const read = await fetch(studio(result));
+    assert.equal(read.status, 200);
+    const visible = await read.json();
+    assert.equal(visible.evidence.provider, tiered ? 'exa' : 'tavily');
+    assert.ok(visible.evidence.sources.every(source => result.links.some(link => link.ok && link.sourceId === source.sourceId)));
+    assert.doesNotMatch(JSON.stringify(visible), /publisher|excerpt\./);
+    assert.equal((await fetch(studio(result), other)).status, 404);
+    assert.equal((await fetch(studio(result), null)).status, 401);
+    assert.equal((await fetch(studio({ ...result, conversationId: 'wrong-chat-id' }))).status, 404);
+    const history = await (await fetch('/api/conversations/' + result.conversationId)).json();
+    assert.equal(history.messages.find(message => message.id === result.responseId).researchEvidenceAvailable, true);
+    assert.equal((await (await chat()).json()).researchEvidenceAvailable, true);
+    assert.equal(searchCalls(), 1);
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_chat_research').get().count, 1);
+    assert.equal((await fetch('/api/conversations/' + result.conversationId, undefined, { method: 'DELETE' })).status, 200);
+    assert.equal((await fetch(studio(result))).status, 404);
+    for (const table of ['core_chat_research', 'core_research_evidence', 'core_tasks', 'core_workspaces']) {
+      assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM ' + table).get().count, 0);
+    }
+  });
+}
+
+test('disabled gate, missing optional schema, guest, and empty search do not publish', async t => {
+  for (const [config, guest] of [[{ enabled: false }, false], [{ migrated: false }, false], [{ sources: false }, false], [{}, true]]) {
+    const { chat, DB } = fixture(t, config);
+    const sent = await chat({}, guest ? null : undefined);
+    const result = await sent.json();
+    assert.equal(sent.status, 200);
+    assert.equal(result.saved, !guest);
+    assert.equal(result.researchEvidenceAvailable, undefined);
+    if (config.migrated !== false) assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_chat_research').get().count, 0);
+  }
+});
+
+test('a failed D1 publication rolls back Core rows and preserves the saved chat', async t => {
+  const { chat, DB } = fixture(t);
+  DB.sqlite.exec("CREATE TRIGGER fail_research BEFORE INSERT ON core_research_evidence BEGIN SELECT RAISE(ABORT,'fixture'); END");
+  const result = await (await chat()).json();
+  assert.equal(result.saved, true);
+  assert.equal(result.researchEvidenceAvailable, undefined);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_tasks').get().count, 0);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM messages').get().count, 2);
+});
+
+test('regenerating a response removes only its old evidence from the conversation workspace', async t => {
+  const { chat, fetch, DB } = fixture(t);
+  const first = await (await chat()).json();
+  const next = await (await chat({ conversationId: first.conversationId, requestId: 'db05c443-222a-4de5-8da8-d0d9dc800388' })).json();
+  const replacement = await (await chat({ conversationId: first.conversationId, replaceLastTurn: true,
+    requestId: 'ac7eab0f-1f59-464d-96d5-0ac6cd52154f' })).json();
+  assert.equal(replacement.researchEvidenceAvailable, true);
+  assert.notEqual(next.responseId, replacement.responseId);
+  assert.equal((await fetch(studio(next))).status, 404);
+  assert.equal((await fetch(studio(first))).status, 200);
+  assert.equal((await fetch(studio(replacement))).status, 200);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_workspaces').get().count, 1);
+  assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+});

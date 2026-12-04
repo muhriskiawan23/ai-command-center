@@ -16,6 +16,7 @@ import { chatCapacityStatus } from "./chat-capacity-status.js";
 import { handleImageRoute, imageConfig, consumeImageQueue, cleanupImageJobs, listChatImageJobs } from "./image-jobs.js";
 import { handleCoreTasksRequest } from "./core/task-view.js";
 import { handleStudioResearchArtifact } from "./core/research-artifact.js";
+import { handleStudioChatEvidence, listChatResearchResponses, recordSavedChatResearch } from "./core/chat-research.js";
 import { imageIntent } from "../public/image-intent.js";
 import { safeError, safeAiBindingFailure } from "./safe-error.js";
 import { validateCustomization, customizationNotice } from "./customization.js";
@@ -1472,6 +1473,12 @@ async function handleConversationRoute(request, env, url) {
       links: row.links_json ? safeParseLinks(row.links_json) : [],
       feedback: row.feedback_rating ? { rating: row.feedback_rating, reason: row.feedback_reason || "" } : null
     }));
+    if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED === "true" && messages.length) {
+      try {
+        const responses = await listChatResearchResponses(env.DB, user.id, conversationId, MESSAGES_PAGE_MAX);
+        for (const message of messages) if (responses.has(message.id)) message.researchEvidenceAvailable = true;
+      } catch { /* Optional evidence storage can be unavailable while chat remains readable. */ }
+    }
     // The original text history stays readable even if an optional image
     // migration is missing or an image query encounters transient D1 errors.
     let imageJobs = [], imageHistoryUnavailable = false;
@@ -1589,7 +1596,16 @@ async function findSavedChatRequest(env, user, requestId, expectedMessage) {
       return { conflict: true };
     if (!row.response_id || typeof row.response !== "string" || !row.response)
       return { incomplete: true };
-    return { conversationId: row.conversation_id, responseId: Number(row.response_id), response: row.response, links: row.links_json ? safeParseLinks(row.links_json) : [] };
+    let researchEvidenceAvailable = false;
+    if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED === "true") {
+      try {
+        const savedEvidence = await env.DB.prepare("SELECT 1 AS available FROM core_chat_research WHERE user_id=? AND conversation_id=? AND response_id=?")
+          .bind(user.id, row.conversation_id, row.response_id).first();
+        researchEvidenceAvailable = savedEvidence?.available === 1;
+      } catch { /* A chat replay does not depend on optional evidence storage. */ }
+    }
+    return { conversationId: row.conversation_id, responseId: Number(row.response_id), response: row.response,
+      links: row.links_json ? safeParseLinks(row.links_json) : [], researchEvidenceAvailable };
   } catch (error) {
     if (/no such column/i.test(String(error?.message))) return null;
     throw error;
@@ -1816,6 +1832,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       } });
     }
     if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
+    if (url.pathname === "/api/core/studio/chat-evidence") return handleStudioChatEvidence(request, env, getSession);
     if (url.pathname === "/api/core/studio/research-artifact") return handleStudioResearchArtifact(request, env, getSession);
     if (url.pathname.startsWith("/api/images/") || url.pathname.startsWith("/api/files/")) {
       try { return await handleImageRoute(request, env, url, { getSession, sameOrigin, readJsonRequest }); }
@@ -1991,7 +2008,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           const saved = await findSavedChatRequest(env, user, body.requestId, message);
           if (saved?.conflict) return json({ error: "ID permintaan sudah digunakan untuk pesan berbeda.", code: "chat_request_id_conflict" }, 409);
           if (saved?.incomplete) return json({ error: "Permintaan sebelumnya belum memiliki pasangan jawaban tersimpan. Muat ulang riwayat sebelum mengulang.", code: "chat_turn_incomplete" }, 409);
-          if (saved) return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true });
+          if (saved) return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
         } catch (error) {
           console.error("Chat idempotency lookup failed:", safeError(error));
           return json({ error: "Status permintaan sebelumnya tidak dapat diperiksa. Coba muat ulang riwayat chat." }, 503);
@@ -2143,6 +2160,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       let pages = "";
       let links = [];
       const toolActivity = [];
+      let sharedResearchEvidence = null;
       const pdfContext = document ? buildPdfContext(document) : "";
       const spreadsheetContext = spreadsheet ? buildSpreadsheetContext(spreadsheet) : "";
       const presentationContext = presentation ? buildPresentationContext(presentation) : "";
@@ -2203,6 +2221,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
         const research = buildResearchContext(search, links.length + 1);
         const summary = summarizeResearchEvidence(search, research);
+        if (summary.available) sharedResearchEvidence = summary.evidence;
         const provider = search.provider === "exa" ? "Exa" : search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined;
         onActivity?.("web_search", summary.available ? "completed" : "unavailable", provider);
         toolActivity.push({ tool: "web_search", status: summary.available ? "completed" : "unavailable", provider: provider || "Other", count: summary.count });
@@ -2241,6 +2260,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
               const count = summary.count;
               tieredEvidence = summary.available;
               if (tieredEvidence) {
+                sharedResearchEvidence = summary.evidence;
                 pages = [pages, evidence.context].filter(Boolean).join("\n\n");
                 links.push(...evidence.sources);
               } else {
@@ -2452,7 +2472,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
                 const saved = await findSavedChatRequest(env, user, body.requestId, message);
                 if (saved && !saved.incomplete && !saved.conflict) {
                   await refundUsage(env, usage.day, usage.charges);
-                  return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true });
+                  return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
                 }
               } catch (lookupError) { console.error("Chat idempotency recovery failed:", safeError(lookupError)); }
             }
@@ -2461,6 +2481,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             result.saveWarning = localizedChatNotice(language, "saveWarning");
           }
         } else result.saved = false;
+        if (result.saved && sharedResearchEvidence && env.BOR_CORE_RESEARCH_HANDOFF_ENABLED === "true" && !request.signal.aborted) {
+          try {
+            if (await recordSavedChatResearch(env.DB, user.id, result, sharedResearchEvidence)) result.researchEvidenceAvailable = true;
+          } catch (error) {
+            console.error("Research evidence publication failed:", safeError(error));
+          }
+        }
         if (links.length) result.links = links;
         if (toolActivity.length) result.toolActivity = toolActivity;
         const draft = planFeedbackForm(message);
