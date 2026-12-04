@@ -1,0 +1,34 @@
+// BOR-010: read-only next-step classifier over a trusted journal snapshot.
+// No execution permission, reservation, clock scheduling or external dispatch.
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
+const integer=x=>Number.isSafeInteger(x)&&x>=0;
+export function inspectTaskReadiness({context,state,registry,now,allowedPermissions}={}){
+  if(context?.version!==1||state?.version!==1||context.principal?.kind!=='user'||
+     !id(context.principal.subjectId)||!id(context.workspaceId)||!id(context.taskId)||context.taskId!==state.taskId||
+     !integer(now)||!integer(context.deadlineAt)||!integer(context.maxCostMicroUsd)||
+     !integer(state.revision)||!Array.isArray(state.steps)||!integer(context.maxSteps)||
+     context.maxSteps<1||context.maxSteps>64||state.steps.length<1||state.steps.length>context.maxSteps||
+     typeof registry?.get!=='function'||!Array.isArray(allowedPermissions)||allowedPermissions.length>256||!allowedPermissions.every(id))
+    throw new TypeError('invalid_scheduler_context');
+  const result=(status,steps=[])=>Object.freeze({taskId:state.taskId,expectedRevision:state.revision,status,steps:Object.freeze(steps.map(Object.freeze))});
+  if(state.status==='reconciliation_required')return result('reconciliation_required');
+  if(state.stopping||['succeeded','failed','cancelled'].includes(state.status))return result('stopped');
+  if(now>=context.deadlineAt)return result('deadline');
+  if(state.steps.some(s=>s.status==='running'))return result('wait_for_running'); // deliberately serial until conflict/lease design
+  const succeeded=new Set(state.steps.filter(s=>s.status==='succeeded').map(s=>s.id));
+  const permissions=new Set(allowedPermissions);
+  const ready=[];
+  for(const step of state.steps){
+    if(!['pending','awaiting_approval'].includes(step.status)||!step.dependsOn.every(x=>succeeded.has(x)))continue;
+    const d=registry.get(step.action);
+    let disposition;
+    if(!d||d.key!==step.action||!step.action.startsWith(step.capability+'.'))disposition='unknown_action';
+    else if(!permissions.has(d.permission))disposition='permission_required';
+    else if(d.maxCostMicroUsd>context.maxCostMicroUsd)disposition='cost_ceiling';
+    else if(d.requiresApproval||step.capability==='forge'||step.status==='awaiting_approval')
+      disposition=step.approvalRef?'approval_verification_required':'approval_required';
+    else disposition='admission_required';
+    ready.push({stepId:step.id,action:step.action,disposition});
+  }
+  return result(ready.length?'candidates':'no_ready_step',ready);
+}
