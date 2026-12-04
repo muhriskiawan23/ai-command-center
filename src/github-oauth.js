@@ -220,7 +220,7 @@ async function chatGitHubContext(user, env) {
 const forgeNumericId = value => typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
 const forgeProviderId = value => Number.isSafeInteger(value) && value > 0 ? String(value)
   : forgeNumericId(value) ? value : null;
-export async function verifyForgeRepositoryIdentity(user, env, target) {
+async function resolveForgeRepositoryScope(user, env, target) {
   const denied = reason => Object.freeze({ verified: false, reason });
   if (typeof user?.id !== "string" || !user.id || user.id.length > 128 ||
       !target || !["githubUserId","appId","installationId","repositoryId"].every(key => forgeNumericId(target[key])) ||
@@ -254,14 +254,99 @@ export async function verifyForgeRepositoryIdentity(user, env, target) {
     if (repositories.error || !Array.isArray(list) || list.length > 100) return denied("repository_unverified");
     const found = list.filter(item => forgeProviderId(item?.id) === repositoryId);
     if (found.length !== 1) return denied("repository_unverified");
-    const latest = await loadConnection({ id: ownerId }, env);
-    if (!current(latest) || latest.encrypted_access_token !== encrypted ||
-        latest.access_token_expires_at !== expiresAt || latest.updated_at !== updatedAt)
-      return denied("connection_changed");
-    // Only stable identifiers leave this adapter; never pass bearer tokens,
-    // provider payloads, permissions or repository content to BOR Core.
-    return Object.freeze({ verified: true, userId: ownerId, githubUserId, appId, installationId, repositoryId });
+    const stillCurrent = async () => {
+      const latest = await loadConnection({ id: ownerId }, env);
+      return current(latest) && latest.encrypted_access_token === encrypted &&
+        latest.access_token_expires_at === expiresAt && latest.updated_at === updatedAt;
+    };
+    if (!await stillCurrent()) return denied("connection_changed");
+    const identity = Object.freeze({ verified: true, userId: ownerId, githubUserId, appId, installationId, repositoryId });
+    // Private scope closure; never return the token to a caller.
+    return { identity, token, fullName: found[0].full_name, stillCurrent };
   } catch { return denied("identity_unavailable"); }
+}
+
+export async function verifyForgeRepositoryIdentity(user, env, target) {
+  const scope = await resolveForgeRepositoryScope(user, env, target);
+  return scope.identity ?? scope;
+}
+
+// Internal read-only evidence bridge. Both target and evaluator MUST be supplied
+// by the trusted server, not a browser/model. No route or runner dispatch.
+// Only a boolean leaves the bridge; no bearer token or provider payload does.
+export async function withForgeDraftEvidenceReader(user, env, admission, receipt, reviewedPaths, evaluate) {
+  const sha = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+  const pathOK = value => typeof value === "string" && value.length <= 240 &&
+    /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(value) && value.split("/").every(x => x !== "." && x !== "..");
+  if (!admission || !receipt || admission.userId !== user?.id ||
+      admission.bindingVersion !== 2 || admission.action !== "forge.pull_request" ||
+      admission.baseRef !== "refs/heads/main" || !sha(admission.baseSha) || !sha(receipt.headSha) ||
+      receipt.repositoryId !== admission.repositoryId || receipt.baseSha !== admission.baseSha ||
+      !Number.isSafeInteger(receipt.pullRequest) || receipt.pullRequest < 1 ||
+      receipt.outcome !== "draft_verified" || !Array.isArray(reviewedPaths) ||
+      reviewedPaths.length < 1 || reviewedPaths.length > 16 || !reviewedPaths.every(pathOK) ||
+      new Set(reviewedPaths).size !== reviewedPaths.length || typeof evaluate !== "function") return false;
+  const target = Object.freeze({...admission}), claim = Object.freeze({...receipt}), paths = Object.freeze([...reviewedPaths]);
+  let active = true, calls = 0;
+  try {
+    const scope = await resolveForgeRepositoryScope(user, env, target);
+    if (!scope.identity || typeof scope.fullName !== "string" ||
+        !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(scope.fullName)) return false;
+    const repoPath = "/repos/" + scope.fullName.split("/").map(encodeURIComponent).join("/");
+    const deadline = Date.now() + 30000;
+    const trees = new Set(), blobs = new Set();
+    const commitIds = new Set([target.baseSha,claim.headSha]);
+    const fetchJson = async suffix => {
+      const left = deadline - Date.now();
+      if (!active || ++calls > 24 || left <= 0) throw Error("forge_read_limit");
+      const response = await fetch(GITHUB_API + repoPath + suffix, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(Math.min(left,8000)),
+        headers: {Accept:"application/vnd.github+json","User-Agent":"BOR-AI",
+          Authorization:"Bearer "+scope.token,"X-GitHub-Api-Version":"2022-11-28"}
+      });
+      if (!response.ok || !response.body) throw Error("forge_read_failed");
+      const reader = response.body.getReader(), chunks = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const {done,value} = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > 2000000) throw Error("forge_response_limit");
+          chunks.push(value);
+        }
+      } catch (error) { try { await reader.cancel(); } catch {} throw error; }
+      const bytes = new Uint8Array(total);
+      let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+      return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+    };
+    const repoMatches = data => forgeProviderId(data?.id) === target.repositoryId &&
+      typeof data.full_name === "string" && data.full_name.toLowerCase() === scope.fullName.toLowerCase();
+    if (!repoMatches(await fetchJson(""))) return false;
+    const read = async (operation,args) => {
+      if (!active || args?.repositoryId !== target.repositoryId) throw Error("forge_scope_mismatch");
+      if (operation === "pull" && args.number === claim.pullRequest)
+        return fetchJson("/pulls/"+claim.pullRequest);
+      if (operation === "commit" && commitIds.has(args.sha)) {
+        const data = await fetchJson("/git/commits/"+args.sha);
+        if(data?.sha!==args.sha||!sha(data.tree?.sha))throw Error("forge_commit_mismatch");
+        trees.add(data.tree.sha);return data;
+      }
+      if (operation === "tree" && trees.has(args.sha)) {
+        const data = await fetchJson("/git/trees/"+args.sha+"?recursive=1");
+        if(data?.sha!==args.sha||data.truncated!==false||!Array.isArray(data.tree)||data.tree.length>4000)throw Error("forge_tree_mismatch");
+        for(const entry of data.tree)if(paths.includes(entry?.path)&&entry.type==="blob"&&
+          ["100644","100755"].includes(entry.mode)&&sha(entry.sha))blobs.add(entry.sha);
+        return data;
+      }
+      if(operation==="blob"&&blobs.has(args.sha))return fetchJson("/git/blobs/"+args.sha);
+      throw Error("forge_operation_denied");
+    };
+    const result = await evaluate({admission:target,receipt:claim,reviewedPaths:paths,read});
+    if(result!==true||!repoMatches(await fetchJson(""))||!await scope.stillCurrent())return false;
+    return true;
+  } catch { return false; }
+  finally { active=false; }
 }
 
 export async function hasGitHubChatConnection(user, env) {
