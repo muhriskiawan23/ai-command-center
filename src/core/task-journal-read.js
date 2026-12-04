@@ -1,0 +1,44 @@
+// Read-only D1-shaped journal snapshot. Caller must authenticate the owner
+// and check workspace access. No route, dispatch, receipt verification or writes.
+import {createTaskState,applyTaskEvent} from './task-state.js';
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
+const revision=x=>Number.isSafeInteger(x)&&x>=0&&x<=512;
+const fields=new Map([
+ ['cancel_requested',[]],['wait_for_approval',['stepId']],
+ ['approval_observed',['stepId','approvalRef']],
+ ['start',['stepId','runId','admissionRef']],['finish',['stepId','runId','receiptRef','outcome']]
+]);
+function eventFrom(text,taskId,expectedRevision){
+ if(typeof text!=='string'||text.length>4096)throw Error('invalid_journal_event');
+ const e=JSON.parse(text),keys=fields.get(e?.type);
+ if(!keys||e.taskId!==taskId||e.expectedRevision!==expectedRevision||
+    Object.keys(e).length!==3+keys.length||!keys.every(k=>Object.hasOwn(e,k)&&id(e[k])))throw Error('invalid_journal_event');
+ return e;
+}
+export async function readTaskJournalSummary(db,scope){
+ if(!scope||![scope.userId,scope.workspaceId,scope.taskId].every(id)||typeof db?.prepare!=='function')throw Error('invalid_journal_scope');
+ const {userId,workspaceId,taskId}=scope;
+ // One SQL snapshot avoids a plan/events race. Transfer the bounded plan once.
+ const result=await db.prepare(`SELECT j.revision AS journal_revision,
+   CASE WHEN e.revision IS NULL OR e.revision=1 THEN j.plan_json ELSE NULL END AS plan_json,
+   e.revision AS event_revision,e.event_json
+   FROM core_task_journals j LEFT JOIN core_task_events e
+   ON e.user_id=j.user_id AND e.workspace_id=j.workspace_id AND e.task_id=j.task_id
+   WHERE j.user_id=? AND j.workspace_id=? AND j.task_id=?
+   ORDER BY e.revision LIMIT 513`).bind(userId,workspaceId,taskId).all();
+ if(result?.success!==true||!Array.isArray(result.results)||result.results.length>512)throw Error('journal_read_unavailable');
+ const rows=result.results;
+ if(!rows.length)return null;
+ const first=rows[0],rev=first?.journal_revision;
+ if(!revision(rev)||rows.length!==Math.max(1,rev)||typeof first.plan_json!=='string'||first.plan_json.length>65536)throw Error('journal_inconsistent');
+ let state=createTaskState(taskId,{steps:JSON.parse(first.plan_json)});
+ if(rev===0){if(first.event_revision!==null||first.event_json!==null)throw Error('journal_inconsistent');}
+ else for(const [i,row] of rows.entries()){
+   if(row.journal_revision!==rev||row.event_revision!==i+1||(i>0&&row.plan_json!==null))throw Error('journal_inconsistent');
+   state=applyTaskEvent(state,eventFrom(row.event_json,taskId,i));
+ }
+ // Do not return stored event content, approval/admission/receipt references,
+ // policy, model names or payloads. This reflects recorded state only.
+ return Object.freeze({taskId,revision:state.revision,status:state.status,
+   steps:Object.freeze(state.steps.map(s=>Object.freeze({id:s.id,capability:s.capability,status:s.status})))});
+}
