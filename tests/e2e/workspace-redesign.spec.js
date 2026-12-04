@@ -3,7 +3,7 @@ async function enter(page,app){await page.goto(app.url);await page.locator('#con
 test('workspace uses the original logo, readable light surfaces and a bounded viewport',async({page,app})=>{
  await enter(page,app);
  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
- await expect(page.locator('.welcome-logo-img')).toHaveAttribute('src','/logo-mark.svg');
+ await expect(page.locator('#welcome h1')).toBeVisible();
  await expect(page.locator('.brand-logo')).toHaveAttribute('src','/logo-mark.svg');
  await expect(page.locator('.suggestion')).toHaveCount(4);
  await expect(page.locator('#planSelector')).toHaveCount(0);
@@ -90,5 +90,25 @@ test('plugin search covers connected and upcoming services and resets on close',
  await expect(page.locator('#pluginSearch')).toHaveValue('');
  await expect(dialog.locator('[data-plugin-kind="search"]')).toBeVisible();
  await expect(dialog.locator('[data-plugin-kind="notion"]')).toBeVisible();
+ expect(app.aiCalls).toHaveLength(0);
+});
+
+
+test('unified starters only prepare prompts and planned modules remain disabled',async({page,app})=>{
+ await enter(page,app);
+ const starters=page.locator('.unified-starters .suggestion');
+ await expect(starters).toHaveCount(4);
+ for(let i=0;i<4;i++){
+  const button=starters.nth(i);
+  const draft=await button.getAttribute('data-prompt');
+  await button.click();
+  await expect(page.locator('#prompt')).toHaveValue(draft);
+ }
+ await page.locator('#topbarNewChat').click();
+ await expect(page.locator('#welcome')).toBeVisible();
+ if(drawerMode(page)) await page.locator('#menuBtn').click();
+ await expect(page.locator('.unified-nav button:disabled')).toHaveCount(4);
+ await page.locator('#sidebarMemory').click();
+ await expect(page.locator('#memoryPanel')).toBeHidden();
  expect(app.aiCalls).toHaveLength(0);
 });

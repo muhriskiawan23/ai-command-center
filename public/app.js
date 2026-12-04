@@ -812,7 +812,7 @@ async function openRemoteChat(cid){
 window.addEventListener("popstate",e=>{
   const s=e.state;
   if(memoryOpen&&s?.overlay!=="memory"){
-    closeMemoryDom(false);
+    closeMemoryDom(s?.overlay!=="account");
     if(s?.overlay==="account"&&state===AppState.AUTH&&!accountDialog.open){accountDialog.showModal();accountView("home");}
     return;
   }
@@ -1861,6 +1861,18 @@ promptEl.addEventListener("input",resizePrompt);
 window.addEventListener("resize",resizePrompt);
 window.visualViewport?.addEventListener("resize",resizePrompt);
 $("newChat").addEventListener("click",newChat);
+$("topbarNewChat").addEventListener("click",newChat);
+$("sidebarMemory").addEventListener("click",()=>{
+  if(state!==AppState.AUTH){openMemory();return;}
+  // Replace the drawer history entry with Memory instead of stacking a stale overlay.
+  if(drawerOpen){
+    closeDrawerDom(false);
+    menuBtn.focus();
+    history.replaceState({borai:1,overlay:"memory",route:currentRoute()},"",location.href);
+    openMemoryDom();loadMemory();return;
+  }
+  openMemory();
+});
 $("exportConversation").addEventListener("click",exportConversationFile);
 $("printConversation").addEventListener("click",printConversation);
 $("clearHistory").addEventListener("click",clearHistory);
