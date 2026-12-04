@@ -13,6 +13,11 @@ const admittedDispatch = `FROM core_local_openai_dispatches AS d
   WHERE r.user_id=?1 AND r.workspace_id=?2 AND r.task_id=?3
     AND d.operation_key=?4 AND d.run_id=?5 AND d.project_ref=?6 AND r.provider='openai'
     AND d.binding_digest=r.binding_digest AND d.pricing_digest=r.pricing_digest AND d.model_id=r.model_id
+    AND j.revision BETWEEN 1 AND 512
+    AND EXISTS (SELECT 1 FROM core_task_events AS history
+      WHERE history.user_id=r.user_id AND history.workspace_id=r.workspace_id AND history.task_id=r.task_id
+      GROUP BY history.user_id,history.workspace_id,history.task_id
+      HAVING COUNT(*)=j.revision AND MIN(history.revision)=1 AND MAX(history.revision)=j.revision)
     AND e.revision<=j.revision AND json_extract(e.event_json,'$.type')='start'
     AND json_extract(e.event_json,'$.taskId')=r.task_id
     AND json_extract(e.event_json,'$.expectedRevision')=r.expected_revision
