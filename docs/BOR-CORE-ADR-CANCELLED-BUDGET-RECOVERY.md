@@ -1,6 +1,6 @@
 # BOR Core decision record for pre-start budget recovery
 
-Status: F4/G4 synthetic recovery and a live OpenAI Background acceptance/readback were verified in staging. Provider cancellation and integration with the task journal remain open.
+Status: F4/G4 synthetic recovery, live OpenAI Background readback, and provider-confirmed cancellation with a held D1 reservation were verified in staging. Metered post-start cancellation settlement and a runtime release remain open.
 
 ## Decision
 
@@ -61,4 +61,12 @@ The project-scoped request used `gpt-6-luna`, fixed synthetic text, standard ser
 
 The relay, schedule, D1 fixture, and temporary Worker versions were removed. Luna staging returned to v42 as its sole active version. Cloudflare requires a newer upload to delete its latest version, so an undeployed v47 copy restored future binding inheritance. The 42 modules and 12 bindings matched v42, including version-pinned inheritance of existing secrets. V3 staging stayed on v9. No BOR task balance or production record was written by the probe.
 
-The probe establishes live provider acceptance and later retrieval. G4 still needs an authorized provider cancellation observed through the task journal and an end-to-end reconciliation of the bound reservation. The [OpenAI background mode guide](https://developers.openai.com/api/docs/guides/background) describes temporary retrieval and storage with `store: false`.
+The probe establishes live provider acceptance and later retrieval. The [OpenAI background mode guide](https://developers.openai.com/api/docs/guides/background) describes temporary retrieval and storage with `store: false`.
+
+## Provider cancellation proof on 2026-12-05 WIB
+
+After separate owner approval, a private operator relay verified v48 at 0% traffic and the one-shot gate on a namespaced D1 fixture. OpenAI counted 27 synthetic input tokens, and the request capped output at 1,024 tokens and reserved a conservative US$0.00512. It used the OpenAI Background `2h` window to give the cancellation a chance to reach queued work.
+
+OpenAI accepted one generation as `queued`. The D1 adapter recorded the exact provider ID. The fixture advanced the scoped journal to revision 2 with a `cancel_requested` event and then sent one cancel request for the persisted ID. The provider returned `cancelled`. A later invocation independently retrieved `cancelled` with the same model and correlation. It replayed both journal events and verified both outbox entries and all three budget counters plus the reservation marker. OpenAI returned `usage: null`. The fixture therefore stayed `stopping` with the whole reservation held and zero settlement or release records. The token preflight count establishes the input bound but supplies no billed-usage evidence.
+
+Local recovery now rechecks the task, committed cancellation event, reservation and completion snapshot after the provider read. It reports provider-confirmed cancellation with or without metering while retaining the reservation for authorized settlement. The latest rehearsal removed the v48 candidate, relay, schedule and all 16 namespaced tables. v42 again serves all Luna staging traffic. Undeployed v49 matches v42 and preserves latest-version binding inheritance. G4 still requires a verified accounting path for cancelled work that has already started, including a policy for missing provider metering.

@@ -9,7 +9,7 @@ const global = 'provider:openai:backup:text:global:micro-usd';
 const pool = global + ':pool:user';
 const where = 'user_id=? AND workspace_id=? AND task_id=?';
 
-export function createLocalBudgetRecovery(db, {usageSalt} = {}) {
+export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}) {
   if (typeof usageSalt !== 'string' || !usageSalt) throw Error('recovery_config_required');
   const journal = createTaskJournal(db);
   const reservation = db.prepare('SELECT * FROM core_task_budget_reservations WHERE ' + where);
@@ -118,12 +118,16 @@ export function createLocalBudgetRecovery(db, {usageSalt} = {}) {
     return inconsistent();
   }
 
-  function assess(session, target, releaseCancelled) {
+  function recoveryScope(session, target) {
     if (!id(session?.id)) throw Error('authentication_required');
     if (!target || ![target.workspaceId, target.taskId].every(id) ||
         !Number.isSafeInteger(target.expectedRevision) || target.expectedRevision < 0 ||
         target.expectedRevision > 512) throw Error('invalid_recovery_target');
-    const scope = {userId: session.id, workspaceId: target.workspaceId, taskId: target.taskId};
+    return Object.freeze({userId: session.id, workspaceId: target.workspaceId, taskId: target.taskId});
+  }
+
+  function assess(session, target, releaseCancelled) {
+    const scope = recoveryScope(session, target);
     return journal.withSnapshot(scope, state => {
       if (state.revision !== target.expectedRevision) throw Error('stale_revision');
       const outcome = evaluate(state, [scope.userId, scope.workspaceId, scope.taskId], scope.userId, releaseCancelled);
@@ -132,8 +136,46 @@ export function createLocalBudgetRecovery(db, {usageSalt} = {}) {
     });
   }
 
+  async function inspectStoppingProvider(session, target) {
+    const scope = recoveryScope(session, target);
+    if (typeof providerEvidence?.inspect !== 'function') throw Error('recovery_provider_evidence_required');
+    const {expectedRevision} = target;
+    const keys = [scope.userId, scope.workspaceId, scope.taskId];
+    const readProof = () => journal.withSnapshot(scope, state => {
+      if (state.revision !== expectedRevision) throw Error('stale_revision');
+      const outcome = evaluate(state, keys, scope.userId, false);
+      if (outcome.budget !== 'held' ||
+          !['await_cancellation_evidence', 'reconciliation_required'].includes(outcome.status)) {
+        return {outcome};
+      }
+      const claim = reservation.get(...keys);
+      const step = state.steps.find(item => item.id === claim.step_id);
+      const cancelled = cancellationEvent.get(...keys, claim.expected_revision + 2);
+      if (!id(cancelled?.event_id) || JSON.parse(cancelled.event_json).type !== 'cancel_requested') return {outcome};
+      const binding = Object.freeze({scope, stepId: step.id, runId: step.runId, operationKey: claim.operation_key,
+        bindingDigest: claim.binding_digest, pricingDigest: claim.pricing_digest, modelId: claim.model_id});
+      return {outcome, binding, cancelled, claim, finished: completion.get(claim.operation_key)};
+    });
+    const initial = readProof();
+    if (!initial.binding) return initial.outcome;
+    const evidence = await Promise.resolve().then(() => providerEvidence.inspect(initial.binding)).catch(() => null);
+    const current = readProof();
+    if (JSON.stringify(initial) !== JSON.stringify(current)) return current.outcome;
+    if (evidence?.providerStatus !== 'cancelled') return current.outcome;
+    if (evidence.status === 'terminal_usage_unverified') {
+      return Object.freeze({...current.outcome, status: 'provider_cancelled_usage_unverified', providerStatus: 'cancelled'});
+    }
+    const {inputTokens, outputTokens, totalTokens} = evidence.usage ?? {};
+    if (evidence.status !== 'terminal_usage_observed' ||
+        ![inputTokens, outputTokens, totalTokens].every(Number.isSafeInteger) ||
+        inputTokens < 1 || outputTokens < 0 || inputTokens + outputTokens !== totalTokens) return current.outcome;
+    return Object.freeze({...current.outcome, status: 'provider_cancelled_usage_observed', providerStatus: 'cancelled',
+      usage: Object.freeze({inputTokens, outputTokens, totalTokens})});
+  }
+
   return Object.freeze({
     inspect: (session, target) => assess(session, target, false),
+    inspectStoppingProvider,
     releaseCancelled: (session, target) => assess(session, target, true)
   });
 }

@@ -459,19 +459,55 @@ test('a trusted acceptance after cancellation is durable and composes with the r
   f.db.close();
   const db = f.open(), receipts = dispatchReceipts(db);
   assert.deepEqual(receipts.recordAcceptance(session, intent.target, intent.response), first);
+  let metering = null;
   const evaluator = createOpenAIResponseEvidence({projectRef: evidenceConfig.projectRef,
     readDispatchReceipt: receipts.readDispatchReceipt,
     readResponse: async request => {
       assert.deepEqual(request, {projectRef: evidenceConfig.projectRef, responseId: intent.response.id});
       return {object: 'response', id: request.responseId, model: intent.response.model,
-        metadata: {bor_dispatch_correlation: intent.response.correlation}, status: 'cancelled', usage: null};
+        metadata: {bor_dispatch_correlation: intent.response.correlation}, status: 'cancelled', usage: metering};
     }
   });
   assert.deepEqual(await evaluator.inspect(intent.binding),
     {status: 'terminal_usage_unverified', providerStatus: 'cancelled', authorization: 'not_granted'});
+  const service = createLocalBudgetRecovery(db, {usageSalt: 'synthetic-only', providerEvidence: evaluator});
+  const stopping = {...completionTarget, expectedRevision: 3};
+  const observation = {taskId: 't1', revision: 3, budget: 'held', authorization: 'not_granted', providerStatus: 'cancelled'};
+  assert.deepEqual(await service.inspectStoppingProvider(session, stopping),
+    {...observation, status: 'provider_cancelled_usage_unverified'});
+  metering = {input_tokens: 2, output_tokens: 1, total_tokens: 3};
+  assert.deepEqual(await service.inspectStoppingProvider(session, stopping),
+    {...observation, status: 'provider_cancelled_usage_observed', usage: {inputTokens: 2, outputTokens: 1, totalTokens: 3}});
   assert.equal(createTaskJournal(db).read(scope).status, 'reconciliation_required');
   assert.deepEqual(f.snapshot(db), before);
   assert.equal(dispatchRows(db).length, 1);
+});
+
+test('stopping provider diagnosis requires a scoped cancellation and rechecks the held reservation', async t => {
+  const f = fixture(t);
+  const intent = await recordDispatchIntent(f);
+  dispatchReceipts(f.db).recordAcceptance(session, intent.target, intent.response);
+  let reads = 0;
+  const providerEvidence = createOpenAIResponseEvidence({projectRef: evidenceConfig.projectRef,
+    readDispatchReceipt: dispatchReceipts(f.db).readDispatchReceipt,
+    readResponse: async ({responseId}) => {
+      reads++;
+      f.db.prepare('UPDATE daily_usage SET units=0 WHERE subject=?').run(f.claims()[0].receipt_marker);
+      return {object: 'response', id: responseId, model: intent.response.model, status: 'cancelled',
+        metadata: {bor_dispatch_correlation: intent.response.correlation}, usage: null};
+    }
+  });
+  const service = createLocalBudgetRecovery(f.db, {usageSalt: 'synthetic-only', providerEvidence});
+  assert.equal((await service.inspectStoppingProvider(session, completionTarget)).status, 'await_execution_evidence');
+  await assert.rejects(service.inspectStoppingProvider({id: 'u2'}, completionTarget), /journal_not_found/);
+  assert.equal(reads, 0);
+  f.journal.append(scope, 'cancel', {taskId: 't1', expectedRevision: 1, type: 'cancel_requested'});
+  const stopped = {...completionTarget, expectedRevision: 2};
+  assert.deepEqual(await service.inspectStoppingProvider(session, stopped),
+    {taskId: 't1', revision: 2, status: 'reconciliation_required', budget: 'unverified', authorization: 'not_granted'});
+  assert.equal(reads, 1);
+  assert.deepEqual(completionRows(f.db), []);
+  assert.deepEqual(records(f.db), []);
 });
 
 test('acceptance exact replay is allowed but another response ID, run or owner cannot replace it', async t => {
