@@ -46,3 +46,31 @@ test('failed and oversized query results cannot masquerade as empty history',asy
   const db={prepare:()=>({bind:()=>({all:async()=>result})})};await assert.rejects(readTaskJournalSummary(db,scope),/journal_read_unavailable/);
  }
 });
+
+test('task detail reads a real owner journal and shares the Tasks rate limit',async t=>{
+ const f=fixture(t);f.append('start','research',{runId:'secret-run',admissionRef:'secret-admission'});
+ const keys=[];const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB:f.adapter,CHAT_LIMITER:{limit:async({key})=>{keys.push(key);return {success:true};}}};
+ const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
+ const request=new Request('https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1');
+ const read=owner=>handleCoreTaskDetail(request,env,{getSession:async()=>({id:owner})});
+ const response=await read('u1');assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
+ const data=await response.json();assert.equal(data.version,1);assert.equal(data.task.status,'running');assert.doesNotMatch(JSON.stringify(data),/secret|admissionRef/);
+ const other=await read('u2');assert.equal(other.status,404);assert.deepEqual(keys,['core-tasks:u1','core-tasks:u2']);
+ const denied=await handleCoreTaskDetail(request,env,{getSession:async()=>null});assert.equal(denied.status,401);assert.equal(f.reads(),2);
+});
+test('disabled flags, invalid query, method and rate limit stop before journal access',async()=>{
+ const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
+ let sessions=0,reads=0;const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB:{prepare(){reads++;throw Error('unexpected read');}},CHAT_LIMITER:{limit:async()=>({success:false})}};
+ const opts={getSession:async()=>{sessions++;return {id:'u1'};}};
+ const base='https://example.test/api/core/tasks/detail';const url=base+'?workspaceId=w1&taskId=t1';
+ for(const flag of ['BOR_CORE_TASKS_READ_ENABLED','BOR_CORE_JOURNAL_READ_ENABLED'])assert.equal((await handleCoreTaskDetail(new Request(url),{...env,[flag]:undefined},opts)).status,404);
+ assert.equal((await handleCoreTaskDetail(new Request(url,{method:'POST'}),env,opts)).status,405);
+ for(const suffix of ['', '?workspaceId=w1&workspaceId=w2','?workspaceId=w1&taskId=t1&userId=u2','?workspaceId=%20&taskId=t1'])assert.equal((await handleCoreTaskDetail(new Request(base+suffix),env,opts)).status,400);
+ assert.equal(sessions,0);assert.equal((await handleCoreTaskDetail(new Request(url),env,opts)).status,429);assert.equal(sessions,1);assert.equal(reads,0);
+});
+test('journal failure is not reported as a missing task or leaked SQL',async()=>{
+ const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
+ const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB:{prepare(){throw Error('private SQL detail');}},CHAT_LIMITER:{limit:async()=>({success:true})}};
+ const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1'),env,{getSession:async()=>({id:'u1'})});
+ assert.equal(response.status,503);assert.doesNotMatch(await response.text(),/private SQL detail/);
+});
