@@ -45,3 +45,16 @@ test('account deletion cascades local consumer records',t=>{
  const {db,inbox}=fixture(t);inbox.consume(s,1);db.exec("DELETE FROM users WHERE id='u1'");
  assert.equal(inbox.read(s),null);assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_inbox').get().n,0);assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
 });
+
+test('audited journal head is fenced inside consume; stale callers cannot acknowledge',t=>{
+ const {db,inbox,outbox,open}=fixture(t);
+ const other=createTaskInbox(open());
+ assert.throws(()=>other.consume(s,1,{expectedJournalRevision:1}),/stale_revision/);
+ assert.throws(()=>other.consume(s,2,{expectedJournalRevision:1}),/invalid_journal_revision/);
+ assert.equal(inbox.read(s),null);
+ assert.deepEqual(outbox.pending(s).map(e=>e.revision),[1,2]);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_inbox').get().n,0);
+ assert.equal(other.consume(s,1,{expectedJournalRevision:2}),true);
+ assert.equal(other.consume(s,1,{expectedJournalRevision:2}),false);
+ assert.equal(other.consume(s,2,{expectedJournalRevision:2}),true);
+});
