@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createLocalTaskReservation} from '../evaluation/core-local-task-reservation.js';
+import {createLocalAdmissionAudit} from '../evaluation/core-local-admission-audit.js';
 import {createLocalTaskSettlement} from '../evaluation/core-local-task-settlement.js';
 import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.js';
 import {createCoreRegistry} from '../src/core/registry.js';
@@ -24,10 +25,12 @@ function fixture(t){
  const inspector=createConfiguredTaskModelInspector({policies:[{action,profile:'research_synthesis',minQuality:80,allowAlternative:false}]});
  let now=Date.UTC(2026,11,4,23,59),allowed=true,cost=10,reads=0;
  const env={USAGE_SALT:'synthetic-only',BOR_TEXT_PROVIDER_POOLS_ENABLED:'true',BOR_TEXT_PROVIDER_ACCOUNT_POOLS_ENABLED:'true',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0.0001',BOR_LUNA_TEXT_POOL_USER:'0.0001',BOR_LUNA_TEXT_POOL_GUEST:'0',BOR_LUNA_TEXT_POOL_OTHER:'0',BOR_LUNA_TEXT_POOL_USER_FIRST_COUNT:'2',BOR_LUNA_TEXT_POOL_USER_FIRST_USD:'0.00002',BOR_LUNA_TEXT_POOL_USER_ACCOUNT_USD:'0.00004'};
- const service=(db2=db,extra={},pricing={rateVersion:'fixture-v1',rates:[1000000n,1000000n]})=>createLocalTaskReservation(db2,{registry,inspector,clock:()=>now,lunaModelId:'fixture-luna',...pricing,budgetEnv:{...env,...extra},readPolicyInputs(s,workload){reads++;assert.equal(s.userId,'u1');assert.equal(workload.action,action);return {channel:'api',deadlineAt:now+1000,maxCostMicroUsd:20,maxSteps:1,allowedPermissions:allowed?[action]:[],remainingMicroUsd:20,candidates:[{id:'fixture-luna',provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'research_synthesis',quality:90,evidenceExpiresAt:now+1000,allInCostMicroUsd:cost,estimatedLatencyMs:10}]};}});
+ const config=(extra={},pricing={rateVersion:'fixture-v1',rates:[1000000n,1000000n]})=>({registry,inspector,clock:()=>now,lunaModelId:'fixture-luna',...pricing,budgetEnv:{...env,...extra},readPolicyInputs(s,workload){reads++;assert.equal(s.userId,'u1');assert.equal(workload.action,action);return {channel:'api',deadlineAt:now+1000,maxCostMicroUsd:20,maxSteps:1,allowedPermissions:allowed?[action]:[],remainingMicroUsd:20,candidates:[{id:'fixture-luna',provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'research_synthesis',quality:90,evidenceExpiresAt:now+1000,allInCostMicroUsd:cost,estimatedLatencyMs:10}]};}});
+ const service=(db2=db,extra={},pricing)=>createLocalTaskReservation(db2,config(extra,pricing));
+ const audit=(db2=db,extra={},pricing)=>createLocalAdmissionAudit(db2,config(extra,pricing));
  const snapshot=(db2=db)=>db2.prepare('SELECT day,subject,units FROM daily_usage ORDER BY day,subject').all();
  const claims=(db2=db)=>db2.prepare('SELECT * FROM core_task_budget_reservations').all();
- return {db,open,journal,service,snapshot,claims,reads:()=>reads,setAllowed:x=>allowed=x,setCost:x=>cost=x,advance:()=>now+=120000};
+ return {db,open,journal,service,audit,snapshot,claims,reads:()=>reads,setAllowed:x=>allowed=x,setCost:x=>cost=x,advance:()=>now+=120000};
 }
 test('atomic local reservation persists binding and existing counters without granting execution',async t=>{
  const f=fixture(t),r=await f.service().reserve(session,target);
@@ -129,4 +132,35 @@ test('deleted task cannot make a previously settled provider response reusable',
 test('replay guard and settlement metadata roll back together on a failed settlement insert',async t=>{
  const f=fixture(t);await f.service().reserve(session,target);recordFinish(f,f.claims()[0]);const before=f.snapshot();f.db.exec("CREATE TRIGGER reject_settlement BEFORE INSERT ON core_task_budget_settlements BEGIN SELECT RAISE(ABORT,'settlement_failure'); END");
  await assert.rejects(settlement(f.db).settle(session,settleTarget),/settlement_failure/);assert.deepEqual(f.snapshot(),before);assert.equal(f.db.prepare('SELECT count(*) AS n FROM core_task_budget_response_guard').get().n,0);f.db.exec('DROP TRIGGER reject_settlement');assert.equal((await settlement(f.db).settle(session,settleTarget)).status,'settled');
+});
+
+test('admission audit is read-only, scoped and never grants dispatch',async t=>{
+ const f=fixture(t);assert.equal(f.audit().inspect(session,target).reason,'reservation_required');
+ await f.service().reserve(session,target);const before=f.snapshot(),claims=f.claims();
+ const r=f.audit().inspect(session,target);assert.deepEqual(r,{status:'review_required',reason:'reservation_consistent',taskId:'t1',stepId:'s1',expectedRevision:0,authorization:'not_granted'});
+ assert.deepEqual(f.snapshot(),before);assert.deepEqual(f.claims(),claims);assert.equal(f.journal.read(scope).revision,0);
+ assert.throws(()=>f.audit().inspect({id:'u2'},target),/journal_not_found/);
+ f.db.close();const db=f.open();assert.deepEqual(f.audit(db).inspect(session,target),r);
+});
+test('admission audit rechecks permission, quote, tariff and day without charging',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const before=f.snapshot();
+ f.setAllowed(false);assert.equal(f.audit().inspect(session,target).reason,'permission_required');f.setAllowed(true);
+ f.setCost(11);assert.equal(f.audit().inspect(session,target).reason,'reservation_binding_mismatch');f.setCost(10);
+ assert.equal(f.audit(f.db,{}, {rateVersion:'fixture-v2',rates:[1000000n,1000000n]}).inspect(session,target).reason,'reservation_binding_mismatch');
+ f.advance();assert.equal(f.audit().inspect(session,target).reason,'reservation_binding_mismatch');assert.deepEqual(f.snapshot(),before);
+});
+test('admission audit blocks altered marker, consumed marker and missing or invalid counters',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const claim=f.claims()[0];
+ f.db.prepare('UPDATE core_task_budget_reservations SET receipt_marker=?').run(claim.receipt_marker+'x');assert.equal(f.audit().inspect(session,target).reason,'receipt_binding_mismatch');
+ f.db.prepare('UPDATE core_task_budget_reservations SET receipt_marker=?').run(claim.receipt_marker);
+ const mutate=(key,units)=>f.db.prepare('UPDATE daily_usage SET units=? WHERE subject=?').run(units,key);
+ mutate(claim.receipt_marker,0);assert.equal(f.audit().inspect(session,target).reason,'budget_counter_mismatch');mutate(claim.receipt_marker,10);
+ for(const invalid of [-1,9,10.5,'bad',9007199254740992]){mutate(counter,invalid);assert.equal(f.audit().inspect(session,target).reason,'budget_counter_mismatch');}mutate(counter,10);
+ f.db.prepare('DELETE FROM daily_usage WHERE subject=?').run(counter);assert.equal(f.audit().inspect(session,target).reason,'budget_counter_mismatch');
+});
+test('admission audit respects changed caps and rejects a task that has started',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);
+ f.db.prepare('UPDATE daily_usage SET units=41 WHERE subject LIKE ?').run(counter+':pool:user:account:%');assert.equal(f.audit().inspect(session,target).reason,'budget_counter_mismatch');
+ recordFinish(f,f.claims()[0]);assert.throws(()=>f.audit().inspect(session,target),/stale_revision/);
+ assert.equal(f.audit().inspect(session,{...target,expectedRevision:2}).reason,'stopped');
 });
