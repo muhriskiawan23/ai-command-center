@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
@@ -8,8 +10,8 @@ import {createLocalResearchInspection} from '../evaluation/core-local-research-i
 const scope={userId:'u1',workspaceId:'w1',taskId:'s1'};
 const target={workspaceId:'w1',taskId:'s1',stepId:'inspect',requestId:'req',expectedRevision:0};
 const session={id:'u1'};
-function fixture(t,{action='studio.inspect_research',capability='studio',dependency=false}={}){
- const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+function fixture(t,{action='studio.inspect_research',capability='studio',dependency=false,dbPath=':memory:'}={}){
+ const db=new DatabaseSync(dbPath);t.after(()=>{if(db.isOpen)db.close();});db.exec('PRAGMA foreign_keys=ON');
  for(const path of ['migrations/0001_auth_and_chat.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-artifact-handoff.sql','evaluation/core-research-evidence.sql','evaluation/core-chat-research.sql'])db.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
  db.exec("INSERT INTO users(id,email,created_at,updated_at) VALUES('u1','u1@example.invalid',1,1),('u2','u2@example.invalid',1,1); INSERT INTO conversations(id,user_id,created_at,updated_at) VALUES('c1','u1',1,1); INSERT INTO messages(id,conversation_id,user_id,role,content,created_at) VALUES(1,'c1','u1','assistant','synthetic answer',1); INSERT INTO core_workspaces VALUES('w1','u1','One',1),('w2','u2','Two',1); INSERT INTO core_tasks VALUES('r1','u1','w1','rreq',1),('s1','u1','w1','sreq',1);");
  const journal=createTaskJournal(db),producer={...scope,taskId:'r1'};
@@ -51,4 +53,40 @@ test('grant revocation or expired context during verification cannot publish suc
 });
 test('concurrent requests cannot start the same revision twice',async t=>{
  const f=fixture(t);const p=f.execute();assert.equal(f.status().revision,1);await assert.rejects(f.execute(),/stale_revision/);assert.equal((await p).outcome,'succeeded');assert.equal(f.status().revision,2);
+});
+
+function reopenFixture(t){
+ const dir=mkdtempSync(join(tmpdir(),'bor-inspection-'));const dbPath=join(dir,'journal.sqlite');
+ const f=fixture(t,{dbPath});let reopened;
+ t.after(()=>{if(reopened?.isOpen)reopened.close();if(f.db.isOpen)f.db.close();rmSync(dir,{recursive:true,force:true});});
+ return {...f,reopen(){f.db.close();reopened=new DatabaseSync(dbPath);reopened.exec('PRAGMA foreign_keys=ON');
+  const journal=createTaskJournal(reopened);const runner=createLocalResearchInspection(reopened,{clock:()=>100,readPolicy:()=>({enabled:true,allowedPermissions:['studio.inspect_research'],deadlineAt:200})});
+  return {journal,runner,db:reopened};
+ }};
+}
+test('persisted unfinished start remains running after reopen; no automatic replay',async t=>{
+ const f=reopenFixture(t);
+ // Simulate interruption after a committed start, before any finish is recorded.
+ f.journal.append(scope,'interrupted-start',{taskId:'s1',expectedRevision:0,type:'start',stepId:'inspect',runId:'interrupted-run',admissionRef:'interrupted-admission'});
+ const r=f.reopen();assert.equal(r.journal.read(scope).status,'running');
+ await assert.rejects(r.runner.execute(session,target),/stale_revision/);
+ await assert.rejects(r.runner.execute(session,{...target,expectedRevision:1}),/inspection_not_ready/);
+ assert.equal(r.journal.read(scope).revision,1);
+ assert.equal(r.db.prepare("SELECT count(*) AS n FROM core_task_outbox WHERE task_id='s1'").get().n,1);
+});
+test('persisted successful finish remains terminal after reopen',async t=>{
+ const f=reopenFixture(t);assert.equal((await f.execute()).outcome,'succeeded');
+ const r=f.reopen();assert.equal(r.journal.read(scope).status,'succeeded');
+ await assert.rejects(r.runner.execute(session,{...target,expectedRevision:2}),/inspection_not_ready/);
+ assert.equal(r.journal.read(scope).revision,2);
+ assert.equal(r.db.prepare("SELECT count(*) AS n FROM core_task_outbox WHERE task_id='s1'").get().n,2);
+ assert.deepEqual(r.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('persisted uncertain outcome requires reconciliation after reopen',async t=>{
+ const f=reopenFixture(t);
+ f.journal.append(scope,'start-uncertain',{taskId:'s1',expectedRevision:0,type:'start',stepId:'inspect',runId:'uncertain-run',admissionRef:'uncertain-admission'});
+ f.journal.append(scope,'finish-uncertain',{taskId:'s1',expectedRevision:1,type:'finish',stepId:'inspect',runId:'uncertain-run',receiptRef:'uncertain-receipt',outcome:'uncertain'});
+ const r=f.reopen();assert.equal(r.journal.read(scope).status,'reconciliation_required');
+ await assert.rejects(r.runner.execute(session,{...target,expectedRevision:2}),/inspection_not_ready/);
+ assert.equal(r.journal.read(scope).revision,2);
 });
