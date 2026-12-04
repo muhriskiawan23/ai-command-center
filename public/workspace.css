@@ -536,3 +536,54 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 
 /* The chat controller owns scroll following; disable browser anchoring and implicit smooth scroll so a reader can move up during live growth. */
 .conversation{overflow-anchor:none;scroll-behavior:auto}
+
+
+/* Unified AI shell: presentation only; existing chat and provider controls remain authoritative. */
+:root{--sidebar-width:248px}
+.sidebar{background:var(--bg);gap:8px;padding-inline:14px}
+.brand{min-height:42px;padding:0 6px;font-weight:700}
+.brand-logo{width:26px;height:26px}
+.new-chat,.plugins-nav,.unified-nav-item{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px 10px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--text);box-shadow:none;font-size:14px;font-weight:500;text-align:start}
+.new-chat:hover,.plugins-nav:hover,.unified-nav-item:not(:disabled):hover{background:var(--hover);color:var(--text);border-color:transparent}
+.new-chat-icon,.plugins-nav-icon{flex:0 0 22px;width:22px;height:22px;border-radius:0;background:transparent;color:var(--muted)}
+.unified-nav{display:grid;gap:2px}
+.unified-nav-item .ui-icon{color:var(--muted);flex:none}
+.unified-nav-item small{margin-inline-start:auto;font-size:10px;color:var(--muted);white-space:nowrap}
+.unified-nav-item:disabled{color:var(--muted);cursor:default;opacity:.8}
+.history-search input{background:transparent;border-color:transparent;padding-inline-start:42px}
+.history-search input:focus{background:var(--surface);border-color:var(--line)}
+.history-heading{padding-top:9px;border-top:1px solid var(--line)}
+.topbar{height:62px;padding-inline:22px}
+.model-label{font-size:19px;font-weight:700}
+.unified-new-chat{display:grid;place-items:center;min-width:44px;min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--text);cursor:pointer}
+.unified-new-chat:hover{background:var(--hover)}
+.workspace:has(#welcome:not([hidden])) .conversation{flex:0 1 auto;margin-block-start:auto}
+.workspace:has(#welcome:not([hidden])) .composer-area{margin-block-end:auto}
+.welcome{max-width:760px;padding:20px 20px 14px;margin:0 auto}
+.welcome h1{margin:0 auto;font-size:clamp(26px,3.2vw,36px);font-weight:700;letter-spacing:-.9px}
+.composer{max-width:720px;border-radius:25px;padding:14px 15px 10px}
+.composer textarea{min-height:48px;font-size:16px}
+#attachmentMenu{order:-2}
+.model-picker{order:-1}
+#attachmentMenu>summary{border-color:transparent}
+.unified-starters{display:none;max-width:720px;margin:16px auto 8px;flex-wrap:wrap;justify-content:center;gap:7px}
+.workspace:has(#welcome:not([hidden])) .unified-starters{display:flex}
+.unified-starters .suggestion{min-height:38px;padding:7px 13px;border-radius:999px;flex-direction:row;gap:0}
+.unified-starters .suggestion strong{font-size:13px;font-weight:500}
+@media(max-width:1024px){
+ .sidebar{padding-inline:14px}
+ .topbar{height:56px;padding-inline:10px}
+ .model-label{font-size:17px}
+ .welcome{padding:16px 12px 12px}
+ .welcome h1{max-width:340px;font-size:29px}
+ .composer{border-radius:22px;padding:10px 12px}
+ .unified-starters{margin-top:12px;gap:6px}
+}
+@media(max-height:500px){.workspace:has(#welcome:not([hidden])) .conversation{flex:1;min-height:0;margin-block-start:0}.workspace:has(#welcome:not([hidden])) .composer-area{margin-block-end:0}.unified-starters{margin:4px auto}.welcome h1{font-size:24px}}
+
+/* Keep short mobile drawers scrollable and central composer disclosures bounded. */
+.unified-nav,.sidebar>.brand,.sidebar>.new-chat,.sidebar>.history-search,.sidebar>.history-heading,.sidebar>.side-bottom{flex-shrink:0}
+.unified-nav-item,.unified-nav-item small{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.unified-starters .suggestion{min-height:44px}
+@media(max-width:1024px){.workspace:has(#welcome:not([hidden])) .composer-tools :is(.composer-menu-panel,.model-picker-panel){max-height:min(30dvh,240px)}}
+@media(max-width:420px){.topbar-actions{gap:3px}.unified-new-chat{min-width:40px}.topbar .model-label{font-size:16px}}
