@@ -90,3 +90,21 @@ test('persisted uncertain outcome requires reconciliation after reopen',async t=
  await assert.rejects(r.runner.execute(session,{...target,expectedRevision:2}),/inspection_not_ready/);
  assert.equal(r.journal.read(scope).revision,2);
 });
+
+test('valid evidence bytes cannot bypass inconsistent producer journal replay',async t=>{
+ const f=fixture(t);
+ // The existing SQL proof still sees the matching start/finish and revision >= 2.
+ // A nonexistent third event must invalidate the producer's full journal.
+ f.db.exec("UPDATE core_task_journals SET revision=3 WHERE task_id='r1'");
+ const result=await f.execute();
+ assert.equal(result.outcome,'failed');assert.equal(f.status().status,'failed');
+ assert.equal(f.status().revision,2);
+});
+test('producer journal becoming inconsistent during asynchronous evidence read prevents success',async t=>{
+ const f=fixture(t);const pending=f.execute();
+ assert.equal(f.status().status,'running');
+ f.db.exec("UPDATE core_task_journals SET revision=3 WHERE task_id='r1'");
+ const result=await pending;
+ assert.equal(result.outcome,'failed');assert.equal(f.status().revision,2);
+ assert.equal(f.db.prepare("SELECT count(*) AS n FROM core_task_outbox WHERE task_id='s1'").get().n,2);
+});
