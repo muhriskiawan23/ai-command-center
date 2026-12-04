@@ -306,3 +306,105 @@ test('recovery fails closed for missing marker, raw success and missing replay g
 test('recovery checks owner and exact revision and does not expose internal proof',async t=>{
  const f=fixture(t);await f.service().reserve(session,target);const svc=createLocalBudgetRecovery(f.db,{usageSalt:'synthetic-only'});assert.throws(()=>svc.inspect({id:'u2'},{...target}),/journal_not_found/);assert.throws(()=>diagnose(f.db,1),/stale_revision/);assert.doesNotMatch(JSON.stringify(diagnose(f.db,0)),/receipt|fixture-luna|provider:openai|operationKey/);
 });
+
+const cancelledTarget = {workspaceId: 'w1', taskId: 't1', expectedRevision: 1};
+const recovery = db => createLocalBudgetRecovery(db, {usageSalt: 'synthetic-only'});
+const releaseRows = db => db.prepare('SELECT * FROM core_task_budget_cancellation_releases').all();
+
+async function reserveAndCancel(f) {
+  await f.service().reserve(session, target);
+  f.journal.append(scope, 'cancel', {taskId: 't1', expectedRevision: 0, type: 'cancel_requested'});
+}
+
+test('pre-start release returns only its own reservation on the original day and replays after reopen', async t => {
+  const f = fixture(t);
+  await reserveAndCancel(f);
+  await f.service().reserve(session, {...target, taskId: 't2'});
+  const [first] = f.claims();
+  f.advance();
+  const secondConnection = f.open();
+  const expected = {
+    taskId: 't1', revision: 1, status: 'cancelled_reservation_released', budget: 'released', authorization: 'not_granted'
+  };
+  assert.deepEqual(recovery(secondConnection).releaseCancelled(session, cancelledTarget), expected);
+  const after = f.snapshot();
+  assert.ok(after.every(row => row.day === first.day && row.units === (row.subject === first.receipt_marker ? 0 : 10)));
+  assert.equal(releaseRows(f.db).length, 1);
+  assert.equal(records(f.db).length, 0);
+  assert.deepEqual(diagnose(f.db, 1), expected);
+  f.db.close();
+  const reopened = f.open();
+  assert.deepEqual(recovery(reopened).releaseCancelled(session, cancelledTarget), expected);
+  assert.deepEqual(f.snapshot(reopened), after);
+  assert.equal(releaseRows(reopened).length, 1);
+  assert.equal(createTaskJournal(reopened).read(scope).revision, 1);
+  assert.throws(() => f.start(reopened).record(session, {...target, expectedRevision: 1}), /step_not_ready|reserved_start_blocked/);
+});
+
+test('release cannot use a pending, started, stopping or uncertain journal as proof of no start', async t => {
+  const f = fixture(t);
+  await f.service().reserve(session, target);
+  const check = (revision) => {
+    const before = f.snapshot();
+    assert.throws(() => recovery(f.db).releaseCancelled(session, {...cancelledTarget, expectedRevision: revision}),
+      /cancellation_release_unavailable/);
+    assert.deepEqual(f.snapshot(), before);
+    assert.deepEqual(releaseRows(f.db), []);
+  };
+  check(0);
+  f.start().record(session, target);
+  check(1);
+  f.journal.append(scope, 'cancel', {taskId: 't1', expectedRevision: 1, type: 'cancel_requested'});
+  check(2);
+  await completion(f.db, async binding => ({...verifiedOutcome(binding), outcome: 'uncertain'}))
+    .recordStopping(session, {...completionTarget, expectedRevision: 2});
+  check(3);
+});
+
+test('release rejects wrong scope, stale revision and a mismatching marker or counter', async t => {
+  const f = fixture(t);
+  await reserveAndCancel(f);
+  const svc = recovery(f.db);
+  assert.throws(() => svc.releaseCancelled({id: 'u2'}, cancelledTarget), /journal_not_found/);
+  assert.throws(() => svc.releaseCancelled(session, {...cancelledTarget, expectedRevision: 0}), /stale_revision/);
+  const [claim] = f.claims();
+  const setUnits = f.db.prepare('UPDATE daily_usage SET units=? WHERE day=? AND subject=?');
+  for (const key of [counter, claim.receipt_marker]) {
+    setUnits.run(9, claim.day, key);
+    const before = f.snapshot();
+    assert.throws(() => svc.releaseCancelled(session, cancelledTarget), /cancellation_release_unavailable/);
+    assert.deepEqual(f.snapshot(), before);
+    assert.deepEqual(releaseRows(f.db), []);
+    setUnits.run(10, claim.day, key);
+  }
+});
+
+test('release record failure rolls back the marker and every counter', async t => {
+  const f = fixture(t);
+  await reserveAndCancel(f);
+  const before = f.snapshot();
+  f.db.exec(`CREATE TRIGGER reject_cancellation_release BEFORE INSERT ON core_task_budget_cancellation_releases
+    BEGIN SELECT RAISE(ABORT, 'fixture_release_failed'); END`);
+  assert.throws(() => recovery(f.open()).releaseCancelled(session, cancelledTarget), /fixture_release_failed/);
+  assert.deepEqual(f.snapshot(), before);
+  assert.deepEqual(releaseRows(f.db), []);
+  assert.equal(diagnose(f.db, 1).budget, 'held');
+  f.db.exec('DROP TRIGGER reject_cancellation_release');
+  assert.equal(recovery(f.db).releaseCancelled(session, cancelledTarget).budget, 'released');
+  f.db.exec("UPDATE core_task_budget_cancellation_releases SET evidence_digest=printf('%064d',0)");
+  assert.equal(diagnose(f.db, 1).budget, 'unverified');
+  assert.throws(() => recovery(f.db).releaseCancelled(session, cancelledTarget), /cancellation_release_unavailable/);
+});
+
+test('an older SQLite fixture keeps read-only diagnosis until the additive release schema is applied', async t => {
+  const f = fixture(t);
+  await reserveAndCancel(f);
+  f.db.exec('DROP TABLE core_task_budget_cancellation_releases');
+  const before = f.snapshot();
+  assert.equal(diagnose(f.db, 1).budget, 'held');
+  assert.throws(() => recovery(f.db).releaseCancelled(session, cancelledTarget), /recovery_release_schema_required/);
+  assert.deepEqual(f.snapshot(), before);
+  const schema = readFileSync(new URL('../evaluation/core-task-budget-reservation.sql', import.meta.url), 'utf8');
+  f.db.exec(schema.slice(schema.indexOf('CREATE TABLE IF NOT EXISTS core_task_budget_cancellation_releases')));
+  assert.equal(recovery(f.db).releaseCancelled(session, cancelledTarget).budget, 'released');
+});

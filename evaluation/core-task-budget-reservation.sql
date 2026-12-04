@@ -43,3 +43,11 @@ CREATE TABLE core_task_budget_completions (
   outcome TEXT NOT NULL CHECK(outcome IN ('succeeded','uncertain')),
   evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64)
 );
+
+-- Proof of a local pre-start cancellation, separate from measured usage.
+-- Apply this additive statement when opening a previously created fixture.
+CREATE TABLE IF NOT EXISTS core_task_budget_cancellation_releases (
+  operation_key TEXT PRIMARY KEY REFERENCES core_task_budget_reservations(operation_key) ON DELETE CASCADE,
+  cancellation_revision INTEGER NOT NULL CHECK(cancellation_revision BETWEEN 1 AND 511),
+  evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64)
+);

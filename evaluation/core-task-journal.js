@@ -128,6 +128,9 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       return createTaskState(s.taskId,checked);
     },
     read(s){return transaction(()=>load(s));},
+    // Trusted synchronous SQLite callback. Keep proof replay and its local
+    // write under the same lock as journal appends.
+    withSnapshot(s,callback){return transaction(()=>callback(load(s)));},
     append(s,eventId,event){return appendEvent(s,eventId,event);},
     // Local-only guarded journal start; never a dispatch permit. The trusted
     // synchronous guard executes inside the same transaction as the event.
