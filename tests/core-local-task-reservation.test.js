@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {createTaskJournal} from '../evaluation/core-task-journal.js';
+import {createLocalTaskReservation} from '../evaluation/core-local-task-reservation.js';
+import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.js';
+import {createCoreRegistry} from '../src/core/registry.js';
+const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
+const target={workspaceId:'w1',taskId:'t1',stepId:'s1',requestId:'r1',expectedRevision:0};
+const counter='provider:openai:backup:text:global:micro-usd',action='research.synthesize';
+function fixture(t){
+ const dir=mkdtempSync(join(tmpdir(),'bor-reservation-')),path=join(dir,'journal.db'),handles=[];
+ t.after(()=>{for(const db of handles)if(db.isOpen)db.close();rmSync(dir,{recursive:true,force:true});});
+ const open=()=>{const db=new DatabaseSync(path);handles.push(db);db.exec('PRAGMA foreign_keys=ON');return db;};
+ const db=open();db.exec("CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
+ for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-task-budget-reservation.sql'])db.exec(readFileSync(new URL('../'+name,import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1),('w2','u2','Two',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u1','w1','r2',1);");
+ const journal=createTaskJournal(db);for(const taskId of ['t1','t2'])journal.create({...scope,taskId},{steps:[{id:'s1',capability:'research',action,dependsOn:[]}]});
+ const registry=createCoreRegistry([{key:action,permission:action,effect:'read',dataClass:'private',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
+ const inspector=createConfiguredTaskModelInspector({policies:[{action,profile:'research_synthesis',minQuality:80,allowAlternative:false}]});
+ let now=Date.UTC(2026,11,4,23,59),allowed=true,cost=10,reads=0;
+ const env={USAGE_SALT:'synthetic-only',BOR_TEXT_PROVIDER_POOLS_ENABLED:'true',BOR_TEXT_PROVIDER_ACCOUNT_POOLS_ENABLED:'true',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0.0001',BOR_LUNA_TEXT_POOL_USER:'0.0001',BOR_LUNA_TEXT_POOL_GUEST:'0',BOR_LUNA_TEXT_POOL_OTHER:'0',BOR_LUNA_TEXT_POOL_USER_FIRST_COUNT:'2',BOR_LUNA_TEXT_POOL_USER_FIRST_USD:'0.00002',BOR_LUNA_TEXT_POOL_USER_ACCOUNT_USD:'0.00004'};
+ const service=(db2=db,extra={})=>createLocalTaskReservation(db2,{registry,inspector,clock:()=>now,lunaModelId:'fixture-luna',budgetEnv:{...env,...extra},readPolicyInputs(s,workload){reads++;assert.equal(s.userId,'u1');assert.equal(workload.action,action);return {channel:'api',deadlineAt:now+1000,maxCostMicroUsd:20,maxSteps:1,allowedPermissions:allowed?[action]:[],remainingMicroUsd:20,candidates:[{id:'fixture-luna',provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'research_synthesis',quality:90,evidenceExpiresAt:now+1000,allInCostMicroUsd:cost,estimatedLatencyMs:10}]};}});
+ const snapshot=(db2=db)=>db2.prepare('SELECT day,subject,units FROM daily_usage ORDER BY day,subject').all();
+ const claims=(db2=db)=>db2.prepare('SELECT * FROM core_task_budget_reservations').all();
+ return {db,open,journal,service,snapshot,claims,reads:()=>reads,setAllowed:x=>allowed=x,setCost:x=>cost=x,advance:()=>now+=120000};
+}
+test('atomic local reservation persists binding and existing counters without granting execution',async t=>{
+ const f=fixture(t),r=await f.service().reserve(session,target);
+ assert.equal(r.status,'reserved');assert.equal(r.authorization,'not_granted');assert.equal(f.claims().length,1);
+ const claim=f.claims()[0];assert.equal(claim.operation_key,r.operationKey);assert.equal(claim.reserved_micro_usd,10);assert.equal(f.snapshot().length,4);assert.ok(f.snapshot().every(x=>x.units===10));
+ assert.equal(f.journal.read(scope).revision,0);assert.equal(f.db.prepare('SELECT count(*) AS n FROM core_task_events').get().n,0);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+ assert.doesNotMatch(JSON.stringify(r),/receipt|fixture-luna|provider:openai/);
+});
+test('concurrent same-operation requests reserve once; reopen and UTC rollover cannot charge again',async t=>{
+ const f=fixture(t),svc=f.service();const result=await Promise.allSettled([svc.reserve(session,target),svc.reserve(session,{...target,requestId:'retry'})]);
+ assert.equal(result.filter(x=>x.status==='fulfilled'&&x.value.status==='reserved').length,1);assert.match(result.find(x=>x.status==='rejected').reason.message,/reservation_already_recorded/);
+ const before=f.snapshot();f.db.close();const db=f.open();await assert.rejects(f.service(db).reserve(session,target),/reservation_already_recorded/);
+ f.advance();await assert.rejects(f.service(db).reserve(session,target),/reservation_conflict/);assert.deepEqual(f.snapshot(db),before);assert.equal(f.claims(db).length,1);
+});
+test('failed binding insert rolls back every provider counter',async t=>{
+ const f=fixture(t);f.db.exec("CREATE TRIGGER reject_binding BEFORE INSERT ON core_task_budget_reservations BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+ await assert.rejects(f.service().reserve(session,target),/fixture_failure/);assert.deepEqual(f.snapshot(),[]);assert.deepEqual(f.claims(),[]);assert.equal(f.journal.read(scope).revision,0);
+ f.db.exec('DROP TRIGGER reject_binding');assert.equal((await f.service().reserve(session,target)).status,'reserved');assert.equal(f.claims().length,1);
+});
+test('existing provider cap denial adds neither binding nor counter',async t=>{
+ const f=fixture(t);f.db.prepare('INSERT INTO daily_usage VALUES(?,?,?,?)').run('2026-12-04',counter,95,1);
+ const before=f.snapshot();assert.deepEqual(await f.service().reserve(session,target),{status:'budget_denied',authorization:'not_granted'});assert.deepEqual(f.snapshot(),before);assert.deepEqual(f.claims(),[]);
+});
+test('stale revision, wrong owner and revoked permission cannot reserve',async t=>{
+ const f=fixture(t);await assert.rejects(f.service().reserve({id:'u2'},target),/journal_not_found/);await assert.rejects(f.service().reserve(session,{...target,expectedRevision:1}),/stale_revision/);assert.equal(f.reads(),0);
+ f.setAllowed(false);assert.equal((await f.service().reserve(session,target)).reason,'permission_required');assert.deepEqual(f.snapshot(),[]);
+ f.setAllowed(true);const p=f.service().reserve(session,target);f.setAllowed(false);await assert.rejects(p,/reservation_intent_changed/);assert.deepEqual(f.snapshot(),[]);assert.deepEqual(f.claims(),[]);
+});
+test('changed intent or revision during hash preparation cannot charge',async t=>{
+ const f=fixture(t);const p=f.service().reserve(session,target);f.setCost(11);await assert.rejects(p,/reservation_intent_changed/);assert.deepEqual(f.snapshot(),[]);
+ const q=f.service().reserve(session,target);f.journal.append(scope,'cancel',{taskId:'t1',expectedRevision:0,type:'cancel_requested'});await assert.rejects(q,/stale_revision/);assert.deepEqual(f.claims(),[]);assert.deepEqual(f.snapshot(),[]);
+});
+test('separate tasks share existing account cap; task deletion does not refund counters',async t=>{
+ const f=fixture(t);assert.equal((await f.service().reserve(session,target)).status,'reserved');assert.equal((await f.service().reserve(session,{...target,taskId:'t2'})).status,'reserved');
+ const before=f.snapshot();assert.equal(before.find(x=>x.subject===counter).units,20);assert.equal(f.claims().length,2);f.db.exec("DELETE FROM core_tasks WHERE id='t1'");assert.equal(f.claims().length,1);assert.deepEqual(f.snapshot(),before);
+});

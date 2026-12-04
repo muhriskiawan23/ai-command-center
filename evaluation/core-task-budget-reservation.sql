@@ -1,0 +1,19 @@
+-- Offline evaluation only; never install as a production migration.
+-- Binding metadata, not a second money ledger. Hold one reservation per task
+-- until explicit settlement/recovery semantics have been reviewed.
+CREATE TABLE core_task_budget_reservations (
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  expected_revision INTEGER NOT NULL CHECK(expected_revision BETWEEN 0 AND 510),
+  operation_key TEXT NOT NULL UNIQUE,
+  binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),
+  day TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK(provider='openai'),
+  model_id TEXT NOT NULL,
+  reserved_micro_usd INTEGER NOT NULL CHECK(typeof(reserved_micro_usd)='integer' AND reserved_micro_usd BETWEEN 1 AND 9007199254740991),
+  receipt_marker TEXT NOT NULL UNIQUE,
+  PRIMARY KEY(user_id,workspace_id,task_id),
+  FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE
+);
