@@ -3,6 +3,8 @@
 import {buildTaskPlan} from '../src/core/task-plan.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {createApprovalStore} from './core-approval.js';
+import {bindDraftAdmission} from './core-forge-draft-binding.js';
+import {projectForgeDraftReceipt} from './core-forge-draft-receipt.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const fields = new Map([
   ['cancel_requested',[]],['wait_for_approval',['stepId']],
@@ -43,11 +45,19 @@ export function createTaskJournal(db){
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
-  function appendEvent(s,eventId,event,approval=null){
+  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null){
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
-    const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
     return transaction(()=>{
       const state=load(s);
+      let admission=null;
+      if(draftReceipt){
+        if(!id(draftReceipt.runId)||event.expectedRevision!==state.revision)throw Error('stale_or_invalid_draft_receipt');
+        const row=db.prepare('SELECT admission_json,finish_revision FROM core_forge_draft_admissions WHERE '+where+' AND run_id=?').get(...keys,draftReceipt.runId);
+        if(!row||row.finish_revision!==null)throw Error('draft_admission_unavailable');
+        admission=JSON.parse(row.admission_json);
+        event=projectForgeDraftReceipt({scope:s,state,admission,receipt:draftReceipt});
+      }
+      const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
       const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
       // No replay of an approved start is an instruction to execute again.
       if(prior){
@@ -63,11 +73,27 @@ export function createTaskJournal(db){
            proposal.userId!==s.userId||proposal.workspaceId!==s.workspaceId||proposal.taskId!==s.taskId||
            proposal.stepId!==step.id||step.approvalRef!==approvalId)throw Error('approval_binding_mismatch');
       }else if(clean.type==='start'&&step?.capability==='forge')throw Error('forge_approval_required');
+      if(step?.capability==='forge'&&step.action==='forge.pull_request'){
+        if(clean.type==='start'){
+          if(!approval||!draftIntent)throw Error('draft_intent_required');
+          admission=bindDraftAdmission(s,clean,approval,draftIntent);
+        }
+        if(clean.type==='finish'&&!draftReceipt)throw Error('draft_receipt_required');
+      }else if(draftIntent||draftReceipt)throw Error('draft_action_required');
       const next=applyTaskEvent(state,clean);
       if(approval&&!createApprovalStore(db).consume(approval.proposal,approval.approvalId,approval.now))throw Error('approval_not_consumable');
       const result=db.prepare('UPDATE core_task_journals SET revision=? WHERE '+where+' AND revision=?').run(next.revision,...keys,state.revision);
       if(result.changes!==1)throw Error('stale_revision');
       db.prepare('INSERT INTO core_task_events VALUES (?,?,?,?,?,?)').run(...keys,next.revision,eventId,json);
+      if(draftIntent){
+        db.prepare('INSERT INTO core_forge_draft_admissions(user_id,workspace_id,task_id,run_id,start_revision,admission_json) VALUES(?,?,?,?,?,?)')
+          .run(...keys,admission.runId,next.revision,JSON.stringify(admission));
+      }
+      if(draftReceipt){
+        const result=db.prepare('UPDATE core_forge_draft_admissions SET finish_revision=?,receipt_ref=?,verified_head_sha=?,verified_pr_number=? WHERE '+where+' AND run_id=? AND finish_revision IS NULL')
+          .run(next.revision,clean.receiptRef,clean.outcome==='succeeded'?draftReceipt.headSha:null,clean.outcome==='succeeded'?draftReceipt.pullRequest:null,...keys,admission.runId);
+        if(result.changes!==1)throw Error('draft_receipt_conflict');
+      }
       return next;
     });
   }
@@ -85,6 +111,16 @@ export function createTaskJournal(db){
     appendApprovedStart(s,eventId,event,approval){
       if(!approval||typeof approval!=='object'||!approval.proposal||!id(approval.approvalId))throw Error('invalid_approval');
       return appendEvent(s,eventId,event,approval);
+    },
+    // Same transaction consumes the exact approval and persists draft admission.
+    appendApprovedDraftStart(s,eventId,event,approval,intent){
+      if(!approval?.proposal||!id(approval.approvalId)||!intent)throw Error('invalid_draft_approval');
+      return appendEvent(s,eventId,event,approval,intent);
+    },
+    // Caller supplies independently verified evidence, not untrusted runner JSON.
+    appendForgeDraftReceipt(s,eventId,expectedRevision,receipt){
+      if(!receipt||typeof receipt!=='object'||Array.isArray(receipt))throw Error('invalid_draft_receipt');
+      return appendEvent(s,eventId,{expectedRevision},null,null,receipt);
     }
   });
 }
