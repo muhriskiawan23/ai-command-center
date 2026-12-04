@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createLocalTaskReservation} from '../evaluation/core-local-task-reservation.js';
-import {createLocalAdmissionAudit} from '../evaluation/core-local-admission-audit.js';
+import {createLocalAdmissionAudit,createLocalReservedStart} from '../evaluation/core-local-admission-audit.js';
 import {createLocalTaskSettlement} from '../evaluation/core-local-task-settlement.js';
 import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.js';
 import {createCoreRegistry} from '../src/core/registry.js';
@@ -28,9 +28,10 @@ function fixture(t){
  const config=(extra={},pricing={rateVersion:'fixture-v1',rates:[1000000n,1000000n]})=>({registry,inspector,clock:()=>now,lunaModelId:'fixture-luna',...pricing,budgetEnv:{...env,...extra},readPolicyInputs(s,workload){reads++;assert.equal(s.userId,'u1');assert.equal(workload.action,action);return {channel:'api',deadlineAt:now+1000,maxCostMicroUsd:20,maxSteps:1,allowedPermissions:allowed?[action]:[],remainingMicroUsd:20,candidates:[{id:'fixture-luna',provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'research_synthesis',quality:90,evidenceExpiresAt:now+1000,allInCostMicroUsd:cost,estimatedLatencyMs:10}]};}});
  const service=(db2=db,extra={},pricing)=>createLocalTaskReservation(db2,config(extra,pricing));
  const audit=(db2=db,extra={},pricing)=>createLocalAdmissionAudit(db2,config(extra,pricing));
+ const start=(db2=db,extra={},pricing)=>createLocalReservedStart(db2,config(extra,pricing));
  const snapshot=(db2=db)=>db2.prepare('SELECT day,subject,units FROM daily_usage ORDER BY day,subject').all();
  const claims=(db2=db)=>db2.prepare('SELECT * FROM core_task_budget_reservations').all();
- return {db,open,journal,service,audit,snapshot,claims,reads:()=>reads,setAllowed:x=>allowed=x,setCost:x=>cost=x,advance:()=>now+=120000};
+ return {db,open,journal,service,audit,start,snapshot,claims,reads:()=>reads,setAllowed:x=>allowed=x,setCost:x=>cost=x,advance:()=>now+=120000};
 }
 test('atomic local reservation persists binding and existing counters without granting execution',async t=>{
  const f=fixture(t),r=await f.service().reserve(session,target);
@@ -163,4 +164,41 @@ test('admission audit respects changed caps and rejects a task that has started'
  f.db.prepare('UPDATE daily_usage SET units=41 WHERE subject LIKE ?').run(counter+':pool:user:account:%');assert.equal(f.audit().inspect(session,target).reason,'budget_counter_mismatch');
  recordFinish(f,f.claims()[0]);assert.throws(()=>f.audit().inspect(session,target),/stale_revision/);
  assert.equal(f.audit().inspect(session,{...target,expectedRevision:2}).reason,'stopped');
+});
+
+test('reserved start records exactly one journal event with no new charge or dispatch permission',async t=>{
+ const f=fixture(t);assert.throws(()=>f.start().record(session,target),/reserved_start_blocked:reservation_required/);
+ await f.service().reserve(session,target);const claim=f.claims()[0],before=f.snapshot();
+ const r=f.start().record(session,{...target,admissionRef:'untrusted',runId:'untrusted'});assert.deepEqual(r,{status:'start_recorded',taskId:'t1',revision:1,authorization:'not_granted'});
+ const state=f.journal.read(scope);assert.equal(state.status,'running');assert.equal(state.steps[0].admissionRef,claim.operation_key);assert.notEqual(state.steps[0].runId,'untrusted');assert.deepEqual(f.snapshot(),before);
+ assert.throws(()=>f.start().record(session,target),/stale_revision/);f.db.close();const db=f.open();assert.throws(()=>f.start(db).record(session,{...target,expectedRevision:1}),/reserved_start_not_admitted|reserved_start_blocked:wait_for_running|task_run_in_progress/);assert.equal(createTaskJournal(db).read(scope).revision,1);
+});
+test('reserved start denies stale policy, changed quote, wrong owner and invalid counters',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const before=f.snapshot();
+ assert.throws(()=>f.start().record({id:'u2'},target),/journal_not_found/);
+ f.setAllowed(false);assert.throws(()=>f.start().record(session,target),/reserved_start_blocked:permission_required/);f.setAllowed(true);
+ f.setCost(11);assert.throws(()=>f.start().record(session,target),/reserved_start_blocked:reservation_binding_mismatch/);f.setCost(10);assert.deepEqual(f.snapshot(),before);
+ f.db.prepare('UPDATE daily_usage SET units=0 WHERE subject=?').run(f.claims()[0].receipt_marker);const changed=f.snapshot();assert.throws(()=>f.start().record(session,target),/reserved_start_blocked:budget_counter_mismatch/);assert.deepEqual(f.snapshot(),changed);assert.equal(f.journal.read(scope).revision,0);
+});
+test('failed start event insert rolls back journal revision and retains reservation',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const before=f.snapshot();
+ f.db.exec("CREATE TRIGGER reject_start BEFORE INSERT ON core_task_events BEGIN SELECT RAISE(ABORT,'start_failure'); END");
+ assert.throws(()=>f.start().record(session,target),/start_failure/);assert.equal(f.journal.read(scope).revision,0);assert.deepEqual(f.snapshot(),before);assert.equal(f.db.prepare('SELECT count(*) AS n FROM core_task_outbox').get().n,0);
+ f.db.exec('DROP TRIGGER reject_start');assert.equal(f.start().record(session,target).revision,1);
+});
+test('guarded start can feed synthetic measured settlement without caller-supplied admission',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);f.start().record(session,target);const running=f.journal.read(scope);
+ f.journal.append(scope,'finish',{taskId:'t1',expectedRevision:1,type:'finish',stepId:'s1',runId:running.steps[0].runId,receiptRef:'receipt:t1',outcome:'succeeded'});
+ assert.equal((await settlement(f.db).settle(session,settleTarget)).actualMicroUsd,3);assert.equal(f.journal.read(scope).revision,2);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('guard is required and separate connections cannot record a second start',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const claim=f.claims()[0];
+ assert.throws(()=>f.journal.appendReservedStart(scope,'unguarded',{taskId:'t1',expectedRevision:0,type:'start',stepId:'s1',runId:'bad-run',admissionRef:claim.operation_key}),/reserved_start_not_admitted/);
+ const db=f.open();const before=f.snapshot();assert.equal(f.start(db).record(session,target).revision,1);
+ assert.throws(()=>f.start().record(session,target),/stale_revision/);assert.equal(f.db.prepare('SELECT count(*) AS n FROM core_task_events').get().n,1);assert.deepEqual(f.snapshot(),before);
+});
+test('cancelled reserved task cannot record a start or automatically release its budget',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);const before=f.snapshot();f.journal.append(scope,'cancel',{taskId:'t1',expectedRevision:0,type:'cancel_requested'});
+ assert.throws(()=>f.start().record(session,target),/stale_revision/);assert.throws(()=>f.start().record(session,{...target,expectedRevision:1}),/reserved_start_blocked:stopped/);
+ assert.equal(f.journal.read(scope).status,'cancelled');assert.deepEqual(f.snapshot(),before);assert.equal(f.db.prepare('SELECT count(*) AS n FROM core_task_events').get().n,1);
 });
