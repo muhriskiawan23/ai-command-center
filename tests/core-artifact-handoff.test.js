@@ -35,6 +35,15 @@ test('failed or non-finish producer event cannot become usable evidence',t=>{
  db.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)').run('u1','w1','a1',2,'research1',1,digest);
  assert.equal(resolveArtifactHandoff(db,scope,{...ref,version:2}),null);
 });
+test('a successful finish cannot prove handoff when the producer journal cannot replay it',t=>{
+ const db=fixture(t);
+ db.exec("UPDATE core_task_journals SET revision=1 WHERE task_id='research1'");
+ assert.equal(resolveArtifactHandoff(db,scope,ref),null);
+ db.exec("UPDATE core_task_journals SET revision=2 WHERE task_id='research1'");
+ db.exec("DELETE FROM core_task_events WHERE task_id='research1' AND revision=1");
+ assert.equal(resolveArtifactHandoff(db,scope,ref),null);
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM core_artifact_versions").get().n,1);
+});
 test('foreign keys bind artifact to its exact scoped producer and deletion invalidates reference',t=>{
  const db=fixture(t);const insert=db.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)');
  assert.throws(()=>insert.run('u1','w1','a1',2,'studio1',2,digest),/FOREIGN KEY/);
