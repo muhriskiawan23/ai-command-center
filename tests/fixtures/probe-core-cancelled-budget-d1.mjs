@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {releaseCancelledD1Reservation} from '../../evaluation/core-d1-cancelled-budget-recovery.js';
+import {createD1OpenAIDispatchReceipts} from '../../evaluation/core-d1-openai-dispatch.js';
+import {createOpenAIResponseEvidence} from '../../evaluation/core-openai-response-evidence.js';
 
 const wranglerPath = process.argv[2];
 if (!wranglerPath) throw Error('Pass the path to the installed Wrangler module');
@@ -20,7 +22,7 @@ const action = 'research.synthesize';
 const steps = [{id: 's1', capability: 'research', action, dependsOn: []}];
 const day = '2026-12-04';
 
-test('pre-start budget recovery in an isolated workerd D1 database', async t => {
+test('cancellation budget recovery and provider acceptance in isolated workerd D1', async t => {
   const workdir = await mkdtemp(join(tmpdir(), 'bor-d1-recovery-'));
   t.after(() => rm(workdir, {recursive: true, force: true}));
   const configPath = join(workdir, 'wrangler.json');
@@ -36,12 +38,13 @@ test('pre-start budget recovery in an isolated workerd D1 database', async t => 
     'migrations/0002_daily_usage.sql',
     'evaluation/core-workspace-schema.sql',
     'evaluation/core-task-journal.sql',
-    'evaluation/core-task-budget-reservation.sql'
+    'evaluation/core-task-budget-reservation.sql',
+    'evaluation/core-local-openai-dispatch.sql'
   ].map(file => readFile(new URL(file, root), 'utf8')));
   const tables = unstable_splitSqlQuery(['CREATE TABLE users(id TEXT PRIMARY KEY);', ...schemas].join('\n'));
   await db.batch(tables.map(sql => db.prepare(sql)));
 
-  async function seed(number, type = 'cancel_requested', priorEvents = []) {
+  async function seed(number, type = 'cancel_requested', priorEvents = [], dispatch = null) {
     const user = 'user' + number, workspaceId = 'w' + number, taskId = 't' + number;
     const keys = [user, workspaceId, taskId], units = 10, model = 'synthetic-luna';
     const reservedRevision = priorEvents.length;
@@ -52,7 +55,8 @@ test('pre-start budget recovery in an isolated workerd D1 database', async t => 
     const marker = global + ':receipt:v2:' + nonce + ':' +
       hash(['provider-reservation-v2', day, [global, pool, account], units, nonce]);
     const event = {type};
-    if (type === 'start') Object.assign(event, {stepId: 's1', runId: 'run:' + taskId, admissionRef: operation});
+    const runId = 'run:' + taskId;
+    if (type === 'start') Object.assign(event, {stepId: 's1', runId, admissionRef: operation});
     const addUsage = (key, amount, on = day) => db.prepare(`INSERT INTO daily_usage VALUES(?,?,?,1)
       ON CONFLICT(day,subject) DO UPDATE SET units=units+excluded.units`).bind(on, key, amount);
     await db.batch([
@@ -64,10 +68,13 @@ test('pre-start budget recovery in an isolated workerd D1 database', async t => 
         .bind(...keys, index + 1, 'event-' + taskId + '-' + index, JSON.stringify({taskId, expectedRevision: index, ...entry}))),
       db.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(
         ...keys, 's1', reservedRevision, operation, binding, day, 'openai', model, units, marker, 'fixture-v1', 'f'.repeat(64)),
+      ...(dispatch ? [db.prepare(`INSERT INTO core_local_openai_dispatches
+        (operation_key,run_id,binding_digest,pricing_digest,model_id,project_ref,correlation,input_bound,output_bound)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(operation, runId, binding, 'f'.repeat(64), model, dispatch.projectRef, dispatch.correlation, 7, 3)] : []),
       ...[global, pool, account, marker].map(key => addUsage(key, units)),
       addUsage(account, 7, '2026-12-05')
     ]);
-    return {keys, operation, binding, marker, account, session: {id: user},
+    return {keys, operation, binding, marker, account, runId, model, session: {id: user},
       target: {workspaceId, taskId, expectedRevision: reservedRevision + 1}};
   }
 
@@ -192,5 +199,104 @@ test('pre-start budget recovery in an isolated workerd D1 database', async t => 
     assert.equal((await release(fixture)).budget, 'released');
     assert.deepEqual(await proof(fixture), saved);
     assert.deepEqual(await snapshot(), after);
+  });
+
+  const projectRef = 'proj_synthetic';
+  const receipts = (binding = db) => createD1OpenAIDispatchReceipts(binding, {projectRef});
+  async function admitted(number) {
+    const correlation = hash(['synthetic', number]);
+    const fixture = await seed(number, 'start', [], {projectRef, correlation});
+    const {workspaceId, taskId} = fixture.target;
+    const target = {workspaceId, taskId, operationKey: fixture.operation, runId: fixture.runId};
+    const binding = {...target, stepId: 's1', modelId: fixture.model, bindingDigest: fixture.binding,
+      pricingDigest: 'f'.repeat(64), userId: fixture.session.id};
+    const observation = {projectRef, object: 'response', id: 'resp_' + number, model: fixture.model, correlation};
+    return {...fixture, target, binding, observation};
+  }
+  const accept = (fixture, service = receipts(), observation = fixture.observation) =>
+    service.recordAcceptance(fixture.session, fixture.target, observation);
+
+  await t.test('lost acceptance acknowledgement permits an exact replay and never changes counters', async () => {
+    const fixture = await admitted(8);
+    const service = receipts();
+    const before = await snapshot();
+    assert.equal((await service.inspect(fixture.session, fixture.target)).status, 'acceptance_unknown');
+    assert.equal(await service.readDispatchReceipt(fixture.binding), null);
+    const dropped = receipts({
+      prepare: db.prepare.bind(db),
+      async batch(statements) {
+        await db.batch(statements);
+        throw Error('synthetic lost acceptance acknowledgement');
+      }
+    });
+    await assert.rejects(accept(fixture, dropped), /lost acceptance acknowledgement/);
+    const result = {status: 'acceptance_recorded', authorization: 'not_granted'};
+    assert.deepEqual(await Promise.all([accept(fixture), accept(fixture)]), [result, result]);
+    assert.equal((await service.readDispatchReceipt(fixture.binding)).responseId, fixture.observation.id);
+    assert.deepEqual(await snapshot(), before);
+  });
+
+  await t.test('acceptance is scoped, checks correlation and cannot claim a response already bound to another run', async () => {
+    const one = await admitted(9);
+    const two = await admitted(10);
+    const service = receipts();
+    await assert.rejects(service.recordAcceptance(two.session, one.target, one.observation), /dispatch_intent_unavailable/);
+    await assert.rejects(accept(one, service, {...one.observation, correlation: two.observation.correlation}),
+      /dispatch_acceptance_unverified/);
+    await accept(one);
+    await assert.rejects(accept(one, service, {...one.observation, id: 'resp_conflict'}), /dispatch_acceptance_conflict/);
+    await assert.rejects(accept(two, service, {...two.observation, id: one.observation.id}), /UNIQUE constraint failed/);
+    assert.equal(await service.readDispatchReceipt({...one.binding, pricingDigest: 'e'.repeat(64)}), null);
+    assert.equal((await service.inspect(two.session, two.target)).status, 'acceptance_unknown');
+  });
+
+  await t.test('a missing admission event fails closed even when the dispatch row exists', async () => {
+    const fixture = await admitted(11);
+    await db.prepare('DELETE FROM core_task_events WHERE user_id=? AND workspace_id=? AND task_id=?')
+      .bind(...fixture.keys).run();
+    await assert.rejects(accept(fixture), /dispatch_intent_unavailable/);
+    assert.equal(await receipts().readDispatchReceipt(fixture.binding), null);
+  });
+
+  await t.test('write failure leaves the dispatch unresolved and retry can record the trusted observation', async () => {
+    const fixture = await admitted(12);
+    const service = receipts();
+    await db.prepare(`CREATE TRIGGER reject_acceptance BEFORE UPDATE ON core_local_openai_dispatches
+      BEGIN SELECT RAISE(ABORT,'synthetic acceptance failure'); END`).run();
+    await assert.rejects(accept(fixture), /synthetic acceptance failure/);
+    assert.equal((await service.inspect(fixture.session, fixture.target)).status, 'acceptance_unknown');
+    await db.prepare('DROP TRIGGER reject_acceptance').run();
+    assert.equal((await accept(fixture)).status, 'acceptance_recorded');
+  });
+
+  await t.test('late acceptance composes with provider evidence after stopping and uncertainty', async () => {
+    const fixture = await admitted(13);
+    const {taskId, runId} = fixture.target;
+    await db.batch([
+      db.prepare('INSERT INTO core_task_events VALUES(?,?,?,2,?,?)').bind(...fixture.keys, 'cancel', JSON.stringify(
+        {taskId, expectedRevision: 1, type: 'cancel_requested'})),
+      db.prepare('INSERT INTO core_task_events VALUES(?,?,?,3,?,?)').bind(...fixture.keys, 'finish', JSON.stringify(
+        {taskId, expectedRevision: 2, type: 'finish', stepId: 's1', runId, outcome: 'uncertain', receiptRef: 'synthetic-proof'})),
+      db.prepare('UPDATE core_task_journals SET revision=3 WHERE user_id=? AND workspace_id=? AND task_id=?').bind(...fixture.keys)
+    ]);
+    assert.equal((await accept(fixture)).status, 'acceptance_recorded');
+    const evaluation = createOpenAIResponseEvidence({projectRef, readDispatchReceipt: receipts().readDispatchReceipt,
+      readResponse: async ({responseId}) => ({id: responseId, object: 'response', model: fixture.model, status: 'cancelled',
+        metadata: {bor_dispatch_correlation: fixture.observation.correlation}, usage: null})});
+    const {userId, workspaceId} = fixture.binding;
+    assert.deepEqual(await evaluation.inspect({...fixture.binding, scope: {userId, workspaceId, taskId}}),
+      {status: 'terminal_usage_unverified', providerStatus: 'cancelled', authorization: 'not_granted'});
+  });
+
+  await t.test('a definitive finish blocks a first acceptance record', async () => {
+    const fixture = await admitted(14);
+    const {taskId, runId} = fixture.target;
+    await db.batch([
+      db.prepare('INSERT INTO core_task_events VALUES(?,?,?,2,?,?)').bind(...fixture.keys, 'finish', JSON.stringify(
+        {taskId, expectedRevision: 1, type: 'finish', stepId: 's1', runId, outcome: 'succeeded', receiptRef: 'synthetic-proof'})),
+      db.prepare('UPDATE core_task_journals SET revision=2 WHERE user_id=? AND workspace_id=? AND task_id=?').bind(...fixture.keys)
+    ]);
+    await assert.rejects(accept(fixture), /dispatch_intent_unavailable/);
+    assert.equal(await receipts().readDispatchReceipt(fixture.binding), null);
   });
 });
