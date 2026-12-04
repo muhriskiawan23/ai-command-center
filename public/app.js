@@ -347,7 +347,9 @@ async function refreshCoreTasksAvailability(){
   const epoch=coreTasksEpoch,owner=currentUser?.id;
   if(state!==AppState.AUTH||!owner)return;
   try{
-    const config=await api("/api/config",{timeoutMs:10000});
+    const response=await fetch(API+"/api/config",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!response.ok)return;
+    const config=await response.json();
     if(epoch!==coreTasksEpoch||state!==AppState.AUTH||currentUser?.id!==owner)return;
     coreTasksEnabled=config.coreTasksReadEnabled===true;
     $("sidebarTasks").disabled=!coreTasksEnabled;
@@ -363,7 +365,13 @@ async function loadCoreTasks(){
   const list=$("coreTasksList"),status=$("coreTasksStatus"),refresh=$("coreTasksRefresh");
   list.replaceChildren();status.textContent="Memuat riwayat pekerjaan…";refresh.disabled=true;
   try{
-    const data=await api("/api/core/tasks",{timeoutMs:10000});
+    // Check the session/sequence before interpreting a late 401; the shared
+    // api helper would otherwise expire a newer session after an older read.
+    const response=await fetch(API+"/api/core/tasks",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!active())return;
+    if(response.status===401){expireSession();return;}
+    if(!response.ok)throw Error("task read failed");
+    const data=await response.json();
     if(!active())return;
     if(data.version!==1||!Array.isArray(data.tasks)||data.tasks.length>50||
        !Array.isArray(data.sources)||data.sources.length!==1||data.sources[0]?.capability!=="studio"||
