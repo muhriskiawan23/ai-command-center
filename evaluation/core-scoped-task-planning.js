@@ -14,7 +14,14 @@ export function createScopedTaskPlanning({journal,inspector,registry,readPolicyI
     const {stepId,requestId}=target;
     const state=journal.read(scope);
     if(!state||state.taskId!==scope.taskId)throw Error('journal_not_found');
-    const input=readPolicyInputs(scope);
+    if(state.version!==1||!Number.isSafeInteger(state.revision)||state.revision<0||!Array.isArray(state.steps))throw Error('invalid_journal_snapshot');
+    const step=state.steps.find(s=>s.id===stepId);
+    if(!step)return Object.freeze({scope,requestId,plan:Object.freeze({taskId:scope.taskId,expectedRevision:state.revision,stepId,status:'step_not_ready',selection:null})});
+    if(!id(step.action)||!id(step.capability)||!step.action.startsWith(step.capability+'.'))throw Error('invalid_journal_step');
+    // Evidence must correspond to the actual persisted workload, not a profile
+    // chosen by the caller. The revision is advisory and must be rechecked at admission.
+    const workload=Object.freeze({stepId,action:step.action,capability:step.capability,expectedRevision:state.revision});
+    const input=readPolicyInputs(scope,workload);
     if(!input||typeof input!=='object')throw Error('policy_unavailable');
     const now=clock();
     const context=createCoreContext({principal:{kind:'user',subjectId:scope.userId},workspaceId:scope.workspaceId,taskId:scope.taskId,

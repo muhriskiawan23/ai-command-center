@@ -26,9 +26,9 @@ function fixture(t){
  const candidates=profiles.flatMap(qualityCapability=>['fixture-luna','fixture-sol'].map(id=>({id,provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability,quality:90,evidenceExpiresAt:180,allInCostMicroUsd:id==='fixture-luna'?1:10,estimatedLatencyMs:20})));
  // Model selector requires unique provider/model identities; only expose the
  // independently measured candidates for the workload being inspected.
- let policyReads=0,profile=profiles[0];
- const service=()=>createScopedTaskPlanning({journal:createTaskJournal(open()),inspector,registry,clock:()=>100,readPolicyInputs(){policyReads++;return {channel:'chat',deadlineAt:200,maxCostMicroUsd:40,maxSteps:3,allowedPermissions:actions,candidates:candidates.filter(c=>c.qualityCapability===profile),remainingMicroUsd:30};}});
- const inspect=(svc,i,s=session,extra={})=>{profile=profiles[i];return svc.inspect(s,{workspaceId:'w1',taskId:'t1',requestId:'r1',stepId:'s'+i,...extra});};
+ let policyReads=0;
+ const service=()=>createScopedTaskPlanning({journal:createTaskJournal(open()),inspector,registry,clock:()=>100,readPolicyInputs(s,workload){policyReads++;assert.deepEqual(s,scope);const profile=profiles[actions.indexOf(workload.action)];assert.ok(profile);assert.equal(workload.expectedRevision,journal.read(scope).revision);return {channel:'chat',deadlineAt:200,maxCostMicroUsd:40,maxSteps:3,allowedPermissions:actions,candidates:candidates.filter(c=>c.qualityCapability===profile),remainingMicroUsd:30};}});
+ const inspect=(svc,i,s=session,extra={})=>svc.inspect(s,{workspaceId:'w1',taskId:'t1',requestId:'r1',stepId:'s'+i,...extra});
  const append=(type,i,extra={})=>{const rev=journal.read(scope).revision;return journal.append(scope,'e'+rev,{taskId:'t1',expectedRevision:rev,type,stepId:'s'+i,...extra});};
  const start=i=>append('start',i,{runId:'run'+i,admissionRef:'admit'+i});
  const finish=(i,outcome='succeeded')=>append('finish',i,{runId:'run'+i,receiptRef:'receipt'+i,outcome});
