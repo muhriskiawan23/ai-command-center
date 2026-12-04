@@ -14,6 +14,8 @@ CREATE TABLE core_task_budget_reservations (
   model_id TEXT NOT NULL,
   reserved_micro_usd INTEGER NOT NULL CHECK(typeof(reserved_micro_usd)='integer' AND reserved_micro_usd BETWEEN 1 AND 9007199254740991),
   receipt_marker TEXT NOT NULL UNIQUE,
+  rate_version TEXT NOT NULL,
+  pricing_digest TEXT NOT NULL CHECK(length(pricing_digest)=64),
   PRIMARY KEY(user_id,workspace_id,task_id),
   FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE
 );
@@ -24,4 +26,11 @@ CREATE TABLE core_task_budget_settlements (
   provider_request_digest TEXT NOT NULL UNIQUE CHECK(length(provider_request_digest)=64),
   actual_micro_usd INTEGER NOT NULL CHECK(typeof(actual_micro_usd)='integer' AND actual_micro_usd BETWEEN 1 AND 9007199254740991),
   evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64)
+);
+
+-- Minimal replay guard survives task deletion. Offline only: retention and
+-- expiry must be reviewed against the provider evidence acceptance window.
+CREATE TABLE core_task_budget_response_guard (
+  provider_request_digest TEXT PRIMARY KEY CHECK(length(provider_request_digest)=64),
+  reservation_day TEXT NOT NULL
 );
