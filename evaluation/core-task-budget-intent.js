@@ -15,11 +15,21 @@ export function createTaskBudgetIntentInspector({journal,inspector,registry,read
   const {stepId,requestId,expectedRevision}=target;
   const state=journal.read(scope);
   if(state.revision!==expectedRevision)throw Error('stale_revision');
+  // Revisions alone cannot detect a legacy/corrupt plan changed in place.
+  // Pin the full trusted journal snapshot across all planning reads.
+  const snapshot=JSON.stringify(state);
+  const verifySnapshot=current=>{
+   if(current.revision!==expectedRevision)throw Error('stale_revision');
+   if(JSON.stringify(current)!==snapshot)throw Error('reservation_snapshot_changed');
+   return current;
+  };
   const now=clock();
   if(!Number.isSafeInteger(now)||now<0||now>8640000000000000)throw Error('invalid_budget_clock');
-  const planning=createScopedTaskPlanning({journal,inspector,registry,readPolicyInputs,clock:()=>now});
+  const planning=createScopedTaskPlanning({journal:{read(s){return verifySnapshot(journal.read(s));}},inspector,registry,readPolicyInputs,clock:()=>now});
   const {plan}=planning.inspect({id:scope.userId},{workspaceId:scope.workspaceId,taskId:scope.taskId,stepId,requestId});
-  if(plan.expectedRevision!==expectedRevision||journal.read(scope).revision!==expectedRevision)throw Error('stale_revision');
+  if(plan.expectedRevision!==expectedRevision)throw Error('stale_revision');
+  if(plan.taskId!==scope.taskId||plan.stepId!==stepId)throw Error('invalid_budget_plan_binding');
+  verifySnapshot(journal.read(scope));
   const blocked=reason=>Object.freeze({status:'blocked',reason,taskId:scope.taskId,stepId,expectedRevision});
   if(plan.status!=='admission_required')return blocked(plan.status);
   const step=state.steps.find(s=>s.id===stepId),selection=plan.selection;
