@@ -13,7 +13,9 @@ export function maybeHandleAutomationHttp(request,env,options){
 // Keep automation ticks separate from existing image cleanup to bound D1 work.
 // An operator must verify the dedicated cron does not collide before enabling it.
 export function maybeHandleAutomationScheduled(event,env,ctx,options){
- if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true'||event?.cron!==AUTOMATION_REVIEW_CRON)return false;
+ if(event?.cron!==AUTOMATION_REVIEW_CRON)return false;
+ // Claim this dedicated cron even when disabled; do not fall through to image cleanup.
+ if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return true;
  ctx.waitUntil(runD1AutomationCheckpoint(env,options));
  return true;
 }
