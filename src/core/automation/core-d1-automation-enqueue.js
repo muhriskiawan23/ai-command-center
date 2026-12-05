@@ -3,16 +3,22 @@
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 const plan=JSON.stringify([{id:'review',capability:'automations',action:'automations.review_due',dependsOn:[]}]);
-export const automationScheduleSnapshot=`SELECT json_array(s.revoked,s.consent_ref,s.interval_seconds,s.next_due,
+const scheduleEvidence=`json_array(s.revoked,s.consent_ref,s.interval_seconds,s.next_due,
  c.consent_ref,c.interval_seconds,c.issued_at,c.first_due,c.expires_at,
  o.task_id,o.due_at,j.revision,j.plan_json,
  (SELECT COUNT(*) FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id),
  (SELECT json_array(e.event_id,e.event_json)||'' FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id AND e.revision=1),
- (SELECT json_array(e.event_id,e.event_json)||'' FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id AND e.revision=2)) AS evidence
- FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version
+ (SELECT json_array(e.event_id,e.event_json)||'' FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id AND e.revision=2)) AS evidence`;
+const scheduleJoins=`FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version
  LEFT JOIN core_automation_occurrences o ON o.user_id=s.user_id AND o.workspace_id=s.workspace_id AND o.schedule_id=s.schedule_id AND o.consent_version=s.consent_version AND o.due_at=(SELECT MAX(due_at) FROM core_automation_occurrences p WHERE p.user_id=s.user_id AND p.workspace_id=s.workspace_id AND p.schedule_id=s.schedule_id AND p.consent_version=s.consent_version)
  LEFT JOIN core_task_journals j ON j.user_id=o.user_id AND j.workspace_id=o.workspace_id AND j.task_id=o.task_id
+`;
+export const automationScheduleSnapshot=`SELECT ${scheduleEvidence} ${scheduleJoins}
  WHERE s.user_id=? AND s.workspace_id=? AND s.schedule_id=? AND s.consent_version=?`;
+// Bounded owner list: missing consent rows remain visible as unverified.
+export const automationScheduleListSnapshot=`SELECT s.workspace_id,s.schedule_id,s.consent_version,w.title AS workspace_title,${scheduleEvidence} ${scheduleJoins.replace("JOIN core_automation_consents c","LEFT JOIN core_automation_consents c")}
+ JOIN core_workspaces w ON w.user_id=s.user_id AND w.id=s.workspace_id
+ WHERE s.user_id=? ORDER BY s.workspace_id,s.schedule_id LIMIT 9`;
 export async function automationTaskKey(keys,due){
  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([...keys,due])));
  return 'automation:'+Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
