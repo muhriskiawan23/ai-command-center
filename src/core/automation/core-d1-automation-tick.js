@@ -3,7 +3,9 @@
 import {enqueueD1AutomationReview} from './core-d1-automation-enqueue.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
-const LIMIT=4;
+// Six checkpoint/scan statements plus up to three nine-statement enqueues;
+// 33 statements, or 34 with retention. This is not a Worker CPU guarantee.
+const LIMIT=3;
 export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000)}={}){
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
  const db=env.DB,t=now();
@@ -11,7 +13,7 @@ export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floo
  if(cursor!==null&&(!Array.isArray(cursor)||cursor.length!==4||!time(cursor[0])||!cursor.slice(1).every(id)))throw Error('invalid_tick_cursor');
  const where=cursor?' AND (s.next_due,s.user_id,s.workspace_id,s.schedule_id)>(?,?,?,?)':'';
  // Bound the indexed due window before joining consent; expired/missing consent still advances the cursor.
- const rows=await db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due,CASE WHEN c.issued_at<=? AND c.expires_at>? THEN 1 ELSE 0 END AS eligible FROM (SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s INDEXED BY core_automation_due_scan WHERE s.revoked=0 AND s.next_due<=?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT 4) s LEFT JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id`).bind(t,t,t,...(cursor??[])).all();
+ const rows=await db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due,CASE WHEN c.issued_at<=? AND c.expires_at>? THEN 1 ELSE 0 END AS eligible FROM (SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s INDEXED BY core_automation_due_scan WHERE s.revoked=0 AND s.next_due<=?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT ?) s LEFT JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id`).bind(t,t,t,...(cursor??[]),LIMIT).all();
  if(rows?.success!==true||!Array.isArray(rows.results)||rows.results.length>LIMIT)throw Error('automation_tick_unavailable');
  let created=0,replayed=0,blocked=0,unconfirmed=0;
  let last=null;
