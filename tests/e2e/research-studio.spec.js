@@ -1,6 +1,9 @@
 import { loadCoreResearchStagingMigration } from '../../scripts/prepare-core-research-staging.mjs';
 import { drawerMode, expect, loginAs, test } from './fixtures.js';
 
+// Browser runs over loopback HTTP; exercise the Worker HTTPS inspection contract.
+test.use({harnessOptions:{studioInspectionHttps:true}});
+
 test('a saved Research answer opens its Studio evidence before and after reload', async ({ page, context, app }) => {
   app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
   Object.assign(app.env, {
@@ -64,7 +67,7 @@ test('explicit Studio inspection button records one completion without new infer
     BOR_WEB_SEARCH_MODE:'legacy',SEARCH_PROVIDER:'tavily',TAVILY_API_KEY:'fixture',
     SEARCH_FETCHER:async()=>Response.json({results:[{title:'Synthetic research source',url:'https://publisher.example/research',content:'Synthetic excerpt from a public source.',published_date:new Date().toISOString()}]})
   });
-  await loginAs(context,app,{id:'studio-owner',email:'studio@example.invalid'});
+  await loginAs(context,app,{id:'studio-owner',email:'studio@example.invalid',sessionBytes:32});
   await page.goto(app.url);await page.locator('#prompt').fill('Cari berita terbaru tentang penelitian AI');await page.locator('#send').click();
   await page.getByRole('button',{name:'Bukti di Studio'}).click();
   const dialog=page.getByRole('dialog',{name:'Studio · Bukti riset'});
