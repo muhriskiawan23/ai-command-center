@@ -3,14 +3,17 @@
 import {enqueueD1AutomationReview} from './core-d1-automation-enqueue.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
-const LIMIT=4;
+// At most 3 schedules: one scan + 3*(one read + eight batch statements)
+// + five checkpoint statements + optional retention = 34 statements.
+// Leave headroom below the internal 40-statement target; this is not CPU proof.
+const LIMIT=3;
 export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000)}={}){
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
  const db=env.DB,t=now();
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function'||!time(t))throw Error('automation_tick_unavailable');
  if(cursor!==null&&(!Array.isArray(cursor)||cursor.length!==4||!time(cursor[0])||!cursor.slice(1).every(id)))throw Error('invalid_tick_cursor');
  const where=cursor?' AND (s.next_due,s.user_id,s.workspace_id,s.schedule_id)>(?,?,?,?)':'';
- const rows=await db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version WHERE s.revoked=0 AND s.next_due<=? AND c.issued_at<=? AND c.expires_at>?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT 4`).bind(t,t,t,...(cursor??[])).all();
+ const rows=await db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version WHERE s.revoked=0 AND s.next_due<=? AND c.issued_at<=? AND c.expires_at>?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT ?`).bind(t,t,t,...(cursor??[]),LIMIT).all();
  if(rows?.success!==true||!Array.isArray(rows.results)||rows.results.length>LIMIT)throw Error('automation_tick_unavailable');
  let created=0,replayed=0,blocked=0,unconfirmed=0;
  let last=null;
