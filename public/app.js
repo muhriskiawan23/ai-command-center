@@ -606,14 +606,14 @@ async function openStudioEvidence(conversationId,responseId){
     }
     list.replaceChildren(fragment);
     status.textContent=studioProviders[evidence.provider]+" · "+evidence.sources.length+" sumber";
-    if(data.reportAvailable===true){
+    function addReportDownload(path,label){
       const item=document.createElement("li"),button=document.createElement("button");
-      button.type="button";button.textContent="Unduh laporan cakupan riset";
+      button.type="button";button.textContent=label;
       button.addEventListener("click",async()=>{
         if(!active()||button.disabled)return;
         button.disabled=true;status.textContent="Menyiapkan laporan…";
         try{
-          const report=await fetch(API+"/api/core/studio/research-report?"+params,{
+          const report=await fetch(API+path+"?"+params,{
             credentials:"same-origin",cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
           });
           if(!active())return;
@@ -634,6 +634,32 @@ async function openStudioEvidence(conversationId,responseId){
         finally{if(active())button.disabled=false;}
       });
       item.append(button);list.append(item);
+    }
+    if(data.reportAvailable===true)addReportDownload("/api/core/studio/research-report","Unduh laporan cakupan riset");
+    if(data.reportStoreAvailable===true){
+      const item=document.createElement("li"),save=document.createElement("button");
+      save.type="button";save.textContent="Simpan laporan sebagai artifact";
+      save.addEventListener("click",async()=>{
+        if(!active()||save.disabled)return;
+        save.disabled=true;status.textContent="Menyimpan laporan…";
+        try{
+          const response=await fetch(API+"/api/core/studio/saved-report?"+params,{
+            method:"POST",credentials:"same-origin",cache:"no-store",
+            signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
+          });
+          if(!active())return;
+          if(response.status===401){expireSession();return;}
+          if(!response.ok)throw Error("save unconfirmed");
+          const result=await response.json(),artifact=result?.artifact;
+          if(!active())return;
+          if(result?.version!==1||artifact?.version!==1||artifact.taskId!=="chat-report:"+responseId||
+             !/^studio-report:[a-f0-9]{64}$/.test(artifact.artifactId)||!(/^[a-f0-9]{64}$/).test(artifact.digest)||
+             !Number.isSafeInteger(artifact.bytes)||artifact.bytes<1||artifact.bytes>16384)throw Error("save unconfirmed");
+          save.textContent="Artifact tersimpan";status.textContent="Laporan tersimpan pada workspace.";
+        }catch{if(active()){status.textContent="Penyimpanan belum terkonfirmasi. Buka ulang panel untuk memeriksa laporan tersimpan.";}}
+      });
+      item.append(save);list.append(item);
+      addReportDownload("/api/core/studio/saved-report","Unduh artifact tersimpan");
     }
     if(data.inspectionAvailable===true){
       const item=document.createElement("li"),button=document.createElement("button");
