@@ -25,7 +25,8 @@ export function inspectTaskReadiness({context,state,registry,now,allowedPermissi
   // A scheduled review is a user acknowledgement, not delegated execution.
   // Reserve the automation task namespace as well as the automation channel:
   // a later chat request must not turn a persisted review into a dispatch grant.
-  if(context.channel==='automation'||state.taskId.startsWith('automation:')){
+  if(context.channel==='automation'||state.taskId.startsWith('automation:')||
+     state.steps.some(s=>s.action==='automations.review_due')){
     const step=state.steps[0];
     const manual=state.steps.length===1&&step.id==='review'&&step.capability==='automations'&&
       step.action==='automations.review_due'&&Array.isArray(step.dependsOn)&&step.dependsOn.length===0&&

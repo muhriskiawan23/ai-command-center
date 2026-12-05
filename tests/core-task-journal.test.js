@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
+import {createAutomationSchedule} from '../evaluation/core-automation-schedule.js';
 const schema=name=>readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8');
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'};
 const plan={steps:[{id:'a',capability:'research',action:'research.example',dependsOn:[]},{id:'b',capability:'studio',action:'studio.example',dependsOn:['a']}]};
@@ -60,4 +61,39 @@ test('new independent start cannot overlap a run even from another journal conne
  assert.equal(other.append(scope,'e1',start).revision,1);
  journal.append(scope,'e3',finish);
  assert.equal(other.append(scope,'e2',{...second,expectedRevision:2}).revision,3);
+});
+
+const reviewStep={id:'review',capability:'automations',action:'automations.review_due',dependsOn:[]};
+test('generic journal cannot create reserved task identities or review plans',t=>{
+ const {db,journal}=fixture(t);const reserved='automation:'+'a'.repeat(64);
+ for(const taskId of [reserved,'ordinary-review'])db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(taskId,'u1','w1',taskId,1);
+ assert.throws(()=>journal.create({...scope,taskId:reserved},plan),/automation_review_adapter_required/);
+ assert.throws(()=>journal.create({...scope,taskId:'ordinary-review'},{steps:[reviewStep]}),/automation_review_adapter_required/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_journals').get().n,1);
+});
+test('legacy mixed review plan remains readable but generic writes and reserved guards are blocked',t=>{
+ const {db,journal}=fixture(t);db.prepare('UPDATE core_task_journals SET plan_json=? WHERE task_id=?').run(JSON.stringify([...plan.steps,reviewStep]),scope.taskId);
+ const before=journal.read(scope);assert.equal(before.revision,0);
+ let calls=0;const guarded=createTaskJournal(db,{localReservedStartGuard(){calls++;return true;}});
+ assert.throws(()=>journal.append(scope,'e1',start),/automation_review_adapter_required/);
+ assert.throws(()=>guarded.appendReservedStart(scope,'e2',start),/automation_review_adapter_required/);
+ assert.throws(()=>journal.append(scope,'e3',{type:'cancel_requested',taskId:scope.taskId,expectedRevision:0}),/automation_review_adapter_required/);
+ assert.equal(calls,0);assert.deepEqual(journal.read(scope),before);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_events').get().n,0);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('dedicated Automation adapter still acknowledges canonical review while generic journal is read-only',t=>{
+ const {db,journal}=fixture(t);db.exec(schema('core-automation-schedule.sql'));
+ const schedules=createAutomationSchedule(db),target={userId:'u1',workspaceId:'w1',scheduleId:'review'};
+ schedules.create(target,{consentRef:'consent-review',intervalSeconds:60,firstDue:160,now:100,expiresAt:400});
+ const due={expectedVersion:1,expectedDue:160,now:160};
+ const occurrence=schedules.enqueueDue(target,due),reviewScope={...scope,taskId:occurrence.taskId};
+ assert.equal(journal.read(reviewScope).status,'pending');
+ const event={type:'start',taskId:occurrence.taskId,expectedRevision:0,stepId:'review',runId:'review:'+occurrence.taskId,admissionRef:'owner-ack:'+occurrence.taskId};
+ assert.throws(()=>journal.append(reviewScope,'review-start',event),/automation_review_adapter_required/);
+ assert.equal(schedules.acknowledgeReview(target,due).status,'succeeded');
+ assert.equal(journal.read(reviewScope).revision,2);assert.equal(journal.read(reviewScope).status,'succeeded');
+ assert.throws(()=>journal.append(reviewScope,'review-start',event),/automation_review_adapter_required/);
+ assert.equal(schedules.acknowledgeReview(target,due).replayed,true);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
