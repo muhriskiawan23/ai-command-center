@@ -2,6 +2,9 @@
 // owner and consent. Only enqueues a zero-spend review task; never executes it.
 import {createHash} from 'node:crypto';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
+// Pilot policy: explicit consent valid for at most 30 days. All timestamps
+// must come from a trusted server clock; this adapter does not authenticate.
+const MAX_CONSENT_SECONDS=2592000;
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 const scope=s=>{if(!s||![s.userId,s.workspaceId,s.scheduleId].every(id))throw Error('invalid_schedule_scope');return [s.userId,s.workspaceId,s.scheduleId];};
 const where='user_id=? AND workspace_id=? AND schedule_id=?';
@@ -32,11 +35,11 @@ export function createAutomationSchedule(db){
   if(status(k,taskId)!=='cancelled')throw Error('cancellation_unverified');
   return 'cancelled';
  }
- const validConsent=({consentRef,intervalSeconds,firstDue,now})=>id(consentRef)&&Number.isSafeInteger(intervalSeconds)&&intervalSeconds>=60&&intervalSeconds<=2592000&&time(firstDue)&&time(now)&&firstDue>now;
- const recordConsent=(k,version,c)=>db.prepare('INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,first_due) VALUES(?,?,?,?,?,?,?)').run(...k,version,c.consentRef,c.intervalSeconds,c.firstDue);
+ const validConsent=({consentRef,intervalSeconds,firstDue,now,expiresAt})=>id(consentRef)&&Number.isSafeInteger(intervalSeconds)&&intervalSeconds>=60&&intervalSeconds<=2592000&&time(firstDue)&&time(now)&&firstDue>now&&time(expiresAt)&&expiresAt>firstDue&&expiresAt-now<=MAX_CONSENT_SECONDS;
+ const recordConsent=(k,version,c)=>db.prepare('INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,first_due,issued_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)').run(...k,version,c.consentRef,c.intervalSeconds,c.firstDue,c.now,c.expiresAt);
  function consentMatches(k,row){
-  const c=db.prepare('SELECT consent_ref,interval_seconds,first_due FROM core_automation_consents WHERE '+where+' AND consent_version=?').get(...k,row.consent_version);
-  return !!c&&id(row.consent_ref)&&c.consent_ref===row.consent_ref&&Number.isSafeInteger(row.interval_seconds)&&row.interval_seconds>=60&&row.interval_seconds<=2592000&&c.interval_seconds===row.interval_seconds&&time(c.first_due)&&time(row.next_due)&&row.next_due>=c.first_due&&(row.next_due-c.first_due)%row.interval_seconds===0;
+  const c=db.prepare('SELECT consent_ref,interval_seconds,first_due,issued_at,expires_at FROM core_automation_consents WHERE '+where+' AND consent_version=?').get(...k,row.consent_version);
+  return c&&time(c.issued_at)&&time(c.expires_at)&&c.first_due>c.issued_at&&c.expires_at>c.first_due&&c.expires_at-c.issued_at<=MAX_CONSENT_SECONDS&&id(row.consent_ref)&&c.consent_ref===row.consent_ref&&Number.isSafeInteger(row.interval_seconds)&&row.interval_seconds>=60&&row.interval_seconds<=2592000&&c.interval_seconds===row.interval_seconds&&time(c.first_due)&&time(row.next_due)&&row.next_due>=c.first_due&&(row.next_due-c.first_due)%row.interval_seconds===0?c:null;
  }
  const get=k=>db.prepare('SELECT * FROM core_automation_schedules WHERE '+where).get(...k);
  return Object.freeze({
@@ -91,7 +94,9 @@ export function createAutomationSchedule(db){
   enqueueDue(s,{expectedVersion,expectedDue,now}={}){
    const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now))throw Error('invalid_occurrence');
    return tx(()=>{
-    const row=get(k);if(!row||row.revoked!==0||row.consent_version!==expectedVersion||!consentMatches(k,row))return null;
+    const row=get(k);if(!row||row.revoked!==0||row.consent_version!==expectedVersion)return null;
+    const consent=consentMatches(k,row);
+    if(!consent||now<consent.issued_at||now>=consent.expires_at||expectedDue>=consent.expires_at)return null;
     const previous=db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? AND due_at=?').get(...k,expectedVersion,expectedDue);
     if(previous)return Object.freeze({taskId:previous.task_id,replayed:true});
     if(row.next_due!==expectedDue||now<expectedDue)return null;
