@@ -178,6 +178,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       const receiptDigest=createHash('sha256').update(forgeReceiptSigningBytes(fixedEnvelope)).digest('hex');
       const snapshot=transaction(()=>{
         const state=load(fixedScope);
+        assertGenericJournalTask(state);
         if(expectedRevision!==state.revision)throw Error('stale_or_invalid_draft_receipt');
         const row=db.prepare('SELECT admission_json,finish_revision FROM core_forge_draft_admissions WHERE '+where+' AND run_id=?').get(...keys,receipt.runId);
         if(!row||row.finish_revision!==null)throw Error('draft_admission_unavailable');
