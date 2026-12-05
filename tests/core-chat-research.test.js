@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
 import test from 'node:test';
 import worker from '../src/index.js';
+import { recordSavedChatResearch } from '../src/core/chat-research.js';
 import { createD1, seedSession } from './e2e/harness.js';
 
 const origin = 'https://bor.example';
@@ -132,4 +133,30 @@ test('regenerating a response removes only its old evidence from the conversatio
   assert.equal((await fetch(studio(replacement))).status, 200);
   assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_workspaces').get().count, 1);
   assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('source removal after preflight aborts the atomic publication without deleting the answer', async t => {
+  const { chat, DB } = fixture(t, { enabled: false });
+  const result = await (await chat()).json();
+  assert.equal(result.saved, true);
+  const source = result.links.find(link => link.ok && Number.isSafeInteger(link.sourceId));
+  assert.ok(source);
+  const evidence = { version: 1, provider: 'tavily', status: 'sources_available',
+    sources: [{ sourceId: source.sourceId, coverage: 'provider_excerpt', truncated: false }], excludedCount: 0 };
+  const scoped = { conversationId: result.conversationId, responseId: result.responseId };
+  let batches = 0;
+  const interleaved = {
+    prepare: DB.prepare.bind(DB),
+    batch: async statements => {
+      batches++;
+      DB.sqlite.prepare("UPDATE messages SET links_json='[]' WHERE id=?").run(result.responseId);
+      return DB.batch(statements);
+    }
+  };
+  await assert.rejects(recordSavedChatResearch(interleaved, 'owner', scoped, evidence));
+  assert.equal(batches, 1);
+  for (const table of ['core_workspaces', 'core_tasks', 'core_task_events', 'core_artifacts', 'core_research_evidence', 'core_chat_research']) {
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+  }
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM messages WHERE id=?').get(result.responseId).n, 1);
 });
