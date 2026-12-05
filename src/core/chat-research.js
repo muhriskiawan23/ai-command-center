@@ -159,7 +159,7 @@ export async function handleStudioChatEvidence(request, env, getSession) {
       { artifactId: row.artifact_id, version: 1, digest: row.digest });
     if(!artifact)return json({ error: 'Bukti riset tidak ditemukan.' }, 404);
     const task=inspect?await recordStudioInspection(env.DB,scope,artifact,conversationId,responseId):null;
-    return json({version:1,evidence:artifact.evidence,...(task?{task}:{})});
+    return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{})});
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
   }
