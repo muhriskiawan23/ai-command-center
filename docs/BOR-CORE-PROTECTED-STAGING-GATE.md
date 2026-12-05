@@ -1,0 +1,31 @@
+# BOR Core — protected staging release gate
+Date: 2026-12-05 (WIB). Track B, G7/G8/G10 supporting evidence.
+This runbook is a proposed operational gate, not approval to deploy, enable flags or spend. The production worker and database are out of scope. Follow [Master Roadmap V2](BOR-AI-MASTER-ROADMAP-V2.md).
+
+## Two profiles, never interchangeable
+1. **Sealed inventory:** use the existing `scripts/validate-v3-staging-inventory.mjs` unchanged. No custom domains, routes, previews, workers.dev or schedules. All canonical bindings/values match. This is not evidence of protected ingress.
+2. **Protected pilot:** exactly the approved staging worker, isolated D1, approved custom domain `v3-staging.getborai.com`, one host-wide Access application and an owner-only allow policy, no other routes/previews/workers.dev/schedules. This is a separate review, not a pass of the sealed validator. Do not normalize the live custom domain count to zero to make the sealed validator pass. A successful inventory comparison does not authorize execution.
+
+## Read-only evidence (2026-12-05)
+- Integration baseline 963a8d279d440faa63cbf803d7402a832f3132cf, #524; exact candidate #539 remains separate.
+- Live staging deployment annotated b3e4806, active version b112e716-6ec9-489a-b0e6-045539b43b4d, 100%, created 2026-12-04 14:41:26 UTC. Not the integration baseline.
+- Cloudflare settings GET: isolated D1 and rate limiter match generator; 26/37 plain text flags match, no mismatching present values or unexpected bindings. Eleven Core flags missing. Only expected secret binding names; no secret values requested or recorded. No Workers AI/provider secret binding.
+- Subdomain and previews disabled; zero cron schedules, zero zone routes in enumerated account zone. One enabled staging custom domain.
+- Access API: one exact self-hosted application, exact hostname, one allow policy with one email selector matching owner, no exclude/require selectors, one-hour session; no bypass or service-auth policy returned in complete application policy list. This verifies configuration only, not enforcement.
+- Local anonymous HEAD attempts to /, /api/health and /api/core/tasks failed at DNS resolution. No HTTP response was observed; not an authentication pass. Route names for future tests must be verified against the exact deployed candidate before testing.
+- CI 3/4 success, canonical E2E pending at checkpoint. No cloud configuration changes.
+
+## Required evidence before protected testing
+Record each item as PASS / FAIL / NOT RUN; missing evidence is NOT RUN. Capture UTC observation time, exact source SHA, deployed version ID, percentage, and environment. Use redacted metadata only, never session cookies, bearer tokens, Access login query strings, secret values, customer data or private artifact contents.
+- Confirm exact-head four canonical workflows passed; independently check branch head. A historical workflow pass is not candidate evidence.
+- Generate no-spend config from reviewed source. All 37 expected flags (or the exact candidate's complete generated set) explicitly match; no AI binding, provider credential or unapproved binding. Confirm approved DB and limiter. Separate any requested activation from this no-spend review.
+- Verify complete paginated Access application/policy inventory, including any overlapping wildcard or path application that could alter policy. Require exact domain and owner-only authorization; no bypass or unintended service auth. Verify origin exposure: no alternate routes, domains, previews, workers.dev or unapproved invocation paths. Do not interpret an application entry alone as proof.
+- Keep the existing active staging version as rollback reference. Snapshot non-secret configuration and binding names; determine how rollback restores configuration and data compatibility. Never delete or replace the isolated database to obtain a clean result. No production target, no live migrations or uploads without appropriate separate approval.
+- Obtain explicit approval before uploading or deploying any candidate; ensure trusted Wrangler runner and bundled static assets. A zero-traffic upload, activation and rollback are distinct operations. Verify after any approved change with read-only queries.
+- From a network-capable trusted environment with no cookies or authorization, perform bounded HTTPS requests without redirects to the approved host. Test root and actual protected API routes confirmed from candidate source; capture status and only redacted redirect origin. Require Access challenge/deny with evidence of expected Access tenant (not a generic app 401, arbitrary redirect, DNS failure or HTTP success). Do not send login requests, OTPs or attempt bypass. Fail closed on any unexplained response. Probe alternate known ingress only if explicitly within staging scope; no discovery scanning.
+- With separately authorized owner session, validate login and disabled-capability behavior without calling paid providers. Verify no provider attempts, no unapproved mutations, no customer data, and no secret leakage. Do not start model inference, automated jobs, connector writes or payment activity.
+- F7/F8 resource/transport pilots require a separate approved synthetic test plan: explicit D1 statement and row-read accounting, CPU/memory evidence from actual runtime, session/consent revocation and cancellation, bounded retention/rollback; leave G7/G8 open until evidence is sufficient.
+- Repeat inventory/identity check after probes; stale evidence, version drift, unknown quota or ambiguous result blocks advancement. Founder approval remains required for release.
+
+## Exit criteria
+Sealed inventory and protected pilot are different states. Protected readiness requires all relevant checks above with exact candidate evidence, no-spend and isolation preserved. This document is not a deployment command or permission grant. Current state: NOT READY (stale deployment, 11 missing flags, incomplete enforcement/rollback/resource evidence, canonical CI pending).
