@@ -20,6 +20,7 @@ import { handleCoreConnectorStatus } from "./core/connector-status.js";
 import { maybeHandleAutomationHttp, maybeHandleAutomationScheduled } from "./core/automation-runtime.js";
 import { handleStudioResearchArtifact } from "./core/research-artifact.js";
 import { handleStudioChatEvidence, listChatResearchResponses, recordSavedChatResearch } from "./core/chat-research.js";
+import { handleSavedStudioReport } from "./core/studio-report-route.js";
 import { imageIntent } from "../public/image-intent.js";
 import { safeError, safeAiBindingFailure } from "./safe-error.js";
 import { validateCustomization, customizationNotice } from "./customization.js";
@@ -1846,6 +1847,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     if (url.pathname === "/api/core/connectors") return handleCoreConnectorStatus(request, env, { getSession });
     if (url.pathname === "/api/core/studio/chat-evidence") return handleStudioChatEvidence(request, env, getSession);
     if (url.pathname === "/api/core/studio/research-report") return handleStudioChatEvidence(request, env, getSession, {download:true});
+    if (url.pathname === "/api/core/studio/saved-report") return handleSavedStudioReport(request, env, {getSession});
     if (url.pathname === "/api/core/studio/research-artifact") return handleStudioResearchArtifact(request, env, getSession);
     if (url.pathname.startsWith("/api/images/") || url.pathname.startsWith("/api/files/")) {
       try { return await handleImageRoute(request, env, url, { getSession, sameOrigin, readJsonRequest }); }
