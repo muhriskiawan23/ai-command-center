@@ -6,6 +6,8 @@ import {createScopedTaskPlanning} from './core-scoped-task-planning.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const modelId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/.test(x);
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+// Ephemeral fence for the local reservation transaction; not a persisted binding.
+export const taskBudgetSnapshotDigest=state=>digest(['core-budget-snapshot-v1',state]);
 export function createTaskBudgetIntentInspector({journal,inspector,registry,readPolicyInputs,clock}={}){
  if(typeof clock!=='function')throw Error('invalid_budget_clock');
  return Object.freeze({inspect(session,target){
@@ -40,7 +42,7 @@ export function createTaskBudgetIntentInspector({journal,inspector,registry,read
   if(!/^\d{4}-\d{2}-\d{2}$/.test(day))throw Error('invalid_budget_day');
   const operationKey='task-budget:'+digest(['core-budget-operation-v1',scope.userId,scope.workspaceId,scope.taskId,stepId,expectedRevision]);
   const bindingDigest=digest(['core-budget-intent-v1',operationKey,step.action,day,selection.provider,selection.modelId,selection.estimatedCostMicroUsd]);
-  return Object.freeze({status:'reservation_required',operationKey,bindingDigest,scope,stepId,expectedRevision,action:step.action,day,
+  return Object.freeze({status:'reservation_required',operationKey,bindingDigest,snapshotDigest:taskBudgetSnapshotDigest(state),scope,stepId,expectedRevision,action:step.action,day,
    provider:selection.provider,modelId:selection.modelId,estimatedCostMicroUsd:selection.estimatedCostMicroUsd,authorization:'not_granted'});
  }});
 }
