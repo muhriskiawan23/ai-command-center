@@ -32,7 +32,8 @@ export async function listSavedResearchTasks(db, ownerId, includeDetail = false)
   }));
 }
 // Opt-in shared journal projection, not an execution capability. Bound the
-// number of per-task replays; existing chat-owned rows retain their own projection.
+// number of per-task replays. Saved Research uses its own projection; only
+// untouched chat Studio placeholders are hidden, not recorded inspections.
 const JOURNAL_LIST_LIMIT = 8;
 export async function listJournalTasks(db, ownerId) {
   if (!id(ownerId)) throw new TypeError('invalid_task_read_scope');
@@ -40,7 +41,7 @@ export async function listJournalTasks(db, ownerId) {
     JOIN core_task_journals j ON j.user_id=t.user_id AND j.workspace_id=t.workspace_id AND j.task_id=t.id
     WHERE t.user_id=? AND NOT EXISTS (SELECT 1 FROM core_chat_research h
       WHERE h.user_id=t.user_id AND h.workspace_id=t.workspace_id
-        AND (h.producer_task_id=t.id OR h.studio_task_id=t.id))
+        AND (h.producer_task_id=t.id OR (h.studio_task_id=t.id AND j.revision=0)))
     ORDER BY t.created_at DESC,t.id DESC LIMIT 9`).bind(ownerId).all();
   if (result?.success!==true || !Array.isArray(result.results) || result.results.length>JOURNAL_LIST_LIMIT+1) throw Error('invalid_task_rows');
   const tasks=[];
