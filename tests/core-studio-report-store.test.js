@@ -7,10 +7,10 @@ import {createStudioReportStore} from '../src/core/studio-report-store.js';
 const sha=x=>createHash('sha256').update(x).digest('hex'),token='A'.repeat(43),other='B'.repeat(43),origin='https://fixture.example.invalid';
 const input={conversationId:'fixture-chat',responseId:1},workspace='chat:'+input.conversationId,producer='chat-research:1',studio='chat-studio:1',task='chat-report:1',receipt='chat-response:1';
 const request=(value=token,site=origin)=>new Request(origin+'/report',{method:'POST',headers:{Origin:site,Cookie:'__Host-borai_session='+value}});
-function fixture(t){
+function fixture(t,{migration=false}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
  db.exec(readFileSync(new URL('../migrations/0001_auth_and_chat.sql',import.meta.url),'utf8'));
- for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-artifact-handoff.sql','core-research-evidence.sql','core-chat-research.sql','core-studio-reports.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-artifact-handoff.sql','core-research-evidence.sql','core-chat-research.sql',...(migration?[]:['core-studio-reports.sql'])])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
  const at=db.prepare('SELECT unixepoch() t').get().t;
  for(const [u,v] of [['owner',token],['other',other]]){db.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)').run(u,u+'@example.invalid',at-100,at-100);db.prepare('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)').run(sha(v),u,at-100,at+600);}
  db.prepare('INSERT INTO conversations(id,user_id,created_at,updated_at) VALUES(?,?,?,?)').run(input.conversationId,'owner',at,at);
@@ -25,6 +25,21 @@ function fixture(t){
  db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,1,?,2,?)').run('owner',workspace,artifactId,producer,digest);
  db.prepare('INSERT INTO core_research_evidence VALUES(?,?,?,1,?)').run('owner',workspace,artifactId,evidence);
  db.prepare('INSERT INTO core_chat_research VALUES(?,?,?,?,?,?,?,?)').run(1,'owner',input.conversationId,workspace,producer,studio,artifactId,digest);
+ if(migration){
+  const root=mkdtempSync(join(tmpdir(),'studio-report-package-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const pack=prepareCoreStudioReportStagingPackage(root),manifest=pack.manifest;
+  db.exec(readFileSync(new URL('../evaluation/core-automation-schedule.sql',import.meta.url),'utf8'));
+  db.exec(readFileSync(new URL('../evaluation/core-automation-consent.sql',import.meta.url),'utf8'));
+  const schema=()=>db.prepare("SELECT name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name").all();
+  const before=schema(),tables=['messages','core_tasks','core_chat_research','core_research_evidence','core_artifact_versions','core_automation_tick_state'];
+  const snapshot=()=>tables.map(name=>db.prepare('SELECT * FROM '+name).all());const data=snapshot();
+  const sql=readFileSync(join(pack.directory,'candidate',manifest.candidate.name),'utf8');
+  assert.equal(sha(sql),manifest.candidate.sha256);
+  db.exec('BEGIN');db.exec(sql);db.exec('COMMIT');
+  assert.deepEqual(schema().filter(x=>!x.name.startsWith('core_studio_report')),before);assert.deepEqual(snapshot(),data);
+  db.exec('BEGIN');assert.throws(()=>db.exec(sql));db.exec('ROLLBACK');assert.deepEqual(snapshot(),data);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+ }
  const api={beforeBatch:null,batches:[],prepare(sql){return {bind(...args){return {sql,args,first:async()=>db.prepare(sql).get(...args)??null};}};},async batch(items){api.beforeBatch?.();api.batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))stmt.all(...args);else stmt.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
  const service=createStudioReportStore(api,{now:()=>at});const save=(req=request(),data=input)=>service.save(req,data);
  const count=()=>db.prepare('SELECT count(*) n FROM core_studio_reports').get().n;
@@ -38,8 +53,8 @@ test('source deletion cascades to report, task and artifact without orphan rows'
 test('conflicting saved payload cannot be silently overwritten on replay',async t=>{const f=fixture(t);await f.save();f.db.exec("UPDATE core_studio_reports SET report_text='changed'");await assert.rejects(f.save());assert.equal(f.db.prepare('SELECT report_text FROM core_studio_reports').get().report_text,'changed');assert.equal(f.count(),1);});
 
 import {handleSavedStudioReport} from '../src/core/studio-report-route.js';
-function routeFixture(t){
- const f=fixture(t),keys=[];let actor='owner';
+function routeFixture(t,options){
+ const f=fixture(t,options),keys=[];let actor='owner';
  const env={DB:f.api,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',CHAT_LIMITER:{limit:async({key})=>{keys.push(key);return {success:true};}}};
  const call=(method='GET',query='?conversationId=fixture-chat&responseId=1',site=origin,value=token,body)=>handleSavedStudioReport(new Request(origin+'/api/core/studio/saved-report'+query,{method,headers:{Origin:site,Cookie:'__Host-borai_session='+value},body}),env,{getSession:async()=>actor?{id:actor}:null});
  return {...f,env,call,keys,actor:x=>{actor=x}};
@@ -60,4 +75,30 @@ test('download refuses changed report, journal or source and does not repair rec
 });
 test('saved download disappears when source is deleted and session loss suppresses response',async t=>{
  const f=routeFixture(t);assert.equal((await f.call('POST')).status,200);f.env.CHAT_LIMITER.limit=async()=>{f.actor(null);return {success:true};};assert.equal((await f.call()).status,401);f.actor('owner');f.env.CHAT_LIMITER.limit=async()=>({success:true});f.db.exec('DELETE FROM messages WHERE id=1');assert.equal((await f.call()).status,404);assert.equal(f.count(),0);
+});
+
+import {mkdtempSync,rmSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {prepareCoreStudioReportStagingPackage} from '../scripts/prepare-core-studio-report-staging.mjs';
+test('report migration package is deterministic and uses only a synthetic local binding',t=>{
+ const root=mkdtempSync(join(tmpdir(),'studio-report-package-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const p=prepareCoreStudioReportStagingPackage(root),m=p.manifest;
+ assert.deepEqual(prepareCoreStudioReportStagingPackage(root).manifest,m);
+ assert.deepEqual(readdirSync(join(p.directory,'candidate')),['0033_core_studio_reports.sql']);
+ assert.equal(sha(readFileSync(join(p.directory,'baseline',m.baseline.name))),m.baseline.sha256);
+ assert.equal(sha(readFileSync(join(p.directory,'candidate',m.candidate.name))),m.candidate.sha256);
+ assert.deepEqual(m.baseline.sources.slice(-2).map(x=>x.path),['evaluation/core-automation-schedule.sql','evaluation/core-automation-consent.sql']);
+ for(const part of ['baseline','candidate']){const c=JSON.parse(readFileSync(join(p.directory,'wrangler.'+part+'.jsonc'),'utf8'));assert.deepEqual(Object.keys(c).sort(),['compatibility_date','d1_databases','name']);assert.deepEqual(c.d1_databases,[{binding:'DB',database_name:'bor-core-studio-report-local',database_id:'00000000-0000-4000-8000-000000000093',migrations_dir:part}]);}
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');db.exec(readFileSync(join(p.directory,'baseline',m.baseline.name),'utf8'));db.exec(readFileSync(join(p.directory,'candidate',m.candidate.name),'utf8'));assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('additive report migration preserves saved Research and Automations state, then saves, downloads and cascades',async t=>{
+ const f=routeFixture(t,{migration:true});assert.equal((await f.call()).status,404);
+ const saved=await f.call('POST');assert.equal(saved.status,200);const a=(await saved.json()).artifact;
+ assert.equal(sha(await (await f.call()).text()),a.digest);assert.equal(f.count(),1);
+ assert.deepEqual(await (await f.call('POST')).json(),{version:1,artifact:a});
+ f.db.exec('DELETE FROM messages WHERE id=1');assert.equal(f.count(),0);assert.equal((await f.call()).status,404);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_artifacts WHERE id=?').get(a.artifactId).n,0);
+ assert.equal(f.db.prepare('SELECT generation FROM core_automation_tick_state').get().generation,0);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
