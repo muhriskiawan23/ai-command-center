@@ -101,11 +101,11 @@ jobs:
         run: npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false --config wrangler.v3-app-staging.generated.jsonc --outdir .wrangler/v3-no-spend-preview
 
       - name: Package verified no-spend preview (no deployment)
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/bor-core-unified-ecosystem-20261204'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/bor-core-unified-ecosystem-20261204' && vars.BOR_V3_PREVIEW_ARTIFACT_ENABLED == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          pkg=.wrangler/v3-preview-artifact
+          pkg="${RUNNER_TEMP:?}/bor-v3-preview-artifact"
           build=.wrangler/v3-no-spend-preview
           config=wrangler.v3-app-staging.generated.jsonc
           test -d "$build" && test -f "$config"
@@ -129,10 +129,10 @@ jobs:
           (cd "$pkg"; { find public worker -type f -print0; printf '%s\0' staging-config.json build.json; } | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
 
       - name: Retain staging dry-run bundle for authorized review
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/bor-core-unified-ecosystem-20261204'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/bor-core-unified-ecosystem-20261204' && vars.BOR_V3_PREVIEW_ARTIFACT_ENABLED == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: v3-no-spend-preview-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .wrangler/v3-preview-artifact/
+          path: ${{ runner.temp }}/bor-v3-preview-artifact/
           if-no-files-found: error
           retention-days: 3
