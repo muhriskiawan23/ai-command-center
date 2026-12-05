@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { loadCoreStudioReportStagingMigration } from '../scripts/prepare-core-studio-report-staging.mjs';
 import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
 import test from 'node:test';
 import worker from '../src/index.js';
@@ -9,15 +11,25 @@ const origin = 'https://bor.example';
 const question = 'Cari berita terbaru tentang penelitian AI';
 const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
 
-function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false } = {}) {
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false } = {}) {
   const DB = createD1();
   t.after(() => DB.sqlite.close());
   if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
-  const owner = seedSession(DB, { id: 'owner', email: 'owner@example.invalid' });
-  const other = seedSession(DB, { id: 'other', email: 'other@example.invalid' });
+  if (reportStore) DB.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
+  const seed = user => {
+    const token = seedSession(DB,user);
+    if(!reportStore)return token;
+    // Match the normal 32-byte production session format in this fixture.
+    const replacement=randomBytes(32).toString('base64url');
+    const hash=x=>createHash('sha256').update(x).digest('hex');
+    DB.sqlite.prepare('UPDATE sessions SET token_hash=? WHERE token_hash=? AND user_id=?').run(hash(replacement),hash(token),user.id);
+    return replacement;
+  };
+  const owner = seed({ id: 'owner', email: 'owner@example.invalid' });
+  const other = seed({ id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;
   const env = {
-    DB, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    DB, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
     BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
     BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
     SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
@@ -208,4 +220,27 @@ test('Studio research coverage report is opt-in, owner-scoped, read-only and del
  assert.equal(searchCalls(),1);
  assert.equal((await fetch('/api/conversations/'+saved.conversationId,undefined,{method:'DELETE'})).status,200);
  assert.equal((await fetch(path)).status,404);assert.equal(searchCalls(),1);
+});
+
+test('actual Worker saves and downloads a migrated Studio artifact without new inference',async t=>{
+ const {chat,fetch,DB,other,searchCalls}=fixture(t,{reportStore:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const path='/api/core/studio/saved-report?'+new URLSearchParams({conversationId:saved.conversationId,responseId:saved.responseId});
+ const count=()=>DB.sqlite.prepare('SELECT count(*) AS n FROM core_studio_reports').get().n;
+ assert.equal((await (await fetch(studio(saved))).json()).reportStoreAvailable,true);
+ assert.equal((await fetch(path)).status,404);assert.equal(count(),0);
+ assert.equal((await fetch(path,other,{method:'POST'})).status,404);assert.equal(count(),0);
+ const response=await fetch(path,undefined,{method:'POST'});assert.equal(response.status,200);
+ const result=await response.json();assert.equal(result.version,1);assert.equal(result.artifact.taskId,'chat-report:'+saved.responseId);
+ assert.deepEqual(await (await fetch(path,undefined,{method:'POST'})).json(),result);assert.equal(count(),1);
+ const download=await fetch(path);assert.equal(download.status,200);assert.equal(download.headers.get('Cache-Control'),'private, no-store');
+ const report=await download.text();assert.equal(createHash('sha256').update(report).digest('hex'),result.artifact.digest);
+ assert.equal(report,DB.sqlite.prepare('SELECT report_text FROM core_studio_reports').get().report_text);
+ assert.equal((await fetch(path,other)).status,404);assert.equal((await fetch(path,null)).status,401);
+ const detailPath='/api/core/tasks/detail?'+new URLSearchParams({workspaceId:'chat:'+saved.conversationId,taskId:result.artifact.taskId});
+ assert.equal((await (await fetch(detailPath)).json()).task.status,'succeeded');
+ assert.equal(searchCalls(),1);
+ assert.equal((await fetch('/api/conversations/'+saved.conversationId,undefined,{method:'DELETE'})).status,200);
+ assert.equal((await fetch(path)).status,404);assert.equal(count(),0);assert.equal((await fetch(detailPath)).status,404);
+ assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(searchCalls(),1);
 });
