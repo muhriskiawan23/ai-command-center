@@ -63,25 +63,25 @@ test('retention rolls back when checkpoint release fails',async t=>{
 
 test('expired and missing consent windows advance the durable cursor without writes to tasks',async t=>{
  const f=fixture(t);
- for(let i=0;i<6;i++)f.add('expired:'+i);
+ for(let i=0;i<70;i++)f.add('expired:'+String(i).padStart(2,'0'));
  f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id LIKE 'expired:%'");
  f.add('missing');f.db.exec("DELETE FROM core_automation_consents WHERE schedule_id='missing'");
  f.add('valid');
  const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
  for(let i=0;i<2;i++){
-  const out=await run();assert.equal(out.scanned,3);assert.equal(out.blocked,3);assert.equal(out.created,0);assert.equal(f.count(),0);
+  const out=await run();assert.equal(out.scanned,32);assert.equal(out.blocked,32);assert.equal(out.created,0);assert.equal(f.count(),0);
  }
- const last=await run();assert.equal(last.scanned,2);assert.equal(last.blocked,1);assert.equal(last.created,1);assert.equal(f.count(),1);
+ const last=await run();assert.equal(last.scanned,8);assert.equal(last.blocked,7);assert.equal(last.created,1);assert.equal(f.count(),1);
  assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);
  assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0),27);
 });
 test('bounded scan uses due index before consent join and seeks through equal-due keys',async t=>{
- const f=fixture(t);for(let i=0;i<12;i++)f.add('expired:'+String(i).padStart(2,'0'));
+ const f=fixture(t);for(let i=0;i<96;i++)f.add('expired:'+String(i).padStart(2,'0'));
  f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1");f.add('valid');
  const queries=[],prepare=f.api.prepare;f.api.prepare=function(sql){const original=prepare.call(this,sql);if(!sql.includes('AS eligible'))return original;return {bind(...args){queries.push({sql,args});return original.bind(...args);}};};
  let cursor=null;
- for(let i=0;i<4;i++){const out=await f.tick(cursor);assert.equal(out.scanned,3);assert.equal(out.blocked,3);assert.equal(out.created,0);cursor=out.nextCursor;}
- const last=await f.tick(cursor);assert.equal(last.created,1);assert.equal(last.nextCursor,null);assert.equal(f.reads(),6);assert.deepEqual(f.batches,[8]);
+ for(let i=0;i<3;i++){const out=await f.tick(cursor);assert.equal(out.scanned,32);assert.equal(out.blocked,32);assert.equal(out.created,0);cursor=out.nextCursor;}
+ const last=await f.tick(cursor);assert.equal(last.created,1);assert.equal(last.nextCursor,null);assert.equal(f.reads(),5);assert.deepEqual(f.batches,[8]);
  for(const {sql,args} of queries){
   const plan=f.db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(r=>r.detail);
   assert.ok(plan.some(x=>x.includes('core_automation_due_scan')));
@@ -96,4 +96,76 @@ test('exactly full three-schedule page continues safely through empty cursor pag
  const before=f.reads()+f.batches.reduce((a,b)=>a+b,0);
  assert.equal((await run()).scanned,0);assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0)-before,6);
  assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);assert.equal(f.count(),3);
+});
+
+test('mixed due window resumes at last processed row instead of last fetched row',async t=>{
+ const f=fixture(t);
+ for(let i=0;i<12;i++){const name='mixed:'+String(i).padStart(2,'0');f.add(name);if(i%2===0)f.db.prepare('UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id=?').run(name);}
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ const a=await run();assert.deepEqual([a.scanned,a.blocked,a.created],[6,3,3]);assert.equal(f.reads()+f.batches.reduce((x,y)=>x+y,0),33);
+ const b=await run();assert.deepEqual([b.scanned,b.blocked,b.created],[6,3,3]);assert.equal(f.count(),6);
+ assert.equal((await run()).scanned,0);
+});
+test('failed eligible attempt consumes budget and does not skip fourth candidate',async t=>{
+ const f=fixture(t);const a=f.add('a');for(const name of ['b','c','d'])f.add(name);
+ f.api.beforeBatch=()=>{f.api.beforeBatch=null;f.service.revoke(a,1);};
+ const first=await f.tick();assert.deepEqual([first.scanned,first.unconfirmed,first.created],[3,1,2]);assert.equal(f.count(),2);
+ assert.equal((await f.tick(first.nextCursor)).created,1);assert.equal(f.count(),3);
+});
+test('exactly full expired read window resets through an empty continuation',async t=>{
+ const f=fixture(t);for(let i=0;i<32;i++)f.add('expired:'+i);
+ f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1");
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ const a=await run();assert.deepEqual([a.scanned,a.blocked,a.created],[32,32,0]);assert.ok(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json);
+ assert.equal(f.reads()+f.batches.reduce((x,y)=>x+y,0),6);
+ assert.equal((await run()).scanned,0);assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);assert.equal(f.count(),0);
+});
+
+
+test('mixed-owner equal-due keyset drains valid tasks exactly once within retention budget',async t=>{
+ const f=fixture(t),expected=[];f.env.BOR_CORE_AUTOMATION_RETENTION_ENABLED='true';
+ for(let u=0;u<8;u++){
+  const userId='u'+u;f.db.prepare('INSERT INTO users(id) VALUES(?)').run(userId);
+  for(let w=0;w<3;w++){
+   const workspaceId=userId+':w'+w;f.db.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run(workspaceId,userId,'Fixture',f.at);
+   for(let s=0;s<12;s++){
+    const scheduleId='s'+String(s).padStart(2,'0'),scope={userId,workspaceId,scheduleId};
+    const kind=['valid','expired','missing','revoked','future','expired','valid'][(u*13+w*5+s)%7],due=kind==='future'?f.at+60:f.at-60;
+    f.service.create(scope,{consentRef:'ref:'+workspaceId+':'+scheduleId,intervalSeconds:60,firstDue:due,now:f.at-500,expiresAt:f.at+600});
+    if(kind==='revoked')f.service.revoke(scope,1);
+    if(kind==='missing')f.db.prepare('DELETE FROM core_automation_consents WHERE user_id=? AND workspace_id=? AND schedule_id=?').run(userId,workspaceId,scheduleId);
+    if(kind==='expired')f.db.prepare('UPDATE core_automation_consents SET expires_at=first_due+1 WHERE user_id=? AND workspace_id=? AND schedule_id=?').run(userId,workspaceId,scheduleId);
+    if(kind==='valid')expected.push([userId,workspaceId,scheduleId].join('/'));
+   }
+  }
+ }
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at}),statements=()=>f.reads()+f.batches.reduce((a,b)=>a+b,0);
+ const cursor=()=>f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json;
+ let ticks=0,maxStatements=0;
+ do{const before=statements(),r=await run();const cost=statements()-before;maxStatements=Math.max(maxStatements,cost);assert.ok(cost<=34);assert.ok(r.scanned<=32);assert.ok(r.created<=3);assert.equal(r.unconfirmed,0);assert.ok(++ticks<150);}while(cursor()!==null);
+ const actual=f.db.prepare('SELECT user_id,workspace_id,schedule_id FROM core_automation_occurrences').all().map(r=>[r.user_id,r.workspace_id,r.schedule_id].join('/')).sort();
+ assert.equal(expected.length,83);assert.equal(maxStatements,34);assert.deepEqual(actual,expected.sort());assert.equal(f.count(),new Set(actual).size);
+ do{assert.equal((await run()).created,0);assert.ok(++ticks<300);}while(cursor()!==null);
+ assert.equal(f.count(),83);
+});
+test('consent expiry between due scan and snapshot blocks the affected task only',async t=>{
+ const f=fixture(t);f.add('a');f.add('b');const prepare=f.api.prepare;
+ f.api.prepare=function(sql){const q=prepare.call(this,sql);if(!sql.includes('AS eligible'))return q;return {bind(...args){const p=q.bind(...args);return {...p,async all(){const out=await p.all();f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id='a'");return out;}};}};};
+ const r=await runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ assert.deepEqual([r.scanned,r.blocked,r.created],[2,1,1]);assert.equal(f.db.prepare('SELECT schedule_id FROM core_automation_occurrences').get().schedule_id,'b');
+});
+
+
+test('workspace deleted between due scan and snapshot cannot create orphan tasks',async t=>{
+ const f=fixture(t);f.add('a');
+ f.db.prepare('INSERT INTO users(id) VALUES(?)').run('other');
+ f.db.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run('other-workspace','other','Fixture',f.at);
+ f.service.create({userId:'other',workspaceId:'other-workspace',scheduleId:'b'},{consentRef:'other-consent',intervalSeconds:60,firstDue:f.at-60,now:f.at-500,expiresAt:f.at+600});
+ const prepare=f.api.prepare;
+ f.api.prepare=function(sql){const q=prepare.call(this,sql);if(!sql.includes('AS eligible'))return q;return {bind(...args){const p=q.bind(...args);return {...p,async all(){const out=await p.all();f.db.exec("DELETE FROM core_workspaces WHERE id='workspace'");return out;}};}};};
+ const r=await runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ assert.deepEqual([r.scanned,r.blocked,r.created],[2,1,1]);
+ assert.equal(f.db.prepare('SELECT user_id FROM core_automation_occurrences').get().user_id,'other');
+ assert.equal(f.db.prepare("SELECT count(*) n FROM core_tasks WHERE user_id='owner'").get().n,0);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
