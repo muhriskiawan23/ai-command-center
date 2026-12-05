@@ -3,7 +3,7 @@
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 const plan=JSON.stringify([{id:'review',capability:'automations',action:'automations.review_due',dependsOn:[]}]);
-const snapshot=`SELECT json_array(s.revoked,s.consent_ref,s.interval_seconds,s.next_due,
+export const automationScheduleSnapshot=`SELECT json_array(s.revoked,s.consent_ref,s.interval_seconds,s.next_due,
  c.consent_ref,c.interval_seconds,c.issued_at,c.first_due,c.expires_at,
  o.task_id,o.due_at,j.revision,j.plan_json,
  (SELECT COUNT(*) FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id),
@@ -13,11 +13,11 @@ const snapshot=`SELECT json_array(s.revoked,s.consent_ref,s.interval_seconds,s.n
  LEFT JOIN core_automation_occurrences o ON o.user_id=s.user_id AND o.workspace_id=s.workspace_id AND o.schedule_id=s.schedule_id AND o.consent_version=s.consent_version AND o.due_at=(SELECT MAX(due_at) FROM core_automation_occurrences p WHERE p.user_id=s.user_id AND p.workspace_id=s.workspace_id AND p.schedule_id=s.schedule_id AND p.consent_version=s.consent_version)
  LEFT JOIN core_task_journals j ON j.user_id=o.user_id AND j.workspace_id=o.workspace_id AND j.task_id=o.task_id
  WHERE s.user_id=? AND s.workspace_id=? AND s.schedule_id=? AND s.consent_version=?`;
-async function taskKey(keys,due){
+export async function automationTaskKey(keys,due){
  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([...keys,due])));
  return 'automation:'+Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
 }
-function journalStatus(taskId,rev,stored,count,e1,e2){
+export function automationJournalStatus(taskId,rev,stored,count,e1,e2){
  if(stored!==plan)return 'unverified';
  if(rev===0&&count===0&&e1===null&&e2===null)return 'pending';
  const same=(value,eventId,event)=>{
@@ -32,14 +32,14 @@ export async function enqueueD1AutomationReview(db,s,{expectedVersion,expectedDu
  if(!s||![s.userId,s.workspaceId,s.scheduleId].every(id)||!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now)||typeof db?.prepare!=='function'||typeof db?.batch!=='function')throw Error('invalid_schedule_tick');
  const keys=[s.userId,s.workspaceId,s.scheduleId,expectedVersion];
  const p=(sql,...args)=>db.prepare(sql).bind(...args);
- const row=await p(snapshot,...keys).first();
+ const row=await p(automationScheduleSnapshot,...keys).first();
  if(!row)return null;
  if(typeof row.evidence!=='string'||row.evidence.length>20000)throw Error('invalid_schedule_snapshot');
  const [revoked,ref,interval,due,cRef,cInterval,issued,first,expiry,last,lastDue,rev,stored,count,e1,e2]=JSON.parse(row.evidence);
  if(revoked!==0||!id(ref)||ref!==cRef||!Number.isSafeInteger(interval)||interval<60||interval>2592000||interval!==cInterval||![due,issued,first,expiry].every(time)||first<=issued||expiry<=first||expiry-issued>2592000||due<first||(due-first)%interval!==0||now<issued||now>=expiry||expectedDue>=expiry||now<expectedDue)return null;
  if(last!==null){
-  if(!time(lastDue)||lastDue<first||lastDue>=due||(lastDue-first)%interval!==0||last!==await taskKey(keys,lastDue))throw Error('invalid_occurrence_snapshot');
-  const status=journalStatus(last,rev,stored,count,e1,e2);
+  if(!time(lastDue)||lastDue<first||lastDue>=due||(lastDue-first)%interval!==0||last!==await automationTaskKey(keys,lastDue))throw Error('invalid_occurrence_snapshot');
+  const status=automationJournalStatus(last,rev,stored,count,e1,e2);
   if(status==='unverified')return null;
   // Only the most recent occurrence is replayable; no dispatch authority.
   if(lastDue===expectedDue)return Object.freeze({taskId:last,replayed:true});
@@ -48,8 +48,8 @@ export async function enqueueD1AutomationReview(db,s,{expectedVersion,expectedDu
  if(due!==expectedDue)return null;
  const next=due+(Math.floor((now-due)/interval)+1)*interval;
  if(!time(next)||next<=now)throw Error('schedule_overflow');
- const taskId=await taskKey(keys,due);
- const guard=p(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM (${snapshot}) AS proof WHERE proof.evidence=?) THEN 'null' ELSE 'schedule snapshot changed' END)`,...keys,row.evidence);
+ const taskId=await automationTaskKey(keys,due);
+ const guard=p(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM (${automationScheduleSnapshot}) AS proof WHERE proof.evidence=?) THEN 'null' ELSE 'schedule snapshot changed' END)`,...keys,row.evidence);
  const task=p('INSERT INTO core_tasks(id,user_id,workspace_id,request_id,created_at) VALUES(?,?,?,?,?)',taskId,keys[0],keys[1],taskId,now);
  const journal=p('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json,revision) VALUES(?,?,?,?,0)',keys[0],keys[1],taskId,plan);
  const occurrence=p('INSERT INTO core_automation_occurrences(user_id,workspace_id,schedule_id,consent_version,due_at,task_id) VALUES(?,?,?,?,?,?)',...keys,due,taskId);
