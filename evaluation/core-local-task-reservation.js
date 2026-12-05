@@ -1,6 +1,7 @@
 // Offline SQLite evaluation only. One outstanding reservation per task, no
 // provider calls, settlement, automatic retry, or dispatch authorization.
 import {createTaskJournal} from './core-task-journal.js';
+import {assertJournalBudgetQuote} from './core-budget-journal-policy.js';
 import {createTaskBudgetIntentInspector,taskBudgetSnapshotDigest} from './core-task-budget-intent.js';
 import {reserveProviderBudget} from '../src/provider-budget-pools.js';
 import {parseUsdMicro} from '../src/credit-metering.js';
@@ -39,6 +40,7 @@ export function createLocalTaskReservation(db,{registry,inspector,readPolicyInpu
    return journal.withSnapshot(intent.scope,state=>{
     if(state.revision!==intent.expectedRevision)throw Error('stale_revision');
     if(taskBudgetSnapshotDigest(state)!==intent.snapshotDigest)throw Error('reservation_snapshot_changed');
+    const policyCost=assertJournalBudgetQuote(db,scope,state,intent.stepId,units);
     const prior=lookup.get(...scope);
     if(prior)throw Error(prior.operation_key===intent.operationKey&&prior.binding_digest===intent.bindingDigest&&prior.rate_version===pricing.rateVersion&&prior.pricing_digest===pricingDigest?'reservation_already_recorded':'reservation_conflict');
     const results=db.prepare(sql).all(Object.fromEntries(args.map((value,i)=>['?'+(i+1),value])));
@@ -47,6 +49,7 @@ export function createLocalTaskReservation(db,{registry,inspector,readPolicyInpu
      if(expected.size!==4||results.length!==4||results.some(r=>!expected.delete(r.subject)||!Number.isSafeInteger(r.units)||r.units<units||(r.subject===marker&&r.units!==units))||expected.size)throw Error('invalid_reservation_result');
      db.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(...scope,intent.stepId,intent.expectedRevision,intent.operationKey,intent.bindingDigest,day,intent.provider,intent.modelId,units,marker,pricing.rateVersion,pricingDigest);
     }
+    if(assertJournalBudgetQuote(db,scope,state,intent.stepId,units)!==policyCost)throw Error('journal_budget_policy_changed');
     return {success:true,results};
    });
   }}}}}};
