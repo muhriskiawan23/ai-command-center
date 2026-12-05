@@ -94,3 +94,18 @@ test('journal list is bounded, gated, and does not turn journal corruption into 
  const corrupt=await handleCoreTasksRequest(request(),env,opts);assert.equal(corrupt.status,503);
  assert.doesNotMatch(await corrupt.text(),/journal_inconsistent/);
 });
+
+test('completed chat Studio inspection becomes visible while untouched placeholder and Research duplicate stay hidden',async t=>{
+ const {db,put,env}=journalFixture(t);
+ put('research','u1',['research'],20);
+ put('pending-studio','u1',['studio'],30);
+ put('completed-studio','u1',['studio'],40,[
+  {type:'start',stepId:'s0',runId:'private-run',admissionRef:'private-admission'},
+  {type:'finish',stepId:'s0',runId:'private-run',receiptRef:'private-receipt',outcome:'succeeded'}
+ ]);
+ db.exec("INSERT INTO core_chat_research VALUES('u1','w-u1','research','pending-studio'),('u1','w-u1','research','completed-studio')");
+ const response=await handleCoreTasksRequest(request(),env,opts);assert.equal(response.status,200);
+ const data=await response.json();assert.equal(data.tasks.length,1);
+ assert.deepEqual(data.tasks[0],{id:'completed-studio',workspaceId:'w-u1',capability:'studio',capabilities:['studio'],kind:'journal',status:'succeeded',revision:2,createdAt:40,updatedAt:40});
+ assert.doesNotMatch(JSON.stringify(data),/private-run|private-admission|private-receipt/);
+});
