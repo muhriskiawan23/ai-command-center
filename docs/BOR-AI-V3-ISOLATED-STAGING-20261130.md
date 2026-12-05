@@ -53,3 +53,21 @@ node --test tests/core-research-staging-package.test.js tests/core-chat-research
 Both Wrangler configs bind the same synthetic local database. The candidate directory contains one additive SQL file. To verify preservation, the tests apply the candidate to a D1-shaped baseline with an existing synthetic answer and check the schema, rows and foreign keys. The Research browser scenario uses the same SQL bundle in its test database.
 
 The current rollout keeps `BOR_CORE_RESEARCH_HANDOFF_ENABLED` off. For any separately approved staging activation, confirm the current ledger, check for pre-existing `core_*` objects, verify the candidate checksum and finish the live binding and protected-ingress review. Model-backed chat needs real provider authorization to run on a live Worker. The no-spend browser scenario uses test fixtures. Deactivation uses the feature flag and retains the additive schema for investigation or reactivation.
+
+
+## 5 December 2026 — protected staging readiness (read-only)
+
+This supersedes the historical live inventory status above. Exact integration commit `21cfc10e952dd360a8ca69fefe78e10d8c060d2e` passed all four GitHub workflows, including canonical E2E and isolated no-spend preview. PR #524 remains draft. The live staging Worker is still v9 (`b112e716-6ec9-489a-b0e6-045539b43b4d`, 100% traffic), annotated `b3e4806b`. The candidate is 36 commits ahead, zero behind that annotated source, with no SQL changes. Annotation is not a cryptographic bundle attestation.
+
+- Live v9 version inventory: dedicated staging D1, isolated rate limiter, assets, 26 expected plain-text configuration flags, two secret bindings (names/types only), no AI binding or provider credentials. All paid caps remain zero and web search kill switch is on. No workers.dev, preview URL, or schedule is enabled. Custom hostname `v3-staging.getborai.com` exists. Earlier Access audit confirmed one self-hosted app and one email allow policy with no bypass policy in that app. The previous strictly unexposed inventory validator must not be treated as a protected-ingress validator.
+- Dedicated D1 read-only checks: migration ledger 17 entries (baseline 16 plus `0031_core_research_studio.sql`), 14 Core schema objects, zero foreign-key violations, zero rows across workspaces, tasks, journals, events, artifacts and chat-research mappings. Do not reapply migration 0031. No production or staging data was changed.
+- Anonymous HTTPS HEAD from the local execution environment failed DNS resolution (curl exit 6, HTTP 000). This does not prove that Access is enforced at the edge or that the hostname is unavailable to other clients.
+- The exact candidate preview build passed, but the preview workflow does not publish its compiled Worker bundle as an artifact. The run artifact list is empty. A trusted checkout/build environment with official deployment authorization is still required; do not deploy a reconstructed or unverified bundle.
+
+### Remaining staging gates
+
+1. Obtain the exact CI-validated checkout and verify clean source, reproducible pinned Wrangler bundle and asset manifest. Preserve staging-only bindings, no-spend configuration and existing rollback version.
+2. Verify the protected hostname anonymously redirects to the configured Cloudflare Access login, and verify owner-authenticated access without copying or sharing credentials. Do not weaken Access or expose alternative ingress.
+3. Upload only to the dedicated staging Worker after validation and required deployment authorization. Check exact version, all bindings and flags, protected routes, and rollback to v9. No SQL migration is needed for this candidate.
+4. Test the Research–Studio journal inspection and Shared Tasks with isolated synthetic data, owner isolation, repeated requests and measured resource limits. Flags remain OFF unless a separate staging activation is authorized. No provider inference or production changes. Remove any synthetic fixtures using reviewed cleanup only.
+5. G4 budget reconciliation, G5 Forge receipt/review binding, and release approval remain open; CI success does not close these gates.
