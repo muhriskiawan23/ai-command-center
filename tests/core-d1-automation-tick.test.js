@@ -120,3 +120,37 @@ test('exactly full expired read window resets through an empty continuation',asy
  assert.equal(f.reads()+f.batches.reduce((x,y)=>x+y,0),6);
  assert.equal((await run()).scanned,0);assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);assert.equal(f.count(),0);
 });
+
+
+test('mixed-owner equal-due keyset drains valid tasks exactly once within retention budget',async t=>{
+ const f=fixture(t),expected=[];f.env.BOR_CORE_AUTOMATION_RETENTION_ENABLED='true';
+ for(let u=0;u<8;u++){
+  const userId='u'+u;f.db.prepare('INSERT INTO users(id) VALUES(?)').run(userId);
+  for(let w=0;w<3;w++){
+   const workspaceId=userId+':w'+w;f.db.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run(workspaceId,userId,'Fixture',f.at);
+   for(let s=0;s<12;s++){
+    const scheduleId='s'+String(s).padStart(2,'0'),scope={userId,workspaceId,scheduleId};
+    const kind=['valid','expired','missing','revoked','future','expired','valid'][(u*13+w*5+s)%7],due=kind==='future'?f.at+60:f.at-60;
+    f.service.create(scope,{consentRef:'ref:'+workspaceId+':'+scheduleId,intervalSeconds:60,firstDue:due,now:f.at-500,expiresAt:f.at+600});
+    if(kind==='revoked')f.service.revoke(scope,1);
+    if(kind==='missing')f.db.prepare('DELETE FROM core_automation_consents WHERE user_id=? AND workspace_id=? AND schedule_id=?').run(userId,workspaceId,scheduleId);
+    if(kind==='expired')f.db.prepare('UPDATE core_automation_consents SET expires_at=first_due+1 WHERE user_id=? AND workspace_id=? AND schedule_id=?').run(userId,workspaceId,scheduleId);
+    if(kind==='valid')expected.push([userId,workspaceId,scheduleId].join('/'));
+   }
+  }
+ }
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at}),statements=()=>f.reads()+f.batches.reduce((a,b)=>a+b,0);
+ const cursor=()=>f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json;
+ let ticks=0,maxStatements=0;
+ do{const before=statements(),r=await run();const cost=statements()-before;maxStatements=Math.max(maxStatements,cost);assert.ok(cost<=34);assert.ok(r.scanned<=32);assert.ok(r.created<=3);assert.equal(r.unconfirmed,0);assert.ok(++ticks<150);}while(cursor()!==null);
+ const actual=f.db.prepare('SELECT user_id,workspace_id,schedule_id FROM core_automation_occurrences').all().map(r=>[r.user_id,r.workspace_id,r.schedule_id].join('/')).sort();
+ assert.equal(expected.length,83);assert.equal(maxStatements,34);assert.deepEqual(actual,expected.sort());assert.equal(f.count(),new Set(actual).size);
+ do{assert.equal((await run()).created,0);assert.ok(++ticks<300);}while(cursor()!==null);
+ assert.equal(f.count(),83);
+});
+test('consent expiry between due scan and snapshot blocks the affected task only',async t=>{
+ const f=fixture(t);f.add('a');f.add('b');const prepare=f.api.prepare;
+ f.api.prepare=function(sql){const q=prepare.call(this,sql);if(!sql.includes('AS eligible'))return q;return {bind(...args){const p=q.bind(...args);return {...p,async all(){const out=await p.all();f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id='a'");return out;}};}};};
+ const r=await runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ assert.deepEqual([r.scanned,r.blocked,r.created],[2,1,1]);assert.equal(f.db.prepare('SELECT schedule_id FROM core_automation_occurrences').get().schedule_id,'b');
+});
