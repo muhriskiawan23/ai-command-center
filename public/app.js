@@ -606,6 +606,35 @@ async function openStudioEvidence(conversationId,responseId){
     }
     list.replaceChildren(fragment);
     status.textContent=studioProviders[evidence.provider]+" · "+evidence.sources.length+" sumber";
+    if(data.reportAvailable===true){
+      const item=document.createElement("li"),button=document.createElement("button");
+      button.type="button";button.textContent="Unduh laporan cakupan riset";
+      button.addEventListener("click",async()=>{
+        if(!active()||button.disabled)return;
+        button.disabled=true;status.textContent="Menyiapkan laporan…";
+        try{
+          const report=await fetch(API+"/api/core/studio/research-report?"+params,{
+            credentials:"same-origin",cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
+          });
+          if(!active())return;
+          if(report.status===401){expireSession();return;}
+          const length=Number(report.headers.get("Content-Length"));
+          if(!report.ok||!/^text\/plain(?:;|$)/i.test(report.headers.get("Content-Type")||"")||
+             !Number.isSafeInteger(length)||length<1||length>16384)throw Error("report unavailable");
+          const bytes=await report.arrayBuffer();
+          if(!active())return;
+          if(bytes.byteLength!==length)throw Error("invalid report length");
+          const url=URL.createObjectURL(new Blob([bytes],{type:"text/plain;charset=utf-8"}));
+          try{
+            const link=document.createElement("a");link.href=url;link.download="bor-ai-research-coverage.txt";
+            link.click();
+          }finally{URL.revokeObjectURL(url);}
+          status.textContent="Laporan cakupan riset siap diunduh.";
+        }catch{if(active())status.textContent="Laporan belum dapat diunduh. Coba lagi.";}
+        finally{if(active())button.disabled=false;}
+      });
+      item.append(button);list.append(item);
+    }
     if(data.inspectionAvailable===true){
       const item=document.createElement("li"),button=document.createElement("button");
       button.type="button";button.textContent="Periksa bukti dan catat tugas";
