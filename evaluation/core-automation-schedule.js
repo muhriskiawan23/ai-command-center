@@ -9,6 +9,29 @@ const plan=JSON.stringify([{id:'review',capability:'automations',action:'automat
 export function createAutomationSchedule(db){
  if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
  function tx(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}
+ // Only the exact revision-zero review journal can be cancelled by this pilot.
+ // An unexpected or started journal is not proof that an effect has stopped.
+ const latest=k=>db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? ORDER BY due_at DESC LIMIT 1').get(...k);
+ const taskWhere='user_id=? AND workspace_id=? AND task_id=?';
+ const cancellation=taskId=>JSON.stringify({taskId,expectedRevision:0,type:'cancel_requested'});
+ function status(k,taskId){
+  const keys=[k[0],k[1],taskId];
+  const row=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+taskWhere).get(...keys);
+  if(!row||row.plan_json!==plan)return 'unverified';
+  const events=db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+taskWhere+' ORDER BY revision LIMIT 2').all(...keys);
+  if(row.revision===0&&events.length===0)return 'pending';
+  if(row.revision===1&&events.length===1&&events[0].revision===1&&events[0].event_id==='automation-cancel'&&events[0].event_json===cancellation(taskId))return 'cancelled';
+  return 'unverified';
+ }
+ function cancel(k,taskId){
+  const state=status(k,taskId);
+  if(state!=='pending')return state;
+  const keys=[k[0],k[1],taskId];
+  if(db.prepare('UPDATE core_task_journals SET revision=1 WHERE '+taskWhere+' AND revision=0').run(...keys).changes!==1)throw Error('journal_conflict');
+  db.prepare('INSERT INTO core_task_events(user_id,workspace_id,task_id,revision,event_id,event_json) VALUES(?,?,?,1,?,?)').run(...keys,'automation-cancel',cancellation(taskId));
+  if(status(k,taskId)!=='cancelled')throw Error('cancellation_unverified');
+  return 'cancelled';
+ }
  const get=k=>db.prepare('SELECT * FROM core_automation_schedules WHERE '+where).get(...k);
  return Object.freeze({
   create(s,{consentRef,intervalSeconds,firstDue,now}={}){
@@ -16,7 +39,20 @@ export function createAutomationSchedule(db){
    if(!id(consentRef)||!Number.isSafeInteger(intervalSeconds)||intervalSeconds<60||intervalSeconds>2592000||!time(firstDue)||!time(now)||firstDue<=now)throw Error('invalid_schedule');
    return tx(()=>{db.prepare('INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES(?,?,?,1,?,?,?)').run(...k,consentRef,intervalSeconds,firstDue);return 1;});
   },
-  revoke(s,expectedVersion){const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw Error('invalid_version');return tx(()=>db.prepare('UPDATE core_automation_schedules SET revoked=1 WHERE '+where+' AND consent_version=? AND revoked=0').run(...k,expectedVersion).changes===1);},
+  revoke(s,expectedVersion){const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw Error('invalid_version');return tx(()=>{
+   // Revocation stops new enqueue even if an existing journal is unverified.
+   // Existing work is handled explicitly by cancelPending, never inferred stopped.
+   return db.prepare('UPDATE core_automation_schedules SET revoked=1 WHERE '+where+' AND consent_version=? AND revoked=0').run(...k,expectedVersion).changes===1;
+  });},
+  cancelPending(s,{expectedVersion,expectedDue}={}){
+   const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue))throw Error('invalid_occurrence');
+   return tx(()=>{
+    const row=get(k);if(!row||row.consent_version!==expectedVersion)return null;
+    const occurrence=db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? AND due_at=?').get(...k,expectedVersion,expectedDue);
+    if(!occurrence)return null;
+    return Object.freeze({taskId:occurrence.task_id,status:cancel(k,occurrence.task_id)});
+   });
+  },
   enqueueDue(s,{expectedVersion,expectedDue,now}={}){
    const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now))throw Error('invalid_occurrence');
    return tx(()=>{
@@ -24,6 +60,10 @@ export function createAutomationSchedule(db){
     const previous=db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? AND due_at=?').get(...k,expectedVersion,expectedDue);
     if(previous)return Object.freeze({taskId:previous.task_id,replayed:true});
     if(row.next_due!==expectedDue||now<expectedDue)return null;
+    // This pending-only pilot does not know how to execute or reconcile a task.
+    // Never accumulate an unbounded queue behind an unresolved occurrence.
+    const last=latest([...k,expectedVersion]);
+    if(last&&status(k,last.task_id)!=='cancelled')return null;
     // Coalesce missed slots; no backlog burst. Exactly one pending review task.
     const next=expectedDue+(Math.floor((now-expectedDue)/row.interval_seconds)+1)*row.interval_seconds;
     if(!time(next)||next<=now)throw Error('schedule_overflow');
