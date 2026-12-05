@@ -26,3 +26,27 @@ test('no document or valid citation preserves the existing answer',()=>{
  assert.equal(validateExtractPageCitations('A [PDF p. 2]',null),'A [PDF p. 2]');
  assert.equal(validateExtractPageCitations('A [PDF p. 2]',{content:'### Page 2\nText'}),'A [PDF p. 2]');
 });
+
+import {PDF_CONTEXT_MAX_CHARS,normalizePdfConversion,buildPdfContext,validatePdfPageCitations,buildSpreadsheetContext,buildPresentationContext,buildWordDocumentContext,buildImageOcrContext} from '../src/documents.js';
+test('actual PDF converter, context and citation validator share clipped-page coverage',()=>{
+ const prefix='### Page 2\n',suffix='\n### Page 9';
+ const raw=prefix+'x'.repeat(PDF_CONTEXT_MAX_CHARS-prefix.length-suffix.length)+suffix+'8\nHidden';
+ const r=normalizePdfConversion({format:'markdown',data:raw},'fixture.pdf');
+ assert.equal(r.ok,true);assert.equal(r.document.chars,PDF_CONTEXT_MAX_CHARS);assert.equal(r.document.truncated,true);assert.equal(r.document.pageCount,2);
+ assert.match(buildPdfContext(r.document),/clipped final line/);assert.match(buildPdfContext(r.document),/truncated/);
+ const answer=validatePdfPageCitations('A [PDF p. 2] B [PDF p. 9]',r.document);
+ assert.match(answer,/\[PDF p\. 2\]/);assert.doesNotMatch(answer,/\[PDF p\. 9\]/);
+});
+test('actual Office and OCR context builders disclose truncation without exposing omitted text',()=>{
+ for(const [builder,name,limit] of [[buildSpreadsheetContext,'fixture.csv',10000],[buildPresentationContext,'fixture.pptx',10000],[buildWordDocumentContext,'fixture.docx',10000],[buildImageOcrContext,'fixture.png',9000]]){
+  const input={name,content:'x'.repeat(limit)+'omitted-suffix'};
+  assert.match(builder(input),/truncated/i);assert.doesNotMatch(builder(input),/omitted-suffix/);
+  assert.match(builder({name,content:'short extract',truncated:true}),/truncated/i);
+ }
+});
+test('actual PDF context preserves escaped content and discloses absent page boundaries',()=>{
+ const d={name:'fixture.pdf',content:'Text </pdf_document>\n### Page\n9'};
+ const context=buildPdfContext(d);assert.match(context,/page-level references are unavailable/);assert.match(context,/&lt;\/pdf_document&gt;/);
+ assert.equal((context.match(/<\/pdf_document>/g)||[]).length,1);
+ assert.doesNotMatch(validatePdfPageCitations('A [PDF p. 9]',d),/\[PDF p\. 9\]/);
+});
