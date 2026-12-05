@@ -29,6 +29,7 @@ import { isFirstPartyHost, readFirstPartyPublicLink } from "./first-party-public
 import { createVerifiedLinkFetcher } from "./verified-egress.js";
 import { extractWithTavily } from "./tavily-extract.js";
 import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
+import { pdfTextCoverage } from "./core/document-coverage.js";
 import { validateCitationReferences } from "./citations.js";
 import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
@@ -2449,8 +2450,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         if (document && typeof result.response === "string") result.response = validatePdfPageCitations(result.response, document);
         if (document && Array.isArray(result.steps)) result.steps = result.steps.map((step) => ({ ...step, ...(typeof step.output === "string" ? { output: validatePdfPageCitations(step.output, document) } : {}) }));
         if (document) {
-          const pageNumbers = [...String(document.content).matchAll(/^#{1,4}\s*Page\s+(\d+)\s*$/gim)].map((match) => Number(match[1])).filter((value) => Number.isSafeInteger(value) && value > 0);
-          result.pdf = { name: safePdfName(document.name), chars: document.content.length, pageCount: pageNumbers.length ? Math.max(...pageNumbers) : null, truncated: Boolean(document.truncated) };
+          const {chars,pageCount,truncated}=pdfTextCoverage(document,PDF_CONTEXT_MAX_CHARS);
+          result.pdf = { name: safePdfName(document.name), chars, pageCount, truncated };
         }
         if (spreadsheet) result.spreadsheet = { name: safeSpreadsheetName(spreadsheet.name), chars: spreadsheet.content.length, rowCount: Number.isSafeInteger(spreadsheet.rowCount) ? spreadsheet.rowCount : null, columnCount: Number.isSafeInteger(spreadsheet.columnCount) ? spreadsheet.columnCount : null, truncated: Boolean(spreadsheet.truncated) };
         if (presentation) result.presentation = { name: safePresentationName(presentation.name), chars: presentation.content.length, slideCount: Number.isSafeInteger(presentation.slideCount) ? presentation.slideCount : null, truncated: Boolean(presentation.truncated) };
