@@ -37,8 +37,11 @@ function matchesDraft(pr,r){
   providerId(pr.base?.repo?.id)===r.repositoryId&&providerId(pr.head?.repo?.id)===r.repositoryId&&
   pr.base?.ref==='main'&&pr.base.sha===r.baseSha&&pr.head?.ref==='forge/review-'+r.patchDigest.slice(0,12)&&pr.head.sha===r.headSha;
 }
-export async function verifyForgeDraftEffect({admission,receipt,reviewedPaths,read}={}){
+export async function verifyForgeDraftEffect({admission:inputAdmission,receipt:inputReceipt,reviewedPaths:inputPaths,read}={}){
  try{
+  // Pin the exact verification inputs before yielding to the provider adapter.
+  if(!inputAdmission||!inputReceipt||!Array.isArray(inputPaths)||inputPaths.length<1||inputPaths.length>16)return false;
+  const admission=Object.freeze({...inputAdmission}),receipt=Object.freeze({...inputReceipt}),reviewedPaths=Object.freeze([...inputPaths]);
   if(!admission||!receipt||!binding.every(k=>admission[k]===receipt[k])||
      admission.bindingVersion!==2||admission.action!=='forge.pull_request'||admission.baseRef!=='refs/heads/main'||
      !numeric(admission.repositoryId)||!sha(admission.baseSha)||!digest(admission.patchDigest)||!digest(admission.actionDigest)||
@@ -70,6 +73,11 @@ export async function verifyForgeDraftEffect({admission,receipt,reviewedPaths,re
   if(createHash('sha256').update(JSON.stringify(pairs)).digest('hex')!==admission.patchDigest)return false;
   // Recheck mutable PR metadata after content reads. This is a bounded
   // observation, not a guarantee that GitHub state cannot later change.
-  return matchesDraft(await get('pull',{number:receipt.pullRequest}),receipt);
+  const finalPull=await get('pull',{number:receipt.pullRequest});
+  // A changed caller-owned input is not a verified result for that caller.
+  const receiptFields=[...binding,'version','outcome','draft','merged','parentSha','headSha','pullRequest','receiptRef'];
+  return matchesDraft(finalPull,receipt)&&binding.every(k=>inputAdmission[k]===admission[k])&&
+    receiptFields.every(k=>inputReceipt[k]===receipt[k])&&inputPaths.length===reviewedPaths.length&&
+    reviewedPaths.every((path,index)=>inputPaths[index]===path);
  }catch{return false;}
 }
