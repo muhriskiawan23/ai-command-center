@@ -19,9 +19,23 @@
     if(s.status==='active')detail+=' · slot berikut tercatat '+new Date(s.nextDue*1000).toLocaleString('id-ID');
     if(s.latestReview!==null){const r=s.latestReview;if(!r||!id(r.taskId)||!time(r.dueAt)||!Object.hasOwn(reviews,r.status))throw Error('invalid review');detail+=' · '+reviews[r.status];}
    }
-   rows.push({heading:labels[s.status],detail});
+   const scope={workspaceId:s.workspaceId,scheduleId:s.scheduleId,expectedVersion:s.consentVersion};
+   const controls={revoke:['active','expired'].includes(s.status)?scope:null,acknowledge:s.status==='active'&&s.latestReview?.status==='pending'?{...scope,expectedDue:s.latestReview.dueAt}:null,renew:s.status==='revoked'&&(!s.latestReview||['succeeded','cancelled'].includes(s.latestReview.status))?scope:null};
+   rows.push({heading:labels[s.status],detail,controls});
   }
   return {rows,status:rows.length?'Menampilkan '+rows.length+' jadwal tercatat.'+(data.truncated?' Sebagian jadwal belum ditampilkan.':''):'Belum ada jadwal tersimpan.'};
  }
- globalThis.BorAutomationScheduleView=Object.freeze({format});
+ function workspaces(data){
+  if(!Array.isArray(data?.workspaces)||data.workspaces.length>8||typeof data.workspacesTruncated!=='boolean'||(data.workspacesTruncated&&data.workspaces.length!==8))throw Error('invalid workspace list');
+  const seen=new Set();return data.workspaces.map(w=>{if(!id(w?.id)||seen.has(w.id)||typeof w.title!=='string'||!w.title.length||w.title.length>180)throw Error('invalid workspace');seen.add(w.id);return {id:w.id,title:w.title};});
+ }
+ function dailyProposal(scope,now){
+  if(!id(scope?.workspaceId)||!id(scope.scheduleId)||!Number.isSafeInteger(scope.expectedVersion)||scope.expectedVersion<0||scope.expectedVersion===Number.MAX_SAFE_INTEGER||!time(now)||!time(now+604800+300))throw Error('invalid proposal');
+  return Object.freeze({workspaceId:scope.workspaceId,scheduleId:scope.scheduleId,expectedVersion:scope.expectedVersion,intervalSeconds:86400,firstDue:now+300,expiresAt:now+604800+300});
+ }
+ function confirmation(input,proposal,now){
+  if(!proposal||!Object.keys(input).every(k=>proposal[k]===input[k])||Object.keys(proposal).length!==10||!id(proposal.consentRef)||proposal.taskAction!=='automations.review_due'||proposal.maxCostMicroUsd!==0||!time(now)||!time(proposal.proposalExpiresAt)||proposal.proposalExpiresAt<=now||proposal.proposalExpiresAt>now+60||proposal.proposalExpiresAt>input.firstDue)throw Error('invalid proposal response');
+  return Object.freeze({...input,consentRef:proposal.consentRef,confirmed:true});
+ }
+ globalThis.BorAutomationScheduleView=Object.freeze({format,workspaces,dailyProposal,confirmation});
 })();
