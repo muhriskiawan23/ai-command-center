@@ -8,7 +8,7 @@ import {tickD1AutomationReviews} from '../evaluation/core-d1-automation-tick.js'
 const scope={userId:'owner',workspaceId:'workspace',scheduleId:'schedule'};
 function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('owner');");
- for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-automation-schedule.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-automation-schedule.sql','core-automation-consent.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
  const at=db.prepare('SELECT unixepoch() t').get().t;db.exec("INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES('workspace','owner','Fixture',0)");
  const service=createAutomationSchedule(db),batches=[];let reads=0;
  const api={beforeBatch:null,prepare(sql){return {bind(...args){return {sql,args,first:async()=>{reads++;return db.prepare(sql).get(...args)??null;},all:async()=>{reads++;return {success:true,results:db.prepare(sql).all(...args)};}};}};},async batch(items){api.beforeBatch?.();batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))stmt.all(...args);else stmt.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
@@ -30,3 +30,32 @@ test('active lease prevents duplicate scan; expired lease resumes from checkpoin
 test('competing invocations claim at most one checkpoint and never duplicate a task',async t=>{const f=fixture(t);f.add('a');const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});const outcomes=await Promise.allSettled([run(),run()]);assert.equal(outcomes.filter(x=>x.status==='fulfilled'&&x.value.created===1).length,1);assert.equal(f.count(),1);assert.equal(f.db.prepare('SELECT generation FROM core_automation_tick_state').get().generation,1);});
 test('failure before cursor commit retains lease and recoverable task identity',async t=>{const f=fixture(t);f.add('a');const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});f.db.exec("CREATE TRIGGER deny_checkpoint BEFORE UPDATE ON core_automation_tick_state WHEN NEW.lease_id IS NULL BEGIN SELECT RAISE(IGNORE); END;");await assert.rejects(run());assert.equal(f.count(),1);assert.ok(f.db.prepare('SELECT lease_id FROM core_automation_tick_state').get().lease_id);assert.equal((await run()).status,'busy');f.db.exec('DROP TRIGGER deny_checkpoint');f.db.prepare('UPDATE core_automation_tick_state SET lease_until=?').run(f.at-1);assert.equal((await run()).created,0);assert.equal(f.count(),1);});
 test('malformed saved cursor fails closed and default off does no reads',async t=>{const f=fixture(t);f.add('a');const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});f.env.BOR_CORE_AUTOMATION_TICK_ENABLED='false';assert.equal(await run(),null);assert.equal(f.reads(),0);f.env.BOR_CORE_AUTOMATION_TICK_ENABLED='true';f.db.exec("UPDATE core_automation_tick_state SET cursor_json='[]'");await assert.rejects(run(),/invalid_tick_checkpoint/);assert.equal(f.count(),0);});
+
+function abandoned(f,ref,expiry,confirmed=null){
+ f.db.prepare('INSERT INTO core_automation_consent_proposals(consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,confirmed_at) VALUES(?,?,?,?,?,?,?)').run(ref,'owner','workspace','a'.repeat(64),expiry-60,expiry,confirmed);
+}
+const proposalCount=f=>f.db.prepare('SELECT count(*) n FROM core_automation_consent_proposals').get().n;
+test('retention is default off and never removes an abandoned proposal without opt-in',async t=>{
+ const f=fixture(t);abandoned(f,'abandoned',f.at-90000);
+ await runD1AutomationCheckpoint(f.env,{now:()=>f.at});assert.equal(proposalCount(f),1);
+});
+test('opt-in retention deletes at most 32 old abandoned proposals per tick within statement budget',async t=>{
+ const f=fixture(t);for(let i=0;i<40;i++)abandoned(f,'old:'+i,f.at-90000);for(const name of ['a','b','c','d'])f.add(name);
+ f.env.BOR_CORE_AUTOMATION_RETENTION_ENABLED='true';const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ assert.equal((await run()).created,4);assert.equal(proposalCount(f),8);assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0),43);
+ await run();assert.equal(proposalCount(f),0);assert.equal(f.count(),4);
+});
+test('retention preserves current, grace-period, confirmed and referenced proposals',async t=>{
+ const f=fixture(t);const expiry=f.at-90000;
+ abandoned(f,'abandoned',expiry);abandoned(f,'current',f.at+30);abandoned(f,'recent',f.at-100);abandoned(f,'confirmed',expiry,expiry-1);abandoned(f,'receipt',expiry);abandoned(f,'history',expiry);
+ f.db.prepare('INSERT INTO core_automation_consent_receipts(consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at) VALUES(?,?,?,?,?,?)').run('receipt','owner','workspace','b'.repeat(64),expiry-60,expiry);
+ f.service.create({...scope,scheduleId:'history'},{consentRef:'history',intervalSeconds:60,firstDue:f.at+120,now:f.at-1,expiresAt:f.at+600});
+ f.env.BOR_CORE_AUTOMATION_RETENTION_ENABLED='true';await runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ assert.deepEqual(f.db.prepare('SELECT consent_ref FROM core_automation_consent_proposals ORDER BY consent_ref').all().map(x=>x.consent_ref),['confirmed','current','history','receipt','recent']);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_consent_receipts').get().n,1);assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_consents').get().n,1);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('retention rolls back when checkpoint release fails',async t=>{
+ const f=fixture(t);abandoned(f,'abandoned',f.at-90000);f.env.BOR_CORE_AUTOMATION_RETENTION_ENABLED='true';
+ f.db.exec("CREATE TRIGGER deny_checkpoint BEFORE UPDATE ON core_automation_tick_state WHEN NEW.lease_id IS NULL BEGIN SELECT RAISE(IGNORE); END;");
+ await assert.rejects(runD1AutomationCheckpoint(f.env,{now:()=>f.at}));assert.equal(proposalCount(f),1);
+});
