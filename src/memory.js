@@ -106,7 +106,8 @@ export async function setMemoryEnabled(env, userId, enabled) {
 }
 
 // Returns { ok: true, item } or { ok: false, code, error }.
-export async function addMemory(env, userId, rawContent) {
+export async function addMemory(env, userId, rawContent, { requireEnabled = false } = {}) {
+  if (typeof requireEnabled !== "boolean") throw new TypeError("invalid_memory_consent_requirement");
   const checked = validateMemoryContent(rawContent);
   if (!checked.ok) return checked;
   // One conditional INSERT makes the capacity check and write a single SQLite statement.
@@ -118,12 +119,17 @@ export async function addMemory(env, userId, rawContent) {
     "SELECT ?, ?, ?, ?, ? WHERE " +
     "(SELECT COUNT(*) FROM user_memories WHERE user_id = ?) < ? AND " +
     "NOT EXISTS (SELECT 1 FROM user_memories WHERE user_id = ? AND lower(content) = lower(?)) " +
+    (requireEnabled ? "AND EXISTS (SELECT 1 FROM user_settings WHERE user_id = ? AND memory_enabled = 1 AND typeof(memory_enabled) = 'integer') " : "") +
     "RETURNING id, content, updated_at"
-  ).bind(id, userId, checked.content, now, now, userId, MEMORY_MAX_ITEMS, userId, checked.content).first();
+  ).bind(id, userId, checked.content, now, now, userId, MEMORY_MAX_ITEMS, userId, checked.content, ...(requireEnabled ? [userId] : [])).first();
   if (inserted) return { ok: true, item: inserted };
 
   // Explain why the atomic insert did not happen. These reads do not participate
   // in the capacity decision; they only select the appropriate API error.
+  if (requireEnabled) {
+    const setting = await env.DB.prepare("SELECT memory_enabled FROM user_settings WHERE user_id = ?").bind(userId).first();
+    if (setting?.memory_enabled !== 1) return { ok: false, code: "memory_disabled", error: "Memori tidak aktif." };
+  }
   const duplicate = await env.DB.prepare("SELECT id FROM user_memories WHERE user_id = ? AND lower(content) = lower(?)").bind(userId, checked.content).first();
   if (duplicate) return { ok: false, code: "memory_duplicate", error: "Hal itu sudah tersimpan di memori." };
   return { ok: false, code: "memory_full", error: `Memori penuh (maksimal ${MEMORY_MAX_ITEMS} butir). Hapus beberapa dulu.` };
