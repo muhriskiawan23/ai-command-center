@@ -24,8 +24,8 @@ async function mutate(db,s,{expectedVersion,expectedDue,now}={},ack){
   try{state=journalStatus(last,rev,stored,count,e1,e2);}catch{state='unverified';}
  }
  if(ack&&(last===null||!['pending','succeeded'].includes(state)))return null;
- // Exact snapshot comparison before and after the writes. JSON produced by
- // SQLite can encode nested event pairs as JSON arrays; verify through SQL.
+ // Exact snapshot comparison before and after writes. The shared snapshot
+ // deliberately serializes event pairs as TEXT across SQLite versions.
  const guard=(expected)=>p(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM (${snapshot}) AS proof WHERE json(proof.evidence)=json(?)) THEN 'null' ELSE 'schedule snapshot changed' END)`,...keys,JSON.stringify(expected));
  const statements=[guard(data)];
  const after=[...data];
@@ -35,7 +35,7 @@ async function mutate(db,s,{expectedVersion,expectedDue,now}={},ack){
   for(const [i,[eventId,event]] of entries.entries())statements.push(p('INSERT INTO core_task_events(user_id,workspace_id,task_id,revision,event_id,event_json) VALUES(?,?,?,?,?,?)',...taskKeys,i+1,eventId,JSON.stringify(event)));
   statements.push(p('UPDATE core_task_journals SET revision=? WHERE '+taskWhere+' AND revision=0',entries.length,...taskKeys));
   after[11]=entries.length;after[13]=entries.length;
-  after[14]=[entries[0][0],JSON.stringify(entries[0][1])];after[15]=ack?[entries[1][0],JSON.stringify(entries[1][1])]:null;
+  after[14]=JSON.stringify([entries[0][0],JSON.stringify(entries[0][1])]);after[15]=ack?JSON.stringify([entries[1][0],JSON.stringify(entries[1][1])]):null;
   state=ack?'succeeded':'cancelled';
  }
  const replayed=statements.length===1;
