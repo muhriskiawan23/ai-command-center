@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+const ctx=vm.createContext({});vm.runInContext(readFileSync(new URL('../public/automation-schedule-view.js',import.meta.url),'utf8'),ctx);
+const format=ctx.BorAutomationScheduleView.format;
+const row={workspaceId:'workspace',scheduleId:'schedule',workspaceTitle:'Workspace',consentVersion:1,status:'active',intervalSeconds:60,nextDue:100,expiresAt:1000,latestReview:{taskId:'task',dueAt:40,status:'pending'}};
+const payload=(schedules,truncated=false)=>({version:1,schedules,truncated});
+test('presentation distinguishes consent state from last recorded review and does not imply execution',()=>{const p=format(payload([row,{...row,scheduleId:'expired',status:'expired'},{...row,scheduleId:'revoked',status:'revoked'},{...row,scheduleId:'unknown',status:'unverified',intervalSeconds:null,nextDue:null,expiresAt:null,latestReview:null}]));assert.equal(p.rows[0].heading,'Consent aktif');assert.match(p.rows[0].detail,/Menunggu review/);assert.match(p.rows[0].detail,/slot berikut tercatat/);assert.equal(p.rows[1].heading,'Consent kedaluwarsa');assert.doesNotMatch(p.rows[1].detail,/slot berikut/);assert.equal(p.rows[2].heading,'Consent dicabut');assert.equal(p.rows[3].heading,'Perlu pemeriksaan');assert.doesNotMatch(p.rows[3].detail,/consent sampai/);});
+test('presentation rejects invalid and duplicate schedules; reports truncated list',()=>{assert.throws(()=>format(payload([row,row])));assert.throws(()=>format(payload([{...row,status:'unknown'}])));assert.throws(()=>format(payload([{...row,status:'unverified'}])));assert.throws(()=>format(payload([row],true)));assert.match(format(payload(Array.from({length:8},(_,i)=>({...row,scheduleId:'schedule'+i})),true)).status,/Sebagian/);assert.equal(format(payload([])).status,'Belum ada jadwal tersimpan.');});
