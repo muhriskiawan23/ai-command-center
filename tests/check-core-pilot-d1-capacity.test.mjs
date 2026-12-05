@@ -82,3 +82,50 @@ test('CLI reports a distinct exit status and keeps account identifiers out of ou
     assert.equal(run.stdout.includes(accountId), false);
   }
 });
+
+test('temporary eleventh slot remains conditional on fresh Free-plan evidence', () => {
+  const granted = evidence(10);
+  granted.dashboard.databaseLimit = 11;
+  assert.deepEqual(checkPilotD1Capacity(granted, accountId, now), {
+    check: 'd1_database_slots', status: 'slot_available',
+    databaseCount: 10, databaseLimit: 11, availableSlots: 1,
+  });
+  for (const [mutate, reason] of [
+    [x => { x.dashboard.databaseLimit = 10; }, 'database_limit_reached'],
+    [x => { x.dashboard.plan = 'workers-paid'; }, 'free_plan_unverified'],
+    [x => { x.inventory.databaseCount = 11; }, 'database_count_unverified'],
+    [x => { x.inventory.complete = false; }, 'database_count_unverified'],
+    [x => { x.dashboard.accountId = 'cd'.repeat(16); }, 'account_unverified'],
+    [x => { x.dashboard.observedAt = new Date(now - 300001).toISOString(); }, 'observation_invalid_or_stale'],
+    [x => { x.dashboard.databaseCount = x.inventory.databaseCount = 11; }, 'database_limit_reached'],
+  ]) {
+    const input = structuredClone(granted);
+    mutate(input);
+    const result = checkPilotD1Capacity(input, accountId, now);
+    assert.equal(result.status, 'hold');
+    assert.equal(result.reason, reason);
+  }
+});
+
+test('freshness is independently bounded on both observations at the exact millisecond edge', () => {
+  for (const source of ['dashboard', 'inventory']) {
+    for (const [age, status] of [[-1, 'hold'], [0, 'slot_available'], [300000, 'slot_available'], [300001, 'hold']]) {
+      const input = evidence(9);
+      input[source].observedAt = new Date(now - age).toISOString();
+      assert.equal(checkPilotD1Capacity(input, accountId, now).status, status);
+    }
+  }
+});
+
+test('malformed capacity evidence never produces a slot observation', () => {
+  for (const bad of [null, undefined, [], {}, true, 10, '10']) {
+    assert.equal(checkPilotD1Capacity(bad, accountId, now).status, 'hold');
+  }
+  for (const field of ['databaseCount', 'databaseLimit']) {
+    for (const bad of [NaN, Infinity, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '11', null, true]) {
+      const input = evidence(10);
+      input.dashboard[field] = bad;
+      assert.equal(checkPilotD1Capacity(input, accountId, now).status, 'hold');
+    }
+  }
+});
