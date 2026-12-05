@@ -1,6 +1,7 @@
 // Read-only shared Tasks projection. Source-specific tables remain authoritative.
 // Research entries represent saved evidence only, not provider execution success.
 import { json } from '../http.js';
+import { readTaskJournalSummary } from './task-journal-read.js';
 const statuses = Object.freeze({queued:'pending',processing:'running',completed:'succeeded',failed:'failed'});
 const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const seconds = value => Number.isSafeInteger(value) && value >= 0;
@@ -30,6 +31,30 @@ export async function listSavedResearchTasks(db, ownerId, includeDetail = false)
       ...(includeDetail===true?{workspaceId:row.workspace_id}:{})});
   }));
 }
+// Opt-in shared journal projection, not an execution capability. Bound the
+// number of per-task replays; existing chat-owned rows retain their own projection.
+const JOURNAL_LIST_LIMIT = 8;
+export async function listJournalTasks(db, ownerId) {
+  if (!id(ownerId)) throw new TypeError('invalid_task_read_scope');
+  const result = await db.prepare(`SELECT t.id,t.workspace_id,t.created_at FROM core_tasks t
+    JOIN core_task_journals j ON j.user_id=t.user_id AND j.workspace_id=t.workspace_id AND j.task_id=t.id
+    WHERE t.user_id=? AND NOT EXISTS (SELECT 1 FROM core_chat_research h
+      WHERE h.user_id=t.user_id AND h.workspace_id=t.workspace_id
+        AND (h.producer_task_id=t.id OR h.studio_task_id=t.id))
+    ORDER BY t.created_at DESC,t.id DESC LIMIT 9`).bind(ownerId).all();
+  if (result?.success!==true || !Array.isArray(result.results) || result.results.length>JOURNAL_LIST_LIMIT+1) throw Error('invalid_task_rows');
+  const tasks=[];
+  for (const row of result.results.slice(0,JOURNAL_LIST_LIMIT)) {
+    if (!id(row?.id)||!id(row.workspace_id)||!seconds(row.created_at)) throw Error('invalid_task_row');
+    const summary=await readTaskJournalSummary(db,{userId:ownerId,workspaceId:row.workspace_id,taskId:row.id});
+    if (!summary) continue; // deleted between index and scoped read
+    const capabilities=Object.freeze([...new Set(summary.steps.map(step=>step.capability))]);
+    tasks.push(Object.freeze({id:row.id,workspaceId:row.workspace_id,
+      capability:capabilities.length===1?capabilities[0]:'agent',capabilities,kind:'journal',
+      status:summary.status,revision:summary.revision,createdAt:row.created_at,updatedAt:row.created_at}));
+  }
+  return Object.freeze({tasks:Object.freeze(tasks),truncated:result.results.length>JOURNAL_LIST_LIMIT});
+}
 export async function handleCoreTasksRequest(request, env, {getSession, now=()=>Math.floor(Date.now()/1000)}={}) {
   if (env.BOR_CORE_TASKS_READ_ENABLED!=='true') return json({error:'Endpoint belum tersedia.'},404);
   if (request.method!=='GET') return json({error:'Metode tidak didukung.'},405,{Allow:'GET'});
@@ -39,15 +64,17 @@ export async function handleCoreTasksRequest(request, env, {getSession, now=()=>
     if(!user) return json({error:'Masuk untuk melihat tugas.'},401);
     if(!id(user.id)) throw Error('invalid_session_subject');
     const studio=env.BOR_IMAGE_CHAT_HISTORY_ENABLED==='true',research=env.BOR_CORE_RESEARCH_HANDOFF_ENABLED==='true';
+    const journals=env.BOR_CORE_JOURNAL_READ_ENABLED==='true'&&env.BOR_CORE_JOURNAL_LIST_ENABLED==='true';
     const sources=[{capability:'studio',status:studio?'available':'disabled'}];
     if(research)sources.push({capability:'research',status:'available'});
-    if(!studio&&!research)return json({version:1,tasks:[],sources});
+    if(!studio&&!research&&!journals)return json({version:1,tasks:[],sources});
     if(!env.DB?.prepare||!env.CHAT_LIMITER?.limit) throw Error('task_read_unavailable');
     const limit=await env.CHAT_LIMITER.limit({key:'core-tasks:'+user.id});
     if(!limit||typeof limit.success!=='boolean') throw Error('task_read_unavailable');
     if(!limit.success) return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
-    const tasks=[...(studio?await listStudioTasks(env.DB,user.id,now()):[]),...(research?await listSavedResearchTasks(env.DB,user.id,env.BOR_CORE_JOURNAL_READ_ENABLED==='true'):[])];
+    const projected=journals?await listJournalTasks(env.DB,user.id):null;
+    const tasks=[...(studio?await listStudioTasks(env.DB,user.id,now()):[]),...(research?await listSavedResearchTasks(env.DB,user.id,env.BOR_CORE_JOURNAL_READ_ENABLED==='true'):[]),...(projected?.tasks??[])];
     tasks.sort((a,b)=>b.createdAt-a.createdAt||(a.id<b.id?1:a.id>b.id?-1:0)||(a.capability<b.capability?-1:a.capability>b.capability?1:0));
-    return json({version:1,tasks:tasks.slice(0,50),sources});
+    return json({version:1,tasks:tasks.slice(0,50),sources,...(projected?{journalCoverage:{limit:JOURNAL_LIST_LIMIT,truncated:projected.truncated||tasks.length>50}}:{})});
   } catch { return json({error:'Riwayat tugas belum tersedia.',code:'core_tasks_unavailable'},503); }
 }
