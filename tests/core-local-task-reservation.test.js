@@ -550,3 +550,15 @@ test('an acceptance write interrupted before commit leaves the same unresolved i
   f.db.exec('DROP TRIGGER reject_acceptance');
   assert.equal(dispatchReceipts(f.open()).recordAcceptance(session, intent.target, intent.response).status, 'acceptance_recorded');
 });
+
+// The same revision and receipt do not prove the plan still matches the
+// lifecycle snapshot used to obtain measured usage.
+test('settlement rejects same-revision plan replacement during evidence read',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);await verifiedFinish(f);
+ const before=f.snapshot(),other=f.open();
+ await assert.rejects(settlement(f.db,async binding=>{
+  other.prepare("UPDATE core_task_journals SET plan_json=json_set(plan_json,'$[0].capability','chat') WHERE user_id=? AND workspace_id=? AND task_id=?").run(scope.userId,scope.workspaceId,scope.taskId);
+  return measured(binding);
+ }).settle(session,settleTarget),/settlement_binding_changed|settlement_unavailable/);
+ assert.deepEqual(f.snapshot(),before);assert.deepEqual(records(f.db),[]);
+});
