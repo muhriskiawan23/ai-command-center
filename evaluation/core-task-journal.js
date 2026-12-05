@@ -10,6 +10,7 @@ import {projectForgeDraftReceipt} from './core-forge-draft-receipt.js';
 import {authenticateForgeReceipt,forgeReceiptSigningBytes} from './core-forge-receipt-auth.js';
 import {createHash} from 'node:crypto';
 import {readAgentEffectProof} from './core-agent-effect-proof.js';
+import {recordJournalBudgetPolicy,assertJournalBudgetBoundary,assertJournalReservation} from './core-budget-journal-policy.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const fields = new Map([
   ['cancel_requested',[]],['wait_for_approval',['stepId']],
@@ -33,7 +34,7 @@ const where='user_id=? AND workspace_id=? AND task_id=?';
 // Trust configuration belongs to the server, never the request. Provider
 // evidence is obtained outside transactions, then the exact revision and
 // admission are rechecked atomically. Offline evaluation only.
-export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null,agentApprovalClock=null,agentEffectClock=null}={}){
+export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null,agentApprovalClock=null,agentEffectClock=null,budgetRegistry=null}={}){
   const trust=draftReceiptTrust&&Object.freeze({...draftReceiptTrust});
   if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
   function load(s){
@@ -80,6 +81,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
         throw Error('approval_adapter_required');
       if(!agentFinish&&clean.type==='finish'&&clean.outcome!=='uncertain'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='agent'&&x.approvalRef!==null))
         throw Error('agent_effect_evidence_required');
+      assertJournalBudgetBoundary(db,keys,state,clean,{reservedStart,reservedFinish});
       const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
       // No replay of an approved start is an instruction to execute again.
       if(prior){
@@ -146,6 +148,10 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       if(reservedFinish){
         if(clean.type!=='finish'||step?.capability==='forge'||step?.approvalRef!==null||typeof localReservedFinishGuard!=='function'||localReservedFinishGuard(Object.freeze({...s}),state,Object.freeze({...clean}))!==true)throw Error('reserved_finish_not_verified');
       }
+      if(reservedStart||reservedFinish){
+        const cost=assertJournalBudgetBoundary(db,keys,state,clean,{reservedStart,reservedFinish});
+        assertJournalReservation(db,keys,state,clean,cost);
+      }
       const next=applyTaskEvent(state,clean);
       if(agentApproval&&!createAgentApprovalStore(db).consume(agentApproval.proposal,agentApproval.approvalId,agentApprovalClock()))throw Error('agent_approval_not_consumable');
       if(approval&&!createApprovalStore(db).consume(approval.proposal,approval.approvalId,approval.now))throw Error('approval_not_consumable');
@@ -181,8 +187,11 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       const state=createTaskState(s.taskId,checked);
       assertGenericJournalTask(state);
       const json=JSON.stringify(checked.steps);
-      db.prepare('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json) VALUES (?,?,?,?)').run(...keys,json);
-      return state;
+      return transaction(()=>{
+        db.prepare('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json) VALUES (?,?,?,?)').run(...keys,json);
+        if(budgetRegistry!==null)recordJournalBudgetPolicy(db,keys,state,budgetRegistry);
+        return state;
+      });
     },
     read(s){return transaction(()=>load(s));},
     // Trusted synchronous SQLite callback. Keep proof replay and its local
