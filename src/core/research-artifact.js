@@ -166,6 +166,7 @@ export async function handleStudioResearchArtifact(request, env, getSession) {
     if (typeof limit?.success !== 'boolean') throw new Error('research_evidence_rate_limit_unavailable');
     if (!limit.success) return json({ error: 'Terlalu banyak permintaan.' }, 429, { 'Retry-After': '60' });
     const artifact = await readStudioResearchEvidence(env.DB, scope, ref);
+    if ((await getSession(request, env))?.id !== scope.userId) return json({ error: 'Masuk untuk melihat bukti riset.' }, 401);
     return artifact ? json({ version: 1, artifact }) : json({ error: 'Bukti riset tidak ditemukan.' }, 404);
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
