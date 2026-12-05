@@ -90,7 +90,7 @@ export async function getMemoryState(env, userId) {
       FROM settings LEFT JOIN items ON 1=1 ORDER BY items.updated_at DESC, items.memory_rowid DESC`)
       .bind(userId, userId, MEMORY_MAX_ITEMS).all();
     if (rows?.success !== true || !Array.isArray(rows.results) || !rows.results.length) throw new Error("memory_read_unavailable");
-    return { available: true, enabled: Boolean(rows.results[0].memory_enabled),
+    return { available: true, enabled: rows.results[0].memory_enabled === 1,
       items: rows.results.filter(row => row.memory_rowid !== null).map(({id, content, updated_at}) => ({id, content, updated_at})) };
   } catch (error) {
     if (missingTable(error)) return { available: false, enabled: false, items: [] };
