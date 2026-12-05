@@ -4,7 +4,7 @@ import {createConfiguredTaskModelInspector} from '../src/core/task-model-config.
 const policy={action:'forge.plan',profile:'coding',minQuality:80,allowAlternative:false};
 const config=()=>({policies:[{...policy}],forgeModelId:'fixture-sol'});
 const descriptor={version:1,key:policy.action,permission:'forge.plan',inputSchemaId:'in',outputSchemaId:'out',dataClass:'private',effect:'execute',requiresApproval:true,maxCostMicroUsd:20};
-const context={version:1,principal:{kind:'user',subjectId:'u1'},workspaceId:'w1',taskId:'t1',deadlineAt:200,maxCostMicroUsd:40,maxSteps:1};
+const context={version:1,channel:'chat',principal:{kind:'user',subjectId:'u1'},workspaceId:'w1',taskId:'t1',deadlineAt:200,maxCostMicroUsd:40,maxSteps:1};
 const state={version:1,taskId:'t1',revision:0,status:'pending',stopping:false,steps:[{id:'s1',capability:'forge',action:policy.action,dependsOn:[],status:'pending',approvalRef:null}]};
 const model=(id,cost=10)=>({id,provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'coding',quality:90,evidenceExpiresAt:180,allInCostMicroUsd:cost,estimatedLatencyMs:20});
 const args={context,state,registry:{get:()=>descriptor},now:100,allowedPermissions:[descriptor.permission],stepId:'s1',candidates:[model('fixture-sol'),model('fixture-luna',1)],remainingMicroUsd:30};
