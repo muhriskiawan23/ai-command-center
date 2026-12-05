@@ -312,6 +312,12 @@
     <p>Riwayat pekerjaan dari kemampuan yang telah terhubung.</p>
     <p id="coreTasksStatus" role="status" aria-live="polite"></p>
     <ul id="coreTasksList"></ul>
+    <section id="coreAutomationSchedulePanel" aria-labelledby="coreAutomationScheduleTitle" hidden>
+      <h3 id="coreAutomationScheduleTitle">Automations</h3>
+      <p>Jadwal review tercatat · hanya baca</p>
+      <p id="coreAutomationScheduleStatus" role="status" aria-live="polite"></p>
+      <ul id="coreAutomationScheduleList"></ul>
+    </section>
     <button id="coreTasksRefresh" type="button">Muat ulang</button>
   </div>
 </dialog>
@@ -345,6 +351,7 @@
 <script src="/i18n.js" defer></script>
 <script src="/markdown-renderer.js" defer></script>
 <script src="/google-forms.js" defer></script>
+<script src="/automation-schedule-view.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/billing-account-status.js" defer></script>
 <script src="/workspace.js" defer></script>
