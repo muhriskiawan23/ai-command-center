@@ -43,3 +43,15 @@ CREATE TABLE core_forge_draft_admissions (
   FOREIGN KEY(user_id,workspace_id,task_id,start_revision) REFERENCES core_task_events(user_id,workspace_id,task_id,revision) ON DELETE CASCADE,
   FOREIGN KEY(user_id,workspace_id,task_id,finish_revision) REFERENCES core_task_events(user_id,workspace_id,task_id,revision) ON DELETE CASCADE
 );
+
+-- Offline registry-derived cost classification. No production migration.
+CREATE TABLE core_task_budget_policies (
+  user_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  plan_digest TEXT NOT NULL CHECK(length(plan_digest)=64),
+  costs_json TEXT NOT NULL CHECK(length(costs_json)<=16384),
+  policy_digest TEXT NOT NULL CHECK(length(policy_digest)=64),
+  PRIMARY KEY(user_id,workspace_id,task_id),
+  FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE
+);
