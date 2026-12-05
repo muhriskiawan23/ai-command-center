@@ -1,6 +1,6 @@
 import { json } from '../http.js';
 import { applyTaskEvent, createTaskState } from './task-state.js';
-import { prepareResearchPublication, readStudioResearchEvidence } from './research-artifact.js';
+import { prepareResearchPublication, readStudioResearchEvidence, prepareStudioEvidenceFence } from './research-artifact.js';
 
 const validConversation = id => typeof id === 'string' && /^[a-zA-Z0-9-]{8,80}$/.test(id);
 const validResponse = id => Number.isSafeInteger(id) && id > 0;
@@ -94,9 +94,49 @@ export async function listChatResearchResponses(db, userId, conversationId, limi
   return new Set(results.map(row => row.response_id));
 }
 
+// Only the deterministic, no-spend Studio inspection created by a saved chat
+// can complete here. No model, scheduler, arbitrary tool or financial mutation.
+async function recordStudioInspection(db, scope, artifact, conversationId, responseId) {
+  const {userId, workspaceId, targetTaskId:taskId}=scope;
+  if (workspaceId!=='chat:'+conversationId || taskId!=='chat-studio:'+responseId ||
+      artifact.producerTaskId!=='chat-research:'+responseId) throw Error('inspection_scope_mismatch');
+  const plan=[{id:'inspect-evidence',capability:'studio',action:'studio.inspect_research',dependsOn:[]}];
+  const pending=createTaskState(taskId,{steps:plan});
+  const start={taskId,type:'start',expectedRevision:0,stepId:'inspect-evidence',runId:'inspect:'+responseId,admissionRef:'saved-research:'+responseId};
+  const running=applyTaskEvent(pending,start);
+  const finish={taskId,type:'finish',expectedRevision:running.revision,stepId:start.stepId,runId:start.runId,receiptRef:'inspection:'+responseId,outcome:'succeeded'};
+  const done=applyTaskEvent(running,finish);
+  const args=[userId,workspaceId,taskId,JSON.stringify(plan),JSON.stringify(start),JSON.stringify(finish),responseId,conversationId,artifact.artifactId,artifact.digest];
+  // Refuse orphaned links, unrelated plans, cancelled tasks and partial replay.
+  const mapped=`EXISTS (SELECT 1 FROM core_chat_research h JOIN messages m
+    ON m.id=h.response_id AND m.user_id=h.user_id AND m.conversation_id=h.conversation_id
+    WHERE h.user_id=?1 AND h.workspace_id=?2 AND h.studio_task_id=?3 AND h.response_id=?7
+      AND h.conversation_id=?8 AND h.artifact_id=?9 AND h.digest=?10 AND m.role='assistant')`;
+  const journalScope='user_id=?1 AND workspace_id=?2 AND task_id=?3';
+  const clean=`(SELECT COUNT(*) FROM core_task_events WHERE ${journalScope})=0`;
+  const complete=`(SELECT COUNT(*) FROM core_task_events WHERE ${journalScope})=2
+    AND EXISTS (SELECT 1 FROM core_task_events WHERE ${journalScope} AND revision=1 AND event_id='inspect-start' AND event_json=?5)
+    AND EXISTS (SELECT 1 FROM core_task_events WHERE ${journalScope} AND revision=2 AND event_id='inspect-finish' AND event_json=?6)`;
+  const guard=db.prepare(`SELECT json(CASE WHEN ${mapped} AND EXISTS
+    (SELECT 1 FROM core_task_journals WHERE ${journalScope} AND plan_json=?4
+    AND ((revision=0 AND ${clean}) OR (revision=2 AND ${complete})))
+    THEN 'null' ELSE 'inspection unavailable' END)`).bind(...args);
+  const append=db.prepare(`INSERT INTO core_task_events(user_id,workspace_id,task_id,revision,event_id,event_json)
+    SELECT ?1,?2,?3,1,'inspect-start',?5 FROM core_task_journals WHERE ${journalScope} AND revision=0 AND plan_json=?4
+    UNION ALL SELECT ?1,?2,?3,2,'inspect-finish',?6 FROM core_task_journals WHERE ${journalScope} AND revision=0 AND plan_json=?4`).bind(...args.slice(0,6));
+  const advance=db.prepare(`UPDATE core_task_journals SET revision=2 WHERE ${journalScope} AND revision=0 AND plan_json=?4 AND ${complete}`).bind(...args.slice(0,6));
+  const verify=db.prepare(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM core_task_journals WHERE ${journalScope}
+    AND revision=2 AND plan_json=?4 AND ${complete}) THEN 'null' ELSE 'inspection incomplete' END)`).bind(...args.slice(0,6));
+  const results=await db.batch([prepareStudioEvidenceFence(db,scope,artifact),guard,append,advance,verify]);
+  if(results.length!==5 || !results.every(result=>result.success===true))throw Error('inspection_unavailable');
+  return Object.freeze({taskId,revision:done.revision,status:done.status});
+}
+
 export async function handleStudioChatEvidence(request, env, getSession) {
   if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED !== 'true') return json({ error: 'Endpoint belum tersedia.' }, 404);
-  if (request.method !== 'GET') return json({ error: 'Metode tidak didukung.' }, 405, { Allow: 'GET' });
+  const inspect=request.method==='POST' && env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true';
+  if (request.method !== 'GET' && !inspect) return json({ error: 'Metode tidak didukung.' }, 405, { Allow: env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?'GET, POST':'GET' });
+  if(inspect && request.headers.get('Origin')!==new URL(request.url).origin) return json({error:'Origin tidak valid.'},403);
   try {
     const user = await getSession(request, env);
     if (!user) return json({ error: 'Masuk untuk melihat bukti riset.' }, 401);
@@ -114,10 +154,12 @@ export async function handleStudioChatEvidence(request, env, getSession) {
       FROM core_chat_research h JOIN messages m ON m.id=h.response_id AND m.user_id=h.user_id AND m.conversation_id=h.conversation_id
       WHERE h.user_id=? AND h.conversation_id=? AND h.response_id=? AND m.role='assistant'`)
       .bind(user.id, conversationId, responseId).first();
-    const artifact = row && await readStudioResearchEvidence(env.DB,
-      { userId: user.id, workspaceId: row.workspace_id, targetTaskId: row.studio_task_id },
+    const scope = row && { userId: user.id, workspaceId: row.workspace_id, targetTaskId: row.studio_task_id };
+    const artifact = row && await readStudioResearchEvidence(env.DB, scope,
       { artifactId: row.artifact_id, version: 1, digest: row.digest });
-    return artifact ? json({ version: 1, evidence: artifact.evidence }) : json({ error: 'Bukti riset tidak ditemukan.' }, 404);
+    if(!artifact)return json({ error: 'Bukti riset tidak ditemukan.' }, 404);
+    const task=inspect?await recordStudioInspection(env.DB,scope,artifact,conversationId,responseId):null;
+    return json({version:1,evidence:artifact.evidence,...(task?{task}:{})});
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
   }
