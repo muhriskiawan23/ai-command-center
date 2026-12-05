@@ -1,5 +1,6 @@
 // Offline single-consumer projection. No external dispatch or authorization.
 // The caller must authenticate scope. Do not mix with acknowledgeSynthetic.
+import {inspectTaskDeliveryRecovery} from './core-task-recovery.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const where = 'user_id=? AND workspace_id=? AND task_id=?';
 const types = new Set(['start','finish','wait_for_approval','approval_observed','cancel_requested']);
@@ -25,9 +26,16 @@ export function createTaskInbox(db) {
       try {
         // Fence the recovery caller's audited journal head inside the same
         // transaction as projection and acknowledgement, not before the lock.
+        const audit=()=>{
+          const delivery=inspectTaskDeliveryRecovery(db,s);
+          if(delivery.status==='reconciliation_required')throw Error('projection_reconciliation_required');
+          if(delivery.journalRevision!==expectedJournalRevision)throw Error('stale_revision');
+          return delivery;
+        };
         if(expectedJournalRevision!==null){
           const head=db.prepare('SELECT revision FROM core_task_journals WHERE '+where).get(...k);
           if(head?.revision!==expectedJournalRevision)throw Error('stale_revision');
+          audit();
         }
         const row=db.prepare('SELECT receipt_ref FROM core_task_outbox WHERE '+where+' AND revision=?').get(...k,revision);
         if(!row)throw Error('outbox_not_found');
@@ -48,6 +56,7 @@ export function createTaskInbox(db) {
         db.prepare('INSERT INTO core_task_projection VALUES (?,?,?,?,?) ON CONFLICT(user_id,workspace_id,task_id) DO UPDATE SET revision=excluded.revision,event_type=excluded.event_type').run(...k,revision,data.type);
         const result=db.prepare('UPDATE core_task_outbox SET receipt_ref=? WHERE '+where+' AND revision=? AND receipt_ref IS NULL').run(receipt,...k,revision);
         if(result.changes!==1)throw Error('ack_conflict');
+        if(expectedJournalRevision!==null&&audit().projectedRevision!==revision)throw Error('projection_reconciliation_required');
         db.exec('COMMIT');return true;
       } catch(error) {db.exec('ROLLBACK');throw error;}
     }
