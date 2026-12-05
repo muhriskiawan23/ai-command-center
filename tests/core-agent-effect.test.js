@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createTaskJournal} from '../evaluation/core-task-journal.js';
+import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {createAgentEffectInspector} from '../evaluation/core-agent-effect.js';
+const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'},step={id:'a',capability:'agent',action:'agent.fixture_write',dependsOn:[]};
+const unavailable={status:'evidence_unavailable',authorization:'not_granted'};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1);");
+ const journal=createTaskJournal(db,{agentApprovalClock:()=>150});journal.create(scope,{steps:[step]});
+ journal.append(scope,'wait',{taskId:'t1',expectedRevision:0,type:'wait_for_approval',stepId:'a'});
+ journal.append(scope,'observed',{taskId:'t1',expectedRevision:1,type:'approval_observed',stepId:'a',approvalRef:'ap1'});
+ const proposal={...scope,stepId:'a',action:step.action,expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(journal.read(scope)),targetDigest:'a'.repeat(64),actionDigest:'b'.repeat(64),runId:'run1',admissionRef:'admit1'};
+ createAgentApprovalStore(db).recordVerifiedApproval(proposal,'ap1',100,200);
+ journal.appendApprovedAgentStart(scope,'start',{taskId:'t1',expectedRevision:2,type:'start',stepId:'a',runId:'run1',admissionRef:'admit1'},{proposal,approvalId:'ap1'});
+ let clock=250,calls=0;const proof=b=>({verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'c'.repeat(64),observedAt:clock});
+ const inspect=(verify=proof,patch={},actor=session)=>createAgentEffectInspector(db,{now:()=>clock,verifyEffect:async b=>{calls++;return verify(b);}}).inspect(actor,{proposal,approvalId:'ap1',receiptRef:'receipt1',expectedRevision:journal.read(scope).revision,...patch});
+ const snapshot=()=>['core_task_journals','core_task_events','core_task_outbox','core_action_approvals'].map(n=>db.prepare('SELECT * FROM '+n).all());
+ const cancel=()=>journal.append(scope,'cancel',{taskId:'t1',expectedRevision:journal.read(scope).revision,type:'cancel_requested'});
+ const uncertain=()=>journal.append(scope,'finish',{taskId:'t1',expectedRevision:journal.read(scope).revision,type:'finish',stepId:'a',runId:'run1',receiptRef:'receipt1',outcome:'uncertain'});
+ return {db,journal,proposal,proof,inspect,snapshot,cancel,uncertain,calls:()=>calls,setClock:x=>clock=x};
+}
+test('independent exact evidence is projected without writes or dispatch grant',async t=>{const f=fixture(t),before=f.snapshot();const r=await f.inspect(b=>{assert.ok(Object.isFrozen(b));assert.ok(Object.isFrozen(b.scope));assert.equal(b.targetDigest,f.proposal.targetDigest);return {...f.proof(b),payload:'private fixture'};});assert.equal(r.status,'effect_observed');assert.equal(r.authorization,'not_granted');assert.match(r.observationDigest,/^[a-f0-9]{64}$/);assert.equal(r.payload,undefined);assert.deepEqual(f.snapshot(),before);assert.equal(f.journal.read(scope).status,'running');});
+test('cancelled-request then uncertain run can be inspected but not automatically completed',async t=>{const f=fixture(t);f.cancel();f.uncertain();const before=f.snapshot();assert.equal((await f.inspect()).status,'effect_observed');assert.equal(f.journal.read(scope).status,'reconciliation_required');assert.deepEqual(f.snapshot(),before);assert.deepEqual(await f.inspect(undefined,{receiptRef:'other'}),unavailable);assert.equal(f.calls(),1);});
+test('stale revision and unconsumed approval reject before verifier',async t=>{const f=fixture(t);assert.deepEqual(await f.inspect(undefined,{expectedRevision:2}),unavailable);f.db.exec('UPDATE core_action_approvals SET consumed_at=NULL');assert.deepEqual(await f.inspect(),unavailable);assert.equal(f.calls(),0);});
+test('wrong owner cannot invoke verifier',async t=>{const f=fixture(t);await assert.rejects(f.inspect(undefined,{}, {id:'u2'}),/invalid_agent_effect_target/);assert.equal(f.calls(),0);});
+test('changed action bytes or target reject before verifier',async t=>{const f=fixture(t);for(const k of ['actionDigest','targetDigest'])assert.deepEqual(await f.inspect(undefined,{proposal:{...f.proposal,[k]:'d'.repeat(64)}}),unavailable);assert.equal(f.calls(),0);});
+test('same revision plan mutation rejects pre-start proof',async t=>{const f=fixture(t);f.db.prepare('UPDATE core_task_journals SET plan_json=?').run(JSON.stringify([step,{id:'b',capability:'research',action:'research.fixture',dependsOn:['a']}]));assert.deepEqual(await f.inspect(),unavailable);assert.equal(f.calls(),0);});
+for(const [label,patch] of [['unverified',{verified:false}],['wrong binding',{bindingDigest:'d'.repeat(64)}],['wrong receipt',{receiptRef:'other'}],['invalid digest',{effectDigest:'bad'}],['stale observation',{observedAt:249}],['future observation',{observedAt:251}]])test(label+' leaves lifecycle unchanged',async t=>{const f=fixture(t),before=f.snapshot();assert.deepEqual(await f.inspect(b=>({...f.proof(b),...patch})),unavailable);assert.deepEqual(f.snapshot(),before);});
+test('changed approval during async verification invalidates evidence',async t=>{const f=fixture(t);assert.deepEqual(await f.inspect(b=>{f.db.exec('UPDATE core_action_approvals SET expires_at=201');return f.proof(b);}),unavailable);assert.equal(f.journal.read(scope).status,'running');});
+test('cancellation during async verification invalidates evidence',async t=>{const f=fixture(t);assert.deepEqual(await f.inspect(b=>{f.cancel();return f.proof(b);}),unavailable);assert.equal(f.journal.read(scope).status,'stopping');});
+test('provider exception and clock rollback fail closed',async t=>{const f=fixture(t),before=f.snapshot();assert.deepEqual(await f.inspect(()=>{throw Error('synthetic transport failure');}),unavailable);assert.deepEqual(await f.inspect(b=>{const r=f.proof(b);f.setClock(249);return r;}),unavailable);assert.deepEqual(f.snapshot(),before);});
