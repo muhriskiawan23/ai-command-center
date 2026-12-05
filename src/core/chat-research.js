@@ -1,4 +1,5 @@
 import { json } from '../http.js';
+import { createAutomationSessionWriteBoundary } from './automation-session.js';
 import { studioResearchReportResponse } from './studio-research-report.js';
 import { applyTaskEvent, createTaskState } from './task-state.js';
 import { prepareResearchPublication, readStudioResearchEvidence, prepareStudioEvidenceFence } from './research-artifact.js';
@@ -139,7 +140,7 @@ export async function handleStudioChatEvidence(request, env, getSession, { downl
   if(download && request.method!=='GET')return json({error:'Metode tidak didukung.'},405,{Allow:'GET'});
   const inspect=request.method==='POST' && env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true';
   if (request.method !== 'GET' && !inspect) return json({ error: 'Metode tidak didukung.' }, 405, { Allow: env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?'GET, POST':'GET' });
-  if(inspect && request.headers.get('Origin')!==new URL(request.url).origin) return json({error:'Origin tidak valid.'},403);
+  if(inspect && (new URL(request.url).protocol!=='https:' || request.headers.get('Origin')!==new URL(request.url).origin)) return json({error:'Origin tidak valid.'},403);
   try {
     const user = await getSession(request, env);
     if (!user) return json({ error: 'Masuk untuk melihat bukti riset.' }, 401);
@@ -176,7 +177,11 @@ export async function handleStudioChatEvidence(request, env, getSession, { downl
     // Match the saved-report read boundary: recheck the owner after asynchronous reads.
     // An inspection must also recheck before mutation and after completion.
     if((await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
-    const task=inspect?await recordStudioInspection(env.DB,scope,artifact,conversationId,responseId):null;
+    const task=inspect?await createAutomationSessionWriteBoundary(env.DB)(request,async(principal,fenced)=>{
+      if(principal.subjectId!==user.id)return null;
+      return recordStudioInspection(fenced,scope,artifact,conversationId,responseId);
+    }):null;
+    if(inspect&&!task)return json({error:'Masuk untuk melihat bukti riset.'},401);
     if(inspect&&(await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
     return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_ENABLED==='true'?{reportAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_STORE_ENABLED==='true'?{reportStoreAvailable:true}:{})});
   } catch {
