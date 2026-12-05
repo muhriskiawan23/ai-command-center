@@ -29,7 +29,10 @@ export async function readD1AutomationList(db,userId,now){
   }catch{/* Show the scoped row, but do not claim consent or task state. */}
   schedules.push(safe);
  }
- return {version:1,schedules,truncated:result.results.length>8};
+ const workspaceResult=await db.prepare('SELECT id,title FROM core_workspaces WHERE user_id=? ORDER BY id LIMIT 9').bind(userId).all();
+ if(workspaceResult?.success!==true||!Array.isArray(workspaceResult.results)||workspaceResult.results.length>9)throw Error('automation_list_unavailable');
+ const workspaces=workspaceResult.results.slice(0,8).map(w=>{if(!id(w.id)||typeof w.title!=='string'||!w.title.length||w.title.length>180)throw Error('automation_list_unavailable');return {id:w.id,title:w.title};});
+ return {version:1,schedules,truncated:result.results.length>8,workspaces,workspacesTruncated:workspaceResult.results.length>8};
 }
 const json=(status,data,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 export async function handleD1AutomationList(request,env,{getSession,now=()=>Math.floor(Date.now()/1000)}={}){
