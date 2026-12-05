@@ -86,3 +86,26 @@ for (const withExa of [false, true]) {
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   });
 }
+
+
+test('combined rehearsal uses actual migration bytes and one isolated local ledger', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'core-combined-chain-'));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const {prepareCoreCombinedStagingPackage} = await import('../scripts/prepare-core-combined-staging.mjs');
+  const {directory,manifest} = await prepareCoreCombinedStagingPackage(root);
+  assert.equal(manifest.baseline.length,16);
+  assert.equal(manifest.candidates.length,3);
+  assert.equal(manifest.remoteApproved,false);
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys=ON');
+  for (const entry of [...manifest.baseline,...manifest.candidates]) {
+    const sql = readFileSync(join(directory,'migrations',entry.name),'utf8');
+    assert.equal(hash(sql),entry.sha256);
+    apply(db,sql);
+  }
+  for (const name of ['messages','core_workspaces','core_automation_schedules','core_studio_reports']) {
+    assert.ok(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?").get(name));
+  }
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
