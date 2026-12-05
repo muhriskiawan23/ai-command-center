@@ -417,13 +417,79 @@ async function loadCoreAutomationSchedules(active){
     if(!response.ok)throw Error("schedule read failed");
     const data=await response.json();
     if(!active())return;
-    const view=globalThis.BorAutomationScheduleView.format(data),fragment=document.createDocumentFragment();
+    const model=globalThis.BorAutomationScheduleView,view=model.format(data),workspaces=model.workspaces(data),fragment=document.createDocumentFragment();
+    let locked=false;
+    const time=()=>Math.floor(Date.now()/1000);
+    const visible=()=>active()&&panel.hidden===false;
+    const lock=()=>{locked=true;for(const el of list.querySelectorAll("button,select"))el.disabled=true;};
+    function button(label,handler){
+      const el=document.createElement("button");el.type="button";el.textContent=label;
+      el.addEventListener("click",()=>{if(visible()&&!el.disabled)void handler();});return el;
+    }
+    async function post(action,input){
+      if(!visible())throw Error("stale schedule view");
+      const res=await fetch(API+"/api/core/automations/"+action,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(input),signal:AbortSignal.timeout(10000)});
+      if(!visible())throw Error("stale schedule view");
+      if(res.status===401){expireSession();throw Error("session expired");}
+      if(!res.ok)throw Error("schedule action unconfirmed");
+      const body=await res.json();
+      if(!visible()||body?.version!==1||!body.result)throw Error("schedule action unconfirmed");
+      return body.result;
+    }
+    function failure(){if(visible())status.textContent="Perubahan belum terkonfirmasi. Muat ulang untuk memeriksa status sebelum mencoba lagi.";}
+    async function action(kind,input){
+      if(locked||!visible())return;lock();status.textContent="Memproses…";
+      try{
+        const result=await post(kind,input);
+        if(!visible())return;
+        if(kind==="acknowledge"&&result.status==="succeeded")status.textContent="Review tercatat selesai. Muat ulang daftar.";
+        else if(kind==="revoke"&&result.revoked===true)status.textContent=result.task?.status==="unverified"?"Consent dicabut; status tugas terakhir perlu pemeriksaan. Muat ulang daftar.":"Consent dicabut. Muat ulang daftar.";
+        else throw Error("unconfirmed mutation");
+      }catch{failure();}
+    }
+    async function prepare(scope,workspaceTitle){
+      if(locked||!visible())return;lock();status.textContent="Menyiapkan proposal…";
+      try{
+        const input=model.dailyProposal(scope,time()),proposal=await post("prepare",input);
+        if(!visible())return;
+        model.confirmation(input,proposal,time());
+        const item=document.createElement("li"),summary=document.createElement("p");
+        summary.textContent=(scope.expectedVersion===0?"Jadwal baru":"Pembaruan jadwal")+" · "+workspaceTitle+" · review harian selama 7 hari. Mulai "+new Date(input.firstDue*1000).toLocaleString("id-ID")+", berakhir "+new Date(input.expiresAt*1000).toLocaleString("id-ID")+". Biaya inference US$0; tanpa tindakan eksternal. Konfirmasi sebelum "+new Date(proposal.proposalExpiresAt*1000).toLocaleTimeString("id-ID")+".";
+        const confirm=button("Setujui jadwal",async()=>{
+          confirm.disabled=true;cancel.disabled=true;status.textContent="Menyimpan persetujuan…";
+          try{
+            const approved=model.confirmation(input,proposal,time()),saved=await post("confirm",approved);
+            if(!visible())return;
+            if(saved.scheduleId!==input.scheduleId||saved.consentVersion!==input.expectedVersion+1||saved.consentRef!==approved.consentRef)throw Error("unconfirmed schedule");
+            status.textContent="Jadwal tersimpan. Muat ulang daftar.";
+          }catch{failure();}
+        });
+        const cancel=button("Batalkan proposal",()=>{confirm.disabled=true;cancel.disabled=true;status.textContent="Proposal tidak dikonfirmasi. Muat ulang daftar.";});
+        item.append(summary,confirm,cancel);list.append(item);
+        status.textContent="Periksa proposal sebelum menyetujui.";
+      }catch{failure();}
+    }
     for(const row of view.rows){
       const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
       heading.textContent=row.heading;detail.textContent=row.detail;
-      item.append(heading,document.createTextNode(" · "),detail);fragment.append(item);
+      item.append(heading,document.createTextNode(" · "),detail);
+      if(row.controls.acknowledge)item.append(button("Tandai review selesai",()=>action("acknowledge",row.controls.acknowledge)));
+      if(row.controls.revoke)item.append(button("Cabut consent",()=>action("revoke",row.controls.revoke)));
+      if(row.controls.renew)item.append(button("Ajukan pembaruan",()=>prepare(row.controls.renew,row.detail)));
+      fragment.append(item);
     }
-    list.replaceChildren(fragment);status.textContent=view.status;
+    if(workspaces.length){
+      const item=document.createElement("li"),label=document.createElement("label"),select=document.createElement("select");
+      label.textContent="Workspace untuk jadwal baru: ";select.setAttribute("aria-label","Workspace untuk jadwal baru");
+      for(const w of workspaces){const option=document.createElement("option");option.value=w.id;option.textContent=w.title;select.append(option);}
+      const create=button("Ajukan review harian 7 hari",()=>{
+        const w=workspaces.find(x=>x.id===select.value);
+        if(!w||locked||!visible())return;
+        try{return prepare({workspaceId:w.id,scheduleId:"review:"+crypto.randomUUID(),expectedVersion:0},w.title);}catch{failure();}
+      });
+      label.append(select);item.append(label,create);fragment.append(item);
+    }
+    list.replaceChildren(fragment);status.textContent=view.status+(workspaces.length?"":" Belum ada workspace Core untuk jadwal baru.")+(data.workspacesTruncated?" Sebagian workspace belum ditampilkan.":"");
   }catch{if(active()){list.replaceChildren();status.textContent="Daftar jadwal belum tersedia. Coba lagi.";}}
 }
 async function loadCoreTasks(){
