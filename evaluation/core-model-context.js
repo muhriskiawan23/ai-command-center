@@ -3,6 +3,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {createTaskJournal} from './core-task-journal.js';
 import {assertGenericJournalTask} from '../src/core/task-admission.js';
+import {createContextDispatchBudget} from './core-context-dispatch-budget.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -13,7 +14,7 @@ const scope=(session,target)=>{
  if(!id(session?.id)||!target||![target.workspaceId,target.taskId].every(id))return denied();
  return Object.freeze({userId:session.id,workspaceId:target.workspaceId,taskId:target.taskId});
 };
-export function createModelContextHandoff(db,{now,verifyConsent,authorizeContext,readArtifactText}={}){
+export function createModelContextHandoff(db,{now,verifyConsent,authorizeContext,readArtifactText,dispatchReadiness}={}){
  if([now,verifyConsent,authorizeContext,readArtifactText].some(f=>typeof f!=='function'))throw Error('context_config_required');
  const journal=createTaskJournal(db);
  const clock=()=>{const t=now();if(!Number.isSafeInteger(t)||t<0)return denied();return t;};
@@ -48,7 +49,43 @@ export function createModelContextHandoff(db,{now,verifyConsent,authorizeContext
   if(JSON.stringify(b)!==row.binding_json||hash(b)!==row.binding_digest||row.operation_key!==b.operationKey||authorizeContext(b)!==true)return denied();
   return {row,b};
  }
+ // This is a local, non-dispatching acceptance gate. Trust hooks are server-only.
+ const readiness=dispatchReadiness&&Object.freeze({...dispatchReadiness});
+ const budget=readiness&&createContextDispatchBudget(db,readiness);
+ function activePrepared(s,state,related,target){
+  const row=get(s,target.grantId),t=clock();
+  if(!row||row.revoked_at!==null||row.prepared_digest!==prepared(row)||t<row.issued_at||t>=row.expires_at)return denied();
+  const b=binding(s,state,related,target,JSON.parse(row.binding_json).artifact);
+  if(JSON.stringify(b)!==row.binding_json||hash(b)!==row.binding_digest||row.operation_key!==b.operationKey||
+     readiness.authenticate(s)!==true||authorizeContext(b)!==true||verifyConsent(b)!==true)return denied();
+  return {row,b};
+ }
+ const checked=op=>db.prepare('SELECT * FROM core_model_context_dispatch_checks WHERE operation_key=?').get(op);
  return Object.freeze({
+  async recordDispatchReadiness(session,target){
+   if(!budget||typeof readiness.authenticate!=='function'||typeof readiness.countInputTokens!=='function')throw Error('context_dispatch_config_required');
+   const s=scope(session,target),fixed=Object.freeze({grantId:target.grantId,stepId:target.stepId,expectedRevision:target.expectedRevision});
+   const initial=journal.withScopedSnapshots(s,(state,related)=>{
+    const c=activePrepared(s,state,related,fixed);if(checked(c.b.operationKey))return denied();budget(c.b,state,clock(),1);return c;
+   });
+   let text;try{text=await readArtifactText(initial.b.artifact,s);}catch{return denied();}
+   if(typeof text!=='string'||!text.length||Buffer.byteLength(text)>16384||Buffer.from(text).toString('utf8')!==text||createHash('sha256').update(text,'utf8').digest('hex')!==initial.b.artifact.digest)return denied();
+   const b=initial.b,request=Object.freeze({model:b.modelId,input:Object.freeze([Object.freeze({role:'user',content:Object.freeze([Object.freeze({type:'input_text',text})])})]),max_output_tokens:b.outputBound,metadata:Object.freeze({bor_dispatch_correlation:b.correlation,bor_context_digest:initial.row.prepared_digest})});
+   const requestDigest=hash(['context-dispatch-request-v1',request]);
+   journal.withScopedSnapshots(s,(state,related)=>{const c=activePrepared(s,state,related,fixed);if(JSON.stringify(c)!==JSON.stringify(initial)||checked(b.operationKey))return denied();budget(b,state,clock(),1);});
+   // The trusted tokenizer must account for the entire provider input, not only raw text.
+   const inputTokens=await readiness.countInputTokens(request);
+   return journal.withScopedSnapshots(s,(state,related)=>{
+    const current=activePrepared(s,state,related,fixed),t=clock();
+    if(JSON.stringify(initial)!==JSON.stringify(current)||checked(b.operationKey))return denied();
+    const proof=budget(b,state,t,inputTokens);
+    const row={operation_key:b.operationKey,grant_id:current.row.grant_id,context_digest:current.row.prepared_digest,request_digest:requestDigest,input_tokens:inputTokens,output_bound:b.outputBound,upper_micro_usd:proof.upperMicroUsd,checked_at:t};
+    if(db.prepare('INSERT INTO core_model_context_dispatch_checks VALUES (?,?,?,?,?,?,?,?)').run(...Object.values(row)).changes!==1)return denied();
+    const after=activePrepared(s,related(s.taskId),related,fixed);
+    if(JSON.stringify(after)!==JSON.stringify(initial)||JSON.stringify(checked(b.operationKey))!==JSON.stringify(row)||JSON.stringify(budget(b,related(s.taskId),clock(),inputTokens))!==JSON.stringify(proof))return denied();
+    return Object.freeze({status:'dispatch_readiness_recorded',authorization:'not_granted',requestDigest,inputTokens,outputBound:b.outputBound,upperMicroUsd:proof.upperMicroUsd});
+   });
+  },
   grant(session,target,ref,{ttlMs=60000}={}){
    const s=scope(session,target);if(!Number.isSafeInteger(ttlMs)||ttlMs<1||ttlMs>60000)return denied();
    return journal.withScopedSnapshots(s,(state,related)=>{
