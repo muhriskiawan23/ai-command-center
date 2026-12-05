@@ -74,3 +74,17 @@ test('journal failure is not reported as a missing task or leaked SQL',async()=>
  const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1'),env,{getSession:async()=>({id:'u1'})});
  assert.equal(response.status,503);assert.doesNotMatch(await response.text(),/private SQL detail/);
 });
+
+
+test('task detail suppresses private journal after session change during request',async t=>{
+ const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
+ for(const [after,status] of [[null,401],[{id:'u2'},401],[new Error('private session failure'),503]]){
+  const f=fixture(t);let actor={id:'u1'};
+  f.append('start','research',{runId:'secret-run',admissionRef:'secret-admission'});
+  const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB:f.adapter,CHAT_LIMITER:{limit:async()=>{actor=after;return {success:true};}}};
+  const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1'),env,{getSession:async()=>{if(actor instanceof Error)throw actor;return actor;}});
+  assert.equal(response.status,status);assert.equal(response.headers.get('cache-control'),'no-store');
+  const body=await response.json();assert.equal(body.task,undefined);assert.doesNotMatch(JSON.stringify(body),/private session failure|secret-run/);
+  assert.equal(f.reads(),1);
+ }
+});
