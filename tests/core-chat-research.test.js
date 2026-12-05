@@ -18,7 +18,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   if (reportStore) DB.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
   const seed = user => {
     const token = seedSession(DB,user);
-    if(!reportStore)return token;
+    if(!reportStore&&!inspect)return token;
     // Match the normal 32-byte production session format in this fixture.
     const replacement=randomBytes(32).toString('base64url');
     const hash=x=>createHash('sha256').update(x).digest('hex');
@@ -263,15 +263,44 @@ test('Studio evidence suppresses stale session reads and pre-inspection mutation
  }
 });
 test('Studio inspection suppresses response after late session loss without claiming rollback',async t=>{
- const {chat,DB}=fixture(t,{inspect:true});
+ const {chat,DB,owner}=fixture(t,{inspect:true});
  const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
  const taskId='chat-studio:'+saved.responseId;
  const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
  let calls=0;
- const request=new Request(origin+studio(saved),{method:'POST',headers:{Origin:origin}});
+ const request=new Request(origin+studio(saved),{method:'POST',headers:{Origin:origin,Cookie:'__Host-borai_session='+owner}});
  const response=await handleStudioChatEvidence(request,env,async()=>++calls<=2?{id:'owner'}:null);
  assert.equal(response.status,401);assert.equal(calls,3);
  assert.equal((await response.json()).task,undefined);
  assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,2);
  assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,2);
+});
+
+test('Studio inspection rejects revoked or replaced session before atomic writes',async t=>{
+ for(const mutation of ['DELETE FROM sessions WHERE user_id=\'owner\'',"UPDATE sessions SET expires_at=expires_at+1 WHERE user_id='owner'"]){
+  const {chat,DB,owner}=fixture(t,{inspect:true});
+  const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+  const taskId='chat-studio:'+saved.responseId;
+  let batches=0;
+  const interleaved={prepare:DB.prepare.bind(DB),batch:async statements=>{
+   batches++;assert.equal(statements.length,7);DB.sqlite.exec(mutation);return DB.batch(statements);
+  }};
+  const env={DB:interleaved,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+  const request=new Request(origin+studio(saved),{method:'POST',headers:{Origin:origin,Cookie:'__Host-borai_session='+owner}});
+  const result=await handleStudioChatEvidence(request,env,async()=>({id:'owner'}));
+  assert.equal(result.status,503);assert.equal(batches,1);
+  assert.equal((await result.json()).evidence,undefined);
+  assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,0);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,0);
+ }
+});
+test('Studio inspection requires HTTPS and the exact normal session cookie',async t=>{
+ const {chat,DB,owner,other}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+ for(const [site,cookie,status] of [['http://bor.example',owner,403],[origin,'',401],[origin,other,401]]){
+  const req=new Request(site+studio(saved),{method:'POST',headers:{Origin:site,Cookie:'__Host-borai_session='+cookie}});
+  assert.equal((await handleStudioChatEvidence(req,env,async()=>({id:'owner'}))).status,status);
+ }
+ assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get('chat-studio:'+saved.responseId).revision,0);
 });
