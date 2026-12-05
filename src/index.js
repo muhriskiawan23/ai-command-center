@@ -1845,6 +1845,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     if (url.pathname === "/api/core/tasks/detail") return handleCoreTaskDetail(request, env, { getSession });
     if (url.pathname === "/api/core/connectors") return handleCoreConnectorStatus(request, env, { getSession });
     if (url.pathname === "/api/core/studio/chat-evidence") return handleStudioChatEvidence(request, env, getSession);
+    if (url.pathname === "/api/core/studio/research-report") return handleStudioChatEvidence(request, env, getSession, {download:true});
     if (url.pathname === "/api/core/studio/research-artifact") return handleStudioResearchArtifact(request, env, getSession);
     if (url.pathname.startsWith("/api/images/") || url.pathname.startsWith("/api/files/")) {
       try { return await handleImageRoute(request, env, url, { getSession, sameOrigin, readJsonRequest }); }
