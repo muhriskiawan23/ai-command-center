@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {retentionCursorSchema,runLocalRetentionPage} from '../evaluation/core-automation-retention-cursor.mjs';
 const now=200000,expiry=now-90000;
@@ -41,4 +44,49 @@ test('new rows behind cursor are visited after end-of-scan reset',t=>{
 test('invalid clock or corrupted cursor fails closed',t=>{
  const f=fixture(t);f.add('a');assert.throws(()=>runLocalRetentionPage(f.db,86399),/invalid_retention_time/);
  f.db.exec("UPDATE core_automation_retention_cursor SET expires_at=1,consent_ref='bad ref'");assert.throws(f.page,/invalid_retention_cursor/);assert.deepEqual(f.refs(),['a']);
+});
+
+
+// Exercise the actual repository workspace, schedule and consent schemas with FK enforcement.
+function coreFixture(db) {
+ db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('a'),('b');");
+ for(const name of ['core-workspace-schema.sql','core-automation-schedule.sql','core-automation-consent.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES('wa','a','Fixture A',0),('wb','b','Fixture B',0);");
+ db.exec(retentionCursorSchema);
+}
+function coreProposal(db,ref,owner='a',at=expiry,confirmed=null){
+ db.prepare('INSERT INTO core_automation_consent_proposals(consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,confirmed_at) VALUES(?,?,?,?,?,?,?)').run(ref,owner,'w'+owner,'a'.repeat(64),at-60,at,confirmed);
+}
+function coreReceipt(db,ref,owner='a'){
+ db.prepare('INSERT INTO core_automation_consent_receipts(consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at) VALUES(?,?,?,?,?,?)').run(ref,owner,'w'+owner,'a'.repeat(64),expiry-60,expiry);
+}
+function coreHistory(db,ref,owner='a'){
+ db.prepare('INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES(?,?,?,1,?,60,?)').run(owner,'w'+owner,ref,ref,expiry+60);
+ db.prepare('INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at) VALUES(?,?,?,1,?,60,?,?,?)').run(owner,'w'+owner,ref,ref,expiry-120,expiry-60,expiry+600);
+}
+const coreRefs=db=>db.prepare('SELECT consent_ref FROM core_automation_consent_proposals ORDER BY consent_ref').all().map(r=>r.consent_ref);
+test('actual Core schemas: mixed receipt and history references survive bounded pages',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());coreFixture(db);
+ const protectedRefs=[];
+ for(let i=0;i<64;i++){const ref='a'+String(i).padStart(3,'0');const owner=i%2?'a':'b';coreProposal(db,ref,owner);if(i%3===0)coreHistory(db,ref,owner);else coreReceipt(db,ref,owner);protectedRefs.push(ref);}
+ for(let i=0;i<40;i++)coreProposal(db,'z'+String(i).padStart(3,'0'),i%2?'a':'b');
+ coreProposal(db,'confirmed','a',expiry,expiry-1);coreProposal(db,'recent','b',now-86399);coreProposal(db,'cross-owner','b');coreHistory(db,'cross-owner','a');
+ const snapshot=()=>db.prepare('SELECT * FROM core_automation_tick_state').all();const before=snapshot();
+ let pages=0,deleted=0,r;do{r=runLocalRetentionPage(db,now);assert.ok(r.scanned<=32);deleted+=r.removed;assert.ok(++pages<=5);}while(r.continuation);
+ assert.equal(deleted,41);assert.deepEqual(coreRefs(db),[...protectedRefs,'confirmed','recent'].sort());assert.deepEqual(snapshot(),before);
+ assert.equal(db.prepare('SELECT count(*) n FROM core_automation_consent_receipts').get().n,42);
+ assert.equal(db.prepare('SELECT count(*) n FROM core_automation_consents').get().n,23);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('actual Core schemas: committed cursor survives database close and reopen',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'bor-retention-reopen-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const file=join(dir,'fixture.sqlite');
+ let db=new DatabaseSync(file);try{coreFixture(db);for(let i=0;i<32;i++){const ref='a'+String(i).padStart(3,'0');coreProposal(db,ref);coreReceipt(db,ref);}for(let i=0;i<40;i++)coreProposal(db,'z'+String(i).padStart(3,'0'));
+ assert.deepEqual(runLocalRetentionPage(db,now),{scanned:32,removed:0,continuation:true});}finally{db.close();}
+ db=new DatabaseSync(file);try{db.exec('PRAGMA foreign_keys=ON');assert.deepEqual(runLocalRetentionPage(db,now),{scanned:32,removed:32,continuation:true});assert.deepEqual(runLocalRetentionPage(db,now),{scanned:8,removed:8,continuation:false});assert.equal(coreRefs(db).length,32);assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);}finally{db.close();}
+});
+test('actual Core schemas: failed cursor update preserves all rows and scheduler state',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());coreFixture(db);for(let i=0;i<40;i++)coreProposal(db,'p'+i);
+ db.exec("UPDATE core_automation_tick_state SET generation=7,lease_id='tick:fixture',lease_until=200090 WHERE id=1; CREATE TRIGGER reject_retention_cursor BEFORE UPDATE ON core_automation_retention_cursor BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+ const snapshot=()=>db.prepare('SELECT * FROM core_automation_tick_state').all();const before=snapshot();assert.throws(()=>runLocalRetentionPage(db,now),/fixture failure/);assert.equal(coreRefs(db).length,40);assert.deepEqual(snapshot(),before);
+ db.exec('DROP TRIGGER reject_retention_cursor');assert.equal(runLocalRetentionPage(db,now).removed,32);assert.equal(runLocalRetentionPage(db,now).removed,8);assert.deepEqual(snapshot(),before);assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
