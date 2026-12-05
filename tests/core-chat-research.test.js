@@ -228,6 +228,41 @@ test('publication refuses boolean and real-valued saved source IDs before journa
   assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_chat_research').get().n, 1);
 });
 
+test('source ID type mutation after preflight aborts the atomic publication', async t => {
+  for (const invalid of ['true', '1.0', '"1"']) {
+    const { chat, DB } = fixture(t, { enabled: false });
+    const result = await (await chat()).json();
+    assert.equal(result.saved, true);
+    const scope = { conversationId: result.conversationId, responseId: result.responseId };
+    const evidence = {
+      version: 1, provider: 'tavily', status: 'partial', excludedCount: 0,
+      sources: [{ sourceId: 1, coverage: 'provider_excerpt', truncated: true }],
+    };
+    const updateLinks = DB.sqlite.prepare('UPDATE messages SET links_json=? WHERE id=?');
+    updateLinks.run('[{"sourceId":1,"ok":true}]', result.responseId);
+    let batches = 0;
+    const interleaved = {
+      prepare: DB.prepare.bind(DB),
+      batch: async statements => {
+        batches++;
+        updateLinks.run('[{"sourceId":' + invalid + ',"ok":true}]', result.responseId);
+        return DB.batch(statements);
+      },
+    };
+    await assert.rejects(recordSavedChatResearch(interleaved, 'owner', scope, evidence));
+    assert.equal(batches, 1);
+    for (const table of ['core_workspaces', 'core_tasks', 'core_task_journals', 'core_task_events', 'core_artifacts', 'core_research_evidence', 'core_chat_research']) {
+      assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+    }
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM messages WHERE id=?').get(result.responseId).n, 1);
+    assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+    updateLinks.run('[{"sourceId":1,"ok":true}]', result.responseId);
+    assert.equal(await recordSavedChatResearch(DB, 'owner', scope, evidence), true);
+    assert.equal(await recordSavedChatResearch(DB, 'owner', scope, evidence), true);
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_chat_research').get().n, 1);
+  }
+});
+
 test('explicit Studio inspection records a scoped no-spend completion exactly once',async t=>{
  const {chat,fetch,DB,other,searchCalls}=fixture(t,{inspect:true});
  const saved=await (await chat()).json();
