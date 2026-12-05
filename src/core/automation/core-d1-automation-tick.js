@@ -10,13 +10,16 @@ export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floo
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function'||!time(t))throw Error('automation_tick_unavailable');
  if(cursor!==null&&(!Array.isArray(cursor)||cursor.length!==4||!time(cursor[0])||!cursor.slice(1).every(id)))throw Error('invalid_tick_cursor');
  const where=cursor?' AND (s.next_due,s.user_id,s.workspace_id,s.schedule_id)>(?,?,?,?)':'';
- const rows=await db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version WHERE s.revoked=0 AND s.next_due<=? AND c.issued_at<=? AND c.expires_at>?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT 4`).bind(t,t,t,...(cursor??[])).all();
+ // Bound the indexed due window before joining consent; expired/missing consent still advances the cursor.
+ const rows=await db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due,CASE WHEN c.issued_at<=? AND c.expires_at>? THEN 1 ELSE 0 END AS eligible FROM (SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s INDEXED BY core_automation_due_scan WHERE s.revoked=0 AND s.next_due<=?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT 4) s LEFT JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id`).bind(t,t,t,...(cursor??[])).all();
  if(rows?.success!==true||!Array.isArray(rows.results)||rows.results.length>LIMIT)throw Error('automation_tick_unavailable');
  let created=0,replayed=0,blocked=0,unconfirmed=0;
  let last=null;
  for(const row of rows.results){
   if(!row||![row.user_id,row.workspace_id,row.schedule_id].every(id)||!time(row.next_due)||row.next_due>t||!Number.isSafeInteger(row.consent_version)||row.consent_version<1)throw Error('invalid_tick_row');
   last=[row.next_due,row.user_id,row.workspace_id,row.schedule_id];
+  if(![0,1].includes(row.eligible))throw Error('invalid_tick_row');
+  if(row.eligible===0){blocked++;continue;}
   const s={userId:row.user_id,workspaceId:row.workspace_id,scheduleId:row.schedule_id};
   // Database time and current consent are checked at both ends of each write.
   const guard=()=>db.prepare(`SELECT json(CASE WHEN unixepoch()>=? AND unixepoch()<=? AND EXISTS (SELECT 1 FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version WHERE s.user_id=? AND s.workspace_id=? AND s.schedule_id=? AND s.consent_version=? AND s.revoked=0 AND c.issued_at<=unixepoch() AND c.expires_at>unixepoch()) THEN 'null' ELSE 'automation tick expired' END)`).bind(t,t+60,s.userId,s.workspaceId,s.scheduleId,row.consent_version);
