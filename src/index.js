@@ -1310,7 +1310,8 @@ async function handleAuthRoute(request, env, url) {
       googleClientId: env.GOOGLE_CLIENT_ID || null,
       googleSignInEnabled: Boolean(env.GOOGLE_CLIENT_ID && env.DB),
       ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
-      ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true })
+      ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
+      ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && { coreAutomationsEnabled: true })
     });
   }
   const authRateLimit = async (scope) => {
@@ -1806,7 +1807,7 @@ export default {
     ctx.waitUntil(cleanupImageJobs(env));
   },
   async fetch(request, env) {
-    const automationResponse = maybeHandleAutomationHttp(request, env);
+    const automationResponse = maybeHandleAutomationHttp(request, env, { getSession });
     if (automationResponse) return automationResponse;
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&
         (request.headers.get("X-BOR-Activity-Progress") === "1" || (request.headers.get("X-BOR-Chat-Progress") === "1" && searchMode(env) === "v2"))) {
