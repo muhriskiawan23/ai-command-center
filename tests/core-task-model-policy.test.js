@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectTaskModel} from '../src/core/task-model-policy.js';
 const descriptor={version:1,key:'research.synthesize',permission:'research.read',inputSchemaId:'in',outputSchemaId:'out',dataClass:'private',effect:'read',requiresApproval:false,maxCostMicroUsd:20};
-const context={version:1,principal:{kind:'user',subjectId:'u1'},workspaceId:'w1',taskId:'t1',deadlineAt:200,maxCostMicroUsd:40,maxSteps:2};
+const context={version:1,channel:'chat',principal:{kind:'user',subjectId:'u1'},workspaceId:'w1',taskId:'t1',deadlineAt:200,maxCostMicroUsd:40,maxSteps:2};
 const state={version:1,taskId:'t1',revision:0,status:'pending',stopping:false,steps:[{id:'s1',capability:'research',action:descriptor.key,dependsOn:[],status:'pending',approvalRef:null}]};
 const model=(patch={})=>({id:'fixture-luna',provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'research_synthesis',quality:90,evidenceExpiresAt:180,allInCostMicroUsd:10,estimatedLatencyMs:20,...patch});
 const policy={action:descriptor.key,profile:'research_synthesis',minQuality:80,allowAlternative:false};
