@@ -21,6 +21,17 @@ export function inspectTaskReadiness({context,state,registry,now,allowedPermissi
   if(state.stopping||['succeeded','failed','cancelled'].includes(state.status))return result('stopped');
   if(now>=context.deadlineAt)return result('deadline');
   if(state.steps.some(s=>s.status==='running'))return result('wait_for_running'); // deliberately serial until conflict/lease design
+  // A scheduled review is a user acknowledgement, not delegated execution.
+  // Reserve the automation task namespace as well as the automation channel:
+  // a later chat request must not turn a persisted review into a dispatch grant.
+  if(context.channel==='automation'||state.taskId.startsWith('automation:')){
+    const step=state.steps[0];
+    const manual=state.steps.length===1&&step.id==='review'&&step.capability==='automations'&&
+      step.action==='automations.review_due'&&Array.isArray(step.dependsOn)&&step.dependsOn.length===0&&
+      step.status==='pending'&&step.approvalRef===null&&state.revision===0&&context.maxCostMicroUsd===0&&
+      /^automation:[0-9a-f]{64}$/.test(state.taskId);
+    return result(manual?'owner_review_required':'automation_dispatch_disabled');
+  }
   const succeeded=new Set(state.steps.filter(s=>s.status==='succeeded').map(s=>s.id));
   const permissions=new Set(allowedPermissions);
   const ready=[];
