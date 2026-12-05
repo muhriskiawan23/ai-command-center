@@ -63,25 +63,25 @@ test('retention rolls back when checkpoint release fails',async t=>{
 
 test('expired and missing consent windows advance the durable cursor without writes to tasks',async t=>{
  const f=fixture(t);
- for(let i=0;i<6;i++)f.add('expired:'+i);
+ for(let i=0;i<70;i++)f.add('expired:'+String(i).padStart(2,'0'));
  f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id LIKE 'expired:%'");
  f.add('missing');f.db.exec("DELETE FROM core_automation_consents WHERE schedule_id='missing'");
  f.add('valid');
  const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
  for(let i=0;i<2;i++){
-  const out=await run();assert.equal(out.scanned,3);assert.equal(out.blocked,3);assert.equal(out.created,0);assert.equal(f.count(),0);
+  const out=await run();assert.equal(out.scanned,32);assert.equal(out.blocked,32);assert.equal(out.created,0);assert.equal(f.count(),0);
  }
- const last=await run();assert.equal(last.scanned,2);assert.equal(last.blocked,1);assert.equal(last.created,1);assert.equal(f.count(),1);
+ const last=await run();assert.equal(last.scanned,8);assert.equal(last.blocked,7);assert.equal(last.created,1);assert.equal(f.count(),1);
  assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);
  assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0),27);
 });
 test('bounded scan uses due index before consent join and seeks through equal-due keys',async t=>{
- const f=fixture(t);for(let i=0;i<12;i++)f.add('expired:'+String(i).padStart(2,'0'));
+ const f=fixture(t);for(let i=0;i<96;i++)f.add('expired:'+String(i).padStart(2,'0'));
  f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1");f.add('valid');
  const queries=[],prepare=f.api.prepare;f.api.prepare=function(sql){const original=prepare.call(this,sql);if(!sql.includes('AS eligible'))return original;return {bind(...args){queries.push({sql,args});return original.bind(...args);}};};
  let cursor=null;
- for(let i=0;i<4;i++){const out=await f.tick(cursor);assert.equal(out.scanned,3);assert.equal(out.blocked,3);assert.equal(out.created,0);cursor=out.nextCursor;}
- const last=await f.tick(cursor);assert.equal(last.created,1);assert.equal(last.nextCursor,null);assert.equal(f.reads(),6);assert.deepEqual(f.batches,[8]);
+ for(let i=0;i<3;i++){const out=await f.tick(cursor);assert.equal(out.scanned,32);assert.equal(out.blocked,32);assert.equal(out.created,0);cursor=out.nextCursor;}
+ const last=await f.tick(cursor);assert.equal(last.created,1);assert.equal(last.nextCursor,null);assert.equal(f.reads(),5);assert.deepEqual(f.batches,[8]);
  for(const {sql,args} of queries){
   const plan=f.db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(r=>r.detail);
   assert.ok(plan.some(x=>x.includes('core_automation_due_scan')));
@@ -96,4 +96,27 @@ test('exactly full three-schedule page continues safely through empty cursor pag
  const before=f.reads()+f.batches.reduce((a,b)=>a+b,0);
  assert.equal((await run()).scanned,0);assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0)-before,6);
  assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);assert.equal(f.count(),3);
+});
+
+test('mixed due window resumes at last processed row instead of last fetched row',async t=>{
+ const f=fixture(t);
+ for(let i=0;i<12;i++){const name='mixed:'+String(i).padStart(2,'0');f.add(name);if(i%2===0)f.db.prepare('UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id=?').run(name);}
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ const a=await run();assert.deepEqual([a.scanned,a.blocked,a.created],[6,3,3]);assert.equal(f.reads()+f.batches.reduce((x,y)=>x+y,0),33);
+ const b=await run();assert.deepEqual([b.scanned,b.blocked,b.created],[6,3,3]);assert.equal(f.count(),6);
+ assert.equal((await run()).scanned,0);
+});
+test('failed eligible attempt consumes budget and does not skip fourth candidate',async t=>{
+ const f=fixture(t);const a=f.add('a');for(const name of ['b','c','d'])f.add(name);
+ f.api.beforeBatch=()=>{f.api.beforeBatch=null;f.service.revoke(a,1);};
+ const first=await f.tick();assert.deepEqual([first.scanned,first.unconfirmed,first.created],[3,1,2]);assert.equal(f.count(),2);
+ assert.equal((await f.tick(first.nextCursor)).created,1);assert.equal(f.count(),3);
+});
+test('exactly full expired read window resets through an empty continuation',async t=>{
+ const f=fixture(t);for(let i=0;i<32;i++)f.add('expired:'+i);
+ f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1");
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ const a=await run();assert.deepEqual([a.scanned,a.blocked,a.created],[32,32,0]);assert.ok(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json);
+ assert.equal(f.reads()+f.batches.reduce((x,y)=>x+y,0),6);
+ assert.equal((await run()).scanned,0);assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);assert.equal(f.count(),0);
 });
