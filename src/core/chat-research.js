@@ -30,12 +30,13 @@ export async function recordSavedChatResearch(db, userId, { conversationId, resp
   const sourceIds = JSON.stringify(evidence.sources.map(source => source.sourceId));
   // Source numbers are local to the saved answer. Confirm each source in
   // the same immutable assistant row before preparing any writes.
-  const saved = await db.prepare(`SELECT 1 AS ok FROM messages m
+  const savedSourceScope = `SELECT 1 AS ok FROM messages m
     WHERE m.id=? AND m.user_id=? AND m.conversation_id=? AND m.role='assistant'
       AND NOT EXISTS (SELECT 1 FROM json_each(?) expected
         WHERE NOT EXISTS (SELECT 1 FROM json_each(m.links_json) link
-          WHERE json_extract(link.value,'$.sourceId')=expected.value AND json_type(link.value,'$.ok')='true'))`)
-    .bind(responseId, userId, conversationId, sourceIds).first();
+          WHERE json_extract(link.value,'$.sourceId')=expected.value AND json_type(link.value,'$.ok')='true'))`;
+  const sourceArgs = [responseId, userId, conversationId, sourceIds];
+  const saved = await db.prepare(savedSourceScope).bind(...sourceArgs).first();
   if (saved?.ok !== 1) return false;
 
   // Every workspace and task is derived from the exact saved assistant row.
@@ -65,8 +66,13 @@ export async function recordSavedChatResearch(db, userId, { conversationId, resp
       ON CONFLICT(user_id,workspace_id,task_id,revision) DO NOTHING`)
       .bind(...scoped, taskId, running.revision, JSON.stringify(start), done.revision, JSON.stringify(finish)),
   ];
-  const publicationResultIndex = journalStatements.length + publication.statements.length - 1;
+  // Recheck the source predicate inside the atomic D1 batch. A changed or
+  // removed message must abort before any journal or publication writes.
+  const sourceFence = db.prepare(`SELECT json(CASE WHEN EXISTS (${savedSourceScope})
+    THEN 'null' ELSE 'research source changed' END) AS source_fence`).bind(...sourceArgs);
+  const publicationResultIndex = journalStatements.length + publication.statements.length;
   const results = await db.batch([
+    sourceFence,
     ...journalStatements,
     ...publication.statements,
     db.prepare(`INSERT INTO core_chat_research (response_id,user_id,conversation_id,workspace_id,producer_task_id,studio_task_id,artifact_id,digest)
