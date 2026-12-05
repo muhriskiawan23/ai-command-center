@@ -367,6 +367,7 @@ async function refreshCoreTasksAvailability(){
 const coreTaskLabels=Object.freeze({pending:"Menunggu",running:"Berjalan",succeeded:"Berhasil",failed:"Gagal",reconciliation_required:"Perlu pemeriksaan"});
 const coreJournalLabels=Object.freeze({...coreTaskLabels,awaiting_approval:"Menunggu persetujuan",stopping:"Menghentikan",cancelled:"Dibatalkan",blocked:"Terblokir",uncertain:"Perlu pemeriksaan"});
 const coreJournalCapabilities=new Set(["chat","research","memory","automations","agent","forge","studio"]);
+const coreCapabilityLabels=Object.freeze({chat:"Chat",research:"Research",memory:"Memory",automations:"Automations",agent:"Agentic AI",forge:"BOR Forge",studio:"Studio"});
 function addCoreJournalDetail(item,task,active){
   const button=document.createElement("button"),output=document.createElement("span");
   button.type="button";button.textContent="Detail tugas";output.setAttribute("role","status");
@@ -419,7 +420,10 @@ async function loadCoreTasks(){
        data.sources[0]?.capability!=="studio"||!["available","disabled"].includes(data.sources[0]?.status)||
        (data.sources.length===2&&(data.sources[1]?.capability!=="research"||data.sources[1]?.status!=="available")))throw Error("invalid task view");
     const available=new Set(data.sources.filter(s=>s.status==="available").map(s=>s.capability));
-    if(!available.size){
+    const journalCoverage=data.journalCoverage;
+    const journals=Object.hasOwn(data,"journalCoverage");
+    if(journals&&(!journalCoverage||journalCoverage.limit!==8||typeof journalCoverage.truncated!=="boolean"))throw Error("invalid journal coverage");
+    if(!available.size&&!journals){
       if(data.tasks.length)throw Error("invalid disabled source");
       status.textContent="Riwayat pekerjaan Studio belum tersedia.";return;
     }
@@ -427,24 +431,30 @@ async function loadCoreTasks(){
     for(const task of data.tasks){
       const image=task?.capability==="studio"&&task.kind==="image";
       const research=task?.capability==="research"&&task.kind==="saved_evidence"&&task.status==="succeeded";
-      const key=task?.capability+":"+task?.id;
-      if(!task||(!image&&!research)||!available.has(task.capability)||
+      const journal=task?.kind==="journal";
+      const key=(journal?"journal":task?.capability)+":"+task?.id;
+      if(!task||(!image&&!research&&!journal)||(!journal&&!available.has(task.capability))||
          typeof task.id!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(task.id)||
-         seen.has(key)||!Object.hasOwn(coreTaskLabels,task.status)||
+         seen.has(key)||!Object.hasOwn(journal?coreJournalLabels:coreTaskLabels,task.status)||
          !Number.isSafeInteger(task.createdAt)||task.createdAt<0||task.createdAt>8640000000000)throw Error("invalid task");
+      if(journal&&(!journals||!Array.isArray(task.capabilities)||task.capabilities.length<1||task.capabilities.length>7||
+         new Set(task.capabilities).size!==task.capabilities.length||!task.capabilities.every(cap=>coreJournalCapabilities.has(cap))||
+         task.capability!==(task.capabilities.length===1?task.capabilities[0]:"agent")||
+         !Number.isSafeInteger(task.revision)||task.revision<0||task.revision>512||["blocked","uncertain"].includes(task.status)))throw Error("invalid journal task");
       seen.add(key);
       const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
-      heading.textContent=research?"Research · Bukti tersimpan":"Studio · Gambar — "+coreTaskLabels[task.status];
+      heading.textContent=journal?task.capabilities.map(cap=>coreCapabilityLabels[cap]).join(" → ")+" — "+coreJournalLabels[task.status]:research?"Research · Bukti tersimpan":"Studio · Gambar — "+coreTaskLabels[task.status];
       detail.textContent=new Date(task.createdAt*1000).toLocaleString()+" · "+task.id;
       item.append(heading,detail);
-      if(research&&Object.hasOwn(task,"workspaceId")){
+      if(journal||(research&&Object.hasOwn(task,"workspaceId"))){
         if(typeof task.workspaceId!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(task.workspaceId))throw Error("invalid task workspace");
         addCoreJournalDetail(item,task,active);
       }
       fragment.append(item);
     }
     list.replaceChildren(fragment);
-    status.textContent=data.tasks.length?"Menampilkan "+data.tasks.length+" pekerjaan terbaru (maksimum 50).":available.has("research")?"Belum ada pekerjaan tersimpan.":"Belum ada pekerjaan Studio.";
+    status.textContent=data.tasks.length?"Menampilkan "+data.tasks.length+" pekerjaan terbaru (maksimum 50).":journals||available.has("research")?"Belum ada pekerjaan tersimpan.":"Belum ada pekerjaan Studio.";
+    if(journals&&journalCoverage.truncated)status.textContent+=" Sebagian riwayat jurnal belum ditampilkan.";
   }catch{
     if(active()){list.replaceChildren();status.textContent="Riwayat tugas tidak dapat dimuat. Coba lagi.";}
   }finally{if(active())refresh.disabled=false;}
