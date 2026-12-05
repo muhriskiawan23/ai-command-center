@@ -25,6 +25,21 @@ function encodeEvidence(evidence) {
   return JSON.stringify({ version: 1, provider: evidence.provider, status: evidence.status, sources, excludedCount: evidence.excludedCount });
 }
 
+// SQL counterpart of assertGenericJournalTask for persisted handoff plans.
+// Aliases are internal constants, never user input. Not a full plan replay.
+const genericPlanScope = alias => `
+  substr(${alias}.task_id,1,11)<>'automation:'
+  AND json_type(${alias}.plan_json)='array'
+  AND json_array_length(${alias}.plan_json) BETWEEN 1 AND 64
+  AND NOT EXISTS (SELECT 1 FROM json_each(${alias}.plan_json) candidate
+    WHERE CASE WHEN candidate.type='object'
+      AND json_type(candidate.value,'$.capability')='text'
+      AND json_extract(candidate.value,'$.capability') IN ('chat','research','memory','automations','agent','forge','studio')
+      AND json_type(candidate.value,'$.action')='text'
+      AND substr(json_extract(candidate.value,'$.action'),1,length(json_extract(candidate.value,'$.capability'))+1)=json_extract(candidate.value,'$.capability')||'.'
+      AND json_extract(candidate.value,'$.action')<>'automations.review_due'
+      THEN 0 ELSE 1 END=1)`;
+
 // Common provenance check against the persisted BOR Core plan and finish event.
 // The scoped revision primary key plus count/min/max reject gaps or surplus
 // events in the same SQL snapshot. Structural check, not full lifecycle replay.
@@ -33,6 +48,7 @@ const researchFinish = `
   AND json_extract(e.event_json,'$.outcome')='succeeded'
   AND json_extract(e.event_json,'$.taskId')=e.task_id
   AND json_extract(e.event_json,'$.expectedRevision')=e.revision-1
+  AND ${genericPlanScope('j')}
   AND j.revision BETWEEN 1 AND 512
   AND EXISTS (SELECT 1 FROM core_task_events history
     WHERE history.user_id=j.user_id AND history.workspace_id=j.workspace_id AND history.task_id=j.task_id
@@ -121,6 +137,7 @@ const studioEvidenceQuery = `
       AND target.task_id=?1 AND target.task_id<>v.producer_task_id
     WHERE v.user_id=?2 AND v.workspace_id=?3 AND v.artifact_id=?4 AND v.version=1 AND v.digest=?5
       AND j.revision>=e.revision AND ${researchFinish}
+      AND ${genericPlanScope('target')}
       AND EXISTS (SELECT 1 FROM json_each(target.plan_json) step WHERE json_extract(step.value,'$.capability')='studio')`;
 
 export async function readStudioResearchEvidence(db, scope, ref) {
