@@ -13,7 +13,19 @@ function binding(p){
  // The digests represent independently canonicalized target and exact action bytes.
  return createHash('sha256').update(JSON.stringify([1,p.userId,p.workspaceId,p.taskId,p.stepId,p.action,p.targetDigest,p.actionDigest])).digest('hex');
 }
-export function createApprovalStore(db){
+// Separate domain: an Agent receipt cannot consume a Forge approval.
+export const agentApprovalSnapshotDigest=state=>createHash('sha256').update(JSON.stringify(['agent-approval-snapshot-v1',state])).digest('hex');
+export function agentApprovalProposalDigest(p){
+ if(!p||![p.userId,p.workspaceId,p.taskId,p.stepId,p.action,p.runId,p.admissionRef].every(id)||
+    !p.action.startsWith('agent.')||p.action.length<=6||!Number.isSafeInteger(p.expectedRevision)||p.expectedRevision<0||p.expectedRevision>=512||
+    ![p.targetDigest,p.actionDigest,p.snapshotDigest].every(hash))throw Error('invalid_agent_proposal');
+ return createHash('sha256').update(JSON.stringify(['agent-approval-v1',p.userId,p.workspaceId,p.taskId,p.stepId,p.action,p.expectedRevision,p.snapshotDigest,p.targetDigest,p.actionDigest,p.runId,p.admissionRef])).digest('hex');
+}
+export function createApprovalStore(db){return createBoundApprovalStore(db,binding);}
+// Trusted issuer only: authentication, displayed action bytes, permission and
+// explicit confirmation must be established outside this offline store.
+export function createAgentApprovalStore(db){return createBoundApprovalStore(db,agentApprovalProposalDigest);}
+function createBoundApprovalStore(db,binding){
  if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
  return Object.freeze({
   recordVerifiedApproval(p,approvalId,now,expiresAt){

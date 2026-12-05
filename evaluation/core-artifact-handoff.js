@@ -1,6 +1,7 @@
 // Offline metadata lookup. Server must authenticate the owner, authorize both
 // tasks, verify actual artifact bytes/digest and receipt before use. No dispatch.
 import {createTaskJournal} from './core-task-journal.js';
+import {assertGenericJournalTask} from '../src/core/task-admission.js';
 
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 export function resolveArtifactHandoff(db, scope, ref) {
@@ -19,6 +20,8 @@ export function resolveArtifactHandoff(db, scope, ref) {
   const producer={userId:scope.userId,workspaceId:scope.workspaceId,taskId:initial.producer_task_id};
   try{
     return createTaskJournal(db).withSnapshot(producer,state=>{
+      // Historical invalid or reserved plans remain readable, not transferable.
+      assertGenericJournalTask(state);
       // Resolve the exact artifact again inside the same snapshot that replays its producer.
       const row=lookup.get(...args);
       if(!row||row.producer_task_id!==producer.taskId||row.producer_revision>state.revision)return null;

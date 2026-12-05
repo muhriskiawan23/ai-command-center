@@ -1,14 +1,15 @@
 // Offline synchronous SQLite adapter. No external actions or D1 runtime wiring.
 // Caller must authenticate owner and verify admission/approval/receipt evidence.
-import {assertSerialTaskStart} from '../src/core/task-admission.js';
+import {assertSerialTaskStart,assertGenericJournalTask} from '../src/core/task-admission.js';
 import {buildTaskPlan} from '../src/core/task-plan.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
-import {createApprovalStore} from './core-approval.js';
+import {createApprovalStore,createAgentApprovalStore,agentApprovalSnapshotDigest} from './core-approval.js';
 import {bindDraftAdmission} from './core-forge-draft-binding.js';
 import {assertForgeReleaseBinding,isForgeReleaseAction} from './core-forge-release-binding.js';
 import {projectForgeDraftReceipt} from './core-forge-draft-receipt.js';
 import {authenticateForgeReceipt,forgeReceiptSigningBytes} from './core-forge-receipt-auth.js';
 import {createHash} from 'node:crypto';
+import {readAgentEffectProof} from './core-agent-effect-proof.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const fields = new Map([
   ['cancel_requested',[]],['wait_for_approval',['stepId']],
@@ -32,7 +33,7 @@ const where='user_id=? AND workspace_id=? AND task_id=?';
 // Trust configuration belongs to the server, never the request. Provider
 // evidence is obtained outside transactions, then the exact revision and
 // admission are rechecked atomically. Offline evaluation only.
-export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null}={}){
+export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null,agentApprovalClock=null,agentEffectClock=null}={}){
   const trust=draftReceiptTrust&&Object.freeze({...draftReceiptTrust});
   if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
   function load(s){
@@ -53,10 +54,11 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
-  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false,reservedFinish=false,release=null){
+  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false,reservedFinish=false,release=null,agentApproval=null,agentFinish=null){
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
     return transaction(()=>{
       const state=load(s);
+      assertGenericJournalTask(state);
       let admission=null;
       if(draftReceipt){
         if(!id(draftReceipt.runId)||event.expectedRevision!==state.revision)throw Error('stale_or_invalid_draft_receipt');
@@ -71,18 +73,54 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
           event=Object.freeze({...event,outcome:'uncertain'});
       }
       const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
+      // A non-Forge approval reference is not verified by this journal.
+      // Preserve historical reads, but do not start or replay such an action
+      // until a dedicated approval adapter binds and consumes its consent.
+      if(!agentApproval&&clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability!=='forge'&&x.approvalRef!==null))
+        throw Error('approval_adapter_required');
+      if(!agentFinish&&clean.type==='finish'&&clean.outcome!=='uncertain'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='agent'&&x.approvalRef!==null))
+        throw Error('agent_effect_evidence_required');
       const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
       // No replay of an approved start is an instruction to execute again.
       if(prior){
         if(reservedStart)throw Error('reserved_start_already_recorded');
         if(reservedFinish)throw Error('reserved_finish_already_recorded');
-        if(approval||clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='forge'))throw Error('approved_start_already_recorded');
+        if(agentFinish)throw Error('agent_finish_already_recorded');
+        if(approval||agentApproval||clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='forge'))throw Error('approved_start_already_recorded');
         if(prior.event_json!==json)throw Error('event_id_conflict');
         return state;
       }
       if(state.revision!==clean.expectedRevision)throw Error('stale_revision');
       assertSerialTaskStart(state,clean);
       const step=state.steps.find(x=>x.id===clean.stepId);
+      if(agentApproval){
+        const {proposal,approvalId}=agentApproval;
+        if(clean.type!=='start'||step?.capability!=='agent'||step.approvalRef!==approvalId||
+           proposal.userId!==s.userId||proposal.workspaceId!==s.workspaceId||proposal.taskId!==s.taskId||
+           proposal.stepId!==step.id||proposal.action!==step.action||proposal.expectedRevision!==state.revision||
+           proposal.runId!==clean.runId||proposal.admissionRef!==clean.admissionRef||
+           proposal.snapshotDigest!==agentApprovalSnapshotDigest(state))throw Error('agent_approval_binding_mismatch');
+      }
+      // Finalize only a running, non-stopping Agent with its exact stored proof.
+      // The verifier/issuer must be trusted; this is local bookkeeping only.
+      let effectRow=null, effectProof=null, readEffect=null;
+      if(agentFinish){
+        const {proposal:p,approvalId,observationDigest}=agentFinish;
+        if(clean.type!=='finish'||clean.outcome!=='succeeded'||state.status!=='running'||state.stopping||
+           step?.status!=='running'||step.capability!=='agent'||step.approvalRef!==approvalId||
+           p.userId!==s.userId||p.workspaceId!==s.workspaceId||p.taskId!==s.taskId||p.stepId!==step.id||
+           p.runId!==clean.runId)throw Error('agent_effect_binding_mismatch');
+        effectProof=readAgentEffectProof(db,state,p,approvalId,clean.receiptRef,state.revision);
+        readEffect=()=>db.prepare('SELECT * FROM core_agent_effect_observations WHERE '+where+' AND run_id=?').get(...keys,p.runId);
+        effectRow=readEffect();
+        const now=agentEffectClock();
+        if(!effectProof||!effectRow||effectRow.finalized_revision!==null||effectRow.approval_id!==approvalId||
+           effectRow.observed_revision!==state.revision||effectRow.receipt_ref!==clean.receiptRef||effectRow.binding_digest!==effectProof.bindingDigest||
+           !/^[a-f0-9]{64}$/.test(effectRow.effect_digest)||!Number.isSafeInteger(effectRow.observed_at)||effectRow.observed_at<effectProof.consumedAt||
+           !Number.isSafeInteger(now)||now<effectRow.observed_at||now-effectRow.observed_at>60000||
+           effectRow.observation_digest!==observationDigest||observationDigest!==createHash('sha256').update(JSON.stringify(['agent-effect-observation-v1',effectRow.binding_digest,effectRow.effect_digest,effectRow.observed_at])).digest('hex'))
+          throw Error('agent_effect_evidence_required');
+      }
       if(approval){
         const {proposal,approvalId,now}=approval;
         if(clean.type!=='start'||step?.capability!=='forge'||step.action!==proposal?.action||
@@ -109,10 +147,20 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
         if(clean.type!=='finish'||step?.capability==='forge'||step?.approvalRef!==null||typeof localReservedFinishGuard!=='function'||localReservedFinishGuard(Object.freeze({...s}),state,Object.freeze({...clean}))!==true)throw Error('reserved_finish_not_verified');
       }
       const next=applyTaskEvent(state,clean);
+      if(agentApproval&&!createAgentApprovalStore(db).consume(agentApproval.proposal,agentApproval.approvalId,agentApprovalClock()))throw Error('agent_approval_not_consumable');
       if(approval&&!createApprovalStore(db).consume(approval.proposal,approval.approvalId,approval.now))throw Error('approval_not_consumable');
       const result=db.prepare('UPDATE core_task_journals SET revision=? WHERE '+where+' AND revision=?').run(next.revision,...keys,state.revision);
       if(result.changes!==1)throw Error('stale_revision');
       db.prepare('INSERT INTO core_task_events VALUES (?,?,?,?,?,?)').run(...keys,next.revision,eventId,json);
+      if(agentFinish){
+        const changed=db.prepare('UPDATE core_agent_effect_observations SET finalized_revision=? WHERE '+where+' AND run_id=? AND finalized_revision IS NULL').run(next.revision,...keys,clean.runId);
+        const persisted=db.prepare('SELECT event_id,event_json FROM core_task_events WHERE '+where+' AND revision=?').get(...keys,next.revision);
+        const outbox=db.prepare('SELECT revision FROM core_task_outbox WHERE '+where+' AND revision=?').get(...keys,next.revision);
+        if(changed.changes!==1||persisted?.event_id!==eventId||persisted.event_json!==json||outbox?.revision!==next.revision||
+           JSON.stringify(readEffect())!==JSON.stringify({...effectRow,finalized_revision:next.revision})||
+           JSON.stringify(readAgentEffectProof(db,state,agentFinish.proposal,agentFinish.approvalId,clean.receiptRef,state.revision,true))!==JSON.stringify(effectProof)||
+           JSON.stringify(load(s))!==JSON.stringify(next))throw Error('agent_effect_finalization_conflict');
+      }
       if(draftIntent){
         db.prepare('INSERT INTO core_forge_draft_admissions(user_id,workspace_id,task_id,run_id,start_revision,admission_json) VALUES(?,?,?,?,?,?)')
           .run(...keys,admission.runId,next.revision,JSON.stringify(admission));
@@ -130,9 +178,11 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
   return Object.freeze({
     create(s,plan){
       const keys=scope(s),checked=buildTaskPlan(plan?.steps);
+      const state=createTaskState(s.taskId,checked);
+      assertGenericJournalTask(state);
       const json=JSON.stringify(checked.steps);
       db.prepare('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json) VALUES (?,?,?,?)').run(...keys,json);
-      return createTaskState(s.taskId,checked);
+      return state;
     },
     read(s){return transaction(()=>load(s));},
     // Trusted synchronous SQLite callback. Keep proof replay and its local
@@ -148,6 +198,21 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     appendApprovedStart(s,eventId,event,approval){
       if(!approval||typeof approval!=='object'||!approval.proposal||!id(approval.approvalId))throw Error('invalid_approval');
       return appendEvent(s,eventId,event,approval);
+    },
+    // Only trusted local callers may supply a verified proposal; no dispatch.
+    appendApprovedAgentStart(s,eventId,event,approval){
+      if(typeof agentApprovalClock!=='function'||!approval?.proposal||!id(approval.approvalId))throw Error('agent_approval_adapter_required');
+      const fixed=Object.freeze({approvalId:approval.approvalId,proposal:Object.freeze({...approval.proposal})});
+      const next=appendEvent(s,eventId,event,null,null,null,null,null,false,false,null,fixed);
+      return Object.freeze({status:'start_recorded',taskId:next.taskId,revision:next.revision,authorization:'not_granted'});
+    },
+    // Dedicated offline finalization: consume only an exact persisted observation.
+    appendVerifiedAgentFinish(s,eventId,event,observation){
+      if(typeof agentEffectClock!=='function'||!observation?.proposal||!id(observation.approvalId)||
+         typeof observation.observationDigest!=='string'||!/^[a-f0-9]{64}$/.test(observation.observationDigest))throw Error('agent_effect_adapter_required');
+      const fixed=Object.freeze({proposal:Object.freeze({...observation.proposal}),approvalId:observation.approvalId,observationDigest:observation.observationDigest});
+      const next=appendEvent(Object.freeze({...s}),eventId,Object.freeze({...event}),null,null,null,null,null,false,false,null,null,fixed);
+      return Object.freeze({status:'finish_recorded',taskId:next.taskId,revision:next.revision,authorization:'not_granted'});
     },
     // Local bookkeeping only. Scope, exact action bytes, and trusted observed
     // effect target are checked before approval is consumed.
@@ -175,6 +240,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       const receiptDigest=createHash('sha256').update(forgeReceiptSigningBytes(fixedEnvelope)).digest('hex');
       const snapshot=transaction(()=>{
         const state=load(fixedScope);
+        assertGenericJournalTask(state);
         if(expectedRevision!==state.revision)throw Error('stale_or_invalid_draft_receipt');
         const row=db.prepare('SELECT admission_json,finish_revision FROM core_forge_draft_admissions WHERE '+where+' AND run_id=?').get(...keys,receipt.runId);
         if(!row||row.finish_revision!==null)throw Error('draft_admission_unavailable');

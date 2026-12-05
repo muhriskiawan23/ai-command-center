@@ -37,3 +37,22 @@ test('bounded order and exact owner preserved at equal timestamps',async t=>{
 test('missing tables remain unavailable; storage errors fail closed',async t=>{
  const f=fixture(t);f.db.exec('DROP TABLE user_memories');assert.deepEqual(await f.state('u1'),{available:false,enabled:false,items:[]});f.hooks.before=()=>{throw Error('synthetic storage error');};await assert.rejects(f.context('u1'),/synthetic storage error/);
 });
+
+for(const [label,value] of [['zero',0],['one',1],['positive invalid',2],['negative invalid',-1],['fraction',0.5],['text false','false'],['blob',Buffer.from([1])]])test('stored opt-in: '+label,async t=>{
+ const f=fixture(t);
+ f.db.exec("INSERT INTO user_settings VALUES('u2',1,1)");
+ f.db.prepare('UPDATE user_settings SET memory_enabled=? WHERE user_id=?').run(value,'u1');
+ const state=await f.state('u1'),enabled=value===1;
+ assert.equal(state.enabled,enabled);assert.equal(state.items.length,1);
+ let renders=0;
+ const result=await readCoreMemory({principal:{kind:'user',subjectId:'u1'},readState:f.state,renderContext:items=>{renders++;return items.map(x=>x.content).join('|');}});
+ assert.deepEqual(result,{available:true,enabled,context:enabled?'old preference':''});
+ assert.equal(renders,enabled?1:0);
+ assert.deepEqual(await f.context('u2'),{available:true,enabled:true,context:'other preference'});
+ assert.equal(f.reads(),3);
+});
+test('guest never reads memory even if the identifier matches an opted-in owner',async t=>{
+ const f=fixture(t);
+ const result=await readCoreMemory({principal:{kind:'guest',subjectId:'u1'},readState:f.state,renderContext:()=>{throw Error('unexpected render');}});
+ assert.deepEqual(result,{available:false,enabled:false,context:''});assert.equal(f.reads(),0);
+});
