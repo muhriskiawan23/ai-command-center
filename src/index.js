@@ -16,6 +16,7 @@ import { chatCapacityStatus } from "./chat-capacity-status.js";
 import { handleImageRoute, imageConfig, consumeImageQueue, cleanupImageJobs, listChatImageJobs } from "./image-jobs.js";
 import { handleCoreTasksRequest } from "./core/task-view.js";
 import { handleCoreTaskDetail } from "./core/task-journal-route.js";
+import { handleCoreConnectorStatus } from "./core/connector-status.js";
 import { maybeHandleAutomationHttp, maybeHandleAutomationScheduled } from "./core/automation-runtime.js";
 import { handleStudioResearchArtifact } from "./core/research-artifact.js";
 import { handleStudioChatEvidence, listChatResearchResponses, recordSavedChatResearch } from "./core/chat-research.js";
@@ -1840,6 +1841,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
     if (url.pathname === "/api/core/tasks/detail") return handleCoreTaskDetail(request, env, { getSession });
+    if (url.pathname === "/api/core/connectors") return handleCoreConnectorStatus(request, env, { getSession });
     if (url.pathname === "/api/core/studio/chat-evidence") return handleStudioChatEvidence(request, env, getSession);
     if (url.pathname === "/api/core/studio/research-artifact") return handleStudioResearchArtifact(request, env, getSession);
     if (url.pathname.startsWith("/api/images/") || url.pathname.startsWith("/api/files/")) {
