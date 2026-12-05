@@ -204,6 +204,30 @@ test('publication checks the full source set without accepting string IDs or uns
   assert.equal(publicationCount(), 1);
 });
 
+test('publication refuses boolean and real-valued saved source IDs before journal writes', async t => {
+  const { chat, DB } = fixture(t, { enabled: false });
+  const result = await (await chat()).json();
+  assert.equal(result.saved, true);
+  const scope = { conversationId: result.conversationId, responseId: result.responseId };
+  const evidence = {
+    version: 1, provider: 'tavily', status: 'partial', excludedCount: 0,
+    sources: [{ sourceId: 1, coverage: 'provider_excerpt', truncated: true }],
+  };
+  const updateLinks = DB.sqlite.prepare('UPDATE messages SET links_json=? WHERE id=?');
+  const publish = () => recordSavedChatResearch(DB, 'owner', scope, evidence);
+  for (const invalid of ['true', '1.0', '"1"']) {
+    updateLinks.run('[{"sourceId":' + invalid + ',"ok":true}]', scope.responseId);
+    assert.equal(await publish(), false);
+    for (const table of ['core_task_events', 'core_research_evidence', 'core_chat_research']) {
+      assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+    }
+  }
+  updateLinks.run('[{"sourceId":1,"ok":true}]', scope.responseId);
+  assert.equal(await publish(), true);
+  assert.equal(await publish(), true);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_chat_research').get().n, 1);
+});
+
 test('explicit Studio inspection records a scoped no-spend completion exactly once',async t=>{
  const {chat,fetch,DB,other,searchCalls}=fixture(t,{inspect:true});
  const saved=await (await chat()).json();
