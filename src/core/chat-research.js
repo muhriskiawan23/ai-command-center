@@ -174,7 +174,7 @@ export async function handleStudioChatEvidence(request, env, getSession, { downl
       return studioResearchReportResponse(artifact.evidence);
     }
     const task=inspect?await recordStudioInspection(env.DB,scope,artifact,conversationId,responseId):null;
-    return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_ENABLED==='true'?{reportAvailable:true}:{})});
+    return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_ENABLED==='true'?{reportAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_STORE_ENABLED==='true'?{reportStoreAvailable:true}:{})});
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
   }
