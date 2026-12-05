@@ -16,13 +16,7 @@ export function recordJournalBudgetPolicy(db,keys,state,registry){
  const digest=planDigest(state),json=JSON.stringify(costs);
  db.prepare('INSERT INTO core_task_budget_policies VALUES (?,?,?,?,?,?)').run(...keys,digest,json,hash(['core-journal-budget-policy-v1',...keys,digest,json]));
 }
-export function assertJournalBudgetBoundary(db,keys,state,event,{reservedStart,reservedFinish}){
- if(!['start','finish'].includes(event.type))return;
- const step=state.steps.find(s=>s.id===event.stepId);
- if(!step)return; // Canonical state transition will reject the unknown step.
- const reserved=event.type==='start'?reservedStart:reservedFinish;
- const budgetSchema=hasTable(db,'core_task_budget_reservations');
- const claim=budgetSchema?db.prepare('SELECT * FROM core_task_budget_reservations WHERE '+where).get(...keys):null;
+function readJournalBudgetCost(db,keys,state,stepId){
  const policy=hasTable(db,'core_task_budget_policies')?db.prepare('SELECT * FROM core_task_budget_policies WHERE '+where).get(...keys):null;
  let cost;
  if(policy){
@@ -30,8 +24,24 @@ export function assertJournalBudgetBoundary(db,keys,state,event,{reservedStart,r
   if(policy.plan_digest!==digest||policy.policy_digest!==hash(['core-journal-budget-policy-v1',...keys,digest,policy.costs_json]))throw Error('journal_budget_policy_changed');
   const costs=JSON.parse(policy.costs_json);
   if(!Array.isArray(costs)||costs.length!==state.steps.length||costs.some((p,i)=>!Array.isArray(p)||p.length!==2||p[0]!==state.steps[i].id||!validCost(p[1])))throw Error('journal_budget_policy_changed');
-  cost=costs.find(p=>p[0]===step.id)[1];
+  cost=costs.find(p=>p[0]===stepId)?.[1];
+  if(cost===undefined)throw Error('journal_budget_policy_changed');
  }
+ return cost;
+}
+export function assertJournalBudgetQuote(db,keys,state,stepId,units){
+ const cost=readJournalBudgetCost(db,keys,state,stepId);
+ if(!validCost(units)||units===0||(cost!==undefined&&units>cost))throw Error('journal_budget_policy_conflict');
+ return cost;
+}
+export function assertJournalBudgetBoundary(db,keys,state,event,{reservedStart,reservedFinish}){
+ if(!['start','finish'].includes(event.type))return;
+ const step=state.steps.find(s=>s.id===event.stepId);
+ if(!step)return; // Canonical state transition will reject the unknown step.
+ const reserved=event.type==='start'?reservedStart:reservedFinish;
+ const budgetSchema=hasTable(db,'core_task_budget_reservations');
+ const claim=budgetSchema?db.prepare('SELECT * FROM core_task_budget_reservations WHERE '+where).get(...keys):null;
+ const cost=readJournalBudgetCost(db,keys,state,step.id);
  if(!reserved){
   if(claim||cost>0||event.admissionRef?.startsWith('task-budget:')||step.admissionRef?.startsWith('task-budget:'))throw Error('reserved_budget_adapter_required');
   // Legacy metadata-only databases without a budget ledger retain their old
