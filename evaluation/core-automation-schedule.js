@@ -1,0 +1,39 @@
+// Offline SQLite pilot: authenticated server adapters must independently verify
+// owner and consent. Only enqueues a zero-spend review task; never executes it.
+import {createHash} from 'node:crypto';
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
+const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
+const scope=s=>{if(!s||![s.userId,s.workspaceId,s.scheduleId].every(id))throw Error('invalid_schedule_scope');return [s.userId,s.workspaceId,s.scheduleId];};
+const where='user_id=? AND workspace_id=? AND schedule_id=?';
+const plan=JSON.stringify([{id:'review',capability:'automations',action:'automations.review_due',dependsOn:[]}]);
+export function createAutomationSchedule(db){
+ if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
+ function tx(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}
+ const get=k=>db.prepare('SELECT * FROM core_automation_schedules WHERE '+where).get(...k);
+ return Object.freeze({
+  create(s,{consentRef,intervalSeconds,firstDue,now}={}){
+   const k=scope(s);
+   if(!id(consentRef)||!Number.isSafeInteger(intervalSeconds)||intervalSeconds<60||intervalSeconds>2592000||!time(firstDue)||!time(now)||firstDue<=now)throw Error('invalid_schedule');
+   return tx(()=>{db.prepare('INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES(?,?,?,1,?,?,?)').run(...k,consentRef,intervalSeconds,firstDue);return 1;});
+  },
+  revoke(s,expectedVersion){const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw Error('invalid_version');return tx(()=>db.prepare('UPDATE core_automation_schedules SET revoked=1 WHERE '+where+' AND consent_version=? AND revoked=0').run(...k,expectedVersion).changes===1);},
+  enqueueDue(s,{expectedVersion,expectedDue,now}={}){
+   const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now))throw Error('invalid_occurrence');
+   return tx(()=>{
+    const row=get(k);if(!row||row.revoked!==0||row.consent_version!==expectedVersion)return null;
+    const previous=db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? AND due_at=?').get(...k,expectedVersion,expectedDue);
+    if(previous)return Object.freeze({taskId:previous.task_id,replayed:true});
+    if(row.next_due!==expectedDue||now<expectedDue)return null;
+    // Coalesce missed slots; no backlog burst. Exactly one pending review task.
+    const next=expectedDue+(Math.floor((now-expectedDue)/row.interval_seconds)+1)*row.interval_seconds;
+    if(!time(next)||next<=now)throw Error('schedule_overflow');
+    const taskId='automation:'+createHash('sha256').update(JSON.stringify([...k,expectedVersion,expectedDue])).digest('hex');
+    db.prepare('INSERT INTO core_tasks(id,user_id,workspace_id,request_id,created_at) VALUES(?,?,?,?,?)').run(taskId,k[0],k[1],taskId,now);
+    db.prepare('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json,revision) VALUES(?,?,?,?,0)').run(k[0],k[1],taskId,plan);
+    db.prepare('INSERT INTO core_automation_occurrences(user_id,workspace_id,schedule_id,consent_version,due_at,task_id) VALUES(?,?,?,?,?,?)').run(...k,expectedVersion,expectedDue,taskId);
+    if(db.prepare('UPDATE core_automation_schedules SET next_due=? WHERE '+where+' AND consent_version=? AND next_due=? AND revoked=0').run(next,...k,expectedVersion,expectedDue).changes!==1)throw Error('schedule_conflict');
+    return Object.freeze({taskId,replayed:false});
+   });
+  }
+ });
+}
