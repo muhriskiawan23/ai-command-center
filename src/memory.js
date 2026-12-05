@@ -79,9 +79,19 @@ const missingTable = (error) => /no such table/i.test(String(error?.message));
 // Never throws for a missing table (migration 0003 not applied yet): memory is simply unavailable and OFF.
 export async function getMemoryState(env, userId) {
   try {
-    const setting = await env.DB.prepare("SELECT memory_enabled FROM user_settings WHERE user_id = ?").bind(userId).first();
-    const rows = await env.DB.prepare("SELECT id, content, updated_at FROM user_memories WHERE user_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?").bind(userId, MEMORY_MAX_ITEMS).all();
-    return { available: true, enabled: Boolean(setting?.memory_enabled), items: rows.results || [] };
+    // Read opt-in and the bounded memory list in one SQLite snapshot.
+    // The disabled panel must still be able to list its saved items.
+    const rows = await env.DB.prepare(`WITH settings AS (
+      SELECT COALESCE((SELECT memory_enabled FROM user_settings WHERE user_id = ?), 0) AS memory_enabled
+    ), items AS (
+      SELECT id, content, updated_at, rowid AS memory_rowid FROM user_memories
+      WHERE user_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?
+    ) SELECT settings.memory_enabled, items.id, items.content, items.updated_at, items.memory_rowid
+      FROM settings LEFT JOIN items ON 1=1 ORDER BY items.updated_at DESC, items.memory_rowid DESC`)
+      .bind(userId, userId, MEMORY_MAX_ITEMS).all();
+    if (rows?.success !== true || !Array.isArray(rows.results) || !rows.results.length) throw new Error("memory_read_unavailable");
+    return { available: true, enabled: Boolean(rows.results[0].memory_enabled),
+      items: rows.results.filter(row => row.memory_rowid !== null).map(({id, content, updated_at}) => ({id, content, updated_at})) };
   } catch (error) {
     if (missingTable(error)) return { available: false, enabled: false, items: [] };
     throw error;
