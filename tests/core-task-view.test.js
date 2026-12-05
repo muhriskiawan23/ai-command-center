@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {listStudioTasks,handleCoreTasksRequest} from '../src/core/task-view.js';
+import {listStudioTasks,listJournalTasks,handleCoreTasksRequest} from '../src/core/task-view.js';
 const url='https://example.test/api/core/tasks';
 const request=(method='GET',suffix='')=>new Request(url+suffix,{method});
 const enabled={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_IMAGE_CHAT_HISTORY_ENABLED:'true'};
@@ -49,4 +49,48 @@ test('storage errors and malformed rows fail closed without exposing internals',
  for(const e of [env,{...env,DB:{prepare:()=>{throw Error('private SQL detail');}}},{...env,CHAT_LIMITER:null}]){
   const response=await handleCoreTasksRequest(request(),e,opts);assert.equal(response.status,503);assert.doesNotMatch(await response.text(),/private SQL detail|unknown/);
  }
+});
+
+function journalFixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(`CREATE TABLE core_tasks(id TEXT PRIMARY KEY,user_id TEXT,workspace_id TEXT,created_at INTEGER);
+ CREATE TABLE core_task_journals(user_id TEXT,workspace_id TEXT,task_id TEXT,plan_json TEXT,revision INTEGER);
+ CREATE TABLE core_task_events(user_id TEXT,workspace_id TEXT,task_id TEXT,revision INTEGER,event_json TEXT);
+ CREATE TABLE core_chat_research(user_id TEXT,workspace_id TEXT,producer_task_id TEXT,studio_task_id TEXT);`);
+ const put=(id,owner,capabilities,created=10,events=[])=>{
+  const workspace='w-'+owner;
+  db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?)').run(id,owner,workspace,created);
+  const plan=capabilities.map((capability,i)=>({id:'s'+i,capability,action:capability+'.example',dependsOn:i?['s'+(i-1)]:[]}));
+  db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run(owner,workspace,id,JSON.stringify(plan),events.length);
+  for(const [i,event] of events.entries())db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?)').run(owner,workspace,id,i+1,JSON.stringify({taskId:id,expectedRevision:i,...event}));
+ };
+ let reads=0;
+ const D1={prepare(sql){reads++;assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({success:true,results:db.prepare(sql).all(...args)})};}};}};
+ const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true',DB:D1,CHAT_LIMITER:{limit:async()=>({success:true})}};
+ return {db,put,env,reads:()=>reads};
+}
+test('opt-in journal projection covers all seven capabilities and excludes chat-owned duplicates and other owners',async t=>{
+ const {db,put,env,reads}=journalFixture(t);
+ for(const cap of ['chat','research','memory','automations','agent','forge','studio'])put(cap,'u1',[cap]);
+ put('workflow','u1',['research','forge'],20,[{type:'start',stepId:'s0',runId:'private-run',admissionRef:'private-admission'}]);
+ put('foreign','u2',['agent'],30);put('saved-research','u1',['research'],30);put('saved-studio','u1',['studio'],30);
+ db.prepare('INSERT INTO core_chat_research VALUES(?,?,?,?)').run('u1','w-u1','saved-research','saved-studio');
+ const response=await handleCoreTasksRequest(request(),env,opts);assert.equal(response.status,200);
+ const data=await response.json();assert.equal(data.tasks.length,8);assert.equal(data.tasks[0].id,'workflow');
+ assert.deepEqual(data.tasks[0].capabilities,['research','forge']);assert.equal(data.tasks[0].status,'running');
+ assert.deepEqual(new Set(data.tasks.slice(1).map(x=>x.capability)),new Set(['chat','research','memory','automations','agent','forge','studio']));
+ assert.equal(data.tasks[0].workspaceId,'w-u1');assert.equal(data.tasks[0].revision,1);
+ assert.deepEqual(data.journalCoverage,{limit:8,truncated:false});assert.equal(reads(),9);
+ assert.doesNotMatch(JSON.stringify(data),/private-run|private-admission|foreign|saved-research|saved-studio/);
+});
+test('journal list is bounded, gated, and does not turn journal corruption into a success',async t=>{
+ const {db,put,env,reads}=journalFixture(t);for(let i=0;i<12;i++)put('j'+i,'u1',['agent'],i);
+ const data=await listJournalTasks(env.DB,'u1');assert.equal(data.tasks.length,8);assert.equal(data.tasks[0].id,'j11');assert.equal(data.truncated,true);assert.equal(reads(),9);
+ for(const flag of ['BOR_CORE_JOURNAL_LIST_ENABLED','BOR_CORE_JOURNAL_READ_ENABLED']){
+  const response=await handleCoreTasksRequest(request(),{...env,[flag]:'false'},opts);assert.equal(response.status,200);assert.deepEqual((await response.json()).tasks,[]);
+ }
+ assert.equal(reads(),9);
+ db.exec("UPDATE core_task_journals SET revision=1 WHERE task_id='j11'");
+ const corrupt=await handleCoreTasksRequest(request(),env,opts);assert.equal(corrupt.status,503);
+ assert.doesNotMatch(await corrupt.text(),/journal_inconsistent/);
 });
