@@ -17,12 +17,24 @@ test('full app V3 staging is isolated, uses distinct D1/rate limit, and has no p
   assert.notEqual(s.ratelimits[0].namespace_id,production.ratelimits[0].namespace_id);
   assert.equal(s.assets.directory,'./public');
   assert.equal(s.workers_dev,false);
-  for(const key of ['routes','route','triggers','services'])assert.equal(s[key],undefined);
+  assert.equal(s.preview_urls,false);
+  for(const key of ['routes','route','triggers','services','ai','queues','r2_buckets','kv_namespaces','durable_objects','workflows','hyperdrive'])assert.equal(s[key],undefined);
+  assert.equal(production.ai.binding,'AI');
 });
 
 test('all optional paid/provider/OAuth capabilities default OFF; secrets are never copied',()=>{
   const s=stage();
   for(const [key,value] of Object.entries({
+    BOR_CORE_AUTOMATIONS_ENABLED:'false', BOR_CORE_AUTOMATION_TICK_ENABLED:'false',
+    BOR_CORE_AUTOMATION_RETENTION_ENABLED:'false',
+    BOR_CORE_TASKS_READ_ENABLED:'false',
+    BOR_CORE_JOURNAL_READ_ENABLED:'false',
+    BOR_CORE_JOURNAL_LIST_ENABLED:'false',
+    BOR_CORE_RESEARCH_HANDOFF_ENABLED:'false',
+    BOR_CORE_STUDIO_REPORT_ENABLED:'false',
+    BOR_CORE_STUDIO_INSPECT_ENABLED:'false',
+    BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'false',
+    BOR_CORE_CONNECTORS_READ_ENABLED:'false',
     BOR_VOICE_ENABLED:'false', BOR_WEB_SEARCH_MODE:'off', BOR_WEB_SEARCH_KILL_SWITCH:'true',
     SEARCH_PROVIDER:'disabled', BOR_WEB_SEARCH_DAILY_CALLS:'0',
     BOR_WEB_SEARCH_USER_DAILY_CALLS:'0',BOR_WEB_SEARCH_DAILY_MICRO_USD:'0',
@@ -47,4 +59,18 @@ test('generator rejects production D1, arbitrary DB and unexpected source bindin
   assert.throws(()=>prepareV3AppStagingConfig(production,'9a95595b-4e69-422f-89f5-58fed3a4e07f'),/unapproved_staging_database/);
   assert.throws(()=>prepareV3AppStagingConfig({...production,name:'other-worker'}),/unexpected_source_config/);
   assert.throws(()=>prepareV3AppStagingConfig({...production,d1_databases:[{binding:'DB',database_id:'not-production'}]}),/unexpected_source_config/);
+});
+
+
+test('no-spend generator never copies real AI or other external resource bindings',()=>{
+  const s=prepareV3AppStagingConfig({...production,
+    services:[{binding:'PROD_SERVICE',service:'production'}],
+    queues:{producers:[{binding:'Q',queue:'production'}]},
+    r2_buckets:[{binding:'BUCKET',bucket_name:'production'}],
+    kv_namespaces:[{binding:'KV',id:'synthetic'}],
+    durable_objects:{bindings:[{name:'DO',class_name:'Production'}]},
+    workflows:[{binding:'FLOW',name:'production',class_name:'Production'}],
+    hyperdrive:[{binding:'PG',id:'synthetic'}]
+  });
+  for(const key of ['ai','services','queues','r2_buckets','kv_namespaces','durable_objects','workflows','hyperdrive'])assert.equal(s[key],undefined);
 });

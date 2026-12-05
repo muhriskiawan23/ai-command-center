@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createAutomationSchedule} from '../evaluation/core-automation-schedule.js';
+import {createD1AutomationUserActions} from '../evaluation/core-d1-automation-user.js';
+const token='A'.repeat(43),other='B'.repeat(43),origin='https://example.test',sha=x=>createHash('sha256').update(x).digest('hex');
+const request=(value=token,site=origin)=>new Request(origin+'/automation',{method:'POST',headers:{Origin:site,Cookie:'__Host-borai_session='+value}});
+const scope={userId:'owner',workspaceId:'workspace',scheduleId:'schedule'};
+const revocation={workspaceId:'workspace',scheduleId:'schedule',expectedVersion:1};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+ db.exec(readFileSync(new URL('../migrations/0001_auth_and_chat.sql',import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-automation-schedule.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ const at=db.prepare('SELECT unixepoch() AS t').get().t;
+ for(const u of ['owner','other'])db.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)').run(u,u+'@example.test',at-100,at-100);
+ db.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run('workspace','owner','Fixture',at-100);
+ for(const [v,u] of [[token,'owner'],[other,'other']])db.prepare('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)').run(sha(v),u,at-100,at+600);
+ const local=createAutomationSchedule(db);local.create(scope,{consentRef:'receipt-1',intervalSeconds:60,firstDue:at-1,now:at-100,expiresAt:at+600});
+ const tick={expectedVersion:1,expectedDue:at-1,now:at};const task=local.enqueueDue(scope,tick);
+ const api={beforeBatch:null,batches:[],prepare(sql){return {bind(...args){return {sql,args,first:async()=>db.prepare(sql).get(...args)??null};}};},async batch(items){api.beforeBatch?.();api.batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const result=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))stmt.all(...args);else stmt.run(...args);return {success:true};});db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const actions=createD1AutomationUserActions(api,{now:()=>at});
+ const state=()=>[db.prepare('SELECT revoked FROM core_automation_schedules').get().revoked,db.prepare('SELECT revision FROM core_task_journals').get().revision,db.prepare('SELECT count(*) n FROM core_task_events').get().n];
+ return {db,api,actions,at,task,state,ack:{...revocation,expectedDue:at-1}};
+}
+test('authenticated acknowledgement uses exact session and consent transaction guards',async t=>{const f=fixture(t);assert.deepEqual(await f.actions.acknowledge(request(),f.ack),{taskId:f.task.taskId,status:'succeeded',replayed:false});assert.deepEqual(f.state(),[0,2,2]);assert.deepEqual(await f.actions.acknowledge(request(),f.ack),{taskId:f.task.taskId,status:'succeeded',replayed:true});assert.deepEqual(f.api.batches,[9,6]);});
+test('foreign, cross-origin and client-supplied identity or time cannot mutate',async t=>{const f=fixture(t);assert.equal(await f.actions.acknowledge(request(other),f.ack),null);assert.equal(await f.actions.revoke(request(token,'https://foreign.test'),revocation),null);for(const extra of [{userId:'owner'},{now:f.at}])await assert.rejects(f.actions.acknowledge(request(),{...f.ack,...extra}),/invalid_automation_action/);assert.deepEqual(f.state(),[0,0,0]);});
+test('logout after preflight blocks acknowledgement atomically',async t=>{const f=fixture(t);f.api.beforeBatch=()=>f.db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(token));await assert.rejects(f.actions.acknowledge(request(),f.ack));assert.deepEqual(f.state(),[0,0,0]);});
+test('changed session expiry blocks revoke after preflight',async t=>{const f=fixture(t);f.api.beforeBatch=()=>f.db.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(f.at+500,sha(token));await assert.rejects(f.actions.revoke(request(),revocation));assert.deepEqual(f.state(),[0,0,0]);});
+test('postwrite session deletion rolls back events and session change',async t=>{const f=fixture(t);f.db.exec("CREATE TRIGGER invalidate_session AFTER INSERT ON core_task_events BEGIN DELETE FROM sessions WHERE user_id='owner'; END;");await assert.rejects(f.actions.acknowledge(request(),f.ack));assert.deepEqual(f.state(),[0,0,0]);assert.equal(f.db.prepare("SELECT count(*) n FROM sessions WHERE user_id='owner'").get().n,1);});
+test('valid owner can revoke and cancel pending atomically',async t=>{const f=fixture(t);assert.deepEqual(await f.actions.revoke(request(),revocation),{revoked:true,task:{taskId:f.task.taskId,status:'cancelled'}});assert.deepEqual(f.state(),[1,1,1]);assert.equal(await f.actions.acknowledge(request(),f.ack),null);});

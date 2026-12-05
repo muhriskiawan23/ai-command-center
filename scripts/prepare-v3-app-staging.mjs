@@ -33,11 +33,25 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
     compatibility_flags: [...(source.compatibility_flags || [])],
     workers_dev: false,
     preview_urls: false,
-    ai: {binding: 'AI'},
+    // No real Workers AI binding: zero text caps alone do not guard all
+    // conversion/inference entrypoints. Synthetic browser tests inject their own fake AI.
     ratelimits: [{name: 'CHAT_LIMITER', namespace_id: '947231030', simple: {limit: 12, period: 60}}],
     assets: structuredClone(source.assets),
     d1_databases: [{binding: 'DB', database_name: 'bor-ai-v3-isolated-staging-20261130', database_id: STAGE_DB, migrations_dir: 'migrations'}],
     vars: {
+      // F7 review pilot requires separate approval for HTTP, ticks and retention.
+      BOR_CORE_AUTOMATIONS_ENABLED: 'false',
+      BOR_CORE_AUTOMATION_TICK_ENABLED: 'false',
+      BOR_CORE_AUTOMATION_RETENTION_ENABLED: 'false',
+      // Shared Core read and write pilots remain explicitly disabled before protected activation.
+      BOR_CORE_TASKS_READ_ENABLED: 'false',
+      BOR_CORE_JOURNAL_READ_ENABLED: 'false',
+      BOR_CORE_JOURNAL_LIST_ENABLED: 'false',
+      BOR_CORE_RESEARCH_HANDOFF_ENABLED: 'false',
+      BOR_CORE_STUDIO_REPORT_ENABLED: 'false',
+      BOR_CORE_STUDIO_INSPECT_ENABLED: 'false',
+      BOR_CORE_STUDIO_REPORT_STORE_ENABLED: 'false',
+      BOR_CORE_CONNECTORS_READ_ENABLED: 'false',
       BOR_VOICE_ENABLED: 'false',
       BOR_WEB_SEARCH_MODE: 'off',
       SEARCH_PROVIDER: 'disabled',
@@ -66,8 +80,8 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
       SEARCH_SHARED_BUDGET_ENABLED: 'true'
     }
   };
-  if (cfg.name === PROD_WORKER || cfg.workers_dev !== false || cfg.d1_databases.some(db=>[PROD_DB,SHARED_STAGING_DB].includes(db.database_id)) ||
-      cfg.routes || cfg.route || cfg.triggers || cfg.services ||
+  if (cfg.name === PROD_WORKER || cfg.workers_dev !== false || cfg.preview_urls !== false || cfg.d1_databases.some(db=>[PROD_DB,SHARED_STAGING_DB].includes(db.database_id)) ||
+      cfg.routes || cfg.route || cfg.triggers || cfg.services || cfg.ai || cfg.queues || cfg.r2_buckets || cfg.kv_namespaces || cfg.durable_objects || cfg.workflows || cfg.hyperdrive ||
       Object.values(cfg.vars).some(v=>typeof v !== 'string')) {
     throw new Error('staging_isolation_invariant_failed');
   }

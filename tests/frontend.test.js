@@ -76,11 +76,14 @@ test("About BOR AI opens an accessible, user-invoked dialog with a close control
   assert.match(appCss, /@media\(max-width:560px\)/);
 });
 
-test("welcome screen keeps the four starter prompts and sidebar has no redundant template entry", () => {
-  assert.match(page, /data-prompt="Bantu saya menyusun rencana kerja/);
-  assert.match(page, /data-prompt="Analisis masalah ini secara kritis/);
-  assert.match(page, /data-prompt="Bantu saya mengembangkan ide konten/);
-  assert.match(page, /data-prompt="Tinjau kode atau arsitektur aplikasi/);
+test("unified welcome offers four chat starters and no redundant template entry", () => {
+  assert.match(page, /data-prompt="Bantu saya melakukan riset/);
+  assert.match(page, /data-prompt="Bantu saya membuat konsep dan konten kreatif/);
+  assert.match(page, /data-prompt="Bantu saya merancang atau menulis kode/);
+  assert.match(page, /data-prompt="Bantu saya merencanakan alur otomasi/);
+  assert.equal([...page.matchAll(/class="suggestion" type="button" data-prompt=/g)].length,4);
+  assert.match(appJs, /querySelectorAll\("\[data-prompt\]"\)/);
+  assert.match(workspaceCss, /\.workspace:has\(#welcome:not\(\[hidden\]\)\) \.unified-starters/);
   assert.doesNotMatch(page, /id="openTemplates"|id="templatesDialog"|Prompt templates/);
   assert.doesNotMatch(appJs, /PROMPT_TEMPLATES|renderPromptTemplates|openPromptTemplates/);
   assert.doesNotMatch(appCss, /templates-dialog|template-card/);
@@ -171,4 +174,20 @@ test("appendWordDocumentSource does not shadow the browser document", () => {
   assert.notEqual(match[1].trim(), "document");
   assert.match(appJs, /function appendWordDocumentSource\(doc\)/);
   assert.match(appJs, /const box=document\.createElement\("div"\)/);
+});
+
+
+test("unified navigation keeps unfinished modules disabled and existing actions wired", () => {
+  for(const label of ["Projects","Workspace","BOR Forge"]){
+    assert.match(page,new RegExp('class="unified-nav-item" type="button" disabled[^>]*>.*?<span>'+label+'</span><small>Coming soon</small>'));
+  }
+  assert.match(page,/id="sidebarTasks" type="button" disabled/);
+  assert.match(page,/id="coreTasksDialog"/);
+  assert.match(appJs,/\$\("sidebarTasks"\)\.addEventListener\("click",openCoreTasks\)/);
+  assert.match(appJs,/config\.coreTasksReadEnabled===true/);
+  assert.match(appJs,/\$\("topbarNewChat"\)\.addEventListener\("click",newChat\)/);
+  assert.match(appJs,/\$\("sidebarMemory"\)\.addEventListener\("click"/);
+  assert.match(appJs,/history\.replaceState\(\{borai:1,overlay:"memory",route:currentRoute\(\)\}/);
+  assert.match(page,/id="openPlugins"/);
+  assert.match(page,/id="modelPicker"/);
 });

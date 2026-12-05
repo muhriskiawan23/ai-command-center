@@ -14,6 +14,13 @@ import { chatCapabilityOverview } from "./chat-capability-overview.js";
 import { TextInferenceBudgetError, withTextInferenceBudget } from "./text-inference-budget.js";
 import { chatCapacityStatus } from "./chat-capacity-status.js";
 import { handleImageRoute, imageConfig, consumeImageQueue, cleanupImageJobs, listChatImageJobs } from "./image-jobs.js";
+import { handleCoreTasksRequest } from "./core/task-view.js";
+import { handleCoreTaskDetail } from "./core/task-journal-route.js";
+import { handleCoreConnectorStatus } from "./core/connector-status.js";
+import { maybeHandleAutomationHttp, maybeHandleAutomationScheduled } from "./core/automation-runtime.js";
+import { handleStudioResearchArtifact } from "./core/research-artifact.js";
+import { handleStudioChatEvidence, listChatResearchResponses, recordSavedChatResearch } from "./core/chat-research.js";
+import { handleSavedStudioReport } from "./core/studio-report-route.js";
 import { imageIntent } from "../public/image-intent.js";
 import { safeError, safeAiBindingFailure } from "./safe-error.js";
 import { validateCustomization, customizationNotice } from "./customization.js";
@@ -23,9 +30,12 @@ import { isFirstPartyHost, readFirstPartyPublicLink } from "./first-party-public
 import { createVerifiedLinkFetcher } from "./verified-egress.js";
 import { extractWithTavily } from "./tavily-extract.js";
 import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
+import { pdfTextCoverage } from "./core/document-coverage.js";
 import { validateCitationReferences } from "./citations.js";
+import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
+import { readCoreMemory } from "./core/memory-bridge.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
 import { handleTelegramWebhook } from "./telegram.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -1301,7 +1311,9 @@ async function handleAuthRoute(request, env, url) {
     return json({
       googleClientId: env.GOOGLE_CLIENT_ID || null,
       googleSignInEnabled: Boolean(env.GOOGLE_CLIENT_ID && env.DB),
-      ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true })
+      ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
+      ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
+      ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && { coreAutomationsEnabled: true })
     });
   }
   const authRateLimit = async (scope) => {
@@ -1467,6 +1479,12 @@ async function handleConversationRoute(request, env, url) {
       links: row.links_json ? safeParseLinks(row.links_json) : [],
       feedback: row.feedback_rating ? { rating: row.feedback_rating, reason: row.feedback_reason || "" } : null
     }));
+    if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED === "true" && messages.length) {
+      try {
+        const responses = await listChatResearchResponses(env.DB, user.id, conversationId, MESSAGES_PAGE_MAX);
+        for (const message of messages) if (responses.has(message.id)) message.researchEvidenceAvailable = true;
+      } catch { /* Optional evidence storage can be unavailable while chat remains readable. */ }
+    }
     // The original text history stays readable even if an optional image
     // migration is missing or an image query encounters transient D1 errors.
     let imageJobs = [], imageHistoryUnavailable = false;
@@ -1584,7 +1602,16 @@ async function findSavedChatRequest(env, user, requestId, expectedMessage) {
       return { conflict: true };
     if (!row.response_id || typeof row.response !== "string" || !row.response)
       return { incomplete: true };
-    return { conversationId: row.conversation_id, responseId: Number(row.response_id), response: row.response, links: row.links_json ? safeParseLinks(row.links_json) : [] };
+    let researchEvidenceAvailable = false;
+    if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED === "true") {
+      try {
+        const savedEvidence = await env.DB.prepare("SELECT 1 AS available FROM core_chat_research WHERE user_id=? AND conversation_id=? AND response_id=?")
+          .bind(user.id, row.conversation_id, row.response_id).first();
+        researchEvidenceAvailable = savedEvidence?.available === 1;
+      } catch { /* A chat replay does not depend on optional evidence storage. */ }
+    }
+    return { conversationId: row.conversation_id, responseId: Number(row.response_id), response: row.response,
+      links: row.links_json ? safeParseLinks(row.links_json) : [], researchEvidenceAvailable };
   } catch (error) {
     if (/no such column/i.test(String(error?.message))) return null;
     throw error;
@@ -1777,8 +1804,13 @@ async function handleUsageRoute(request, env) {
 
 export default {
   async queue(batch, env) { await consumeImageQueue(batch, env); },
-  async scheduled(event, env, ctx) { ctx.waitUntil(cleanupImageJobs(env)); },
+  async scheduled(event, env, ctx) {
+    if (maybeHandleAutomationScheduled(event, env, ctx)) return;
+    ctx.waitUntil(cleanupImageJobs(env));
+  },
   async fetch(request, env) {
+    const automationResponse = maybeHandleAutomationHttp(request, env, { getSession });
+    if (automationResponse) return automationResponse;
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&
         (request.headers.get("X-BOR-Activity-Progress") === "1" || (request.headers.get("X-BOR-Chat-Progress") === "1" && searchMode(env) === "v2"))) {
       return streamChatSearch(request, (streamRequest, onSearch, onActivity, onDraft) => handleWorkerRequest(streamRequest, env, onSearch, onActivity, onDraft));
@@ -1810,6 +1842,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
       } });
     }
+    if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
+    if (url.pathname === "/api/core/tasks/detail") return handleCoreTaskDetail(request, env, { getSession });
+    if (url.pathname === "/api/core/connectors") return handleCoreConnectorStatus(request, env, { getSession });
+    if (url.pathname === "/api/core/studio/chat-evidence") return handleStudioChatEvidence(request, env, getSession);
+    if (url.pathname === "/api/core/studio/research-report") return handleStudioChatEvidence(request, env, getSession, {download:true});
+    if (url.pathname === "/api/core/studio/saved-report") return handleSavedStudioReport(request, env, {getSession});
+    if (url.pathname === "/api/core/studio/research-artifact") return handleStudioResearchArtifact(request, env, getSession);
     if (url.pathname.startsWith("/api/images/") || url.pathname.startsWith("/api/files/")) {
       try { return await handleImageRoute(request, env, url, { getSession, sameOrigin, readJsonRequest }); }
       catch { return json({ error: "Layanan gambar belum siap. Coba lagi nanti.", code: "image_service_error" }, 503); }
@@ -1984,7 +2023,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           const saved = await findSavedChatRequest(env, user, body.requestId, message);
           if (saved?.conflict) return json({ error: "ID permintaan sudah digunakan untuk pesan berbeda.", code: "chat_request_id_conflict" }, 409);
           if (saved?.incomplete) return json({ error: "Permintaan sebelumnya belum memiliki pasangan jawaban tersimpan. Muat ulang riwayat sebelum mengulang.", code: "chat_turn_incomplete" }, 409);
-          if (saved) return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true });
+          if (saved) return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
         } catch (error) {
           console.error("Chat idempotency lookup failed:", safeError(error));
           return json({ error: "Status permintaan sebelumnya tidak dapat diperiksa. Coba muat ulang riwayat chat." }, 503);
@@ -2101,21 +2140,25 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const deadline = Date.now() + budgetMs;
       // Opt-in memory: only for signed-in users who switched it on. A failure here never blocks the chat.
       let memoryNote = "";
-      let memoryItems = [];
+      let memoryContext = "";
       let pendingRememberText = null;
       const rememberText = parseRememberCommand(message);
       try {
         if (user && env.DB) {
-          const memory = await getMemoryState(env, user.id);
+          const memory = await readCoreMemory({
+            principal: { kind: "user", subjectId: user.id },
+            readState: id => getMemoryState(env, id),
+            renderContext: buildMemoryBlock
+          });
           if (rememberText !== null) {
             if (!memory.available || !memory.enabled) memoryNote = localizedChatNotice(language, "memoryDisabled");
             else pendingRememberText = rememberText; // persist only after the AI has produced a successful answer
           }
-          if (memory.available && memory.enabled) memoryItems = memory.items;
+          memoryContext = memory.context;
         } else if (!user && rememberText !== null) {
           memoryNote = localizedChatNotice(language, "memoryGuest");
         }
-      } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryItems = []; }
+      } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryContext = ""; pendingRememberText = null; }
       const modelTrace = [];
       // Classification is derived from validated server-side route state, not
       // a request-supplied plan or tier. Special workloads use the other pool.
@@ -2126,13 +2169,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const pooledEnv = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
         ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject) : env;
       const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
-      const memoryContext = buildMemoryBlock(memoryItems);
       const memoryEnv = withSystemExtra(requestEnv, memoryContext);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
       const aiEnv = withAiDeadline(streamPilot?{...localizedEnv,AI_CALL_TIMEOUT_MS:"105000"}:localizedEnv, deadline, request.signal);
       let pages = "";
       let links = [];
       const toolActivity = [];
+      let sharedResearchEvidence = null;
       const pdfContext = document ? buildPdfContext(document) : "";
       const spreadsheetContext = spreadsheet ? buildSpreadsheetContext(spreadsheet) : "";
       const presentationContext = presentation ? buildPresentationContext(presentation) : "";
@@ -2159,8 +2202,6 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         const search = allowed
           ? await searchExternal(message, researchMode, env)
           : { configured: true, mode: researchMode, results: [], reason: "search_turn_limit_or_unavailable", diagnostics: { attempts: 0 } };
-        onActivity?.("web_search", search.reason || !search.configured ? "unavailable" : "completed", search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined);
-        toolActivity.push({ tool: "web_search", status: search.reason || !search.configured ? "unavailable" : "completed", provider: search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : "Other", count: (search.results || []).filter(item => item.ok).length });
         // Read up to three eligible result pages through the same SSRF-safe link reader used for user URLs.
         // Keep the Brave result as a citable source even when the destination page cannot be read.
         const pageCandidates = search.results.filter((item) => item?.ok && typeof item.url === "string").slice(0, 3);
@@ -2194,6 +2235,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           item.pageReason = page?.ok ? "" : (page?.reason || "Halaman sumber tidak berhasil dibaca.");
         }
         const research = buildResearchContext(search, links.length + 1);
+        const summary = summarizeResearchEvidence(search, research);
+        if (summary.available) sharedResearchEvidence = summary.evidence;
+        const provider = search.provider === "exa" ? "Exa" : search.provider === "tavily" ? "Tavily" : search.provider === "brave" ? "Brave" : undefined;
+        onActivity?.("web_search", summary.available ? "completed" : "unavailable", provider);
+        toolActivity.push({ tool: "web_search", status: summary.available ? "completed" : "unavailable", provider: provider || "Other", count: summary.count });
         pages = [pages, research.context].filter(Boolean).join("\n\n");
         links.push(...research.sources);
       }
@@ -2223,10 +2269,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
               const search = await runTieredSearch(env, usage, user, plan, { signal: searchSignal, onSearch: provider => { onSearch?.(provider); onActivity?.("web_search", "running", provider); } });
               throwIfCancelled(request.signal);
               const provider = search.provider === "exa" ? "Exa" : search.provider === "tavily" ? "Tavily" : undefined;
-              const count = search.results.filter(item => item.ok).length;
-              tieredEvidence = count > 0;
+              const evidence = search.results.some(item => item.ok)
+                ? buildResearchContext(search, links.length + 1) : null;
+              const summary = summarizeResearchEvidence(search, evidence ?? { sources: [] });
+              const count = summary.count;
+              tieredEvidence = summary.available;
               if (tieredEvidence) {
-                const evidence = buildResearchContext(search, links.length + 1);
+                sharedResearchEvidence = summary.evidence;
                 pages = [pages, evidence.context].filter(Boolean).join("\n\n");
                 links.push(...evidence.sources);
               } else {
@@ -2404,8 +2453,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         if (document && typeof result.response === "string") result.response = validatePdfPageCitations(result.response, document);
         if (document && Array.isArray(result.steps)) result.steps = result.steps.map((step) => ({ ...step, ...(typeof step.output === "string" ? { output: validatePdfPageCitations(step.output, document) } : {}) }));
         if (document) {
-          const pageNumbers = [...String(document.content).matchAll(/^#{1,4}\s*Page\s+(\d+)\s*$/gim)].map((match) => Number(match[1])).filter((value) => Number.isSafeInteger(value) && value > 0);
-          result.pdf = { name: safePdfName(document.name), chars: document.content.length, pageCount: pageNumbers.length ? Math.max(...pageNumbers) : null, truncated: Boolean(document.truncated) };
+          const {chars,pageCount,truncated}=pdfTextCoverage(document,PDF_CONTEXT_MAX_CHARS);
+          result.pdf = { name: safePdfName(document.name), chars, pageCount, truncated };
         }
         if (spreadsheet) result.spreadsheet = { name: safeSpreadsheetName(spreadsheet.name), chars: spreadsheet.content.length, rowCount: Number.isSafeInteger(spreadsheet.rowCount) ? spreadsheet.rowCount : null, columnCount: Number.isSafeInteger(spreadsheet.columnCount) ? spreadsheet.columnCount : null, truncated: Boolean(spreadsheet.truncated) };
         if (presentation) result.presentation = { name: safePresentationName(presentation.name), chars: presentation.content.length, slideCount: Number.isSafeInteger(presentation.slideCount) ? presentation.slideCount : null, truncated: Boolean(presentation.truncated) };
@@ -2438,7 +2487,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
                 const saved = await findSavedChatRequest(env, user, body.requestId, message);
                 if (saved && !saved.incomplete && !saved.conflict) {
                   await refundUsage(env, usage.day, usage.charges);
-                  return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true });
+                  return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
                 }
               } catch (lookupError) { console.error("Chat idempotency recovery failed:", safeError(lookupError)); }
             }
@@ -2447,6 +2496,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             result.saveWarning = localizedChatNotice(language, "saveWarning");
           }
         } else result.saved = false;
+        if (result.saved && sharedResearchEvidence && env.BOR_CORE_RESEARCH_HANDOFF_ENABLED === "true" && !request.signal.aborted) {
+          try {
+            if (await recordSavedChatResearch(env.DB, user.id, result, sharedResearchEvidence)) result.researchEvidenceAvailable = true;
+          } catch (error) {
+            console.error("Research evidence publication failed:", safeError(error));
+          }
+        }
         if (links.length) result.links = links;
         if (toolActivity.length) result.toolActivity = toolActivity;
         const draft = planFeedbackForm(message);

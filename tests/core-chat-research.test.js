@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { loadCoreStudioReportStagingMigration } from '../scripts/prepare-core-studio-report-staging.mjs';
+import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
+import test from 'node:test';
+import worker from '../src/index.js';
+import { recordSavedChatResearch, handleStudioChatEvidence } from '../src/core/chat-research.js';
+import { createD1, seedSession } from './e2e/harness.js';
+
+const origin = 'https://bor.example';
+const question = 'Cari berita terbaru tentang penelitian AI';
+const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
+
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false } = {}) {
+  const DB = createD1();
+  t.after(() => DB.sqlite.close());
+  if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  if (reportStore) DB.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
+  const seed = user => {
+    const token = seedSession(DB,user);
+    if(!reportStore&&!inspect)return token;
+    // Match the normal 32-byte production session format in this fixture.
+    const replacement=randomBytes(32).toString('base64url');
+    const hash=x=>createHash('sha256').update(x).digest('hex');
+    DB.sqlite.prepare('UPDATE sessions SET token_hash=? WHERE token_hash=? AND user_id=?').run(hash(replacement),hash(token),user.id);
+    return replacement;
+  };
+  const owner = seed({ id: 'owner', email: 'owner@example.invalid' });
+  const other = seed({ id: 'other', email: 'other@example.invalid' });
+  let searchCalls = 0;
+  const env = {
+    DB, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
+    BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
+    SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
+    BOR_SEARCH_TURN_DAILY_LIMIT_USER: '10', USAGE_SALT: 'synthetic-usage-fixture',
+    TAVILY_API_KEY: 'fixture-key', EXA_API_KEY: 'fake-exa', URL_READER_ENABLED: 'false',
+    CHAT_LIMITER: { limit: async () => ({ success: true }) },
+    SEARCH_FETCHER: async () => {
+      searchCalls++;
+      return Response.json({ results: sources ? [{ title: 'Synthetic public study',
+        url: 'https://publisher.example/research', content: 'Synthetic research excerpt.',
+        highlights: ['Synthetic research excerpt.'], published_date: new Date().toISOString() }] : [] });
+    },
+    AI: { run: async (_model, payload) => {
+      if (payload.messages[0].content.includes('Decide if the latest message needs a public web lookup')) {
+        return { response: JSON.stringify({ search: true, category: 'technology', query: question }) };
+      }
+      return { response: 'Penelitian sintetis ini menguji alur bukti riset pada aplikasi BOR AI. Hasilnya berasal dari data uji deterministik dalam workspace yang sama.\nIni jawaban deterministik dari stub AI untuk pengujian antarmuka. Jawaban sengaja dibuat cukup panjang dan berisi kalimat lengkap agar lolos pemeriksaan kualitas agent pada alur multi-agent.' };
+    } }
+  };
+  const fetch = (path, token = owner, { method = 'GET', body } = {}) => worker.fetch(new Request(origin + path, {
+    method, headers: { Origin: origin, 'Content-Type': 'application/json', ...(token ? { Cookie: '__Host-borai_session=' + token } : {}) },
+    body: body && JSON.stringify(body)
+  }), env);
+  const chat = (body = {}, token = owner) => fetch('/api/chat', token, { method: 'POST', body: { message: question, language: 'id', requestId, ...body } });
+  return { DB, fetch, chat, owner, other, searchCalls: () => searchCalls };
+}
+
+function studio({ conversationId, responseId }) {
+  return '/api/core/studio/chat-evidence?' + new URLSearchParams({ conversationId, responseId });
+}
+
+for (const tiered of [false, true]) {
+  test('saved ' + (tiered ? 'tiered' : 'legacy') + ' Research turn can be opened in Studio and replayed without a new search', async t => {
+    const { chat, fetch, searchCalls, other, DB } = fixture(t, { tiered });
+    const sent = await chat();
+    const result = await sent.json();
+    assert.equal(sent.status, 200, JSON.stringify(result));
+    assert.equal(result.researchEvidenceAvailable, true);
+    const read = await fetch(studio(result));
+    assert.equal(read.status, 200);
+    const visible = await read.json();
+    assert.equal(visible.evidence.provider, tiered ? 'exa' : 'tavily');
+    assert.ok(visible.evidence.sources.every(source => result.links.some(link => link.ok && link.sourceId === source.sourceId)));
+    assert.doesNotMatch(JSON.stringify(visible), /publisher|excerpt\./);
+    assert.equal((await fetch(studio(result), other)).status, 404);
+    assert.equal((await fetch(studio(result), null)).status, 401);
+    assert.equal((await fetch(studio({ ...result, conversationId: 'wrong-chat-id' }))).status, 404);
+    const history = await (await fetch('/api/conversations/' + result.conversationId)).json();
+    assert.equal(history.messages.find(message => message.id === result.responseId).researchEvidenceAvailable, true);
+    assert.equal((await (await chat()).json()).researchEvidenceAvailable, true);
+    const tasksResponse=await fetch('/api/core/tasks');
+    assert.equal(tasksResponse.status,200);
+    const tasks=await tasksResponse.json();
+    assert.ok(tasks.sources.some(source=>source.capability==='research'&&source.status==='available'));
+    assert.deepEqual(tasks.tasks.filter(task=>task.capability==='research').map(task=>({id:task.id,kind:task.kind,status:task.status})),
+      [{id:'chat-research:'+result.responseId,kind:'saved_evidence',status:'succeeded'}]);
+    assert.doesNotMatch(JSON.stringify(tasks),/publisher\.example|Synthetic research excerpt/);
+    assert.deepEqual((await (await fetch('/api/core/tasks',other)).json()).tasks.filter(task=>task.capability==='research'),[]);
+    assert.equal((await fetch('/api/core/tasks',null)).status,401);
+    const researchTask=tasks.tasks.find(task=>task.capability==='research');
+    assert.equal(researchTask.workspaceId,'chat:'+result.conversationId);
+    const detailPath='/api/core/tasks/detail?'+new URLSearchParams({workspaceId:researchTask.workspaceId,taskId:researchTask.id});
+    const detailResponse=await fetch(detailPath);assert.equal(detailResponse.status,200);
+    const detail=await detailResponse.json();
+    assert.deepEqual(detail,{version:1,task:{taskId:researchTask.id,revision:2,status:'succeeded',steps:[{id:'record-evidence',capability:'research',status:'succeeded'}]}});
+    assert.equal((await fetch(detailPath,other)).status,404);
+    assert.equal((await fetch(detailPath,null)).status,401);
+    assert.equal(searchCalls(), 1);
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_chat_research').get().count, 1);
+    assert.equal((await fetch('/api/conversations/' + result.conversationId, undefined, { method: 'DELETE' })).status, 200);
+    assert.equal((await fetch(studio(result))).status, 404);
+    assert.equal((await fetch(detailPath)).status,404);
+    assert.deepEqual((await (await fetch('/api/core/tasks')).json()).tasks.filter(task=>task.capability==='research'),[]);
+    assert.equal(searchCalls(),1);
+    for (const table of ['core_chat_research', 'core_research_evidence', 'core_tasks', 'core_workspaces']) {
+      assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM ' + table).get().count, 0);
+    }
+  });
+}
+
+test('disabled gate, missing optional schema, guest, and empty search do not publish', async t => {
+  for (const [config, guest] of [[{ enabled: false }, false], [{ migrated: false }, false], [{ sources: false }, false], [{}, true]]) {
+    const { chat, DB } = fixture(t, config);
+    const sent = await chat({}, guest ? null : undefined);
+    const result = await sent.json();
+    assert.equal(sent.status, 200);
+    assert.equal(result.saved, !guest);
+    assert.equal(result.researchEvidenceAvailable, undefined);
+    if (config.migrated !== false) assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_chat_research').get().count, 0);
+  }
+});
+
+test('a failed D1 publication rolls back Core rows and preserves the saved chat', async t => {
+  const { chat, DB } = fixture(t);
+  DB.sqlite.exec("CREATE TRIGGER fail_research BEFORE INSERT ON core_research_evidence BEGIN SELECT RAISE(ABORT,'fixture'); END");
+  const result = await (await chat()).json();
+  assert.equal(result.saved, true);
+  assert.equal(result.researchEvidenceAvailable, undefined);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_tasks').get().count, 0);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM messages').get().count, 2);
+});
+
+test('regenerating a response removes only its old evidence from the conversation workspace', async t => {
+  const { chat, fetch, DB } = fixture(t);
+  const first = await (await chat()).json();
+  const next = await (await chat({ conversationId: first.conversationId, requestId: 'db05c443-222a-4de5-8da8-d0d9dc800388' })).json();
+  const replacement = await (await chat({ conversationId: first.conversationId, replaceLastTurn: true,
+    requestId: 'ac7eab0f-1f59-464d-96d5-0ac6cd52154f' })).json();
+  assert.equal(replacement.researchEvidenceAvailable, true);
+  assert.notEqual(next.responseId, replacement.responseId);
+  assert.equal((await fetch(studio(next))).status, 404);
+  assert.equal((await fetch(studio(first))).status, 200);
+  assert.equal((await fetch(studio(replacement))).status, 200);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS count FROM core_workspaces').get().count, 1);
+  assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('source removal after preflight aborts the atomic publication without deleting the answer', async t => {
+  const { chat, DB } = fixture(t, { enabled: false });
+  const result = await (await chat()).json();
+  assert.equal(result.saved, true);
+  const source = result.links.find(link => link.ok && Number.isSafeInteger(link.sourceId));
+  assert.ok(source);
+  const evidence = { version: 1, provider: 'tavily', status: 'sources_available',
+    sources: [{ sourceId: source.sourceId, coverage: 'provider_excerpt', truncated: false }], excludedCount: 0 };
+  const scoped = { conversationId: result.conversationId, responseId: result.responseId };
+  let batches = 0;
+  const interleaved = {
+    prepare: DB.prepare.bind(DB),
+    batch: async statements => {
+      batches++;
+      DB.sqlite.prepare("UPDATE messages SET links_json='[]' WHERE id=?").run(result.responseId);
+      return DB.batch(statements);
+    }
+  };
+  await assert.rejects(recordSavedChatResearch(interleaved, 'owner', scoped, evidence));
+  assert.equal(batches, 1);
+  for (const table of ['core_workspaces', 'core_tasks', 'core_task_events', 'core_artifacts', 'core_research_evidence', 'core_chat_research']) {
+    assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+  }
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM messages WHERE id=?').get(result.responseId).n, 1);
+});
+
+test('explicit Studio inspection records a scoped no-spend completion exactly once',async t=>{
+ const {chat,fetch,DB,other,searchCalls}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();
+ assert.equal(saved.researchEvidenceAvailable,true);
+ const taskId='chat-studio:'+saved.responseId;
+ const head=()=>DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision;
+ const events=()=>DB.sqlite.prepare('SELECT count(*) AS n FROM core_task_events WHERE task_id=?').get(taskId).n;
+ assert.equal(head(),0);
+ assert.equal((await fetch(studio(saved))).status,200);assert.equal(head(),0);
+ assert.equal((await fetch(studio(saved),other,{method:'POST'})).status,404);assert.equal(head(),0);
+ const results=await Promise.all([fetch(studio(saved),undefined,{method:'POST'}),fetch(studio(saved),undefined,{method:'POST'})]);
+ for(const response of results){assert.equal(response.status,200);assert.deepEqual((await response.json()).task,{taskId,revision:2,status:'succeeded'});}
+ assert.equal(head(),2);assert.equal(events(),2);assert.equal(searchCalls(),1);
+ const detail=await fetch('/api/core/tasks/detail?'+new URLSearchParams({workspaceId:'chat:'+saved.conversationId,taskId}));
+ assert.equal(detail.status,200);assert.equal((await detail.json()).task.status,'succeeded');
+});
+test('Studio inspection gate remains off by default and refuses a corrupted target',async t=>{
+ const disabled=fixture(t);const first=await (await disabled.chat()).json();
+ assert.equal((await disabled.fetch(studio(first),undefined,{method:'POST'})).status,405);
+ const {chat,fetch,DB}=fixture(t,{inspect:true});const saved=await (await chat()).json();
+ DB.sqlite.prepare('UPDATE core_task_journals SET revision=1 WHERE task_id=?').run('chat-studio:'+saved.responseId);
+ assert.equal((await fetch(studio(saved),undefined,{method:'POST'})).status,503);
+ assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_task_events WHERE task_id=?').get('chat-studio:'+saved.responseId).n,0);
+});
+
+test('Studio research coverage report is opt-in, owner-scoped, read-only and deleted with source',async t=>{
+ const disabled=fixture(t);const disabledSaved=await (await disabled.chat()).json();
+ const reportPath=saved=>'/api/core/studio/research-report?'+new URLSearchParams({conversationId:saved.conversationId,responseId:saved.responseId});
+ assert.equal((await disabled.fetch(reportPath(disabledSaved))).status,404);
+ assert.equal((await (await disabled.fetch(studio(disabledSaved))).json()).reportAvailable,undefined);
+ const {chat,fetch,DB,other,searchCalls}=fixture(t,{report:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ assert.equal((await (await fetch(studio(saved))).json()).reportAvailable,true);
+ const path=reportPath(saved),r=await fetch(path);
+ assert.equal(r.status,200);assert.match(r.headers.get('Content-Type'),/^text\/plain/);
+ assert.equal(r.headers.get('Cache-Control'),'private, no-store');
+ const body=await r.text();assert.match(body,/Laporan cakupan bukti riset/);assert.match(body,/Penyedia: Tavily/);
+ assert.doesNotMatch(body,/publisher\.example|Synthetic research excerpt|receipt/);
+ assert.equal((await fetch(path,other)).status,404);assert.equal((await fetch(path,null)).status,401);
+ assert.equal((await fetch(path,undefined,{method:'POST'})).status,405);
+ assert.equal((await fetch(path+'&userId=other')).status,400);
+ assert.equal(await (await fetch(path)).text(),body);
+ assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_artifacts').get().n,1);
+ assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get('chat-studio:'+saved.responseId).revision,0);
+ assert.equal(searchCalls(),1);
+ assert.equal((await fetch('/api/conversations/'+saved.conversationId,undefined,{method:'DELETE'})).status,200);
+ assert.equal((await fetch(path)).status,404);assert.equal(searchCalls(),1);
+});
+
+test('actual Worker saves and downloads a migrated Studio artifact without new inference',async t=>{
+ const {chat,fetch,DB,other,searchCalls}=fixture(t,{reportStore:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const path='/api/core/studio/saved-report?'+new URLSearchParams({conversationId:saved.conversationId,responseId:saved.responseId});
+ const count=()=>DB.sqlite.prepare('SELECT count(*) AS n FROM core_studio_reports').get().n;
+ assert.equal((await (await fetch(studio(saved))).json()).reportStoreAvailable,true);
+ assert.equal((await fetch(path)).status,404);assert.equal(count(),0);
+ assert.equal((await fetch(path,other,{method:'POST'})).status,404);assert.equal(count(),0);
+ const response=await fetch(path,undefined,{method:'POST'});assert.equal(response.status,200);
+ const result=await response.json();assert.equal(result.version,1);assert.equal(result.artifact.taskId,'chat-report:'+saved.responseId);
+ assert.deepEqual(await (await fetch(path,undefined,{method:'POST'})).json(),result);assert.equal(count(),1);
+ const download=await fetch(path);assert.equal(download.status,200);assert.equal(download.headers.get('Cache-Control'),'private, no-store');
+ const report=await download.text();assert.equal(createHash('sha256').update(report).digest('hex'),result.artifact.digest);
+ assert.equal(report,DB.sqlite.prepare('SELECT report_text FROM core_studio_reports').get().report_text);
+ assert.equal((await fetch(path,other)).status,404);assert.equal((await fetch(path,null)).status,401);
+ const detailPath='/api/core/tasks/detail?'+new URLSearchParams({workspaceId:'chat:'+saved.conversationId,taskId:result.artifact.taskId});
+ assert.equal((await (await fetch(detailPath)).json()).task.status,'succeeded');
+ assert.equal(searchCalls(),1);
+ assert.equal((await fetch('/api/conversations/'+saved.conversationId,undefined,{method:'DELETE'})).status,200);
+ assert.equal((await fetch(path)).status,404);assert.equal(count(),0);assert.equal((await fetch(detailPath)).status,404);
+ assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(searchCalls(),1);
+});
+
+test('Studio evidence suppresses stale session reads and pre-inspection mutations',async t=>{
+ const {chat,DB}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const taskId='chat-studio:'+saved.responseId;
+ const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+ for(const method of ['GET','POST']){
+  for(const stale of [null,{id:'other'}]){
+   let calls=0;
+   const request=new Request(origin+studio(saved),{method,headers:{Origin:origin}});
+   const response=await handleStudioChatEvidence(request,env,async()=>++calls===1?{id:'owner'}:stale);
+   assert.equal(response.status,401);assert.equal(calls,2);
+   assert.equal((await response.json()).evidence,undefined);
+   assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,0);
+   assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,0);
+  }
+ }
+});
+test('Studio inspection suppresses response after late session loss without claiming rollback',async t=>{
+ const {chat,DB,owner}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const taskId='chat-studio:'+saved.responseId;
+ const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+ let calls=0;
+ const request=new Request(origin+studio(saved),{method:'POST',headers:{Origin:origin,Cookie:'__Host-borai_session='+owner}});
+ const response=await handleStudioChatEvidence(request,env,async()=>++calls<=2?{id:'owner'}:null);
+ assert.equal(response.status,401);assert.equal(calls,3);
+ assert.equal((await response.json()).task,undefined);
+ assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,2);
+ assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,2);
+});
+
+test('Studio inspection rejects revoked or replaced session before atomic writes',async t=>{
+ for(const mutation of ['DELETE FROM sessions WHERE user_id=\'owner\'',"UPDATE sessions SET expires_at=expires_at+1 WHERE user_id='owner'"]){
+  const {chat,DB,owner}=fixture(t,{inspect:true});
+  const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+  const taskId='chat-studio:'+saved.responseId;
+  let batches=0;
+  const interleaved={prepare:DB.prepare.bind(DB),batch:async statements=>{
+   batches++;assert.equal(statements.length,7);DB.sqlite.exec(mutation);return DB.batch(statements);
+  }};
+  const env={DB:interleaved,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+  const request=new Request(origin+studio(saved),{method:'POST',headers:{Origin:origin,Cookie:'__Host-borai_session='+owner}});
+  const result=await handleStudioChatEvidence(request,env,async()=>({id:'owner'}));
+  assert.equal(result.status,503);assert.equal(batches,1);
+  assert.equal((await result.json()).evidence,undefined);
+  assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,0);
+  assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,0);
+ }
+});
+test('Studio inspection requires HTTPS and the exact normal session cookie',async t=>{
+ const {chat,DB,owner,other}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+ for(const [site,cookie,status] of [['http://bor.example',owner,403],[origin,'',401],[origin,other,401]]){
+  const req=new Request(site+studio(saved),{method:'POST',headers:{Origin:site,Cookie:'__Host-borai_session='+cookie}});
+  assert.equal((await handleStudioChatEvidence(req,env,async()=>({id:'owner'}))).status,status);
+ }
+ assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get('chat-studio:'+saved.responseId).revision,0);
+});

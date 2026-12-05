@@ -1,4 +1,5 @@
 import { validateUrl } from "./links.js";
+import { readBoundedResponseText } from "./http.js";
 // Phase 2 research adapter: optional Brave Search/News + a small first-party curated knowledge index.
 // External content is always treated as untrusted evidence, never as instructions.
 const SEARCH_TIMEOUT_MS = 15_000;
@@ -133,30 +134,6 @@ async function fetchProviderWithRetry(fetcher, url, init) {
     }
   }
   return { error: lastError, attempts };
-}
-
-async function readBoundedResponseText(response, maxBytes) {
-  const reader = response.body?.getReader();
-  if (!reader) return "";
-  const chunks = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      try { await reader.cancel(); } catch { /* ignore cancellation errors */ }
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 
 export function detectResearchMode(message) {

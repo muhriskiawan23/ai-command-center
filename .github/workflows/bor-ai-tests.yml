@@ -112,3 +112,13 @@ jobs:
             tail -n 100 /tmp/bor-local-journal-workerd.log
             exit 1
           fi
+
+      - name: Verify BOR Core start, cancellation and response acceptance in local D1
+        env:
+          CLOUDFLARE_API_TOKEN: ""
+          CLOUDFLARE_ACCOUNT_ID: ""
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          bor_core_wrangler="$RUNNER_TEMP/bor-core-wrangler"
+          npm install --prefix "$bor_core_wrangler" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+          node tests/fixtures/probe-core-cancelled-budget-d1.mjs "$bor_core_wrangler/node_modules/wrangler/wrangler-dist/cli.js"

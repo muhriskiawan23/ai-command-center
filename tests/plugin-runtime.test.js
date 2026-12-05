@@ -96,3 +96,20 @@ test("GitHub tool execution fails closed when the user's connection was removed"
   assert.match(result.error, /connection is unavailable/);
   assert.equal(reads, 1);
 });
+
+test("malformed tool arguments fail before reading GitHub connection or provider", async () => {
+  let reads = 0;
+  const env = { BOR_GITHUB_CHAT_TOOLS_ENABLED: "true", DB: { prepare() { reads++; throw Error("unexpected I/O"); } } };
+  const user = { id: "user-1" };
+  for (const [name, args] of [
+    ["list_github_repositories", { userId: "other" }],
+    ["list_github_issues", {}],
+    ["list_github_issues", { repository: 123 }],
+    ["read_github_file", { repository: "owner/repo" }],
+    ["read_github_file", { repository: "owner/repo", path: "README.md", token: "synthetic" }],
+    ["read_github_file", { repository: "owner/repo", path: "x".repeat(4001) }]
+  ]) {
+    assert.match((await executeGitHubChatTool(user, env, name, args)).error, /invalid arguments/);
+  }
+  assert.equal(reads, 0);
+});

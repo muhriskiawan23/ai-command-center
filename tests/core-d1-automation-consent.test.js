@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createAutomationSchedule} from '../evaluation/core-automation-schedule.js';
+import {createD1AutomationUserActions} from '../evaluation/core-d1-automation-user.js';
+import {createD1AutomationConsent} from '../evaluation/core-d1-automation-consent.js';
+import {createAutomationSessionResolver} from '../src/core/automation-session.js';
+import {automationConsentDigest} from '../evaluation/core-automation-consent.js';
+const token='A'.repeat(43),other='B'.repeat(43),origin='https://example.test',sha=x=>createHash('sha256').update(x).digest('hex');
+const request=(value=token,site=origin)=>new Request(origin+'/automation',{method:'POST',headers:{Origin:site,Cookie:'__Host-borai_session='+value}});
+const scope={userId:'owner',workspaceId:'workspace',scheduleId:'schedule'};
+const revocation={workspaceId:'workspace',scheduleId:'schedule',expectedVersion:1};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+ db.exec(readFileSync(new URL('../migrations/0001_auth_and_chat.sql',import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-automation-schedule.sql','core-automation-consent.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ const at=db.prepare('SELECT unixepoch() AS t').get().t;
+ for(const u of ['owner','other'])db.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)').run(u,u+'@example.test',at-100,at-100);
+ db.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run('workspace','owner','Fixture',at-100);
+ for(const [v,u] of [[token,'owner'],[other,'other']])db.prepare('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)').run(sha(v),u,at-100,at+600);
+ const local=createAutomationSchedule(db);
+ const api={beforeBatch:null,batches:[],prepare(sql){return {bind(...args){return {sql,args,first:async()=>db.prepare(sql).get(...args)??null};}};},async batch(items){api.beforeBatch?.();api.batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const result=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))stmt.all(...args);else stmt.run(...args);return {success:true};});db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const actions=createD1AutomationUserActions(api,{now:()=>at});
+ const state=()=>[db.prepare('SELECT revoked FROM core_automation_schedules').get().revoked,db.prepare('SELECT revision FROM core_task_journals').get().revision,db.prepare('SELECT count(*) n FROM core_task_events').get().n];
+ const consent=createD1AutomationConsent(api,{now:()=>at});
+ const input={workspaceId:'workspace',scheduleId:'schedule',expectedVersion:0,intervalSeconds:60,firstDue:at+120,expiresAt:at+600};
+ const counts=()=>['consent_proposals','consent_receipts','schedules','consents'].map(name=>db.prepare('SELECT count(*) n FROM core_automation_'+name).get().n);
+ return {db,api,actions,at,local,consent,input,counts};
+}
+const confirm=(input,p)=>({...input,consentRef:p.consentRef,confirmed:true});
+test('D1 proposal confirmation atomically creates schedule and consumes receipt; canonical digest agrees',async t=>{const f=fixture(t);const p=await f.consent.prepare(request(),f.input);assert.equal(p.maxCostMicroUsd,0);assert.deepEqual(f.counts(),[1,0,0,0]);const principal=await createAutomationSessionResolver(f.api,{now:()=>f.at})(request());const expected=automationConsentDigest({version:1,userId:'owner',sessionRef:principal.sessionRef,action:'automation.create',...f.input,consentRef:p.consentRef,taskAction:'automations.review_due',maxCostMicroUsd:0});assert.equal(f.db.prepare('SELECT intent_digest FROM core_automation_consent_proposals').get().intent_digest,expected);assert.deepEqual(await f.consent.confirm(request(),confirm(f.input,p)),{consentVersion:1,scheduleId:'schedule',consentRef:p.consentRef});assert.equal(await f.consent.confirm(request(),confirm(f.input,p)),null);assert.deepEqual(f.counts(),[1,1,1,1]);assert.equal(f.db.prepare('SELECT consumed_at FROM core_automation_consent_receipts').get().consumed_at,f.at);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);});
+test('foreign session, changed parameters and missing explicit consent fail closed',async t=>{const f=fixture(t);assert.equal(await f.consent.prepare(request(other),f.input),null);const p=await f.consent.prepare(request(),f.input);assert.equal(await f.consent.confirm(request(other),confirm(f.input,p)),null);assert.equal(await f.consent.confirm(request(),{...confirm(f.input,p),intervalSeconds:120}),null);await assert.rejects(f.consent.confirm(request(),{...confirm(f.input,p),confirmed:false}));assert.deepEqual(f.counts(),[1,0,0,0]);});
+test('receipt write failure rolls back schedule and proposal confirmation',async t=>{const f=fixture(t);const p=await f.consent.prepare(request(),f.input);f.db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON core_automation_consent_receipts BEGIN SELECT RAISE(ABORT,'fixture'); END;");await assert.rejects(f.consent.confirm(request(),confirm(f.input,p)));assert.deepEqual(f.counts(),[1,0,0,0]);assert.equal(f.db.prepare('SELECT confirmed_at FROM core_automation_consent_proposals').get().confirmed_at,null);});
+test('logout or proposal expiry before batch rejects all schedule writes',async t=>{const f=fixture(t);const p=await f.consent.prepare(request(),f.input);f.api.beforeBatch=()=>f.db.prepare('UPDATE core_automation_consent_proposals SET expires_at=?').run(f.at+1);await assert.rejects(f.consent.confirm(request(),confirm(f.input,p)));assert.deepEqual(f.counts(),[1,0,0,0]);f.api.beforeBatch=()=>f.db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(token));await assert.rejects(f.consent.confirm(request(),confirm(f.input,p)));assert.deepEqual(f.counts(),[1,0,0,0]);});
+test('renewal requires revoked prior version and completed or cancelled occurrence',async t=>{const f=fixture(t);f.local.create(scope,{consentRef:'old-consent',intervalSeconds:60,firstDue:f.at-1,now:f.at-100,expiresAt:f.at+600});const tick={expectedVersion:1,expectedDue:f.at-1,now:f.at};f.local.enqueueDue(scope,tick);const input={...f.input,expectedVersion:1};const p=await f.consent.prepare(request(),input);assert.equal(await f.consent.confirm(request(),confirm(input,p)),null);f.local.revoke(scope,1);assert.equal(await f.consent.confirm(request(),confirm(input,p)),null);f.local.cancelPending(scope,tick);assert.equal((await f.consent.confirm(request(),confirm(input,p))).consentVersion,2);assert.deepEqual(f.counts(),[1,1,1,2]);});
+test('competing confirmation cannot create duplicate schedules or receipts',async t=>{const f=fixture(t);const p=await f.consent.prepare(request(),f.input);const results=await Promise.allSettled([f.consent.confirm(request(),confirm(f.input,p)),f.consent.confirm(request(),confirm(f.input,p))]);assert.equal(results.filter(x=>x.status==='fulfilled'&&x.value?.consentVersion===1).length,1);assert.deepEqual(f.counts(),[1,1,1,1]);});

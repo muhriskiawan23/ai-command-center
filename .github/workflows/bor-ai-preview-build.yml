@@ -63,3 +63,85 @@ jobs:
           npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false \
             --config wrangler.chat-private-backup.candidate.generated.jsonc \
             --outdir .wrangler/chat-private-backup-release-candidate-preview
+
+  v3-no-spend-preview:
+    name: V3 isolated full-app preview (no deployment)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Validate isolated staging config
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/v3-app-staging-config.test.js tests/chat-capacity-staging-preflight.test.js tests/v3-staging-live-inventory.test.js
+          node scripts/prepare-v3-app-staging.mjs
+          node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          const c=JSON.parse(readFileSync('wrangler.v3-app-staging.generated.jsonc','utf8'));
+          if(c.name!=='bor-ai-v3-app-staging'||c.workers_dev!==false||c.preview_urls!==false||
+             c.ai||c.routes||c.route||c.triggers||c.services||c.queues||
+             c.r2_buckets||c.kv_namespaces||c.durable_objects||c.workflows||c.hyperdrive||
+             c.d1_databases?.length!==1||
+             c.d1_databases[0].database_id!=='b3df3d18-d572-428d-bce5-c1442a71f90f'||
+             c.vars.BOR_TEXT_AI_DAILY_USD_LIMIT!=='0'||
+             c.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT!=='0'||
+             c.vars.BOR_WEB_SEARCH_KILL_SWITCH!=='true')
+            throw Error('isolated V3 preview contract failed');
+          console.log('V3 staging build config checked; no live settings verified.');
+          NODE
+      - name: Compile isolated full app (dry-run only)
+        env:
+          CLOUDFLARE_API_TOKEN: ""
+          CLOUDFLARE_ACCOUNT_ID: ""
+          WRANGLER_SEND_METRICS: "false"
+        run: npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false --config wrangler.v3-app-staging.generated.jsonc --outdir .wrangler/v3-no-spend-preview
+      - name: Prepare exact-source staging review artifact (never deploy)
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          git diff --quiet HEAD -- public/ scripts/prepare-v3-app-staging.mjs wrangler.jsonc
+          [[ -z "$(git ls-files --others -- public/)" ]]
+          [[ -d public && -d .wrangler/v3-no-spend-preview ]]
+          for dir in public .wrangler/v3-no-spend-preview; do
+            [[ -z "$(find "$dir" ! -type d ! -type f -print -quit)" ]]
+            [[ -n "$(find "$dir" -type f -print -quit)" ]]
+          done
+          node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {prepareV3AppStagingConfig} from './scripts/prepare-v3-app-staging.mjs';
+          const source=JSON.parse(readFileSync('wrangler.jsonc','utf8'));
+          const config=JSON.parse(readFileSync('wrangler.v3-app-staging.generated.jsonc','utf8'));
+          assert.deepEqual(config,prepareV3AppStagingConfig(source));
+          NODE
+          out="$RUNNER_TEMP/bor-v3-review"
+          mkdir "$out"
+          cp wrangler.v3-app-staging.generated.jsonc "$out/config.jsonc"
+          tar -C .wrangler/v3-no-spend-preview -cf "$out/worker.tar" .
+          tar -cf "$out/assets.tar" public
+          printf 'source_sha=%s\nwrangler_version=4.165.0\ndeployment_approved=false\n' "$EXPECTED_HEAD" > "$out/provenance.txt"
+          (cd "$out" && sha256sum config.jsonc worker.tar assets.tar provenance.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+          [[ "$(du -sb "$out" | cut -f1)" -le 67108864 ]]
+      - name: Retain staging review artifact
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: v3-no-spend-review-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/bor-v3-review
+          if-no-files-found: error
+          retention-days: 1

@@ -1,9 +1,10 @@
-import {test,expect,openSettings,drawerMode} from './fixtures.js';
+import {test,expect,openSettings,drawerMode,loginAs,seedSession} from './fixtures.js';
+import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
 async function enter(page,app){await page.goto(app.url);await page.locator('#continueGuest').click();await expect(page.locator('#prompt')).toBeVisible();}
 test('workspace uses the original logo, readable light surfaces and a bounded viewport',async({page,app})=>{
  await enter(page,app);
  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
- await expect(page.locator('.welcome-logo-img')).toHaveAttribute('src','/logo-mark.svg');
+ await expect(page.locator('#welcome h1')).toBeVisible();
  await expect(page.locator('.brand-logo')).toHaveAttribute('src','/logo-mark.svg');
  await expect(page.locator('.suggestion')).toHaveCount(4);
  await expect(page.locator('#planSelector')).toHaveCount(0);
@@ -91,4 +92,209 @@ test('plugin search covers connected and upcoming services and resets on close',
  await expect(dialog.locator('[data-plugin-kind="search"]')).toBeVisible();
  await expect(dialog.locator('[data-plugin-kind="notion"]')).toBeVisible();
  expect(app.aiCalls).toHaveLength(0);
+});
+
+
+test('unified starters only prepare prompts and planned modules remain disabled',async({page,app})=>{
+ await enter(page,app);
+ const starters=page.locator('.unified-starters .suggestion');
+ await expect(starters).toHaveCount(4);
+ for(let i=0;i<4;i++){
+  const button=starters.nth(i);
+  const draft=await button.getAttribute('data-prompt');
+  await button.click();
+  await expect(page.locator('#prompt')).toHaveValue(draft);
+ }
+ await page.locator('#topbarNewChat').click();
+ await expect(page.locator('#welcome')).toBeVisible();
+ if(drawerMode(page)) await page.locator('#menuBtn').click();
+ await expect(page.locator('.unified-nav button:disabled')).toHaveCount(4);
+ await page.locator('#sidebarMemory').click();
+ await expect(page.locator('#memoryPanel')).toBeHidden();
+ expect(app.aiCalls).toHaveLength(0);
+});
+
+test.describe('explicitly enabled shared Tasks read view',()=>{
+ test.use({harnessOptions:{extraEnv:{BOR_CORE_TASKS_READ_ENABLED:'true',BOR_IMAGE_CHAT_HISTORY_ENABLED:'true'}}});
+ test('signed-in user reads Studio coverage, guest cannot open Tasks',async({page,app,context})=>{
+  await enter(page,app);
+  if(drawerMode(page))await page.locator('#menuBtn').click();
+  await expect(page.locator('#sidebarTasks')).toBeDisabled();
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  await page.reload();await expect(page.locator('#prompt')).toBeVisible();
+  if(drawerMode(page)){
+   const toggle=page.locator('#menuBtn');
+   if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+   await expect(toggle).toHaveAttribute('aria-expanded','true');
+   await expect(page.locator('#sidebarTasks')).toBeVisible();
+  }
+  await expect(page.locator('#sidebarTasks')).toBeEnabled();
+  await page.locator('#sidebarTasks').click();
+  await expect(page.locator('#coreTasksDialog')).toBeVisible();
+  await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+  await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+  await page.locator('#coreTasksClose').click();
+  await expect(page.locator('#coreTasksDialog')).toBeHidden();
+  await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+  expect(app.aiCalls).toHaveLength(0);
+ });
+
+ async function openTasks(page){
+  if(drawerMode(page)){
+   const toggle=page.locator('#menuBtn');
+   if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+   await expect(toggle).toHaveAttribute('aria-expanded','true');
+   await expect(page.locator('#sidebarTasks')).toBeVisible();
+  }
+  await expect(page.locator('#sidebarTasks')).toBeEnabled();
+  await page.locator('#sidebarTasks').click();
+  await expect(page.locator('#coreTasksDialog')).toBeVisible();
+ }
+ test('real Worker returns only signed-in owner job metadata from migrated SQLite',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  const now=Math.floor(Date.now()/1000);
+  app.db.sqlite.prepare('INSERT INTO users(id,email,name,picture,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('other-owner','other@example.test','Other','',now,now);
+  const wallet=app.db.sqlite.prepare('INSERT INTO image_wallets(user_id,balance,updated_at) VALUES(?,?,?)');
+  wallet.run('tasks-owner',100,now);wallet.run('other-owner',100,now);
+  const job=app.db.sqlite.prepare('INSERT INTO image_jobs(id,user_id,request_id,request_hash,mode,prompt,model,output_format,size,status,credits,tariff_version,error_code,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  for(const [id,owner,status,error,expiry] of [
+   ['owned-success','tasks-owner','completed',null,now+600],
+   ['owned-uncertain','tasks-owner','failed','image_provider_billing_unverified',now+600],
+   ['other-secret-job','other-owner','queued',null,now+600],
+   ['expired-owned-job','tasks-owner','completed',null,now-1]
+  ])job.run(id,owner,'request-'+id,'synthetic-hash','generate','synthetic-private-prompt','synthetic-model','png','1024x1024',status,1,'synthetic-tariff',error,now-10,now-5,expiry);
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();
+  await openTasks(page);
+  const list=page.locator('#coreTasksList');
+  await expect(list.locator('li')).toHaveCount(2);
+  await expect(list).toContainText('owned-success');await expect(list).toContainText('Berhasil');
+  await expect(list).toContainText('owned-uncertain');await expect(list).toContainText('Perlu pemeriksaan');
+  await expect(list).not.toContainText('other-secret-job');await expect(list).not.toContainText('expired-owned-job');await expect(list).not.toContainText('synthetic-private-prompt');
+  const response=await context.request.get(app.url+'/api/core/tasks');
+  expect(response.status()).toBe(200);expect(response.headers()['cache-control']).toContain('no-store');
+  const body=await response.json();
+  expect(body.tasks.map(x=>x.id).sort()).toEqual(['owned-success','owned-uncertain']);
+  for(const item of body.tasks)expect(Object.keys(item).sort()).toEqual(['capability','createdAt','id','kind','status','updatedAt'].sort());
+  expect(app.aiCalls).toHaveLength(0);
+ });
+ test('API failure and malformed results clear the view and allow manual retry',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  let calls=0;
+  await page.route('**/api/core/tasks',async route=>{
+   calls++;
+   if(calls===1)return route.fulfill({status:503,json:{error:'synthetic-private-error'}});
+   if(calls===2)return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'available'}],tasks:[{id:'bad',capability:'studio',kind:'image',status:'unknown',createdAt:100}]}});
+   return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'available'}],tasks:[]}});
+  });
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+  for(let i=0;i<2;i++){
+   await expect(page.locator('#coreTasksStatus')).toHaveText('Riwayat tugas tidak dapat dimuat. Coba lagi.');
+   await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+   await expect(page.locator('#coreTasksRefresh')).toBeEnabled();await page.locator('#coreTasksRefresh').click();
+  }
+  await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+  expect(calls).toBe(3);expect(app.aiCalls).toHaveLength(0);
+ });
+ test('shared journal task renders cross-capability status and scoped details with no Studio source',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  await page.route('**/api/core/tasks',route=>route.fulfill({json:{version:1,sources:[{capability:'studio',status:'disabled'}],journalCoverage:{limit:8,truncated:true},tasks:[
+   {id:'workflow-1',workspaceId:'workspace-1',capability:'agent',capabilities:['research','forge'],kind:'journal',status:'awaiting_approval',revision:3,createdAt:100,updatedAt:100}
+  ]}}));
+  await page.route('**/api/core/tasks/detail?*',route=>{
+   const query=new URL(route.request().url()).searchParams;
+   expect(query.get('workspaceId')).toBe('workspace-1');expect(query.get('taskId')).toBe('workflow-1');
+   return route.fulfill({json:{version:1,task:{taskId:'workflow-1',revision:3,status:'awaiting_approval',steps:[
+    {id:'research',capability:'research',status:'succeeded'},{id:'forge',capability:'forge',status:'awaiting_approval'}
+   ]}}});
+  });
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+  const list=page.locator('#coreTasksList');await expect(list.locator('li')).toHaveCount(1);
+  await expect(list).toContainText('Research → BOR Forge — Menunggu persetujuan');
+  await expect(page.locator('#coreTasksStatus')).toContainText('Sebagian riwayat jurnal belum ditampilkan.');
+  await list.getByRole('button',{name:'Detail tugas'}).click();
+  await expect(list).toContainText('Status tercatat: Menunggu persetujuan · 2 langkah');
+  expect(app.aiCalls).toHaveLength(0);
+ });
+ test('invalid journal metadata fails closed and refresh accepts a corrected response',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  let calls=0;
+  await page.route('**/api/core/tasks',route=>{
+   const task={id:'workflow-1',workspaceId:'workspace-1',capability:'agent',capabilities:['research','forge'],kind:'journal',status:'cancelled',revision:2,createdAt:100,updatedAt:100};
+   const n=++calls;
+   if(n===1)task.capabilities=['research','research'];
+   return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'disabled'}],journalCoverage:{limit:8,truncated:false},tasks:[task]}});
+  });
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+  await expect(page.locator('#coreTasksStatus')).toHaveText('Riwayat tugas tidak dapat dimuat. Coba lagi.');
+  await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+  await page.locator('#coreTasksRefresh').click();
+  await expect(page.locator('#coreTasksList')).toContainText('Dibatalkan');
+  expect(app.aiCalls).toHaveLength(0);
+ });
+ test.describe('shared journal on the real Worker and isolated migrated SQLite',()=>{
+  test.use({harnessOptions:{extraEnv:{BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true'}}});
+  test('cross-capability journal is visible only to its owner; inconsistent state clears the UI',async({page,app,context})=>{
+   await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+   seedSession(app.db,{id:'other-owner',email:'other@example.test'});
+   const db=app.db.sqlite;
+   db.exec(loadCoreResearchStagingMigration().sql);
+   const now=Math.floor(Date.now()/1000);
+   const put=(owner,workspace,task,steps,events)=>{
+    db.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run(workspace,owner,'Synthetic workspace',now);
+    db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(task,owner,workspace,'request-'+task,now);
+    db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run(owner,workspace,task,JSON.stringify(steps),events.length);
+    for(const [i,event] of events.entries())db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,workspace,task,i+1,'event-'+i,JSON.stringify({taskId:task,expectedRevision:i,...event}));
+   };
+   const plan=[{id:'research',capability:'research',action:'research.synthesize',dependsOn:[]},{id:'forge',capability:'forge',action:'forge.merge',dependsOn:['research']}];
+   put('tasks-owner','owned-workspace','owned-workflow',plan,[
+    {type:'start',stepId:'research',runId:'private-run',admissionRef:'private-admission'},
+    {type:'finish',stepId:'research',runId:'private-run',receiptRef:'private-receipt',outcome:'succeeded'},
+    {type:'wait_for_approval',stepId:'forge'}
+   ]);
+   put('other-owner','other-workspace','foreign-workflow',plan,[]);
+   await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+   const list=page.locator('#coreTasksList');
+   await expect(list.locator('li')).toHaveCount(1);
+   await expect(list).toContainText('owned-workflow');
+   await expect(list).toContainText('Research → BOR Forge — Menunggu persetujuan');
+   await expect(list).not.toContainText('foreign-workflow');
+   await list.getByRole('button',{name:'Detail tugas'}).click();
+   await expect(list).toContainText('Status tercatat: Menunggu persetujuan · 2 langkah');
+   const data=await context.request.get(app.url+'/api/core/tasks');
+   expect(data.status()).toBe(200);expect(data.headers()['cache-control']).toContain('no-store');
+   expect((await data.json()).tasks.map(x=>x.id)).toEqual(['owned-workflow']);
+   const foreign=await context.request.get(app.url+'/api/core/tasks/detail?workspaceId=other-workspace&taskId=foreign-workflow');
+   expect(foreign.status()).toBe(404);
+   expect(await list.innerText()).not.toMatch(/private-run|private-admission|private-receipt/);
+   db.prepare('DELETE FROM core_task_events WHERE user_id=? AND workspace_id=? AND task_id=? AND revision=?').run('tasks-owner','owned-workspace','owned-workflow',2);
+   await page.locator('#coreTasksRefresh').click();
+   await expect(page.locator('#coreTasksStatus')).toHaveText('Riwayat tugas tidak dapat dimuat. Coba lagi.');
+   await expect(list.locator('li')).toHaveCount(0);
+   expect(app.aiCalls).toHaveLength(0);
+  });
+ });
+ test('late 401 from a closed Tasks dialog does not expire the active session',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  let release,started;const gate=new Promise(r=>{release=r}),arrived=new Promise(r=>{started=r});
+  let calls=0;
+  await page.route('**/api/core/tasks',async route=>{
+   if(++calls===1){started();await gate;return route.fulfill({status:401,json:{error:'synthetic stale response'}});}
+   return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'available'}],tasks:[]}});
+  });
+  try{
+   await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+   await arrived;await page.locator('#coreTasksClose').click();
+   await expect(page.locator('#coreTasksDialog')).toBeHidden();
+   if(drawerMode(page))await expect(page.locator('#menuBtn')).toHaveAttribute('aria-expanded','false');
+   await openTasks(page);await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+   const response=page.waitForResponse(res=>res.url().endsWith('/api/core/tasks')&&res.status()===401);
+   release();await response;
+   await expect(page.locator('#coreTasksDialog')).toBeVisible();
+   await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
+   await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+   await page.locator('#coreTasksClose').click();
+   await expect(page.locator('#userProfile')).toBeAttached();await expect(page.locator('#prompt')).toBeVisible();
+   expect(app.aiCalls).toHaveLength(0);
+  }finally{release();}
+ });
 });
