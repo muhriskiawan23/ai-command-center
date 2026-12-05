@@ -173,7 +173,11 @@ export async function handleStudioChatEvidence(request, env, getSession, { downl
       if((await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
       return studioResearchReportResponse(artifact.evidence);
     }
+    // Match the saved-report read boundary: recheck the owner after asynchronous reads.
+    // An inspection must also recheck before mutation and after completion.
+    if((await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
     const task=inspect?await recordStudioInspection(env.DB,scope,artifact,conversationId,responseId):null;
+    if(inspect&&(await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
     return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_ENABLED==='true'?{reportAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_STORE_ENABLED==='true'?{reportStoreAvailable:true}:{})});
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
