@@ -26,3 +26,5 @@ CREATE TABLE core_automation_occurrences (
  FOREIGN KEY(user_id,workspace_id,schedule_id,consent_version) REFERENCES core_automation_consents(user_id,workspace_id,schedule_id,consent_version) ON DELETE CASCADE,
  FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_tasks(user_id,workspace_id,id) ON DELETE CASCADE
 );
+-- Internal bounded tick uses a keyset cursor through active schedules.
+CREATE INDEX core_automation_due_scan ON core_automation_schedules(next_due,user_id,workspace_id,schedule_id) WHERE revoked=0;
