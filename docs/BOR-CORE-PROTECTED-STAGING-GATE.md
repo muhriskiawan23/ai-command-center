@@ -15,6 +15,12 @@ This runbook is a proposed operational gate, not approval to deploy, enable flag
 - Local anonymous HEAD attempts to /, /api/health and /api/core/tasks failed at DNS resolution. No HTTP response was observed; not an authentication pass. Route names for future tests must be verified against the exact deployed candidate before testing.
 - CI 3/4 success, canonical E2E pending at checkpoint. No cloud configuration changes.
 
+## Access scope and DNS follow-up (2026-12-05)
+- Read-only complete account inventory returned three Access applications; zone inventory returned two. Host matching against observed domain/self-hosted-domain fields and account destination URI fields found one staging match in each inventory; exact account and zone application IDs are identical. No additional matching wildcard/path app in those returned fields. This is not a universal policy-precedence or origin-exposure proof.
+- Exact app policy remains a single owner-email allow rule. The exact DNS hostname has one proxied AAAA record in an active zone. DNS metadata establishes configured routing, not external resolver availability.
+- Actual local curl HTTPS HEAD to root, no credentials or redirect following: exit 6, HTTP status 000 (could not resolve host). Access enforcement NOT RUN; do not infer public denial or a DNS outage from this local result. Next probe from trusted network-capable runner, still no inference or runtime mutations.
+- Baseline #524 at 963a8d27 remains three workflows passed; canonical E2E 47476143969 is in Playwright step. #539 exact 18cbaa31 compare: four commits, two expected files, zero divergence. Hold promotion until baseline passes; documentation and runtime changes remain separate.
+
 ## Required evidence before protected testing
 Record each item as PASS / FAIL / NOT RUN; missing evidence is NOT RUN. Capture UTC observation time, exact source SHA, deployed version ID, percentage, and environment. Use redacted metadata only, never session cookies, bearer tokens, Access login query strings, secret values, customer data or private artifact contents.
 - Confirm exact-head four canonical workflows passed; independently check branch head. A historical workflow pass is not candidate evidence.
