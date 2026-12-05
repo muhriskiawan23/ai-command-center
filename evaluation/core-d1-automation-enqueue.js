@@ -7,8 +7,8 @@ export const automationScheduleSnapshot=`SELECT json_array(s.revoked,s.consent_r
  c.consent_ref,c.interval_seconds,c.issued_at,c.first_due,c.expires_at,
  o.task_id,o.due_at,j.revision,j.plan_json,
  (SELECT COUNT(*) FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id),
- (SELECT json_array(e.event_id,e.event_json) FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id AND e.revision=1),
- (SELECT json_array(e.event_id,e.event_json) FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id AND e.revision=2)) AS evidence
+ (SELECT json_array(e.event_id,e.event_json)||'' FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id AND e.revision=1),
+ (SELECT json_array(e.event_id,e.event_json)||'' FROM core_task_events e WHERE e.user_id=o.user_id AND e.workspace_id=o.workspace_id AND e.task_id=o.task_id AND e.revision=2)) AS evidence
  FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version
  LEFT JOIN core_automation_occurrences o ON o.user_id=s.user_id AND o.workspace_id=s.workspace_id AND o.schedule_id=s.schedule_id AND o.consent_version=s.consent_version AND o.due_at=(SELECT MAX(due_at) FROM core_automation_occurrences p WHERE p.user_id=s.user_id AND p.workspace_id=s.workspace_id AND p.schedule_id=s.schedule_id AND p.consent_version=s.consent_version)
  LEFT JOIN core_task_journals j ON j.user_id=o.user_id AND j.workspace_id=o.workspace_id AND j.task_id=o.task_id
