@@ -28,3 +28,13 @@ CREATE TABLE core_automation_occurrences (
 );
 -- Internal bounded tick uses a keyset cursor through active schedules.
 CREATE INDEX core_automation_due_scan ON core_automation_schedules(next_due,user_id,workspace_id,schedule_id) WHERE revoked=0;
+-- One internal scheduler checkpoint. Lease expiry allows recovery after crash.
+CREATE TABLE core_automation_tick_state (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ generation INTEGER NOT NULL CHECK(generation BETWEEN 0 AND 9007199254740991),
+ cursor_json TEXT CHECK(cursor_json IS NULL OR (json_valid(cursor_json) AND length(cursor_json)<=600)),
+ lease_id TEXT,
+ lease_until INTEGER,
+ CHECK((lease_id IS NULL AND lease_until IS NULL) OR (lease_id IS NOT NULL AND lease_until IS NOT NULL AND lease_until>=0))
+);
+INSERT INTO core_automation_tick_state(id,generation) VALUES(1,0);
