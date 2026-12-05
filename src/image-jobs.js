@@ -1,4 +1,5 @@
 import { json, sha256Hex } from './http.js';
+import { openStudioImage } from './core/studio-image-read.js';
 import { decodeImageDataUri, validateImageBytes } from '../public/media-validation.js';
 
 const MAX_INPUT = 5 * 1024 * 1024;
@@ -146,11 +147,14 @@ export async function handleImageRoute(request, env, url, deps) {
       return json({deleted:true});
     }
     if (jobMatch) return json(publicJob(row));
-    if (row.status !== 'completed' || row.expires_at <= nowSeconds()) return json({error:'File belum tersedia atau sudah kedaluwarsa.'},410);
-    const object = await env.IMAGE_FILES?.get(row.output_key);
-    if (!object) return json({error:'File tidak ditemukan.'},404);
-    return new Response(object.body, {headers:{'Content-Type':MIME[row.output_format], 'Content-Length':String(row.output_bytes),
-      'Content-Disposition':`${fileMatch[2] === 'download' ? 'attachment' : 'inline'}; filename="bor-ai-${id}.${row.output_format}"`,
+    const file = await openStudioImage({row,userId:user.id,jobId:id,storage:env.IMAGE_FILES,
+      readCurrent:()=>findJob(env,id,user.id),readOwner:async()=>(await deps.getSession(request,env))?.id,now:nowSeconds});
+    if (file.status!==200) {
+      const messages={401:'Masuk untuk membuka gambar.',404:'File tidak ditemukan.',409:'File berubah. Muat ulang riwayat gambar.',410:'File belum tersedia atau sudah kedaluwarsa.',503:'File belum dapat diverifikasi.'};
+      return json({error:messages[file.status]||messages[503]},file.status);
+    }
+    return new Response(file.body, {headers:{'Content-Type':file.mimeType, 'Content-Length':String(file.bytes),
+      'Content-Disposition':`${fileMatch[2] === 'download' ? 'attachment' : 'inline'}; filename="bor-ai-${id}.${file.format}"`,
       'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff', 'Cross-Origin-Resource-Policy':'same-origin', 'Content-Security-Policy':"default-src 'none'; sandbox"}});
   }
   const config = imageConfig(env);
