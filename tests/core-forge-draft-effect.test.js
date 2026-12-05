@@ -55,3 +55,37 @@ test('provider failure and late PR change fail closed',async()=>{
  const f=fixture();f.read=async()=>{throw Error('synthetic provider unavailable')};assert.equal(await verifyForgeDraftEffect(f),false);
  const g=fixture();g.data.finalPull={...g.data.pull,draft:false};assert.equal(await verifyForgeDraftEffect(g),false);assert.equal(g.calls.length,8);
 });
+
+test('a mid-read PR number change cannot retarget verified evidence',async()=>{
+ const f=fixture(),read=f.read;
+ const numbers=[];
+ f.read=async(op,args)=>{
+  if(op==='pull'){
+   numbers.push(args.number);
+   f.receipt.pullRequest=2;f.data.pull.number=2;
+  }
+  return read(op,args);
+ };
+ assert.equal(await verifyForgeDraftEffect(f),false);
+ assert.deepEqual(numbers,[1]);
+});
+test('a mid-read repository change cannot retarget subsequent provider calls',async()=>{
+ const f=fixture(),read=f.read,repositories=[];
+ f.read=async(op,args)=>{
+  repositories.push(args.repositoryId);
+  if(op==='pull'){
+   f.admission.repositoryId='405';f.receipt.repositoryId='405';
+   f.data.pull.base.repo.id=405;f.data.pull.head.repo.id=405;
+  }
+  return read(op,{...args,repositoryId:'404'});
+ };
+ assert.equal(await verifyForgeDraftEffect(f),false);
+ assert.deepEqual(repositories,['404']);
+});
+test('changed receipt metadata or review paths at final read cannot certify the original request',async()=>{
+ for(const change of [f=>{f.receipt.approvalRef='other'},f=>{f.reviewedPaths.push('extra.js')}]){
+  const f=fixture(),read=f.read;let pulls=0;
+  f.read=async(op,args)=>{const data=await read(op,args);if(op==='pull'&&++pulls===2)change(f);return data;};
+  assert.equal(await verifyForgeDraftEffect(f),false);
+ }
+});
