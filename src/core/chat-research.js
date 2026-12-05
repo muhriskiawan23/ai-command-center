@@ -31,12 +31,14 @@ export async function recordSavedChatResearch(db, userId, { conversationId, resp
   const { artifactId, digest } = publication.reference;
   const sourceIds = JSON.stringify(evidence.sources.map(source => source.sourceId));
   // Source numbers are local to the saved answer. Confirm each source in
-  // the same immutable assistant row before preparing any writes.
+  // the same assistant row. Compare the sets with one scan of its saved links.
   const savedSourceScope = `SELECT 1 AS ok FROM messages m
     WHERE m.id=? AND m.user_id=? AND m.conversation_id=? AND m.role='assistant'
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) expected
-        WHERE NOT EXISTS (SELECT 1 FROM json_each(m.links_json) link
-          WHERE json_extract(link.value,'$.sourceId')=expected.value AND json_type(link.value,'$.ok')='true'))`;
+      AND NOT EXISTS (
+        SELECT expected.value FROM json_each(?) expected
+        EXCEPT
+        SELECT json_extract(link.value,'$.sourceId') FROM json_each(m.links_json) link
+        WHERE json_type(link.value,'$.ok')='true')`;
   const sourceArgs = [responseId, userId, conversationId, sourceIds];
   const saved = await db.prepare(savedSourceScope).bind(...sourceArgs).first();
   if (saved?.ok !== 1) return false;
