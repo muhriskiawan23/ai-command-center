@@ -194,6 +194,42 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
   await expect(page.locator('#coreTasksStatus')).toHaveText('Belum ada pekerjaan Studio.');
   expect(calls).toBe(3);expect(app.aiCalls).toHaveLength(0);
  });
+ test('shared journal task renders cross-capability status and scoped details with no Studio source',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  await page.route('**/api/core/tasks',route=>route.fulfill({json:{version:1,sources:[{capability:'studio',status:'disabled'}],journalCoverage:{limit:8,truncated:true},tasks:[
+   {id:'workflow-1',workspaceId:'workspace-1',capability:'agent',capabilities:['research','forge'],kind:'journal',status:'awaiting_approval',revision:3,createdAt:100,updatedAt:100}
+  ]}}));
+  await page.route('**/api/core/tasks/detail?*',route=>{
+   const query=new URL(route.request().url()).searchParams;
+   expect(query.get('workspaceId')).toBe('workspace-1');expect(query.get('taskId')).toBe('workflow-1');
+   return route.fulfill({json:{version:1,task:{taskId:'workflow-1',revision:3,status:'awaiting_approval',steps:[
+    {id:'research',capability:'research',status:'succeeded'},{id:'forge',capability:'forge',status:'awaiting_approval'}
+   ]}}});
+  });
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+  const list=page.locator('#coreTasksList');await expect(list.locator('li')).toHaveCount(1);
+  await expect(list).toContainText('Research → BOR Forge — Menunggu persetujuan');
+  await expect(page.locator('#coreTasksStatus')).toContainText('Sebagian riwayat jurnal belum ditampilkan.');
+  await list.getByRole('button',{name:'Detail tugas'}).click();
+  await expect(list).toContainText('Status tercatat: Menunggu persetujuan · 2 langkah');
+  expect(app.aiCalls).toHaveLength(0);
+ });
+ test('invalid journal metadata fails closed and refresh accepts a corrected response',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  let calls=0;
+  await page.route('**/api/core/tasks',route=>{
+   const task={id:'workflow-1',workspaceId:'workspace-1',capability:'agent',capabilities:['research','forge'],kind:'journal',status:'cancelled',revision:2,createdAt:100,updatedAt:100};
+   const n=++calls;
+   if(n===1)task.capabilities=['research','research'];
+   return route.fulfill({json:{version:1,sources:[{capability:'studio',status:'disabled'}],journalCoverage:{limit:8,truncated:false},tasks:[task]}});
+  });
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+  await expect(page.locator('#coreTasksStatus')).toHaveText('Riwayat tugas tidak dapat dimuat. Coba lagi.');
+  await expect(page.locator('#coreTasksList li')).toHaveCount(0);
+  await page.locator('#coreTasksRefresh').click();
+  await expect(page.locator('#coreTasksList')).toContainText('Dibatalkan');
+  expect(app.aiCalls).toHaveLength(0);
+ });
  test('late 401 from a closed Tasks dialog does not expire the active session',async({page,app,context})=>{
   await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
   let release,started;const gate=new Promise(r=>{release=r}),arrived=new Promise(r=>{started=r});
