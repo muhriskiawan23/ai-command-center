@@ -9,7 +9,7 @@ const origin = 'https://bor.example';
 const question = 'Cari berita terbaru tentang penelitian AI';
 const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
 
-function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false } = {}) {
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false } = {}) {
   const DB = createD1();
   t.after(() => DB.sqlite.close());
   if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
@@ -17,7 +17,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   const other = seedSession(DB, { id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;
   const env = {
-    DB, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    DB, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
     BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
     BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
     SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
@@ -184,4 +184,28 @@ test('Studio inspection gate remains off by default and refuses a corrupted targ
  DB.sqlite.prepare('UPDATE core_task_journals SET revision=1 WHERE task_id=?').run('chat-studio:'+saved.responseId);
  assert.equal((await fetch(studio(saved),undefined,{method:'POST'})).status,503);
  assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_task_events WHERE task_id=?').get('chat-studio:'+saved.responseId).n,0);
+});
+
+test('Studio research coverage report is opt-in, owner-scoped, read-only and deleted with source',async t=>{
+ const disabled=fixture(t);const disabledSaved=await (await disabled.chat()).json();
+ const reportPath=saved=>'/api/core/studio/research-report?'+new URLSearchParams({conversationId:saved.conversationId,responseId:saved.responseId});
+ assert.equal((await disabled.fetch(reportPath(disabledSaved))).status,404);
+ assert.equal((await (await disabled.fetch(studio(disabledSaved))).json()).reportAvailable,undefined);
+ const {chat,fetch,DB,other,searchCalls}=fixture(t,{report:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ assert.equal((await (await fetch(studio(saved))).json()).reportAvailable,true);
+ const path=reportPath(saved),r=await fetch(path);
+ assert.equal(r.status,200);assert.match(r.headers.get('Content-Type'),/^text\/plain/);
+ assert.equal(r.headers.get('Cache-Control'),'private, no-store');
+ const body=await r.text();assert.match(body,/Laporan cakupan bukti riset/);assert.match(body,/Penyedia: Tavily/);
+ assert.doesNotMatch(body,/publisher\.example|Synthetic research excerpt|receipt/);
+ assert.equal((await fetch(path,other)).status,404);assert.equal((await fetch(path,null)).status,401);
+ assert.equal((await fetch(path,undefined,{method:'POST'})).status,405);
+ assert.equal((await fetch(path+'&userId=other')).status,400);
+ assert.equal(await (await fetch(path)).text(),body);
+ assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_artifacts').get().n,1);
+ assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get('chat-studio:'+saved.responseId).revision,0);
+ assert.equal(searchCalls(),1);
+ assert.equal((await fetch('/api/conversations/'+saved.conversationId,undefined,{method:'DELETE'})).status,200);
+ assert.equal((await fetch(path)).status,404);assert.equal(searchCalls(),1);
 });
