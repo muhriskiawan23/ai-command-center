@@ -154,3 +154,18 @@ test('consent expiry between due scan and snapshot blocks the affected task only
  const r=await runD1AutomationCheckpoint(f.env,{now:()=>f.at});
  assert.deepEqual([r.scanned,r.blocked,r.created],[2,1,1]);assert.equal(f.db.prepare('SELECT schedule_id FROM core_automation_occurrences').get().schedule_id,'b');
 });
+
+
+test('workspace deleted between due scan and snapshot cannot create orphan tasks',async t=>{
+ const f=fixture(t);f.add('a');
+ f.db.prepare('INSERT INTO users(id) VALUES(?)').run('other');
+ f.db.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run('other-workspace','other','Fixture',f.at);
+ f.service.create({userId:'other',workspaceId:'other-workspace',scheduleId:'b'},{consentRef:'other-consent',intervalSeconds:60,firstDue:f.at-60,now:f.at-500,expiresAt:f.at+600});
+ const prepare=f.api.prepare;
+ f.api.prepare=function(sql){const q=prepare.call(this,sql);if(!sql.includes('AS eligible'))return q;return {bind(...args){const p=q.bind(...args);return {...p,async all(){const out=await p.all();f.db.exec("DELETE FROM core_workspaces WHERE id='workspace'");return out;}};}};};
+ const r=await runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ assert.deepEqual([r.scanned,r.blocked,r.created],[2,1,1]);
+ assert.equal(f.db.prepare('SELECT user_id FROM core_automation_occurrences').get().user_id,'other');
+ assert.equal(f.db.prepare("SELECT count(*) n FROM core_tasks WHERE user_id='owner'").get().n,0);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
