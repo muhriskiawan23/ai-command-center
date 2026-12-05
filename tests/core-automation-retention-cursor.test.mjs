@@ -4,7 +4,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {retentionCursorSchema,runLocalRetentionPage} from '../evaluation/core-automation-retention-cursor.mjs';
+import {retentionCursorSchema,runLocalRetentionPage,runLocalFencedRetentionPage} from '../evaluation/core-automation-retention-cursor.mjs';
 const now=200000,expiry=now-90000;
 // Reduced synthetic schema: relevant keys and partial index, not full Core schema.
 function fixture(t){
@@ -89,4 +89,35 @@ test('actual Core schemas: failed cursor update preserves all rows and scheduler
  db.exec("UPDATE core_automation_tick_state SET generation=7,lease_id='tick:fixture',lease_until=200090 WHERE id=1; CREATE TRIGGER reject_retention_cursor BEFORE UPDATE ON core_automation_retention_cursor BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
  const snapshot=()=>db.prepare('SELECT * FROM core_automation_tick_state').all();const before=snapshot();assert.throws(()=>runLocalRetentionPage(db,now),/fixture failure/);assert.equal(coreRefs(db).length,40);assert.deepEqual(snapshot(),before);
  db.exec('DROP TRIGGER reject_retention_cursor');assert.equal(runLocalRetentionPage(db,now).removed,32);assert.equal(runLocalRetentionPage(db,now).removed,8);assert.deepEqual(snapshot(),before);assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+// Deterministic database clock; real lease acquisition is outside this prototype.
+function leasedFixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());coreFixture(db);
+ let clock=now;db.function('unixepoch',()=>clock);
+ for(let i=0;i<40;i++)coreProposal(db,'p'+String(i).padStart(3,'0'));
+ const lease={generation:7,leaseId:'tick:fixture',leaseUntil:now+90,expectedCursor:null,nextCursor:JSON.stringify([now-60,'a','wa','s'])};
+ db.prepare('UPDATE core_automation_tick_state SET generation=?,lease_id=?,lease_until=? WHERE id=1').run(lease.generation,lease.leaseId,lease.leaseUntil);
+ return {db,lease,setClock:v=>{clock=v;},run:(overrides={})=>runLocalFencedRetentionPage(db,now,{...lease,...overrides}),state:()=>db.prepare('SELECT * FROM core_automation_tick_state').get(),cursor:()=>db.prepare('SELECT * FROM core_automation_retention_cursor').get()};
+}
+test('fenced retention and scheduler release commit together; old lease cannot replay',t=>{
+ const f=leasedFixture(t);assert.deepEqual(f.run(),{scanned:32,removed:32,continuation:true});assert.equal(coreRefs(f.db).length,8);assert.equal(f.state().cursor_json,f.lease.nextCursor);assert.equal(f.state().lease_id,null);assert.equal(f.cursor().consent_ref,'p031');assert.throws(f.run,/retention_lease_conflict/);assert.equal(coreRefs(f.db).length,8);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('wrong generation, lease or scheduler cursor blocks all deletions',t=>{
+ const f=leasedFixture(t);const state=f.state(),cursor=f.cursor();for(const change of [{generation:6},{leaseId:'tick:other'},{expectedCursor:JSON.stringify([now-60,'a','wa','s'])}])assert.throws(()=>f.run(change),/retention_lease_conflict/);assert.equal(coreRefs(f.db).length,40);assert.deepEqual(f.state(),state);assert.deepEqual(f.cursor(),cursor);
+});
+test('database clock rejects future tick and exact expiry boundary',t=>{
+ const f=leasedFixture(t);for(const clock of [now-1,now+90,now+91]){f.setClock(clock);assert.throws(f.run,/retention_lease_expired/);}assert.equal(coreRefs(f.db).length,40);f.setClock(now+89);assert.equal(f.run().removed,32);
+});
+test('scheduler release conflict rolls back deletion and retention cursor',t=>{
+ const f=leasedFixture(t),state=f.state(),cursor=f.cursor();f.db.exec('CREATE TRIGGER deny_release BEFORE UPDATE ON core_automation_tick_state WHEN NEW.lease_id IS NULL BEGIN SELECT RAISE(IGNORE); END;');assert.throws(f.run,/retention_lease_conflict/);assert.equal(coreRefs(f.db).length,40);assert.deepEqual(f.state(),state);assert.deepEqual(f.cursor(),cursor);f.db.exec('DROP TRIGGER deny_release');assert.equal(f.run().removed,32);
+});
+test('lease expires after deletions: transaction rolls back',t=>{
+ const f=leasedFixture(t),state=f.state(),cursor=f.cursor();f.db.function('expire_fixture',()=>{f.setClock(now+90);return 1;});f.db.exec('CREATE TRIGGER expire_on_delete AFTER DELETE ON core_automation_consent_proposals BEGIN SELECT expire_fixture(); END;');assert.throws(f.run,/retention_lease_expired/);assert.equal(coreRefs(f.db).length,40);assert.deepEqual(f.state(),state);assert.deepEqual(f.cursor(),cursor);
+});
+test('lease expires during release: transaction rolls back both cursors',t=>{
+ const f=leasedFixture(t),state=f.state(),cursor=f.cursor();f.db.function('expire_fixture',()=>{f.setClock(now+90);return 1;});f.db.exec('CREATE TRIGGER expire_on_release AFTER UPDATE ON core_automation_tick_state WHEN NEW.lease_id IS NULL BEGIN SELECT expire_fixture(); END;');assert.throws(f.run,/retention_lease_expired/);assert.equal(coreRefs(f.db).length,40);assert.deepEqual(f.state(),state);assert.deepEqual(f.cursor(),cursor);
+});
+test('malformed lease parameters fail closed before mutation',t=>{
+ const f=leasedFixture(t);for(const change of [{leaseUntil:now+91},{generation:0},{leaseId:'bad ref'},{nextCursor:'[]'},{expectedCursor:'null'}])assert.throws(()=>f.run(change),/invalid_retention_lease/);assert.equal(coreRefs(f.db).length,40);
 });
