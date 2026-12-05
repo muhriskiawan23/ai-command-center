@@ -8,7 +8,7 @@ export function createLocalOpenAIContextAdapter(db,{projectRef,readDispatchRecei
  const handoff=createModelContextHandoff(db,{...contextConfig,authorizeContext:b=>b.projectRef===projectRef&&policy(b)===true});
  const evidence=createOpenAIResponseEvidence({projectRef,readDispatchReceipt,readResponse});
  return Object.freeze({
-  grant:handoff.grant,revoke:handoff.revoke,
+  grant:handoff.grant,revoke:handoff.revoke,recordDispatchReadiness:handoff.recordDispatchReadiness,
   async prepare(session,target){
    const c=await handoff.prepare(session,target),b=c.binding;
    if(b.projectRef!==projectRef)throw Error('context_project_mismatch');
