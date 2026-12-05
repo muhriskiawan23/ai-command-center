@@ -63,10 +63,10 @@ export function createD1() {
 }
 
 /** Membuat user + sesi langsung di D1 (setara hasil login Google yang sukses) dan mengembalikan token cookie. */
-export function seedSession(db, { id, email, name = "Penguji", picture = "" }) {
+export function seedSession(db, { id, email, name = "Penguji", picture = "", sessionBytes = 24 }) {
   const now = Math.floor(Date.now() / 1000);
   db.sqlite.prepare("INSERT OR REPLACE INTO users (id,email,name,picture,created_at,updated_at) VALUES (?,?,?,?,?,?)").run(id, email, name, picture, now, now);
-  const token = randomBytes(24).toString("base64url");
+  const token = randomBytes(sessionBytes).toString("base64url");
   db.sqlite.prepare("INSERT INTO sessions (token_hash,user_id,expires_at,created_at) VALUES (?,?,?,?)").run(createHash("sha256").update(token).digest("hex"), id, now + 3600, now);
   return token;
 }
@@ -75,7 +75,7 @@ export function seedConversation(db, { id, userId, title, updatedAt, messages = 
   for (const m of messages) db.sqlite.prepare("INSERT INTO messages (conversation_id,user_id,role,content,created_at) VALUES (?,?,?,?,?)").run(id, userId, m.role, m.content, updatedAt);
 }
 
-export async function startHarness({ port = 0, googleClientId = "test-client.apps.googleusercontent.com", aiDelayMs = 0, chatLimit = Number.MAX_SAFE_INTEGER, extraEnv = {} } = {}) {
+export async function startHarness({ port = 0, googleClientId = "test-client.apps.googleusercontent.com", aiDelayMs = 0, chatLimit = Number.MAX_SAFE_INTEGER, extraEnv = {}, studioInspectionHttps = false } = {}) {
   const db = createD1();
   const aiCalls = [];
   const aiModelCalls = [];
@@ -113,7 +113,13 @@ export async function startHarness({ port = 0, googleClientId = "test-client.app
       const requestController = new AbortController();
       req.on("aborted", () => requestController.abort());
       res.on("close", () => { if (!res.writableEnded) requestController.abort(); });
-      const request = new Request(base + req.url, { method: req.method, headers: req.headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), signal: requestController.signal });
+      // Test-only TLS termination simulation for the Studio inspection route.
+      // Preserve foreign/missing Origin and never alter production Worker code.
+      const simulateTls = studioInspectionHttps && req.method === "POST" && new URL(base + req.url).pathname === "/api/core/studio/chat-evidence";
+      const workerBase = simulateTls ? base.replace(/^http:/, "https:") : base;
+      const workerHeaders = new Headers(req.headers);
+      if (simulateTls && workerHeaders.get("Origin") === base) workerHeaders.set("Origin", workerBase);
+      const request = new Request(workerBase + req.url, { method: req.method, headers: workerHeaders, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), signal: requestController.signal });
       const response = await worker.fetch(request, env);
       const headers = {};
       response.headers.forEach((v, k) => { headers[k] = v; });
