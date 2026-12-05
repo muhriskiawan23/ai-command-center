@@ -97,3 +97,35 @@ test('dedicated Automation adapter still acknowledges canonical review while gen
  assert.equal(schedules.acknowledgeReview(target,due).replayed,true);
  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('generic journal cannot create disguised Forge actions',t=>{
+ const {db,journal}=fixture(t);
+ const taskId='disguised-forge';
+ db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(taskId,'u1','w1',taskId,1);
+ for(const action of ['forge.pull_request','forge.merge','forge.deploy','forge.commit'])
+   assert.throws(()=>journal.create({...scope,taskId},{steps:[{id:'a',capability:'chat',action,dependsOn:[]}]}),/task_action_capability_mismatch/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_journals').get().n,1);
+});
+test('historical mismatched plan remains readable but generic writes cannot proceed',t=>{
+ const {db,journal}=fixture(t);
+ const mismatched=plan.steps.map(s=>s.id==='b'?{...s,action:'forge.merge'}:s);
+ db.prepare('UPDATE core_task_journals SET plan_json=? WHERE task_id=?').run(JSON.stringify(mismatched),scope.taskId);
+ const before=journal.read(scope);
+ let calls=0;const guarded=createTaskJournal(db,{localReservedStartGuard(){calls++;return true;}});
+ assert.throws(()=>journal.append(scope,'e1',start),/task_action_capability_mismatch/);
+ assert.throws(()=>guarded.appendReservedStart(scope,'e2',start),/task_action_capability_mismatch/);
+ assert.equal(calls,0);assert.deepEqual(journal.read(scope),before);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_events').get().n,0);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('historical running action with wrong capability cannot record success',t=>{
+ const {db,journal}=fixture(t);
+ journal.append(scope,'e1',start);
+ const mismatched=plan.steps.map(s=>s.id==='a'?{...s,action:'forge.pull_request'}:s);
+ db.prepare('UPDATE core_task_journals SET plan_json=? WHERE task_id=?').run(JSON.stringify(mismatched),scope.taskId);
+ const before=journal.read(scope);
+ assert.equal(before.status,'running');
+ assert.throws(()=>journal.append(scope,'e2',finish),/task_action_capability_mismatch/);
+ assert.deepEqual(journal.read(scope),before);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_events').get().n,1);
+});
