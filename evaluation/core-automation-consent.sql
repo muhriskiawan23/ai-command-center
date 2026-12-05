@@ -22,3 +22,6 @@ CREATE TABLE core_automation_consent_proposals (
  confirmed_at INTEGER CHECK(confirmed_at>=issued_at AND confirmed_at<expires_at),
  FOREIGN KEY(user_id,workspace_id) REFERENCES core_workspaces(user_id,id) ON DELETE CASCADE
 );
+
+-- Bound the scan of abandoned proposal records; confirmed consent is audit evidence.
+CREATE INDEX core_automation_proposal_expiry ON core_automation_consent_proposals(expires_at,consent_ref) WHERE confirmed_at IS NULL;
