@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 const keys=['version','userId','workspaceId','scheduleId','sessionRef','action','expectedVersion','consentRef','intervalSeconds','firstDue','expiresAt','taskAction','maxCostMicroUsd'];
-function digest(x){
+export function automationConsentDigest(x){
  if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).length!==keys.length||!keys.every(k=>Object.hasOwn(x,k))||
     x.version!==1||![x.userId,x.workspaceId,x.scheduleId,x.sessionRef,x.consentRef].every(id)||
     !['automation.create','automation.renew'].includes(x.action)||!Number.isSafeInteger(x.expectedVersion)||
@@ -20,14 +20,14 @@ export function createAutomationConsentReceiptStore(db){
  if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
  return Object.freeze({
   recordVerifiedConsent(intent,issuedAt,receiptExpiresAt){
-   const d=digest(intent);
+   const d=automationConsentDigest(intent);
    if(!time(issuedAt)||!time(receiptExpiresAt)||receiptExpiresAt<=issuedAt||receiptExpiresAt-issuedAt>60||
       intent.firstDue<=issuedAt||intent.expiresAt-issuedAt>2592000)throw Error('invalid_receipt_window');
    db.prepare('INSERT INTO core_automation_consent_receipts(consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at) VALUES(?,?,?,?,?,?)').run(intent.consentRef,intent.userId,intent.workspaceId,d,issuedAt,receiptExpiresAt);
    return d;
   },
   consumeVerifiedConsent(intent,now){
-   const d=digest(intent);
+   const d=automationConsentDigest(intent);
    if(!time(now))throw Error('invalid_clock');
    if(now>=intent.firstDue)return false;
    return db.prepare('UPDATE core_automation_consent_receipts SET consumed_at=? WHERE consent_ref=? AND user_id=? AND workspace_id=? AND intent_digest=? AND issued_at<=? AND expires_at>? AND consumed_at IS NULL').run(now,intent.consentRef,intent.userId,intent.workspaceId,d,now,now).changes===1;
