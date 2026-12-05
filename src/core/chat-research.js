@@ -1,4 +1,5 @@
 import { json } from '../http.js';
+import { studioResearchReportResponse } from './studio-research-report.js';
 import { applyTaskEvent, createTaskState } from './task-state.js';
 import { prepareResearchPublication, readStudioResearchEvidence, prepareStudioEvidenceFence } from './research-artifact.js';
 
@@ -132,8 +133,10 @@ async function recordStudioInspection(db, scope, artifact, conversationId, respo
   return Object.freeze({taskId,revision:done.revision,status:done.status});
 }
 
-export async function handleStudioChatEvidence(request, env, getSession) {
+export async function handleStudioChatEvidence(request, env, getSession, { download=false }={}) {
   if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED !== 'true') return json({ error: 'Endpoint belum tersedia.' }, 404);
+  if(download && env.BOR_CORE_STUDIO_REPORT_ENABLED!=='true')return json({error:'Endpoint belum tersedia.'},404);
+  if(download && request.method!=='GET')return json({error:'Metode tidak didukung.'},405,{Allow:'GET'});
   const inspect=request.method==='POST' && env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true';
   if (request.method !== 'GET' && !inspect) return json({ error: 'Metode tidak didukung.' }, 405, { Allow: env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?'GET, POST':'GET' });
   if(inspect && request.headers.get('Origin')!==new URL(request.url).origin) return json({error:'Origin tidak valid.'},403);
@@ -158,8 +161,20 @@ export async function handleStudioChatEvidence(request, env, getSession) {
     const artifact = row && await readStudioResearchEvidence(env.DB, scope,
       { artifactId: row.artifact_id, version: 1, digest: row.digest });
     if(!artifact)return json({ error: 'Bukti riset tidak ditemukan.' }, 404);
+    if(download){
+      // Export the exact persisted evidence, not a fresh search or model result.
+      const mapped=await env.DB.prepare(`SELECT 1 AS ok FROM core_chat_research h JOIN messages m
+        ON m.id=h.response_id AND m.user_id=h.user_id AND m.conversation_id=h.conversation_id
+        WHERE h.user_id=? AND h.conversation_id=? AND h.response_id=? AND m.role='assistant'
+          AND h.workspace_id=? AND h.producer_task_id=? AND h.studio_task_id=? AND h.artifact_id=? AND h.digest=?`)
+        .bind(user.id,conversationId,responseId,scope.workspaceId,artifact.producerTaskId,scope.targetTaskId,artifact.artifactId,artifact.digest).first();
+      if(mapped?.ok!==1)return json({error:'Bukti riset tidak ditemukan.'},404);
+      await prepareStudioEvidenceFence(env.DB,scope,artifact).first();
+      if((await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
+      return studioResearchReportResponse(artifact.evidence);
+    }
     const task=inspect?await recordStudioInspection(env.DB,scope,artifact,conversationId,responseId):null;
-    return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{})});
+    return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_ENABLED==='true'?{reportAvailable:true}:{})});
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
   }
