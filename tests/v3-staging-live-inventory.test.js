@@ -27,6 +27,14 @@ test('every generated flag must have the exact expected value and type',()=>{
   b.text=value;b.type='secret_text';assert.ok(validate(f).includes('missing or invalid '+name));
  }
 });
+test('every Core pilot must be explicitly disabled, not merely absent',()=>{
+ for(const name of ["BOR_CORE_TASKS_READ_ENABLED","BOR_CORE_JOURNAL_READ_ENABLED","BOR_CORE_JOURNAL_LIST_ENABLED","BOR_CORE_RESEARCH_HANDOFF_ENABLED","BOR_CORE_STUDIO_REPORT_ENABLED","BOR_CORE_STUDIO_INSPECT_ENABLED","BOR_CORE_STUDIO_REPORT_STORE_ENABLED","BOR_CORE_CONNECTORS_READ_ENABLED"]){
+  const f=fixture();f.bindings=f.bindings.filter(b=>b.name!==name);
+  assert.ok(validate(f).includes('missing or invalid '+name));
+  f.bindings.push({name,type:'plain_text',text:'true'});
+  assert.ok(validate(f).includes('configuration mismatch '+name));
+ }
+});
 test('unexpected AI, new binding types, provider credentials and duplicate bindings fail closed',()=>{
  for(const b of [{name:'AI',type:'ai'},{name:'FUTURE',type:'new_resource_type'},{name:'EXTERNAL',type:'secret_text'},{name:'EXTRA',type:'plain_text',text:'false'}]){
   const f=fixture();f.bindings.push(b);assert.ok(validate(f).includes('unexpected binding or type'));
