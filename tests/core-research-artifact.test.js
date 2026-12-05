@@ -143,3 +143,19 @@ test('surplus event or missing revision prevents a first publication', async t =
     assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_research_evidence').get().n, 0);
   }
 });
+
+
+test('Worker handoff suppresses artifact when owner session is revoked during request', async t => {
+  const { DB, env, owner } = fixture(t);
+  const ref = await publishResearchEvidence(DB, producer, evidence);
+  assert.equal((await read(env, query(ref), owner)).status, 200);
+  env.CHAT_LIMITER.limit = async () => {
+    DB.sqlite.prepare('DELETE FROM sessions WHERE user_id=?').run('owner');
+    return { success: true };
+  };
+  const response = await read(env, query(ref), owner);
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(await response.json(), { error: 'Masuk untuk melihat bukti riset.' });
+  assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_research_evidence').get().n, 1);
+});
