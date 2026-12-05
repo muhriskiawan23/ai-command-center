@@ -21,7 +21,7 @@ function fixture(t){
 test('default off requires both independent flags; no database calls',async t=>{const f=fixture(t);f.add('a');f.env.BOR_CORE_AUTOMATION_TICK_ENABLED='false';assert.equal(await f.tick(),null);f.env.BOR_CORE_AUTOMATION_TICK_ENABLED='true';f.env.BOR_CORE_AUTOMATIONS_ENABLED='false';assert.equal(await f.tick(),null);assert.equal(f.reads(),0);});
 test('bounded four-schedule tick, continuation cursor, no duplicate backlog',async t=>{const f=fixture(t);for(const name of ['a','b','c','d','e'])f.add(name);const first=await f.tick();assert.equal(first.created,4);assert.equal(first.scanned,4);assert.equal(f.batches.length,4);assert.deepEqual(f.batches,[8,8,8,8]);assert.equal(f.reads(),5);assert.equal((await f.tick(first.nextCursor)).created,1);assert.equal(f.count(),5);assert.equal((await f.tick()).created,0);});
 test('pending old tasks do not starve later schedules when cursor retained',async t=>{const f=fixture(t);for(const name of ['a','b','c','d']){const s=f.add(name,f.at-180);f.service.enqueueDue(s,{expectedVersion:1,expectedDue:f.at-180,now:f.at-180});}f.add('e');const a=await f.tick();assert.equal(a.blocked,4);assert.equal(a.created,0);assert.equal((await f.tick(a.nextCursor)).created,1);assert.equal(f.count(),5);});
-test('revoked, expired and future schedules excluded',async t=>{const f=fixture(t);const s=f.add('revoked');f.service.revoke(s,1);f.add('expired');f.db.exec('UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id=\'expired\'');f.add('future',f.at+60);assert.equal((await f.tick()).scanned,0);assert.equal(f.count(),0);});
+test('revoked and future schedules excluded; expired candidate blocked',async t=>{const f=fixture(t);const s=f.add('revoked');f.service.revoke(s,1);f.add('expired');f.db.exec('UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id=\'expired\'');f.add('future',f.at+60);const out=await f.tick();assert.equal(out.scanned,1);assert.equal(out.blocked,1);assert.equal(f.batches.length,0);assert.equal(f.reads(),1);assert.equal(f.count(),0);});
 test('revocation race rolls back and permits next independent schedule',async t=>{const f=fixture(t);const s=f.add('a');f.add('b');f.api.beforeBatch=()=>{f.api.beforeBatch=null;f.service.revoke(s,1);};const out=await f.tick();assert.equal(out.unconfirmed,1);assert.equal(out.created,1);assert.equal(f.count(),1);});
 test('database clock rejects stale or future server tick before writes',async t=>{const f=fixture(t);f.add('a',f.at-180);const out=await f.tick(null,f.at-120);assert.equal(out.unconfirmed,1);assert.equal(f.count(),0);assert.equal((await f.tick(null,f.at+60)).unconfirmed,1);assert.equal(f.count(),0);});
 
@@ -58,4 +58,33 @@ test('retention rolls back when checkpoint release fails',async t=>{
  const f=fixture(t);abandoned(f,'abandoned',f.at-90000);f.env.BOR_CORE_AUTOMATION_RETENTION_ENABLED='true';
  f.db.exec("CREATE TRIGGER deny_checkpoint BEFORE UPDATE ON core_automation_tick_state WHEN NEW.lease_id IS NULL BEGIN SELECT RAISE(IGNORE); END;");
  await assert.rejects(runD1AutomationCheckpoint(f.env,{now:()=>f.at}));assert.equal(proposalCount(f),1);
+});
+
+
+test('expired and missing consent windows advance the durable cursor without writes to tasks',async t=>{
+ const f=fixture(t);
+ for(let i=0;i<8;i++)f.add('expired:'+i);
+ f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id LIKE 'expired:%'");
+ f.add('missing');f.db.exec("DELETE FROM core_automation_consents WHERE schedule_id='missing'");
+ f.add('valid');
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at});
+ for(let i=0;i<2;i++){
+  const out=await run();assert.equal(out.scanned,4);assert.equal(out.blocked,4);assert.equal(out.created,0);assert.equal(f.count(),0);
+ }
+ const last=await run();assert.equal(last.scanned,2);assert.equal(last.blocked,1);assert.equal(last.created,1);assert.equal(f.count(),1);
+ assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);
+ assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0),27);
+});
+test('bounded scan uses due index before consent join and seeks through equal-due keys',async t=>{
+ const f=fixture(t);for(let i=0;i<12;i++)f.add('expired:'+String(i).padStart(2,'0'));
+ f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1");f.add('valid');
+ const queries=[],prepare=f.api.prepare;f.api.prepare=function(sql){const original=prepare.call(this,sql);if(!sql.includes('AS eligible'))return original;return {bind(...args){queries.push({sql,args});return original.bind(...args);}};};
+ let cursor=null;
+ for(let i=0;i<3;i++){const out=await f.tick(cursor);assert.equal(out.scanned,4);assert.equal(out.blocked,4);assert.equal(out.created,0);cursor=out.nextCursor;}
+ const last=await f.tick(cursor);assert.equal(last.created,1);assert.equal(last.nextCursor,null);assert.equal(f.reads(),5);assert.deepEqual(f.batches,[8]);
+ for(const {sql,args} of queries){
+  const plan=f.db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(r=>r.detail);
+  assert.ok(plan.some(x=>x.includes('core_automation_due_scan')));
+  assert.ok(plan.some(x=>x.includes('LEFT-JOIN')));
+ }
 });
