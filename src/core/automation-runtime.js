@@ -1,10 +1,12 @@
 // Server entrypoint for the zero-cost review pilot. Flags default off.
 // No scheduled trigger or deployment configuration is installed here.
+import {handleD1AutomationList} from './automation/core-d1-automation-list.js';
 import {handleD1AutomationRoute} from './automation/core-d1-automation-route.js';
 import {runD1AutomationCheckpoint} from './automation/core-d1-automation-checkpoint.js';
 export const AUTOMATION_REVIEW_CRON='7,17,27,37,47,57 * * * *';
 export function maybeHandleAutomationHttp(request,env,options){
  const path=new URL(request.url).pathname;
+ if(path==='/api/core/automations/list')return handleD1AutomationList(request,env,options);
  if(path!=='/api/core/automations'&&!path.startsWith('/api/core/automations/'))return null;
  return handleD1AutomationRoute(request,env,options);
 }
