@@ -74,9 +74,19 @@ test('separate tasks share existing account cap; task deletion does not refund c
 });
 
 function recordFinish(f,claim,taskId='t1',outcome='succeeded',admissionRef=claim.operation_key){
- const s={...scope,taskId};
- f.journal.append(s,'start',{taskId,expectedRevision:0,type:'start',stepId:'s1',runId:'run:'+taskId,admissionRef});
- f.journal.append(s,'finish',{taskId,expectedRevision:1,type:'finish',stepId:'s1',runId:'run:'+taskId,receiptRef:'receipt:'+taskId,outcome});
+ // Seed intentionally invalid historical metadata directly; the hardened
+ // journal must no longer be usable to manufacture these negative fixtures.
+ const keys=[scope.userId,scope.workspaceId,taskId];
+ const events=[{taskId,expectedRevision:0,type:'start',stepId:'s1',runId:'run:'+taskId,admissionRef},
+   {taskId,expectedRevision:1,type:'finish',stepId:'s1',runId:'run:'+taskId,receiptRef:'receipt:'+taskId,outcome}];
+ f.db.exec('BEGIN IMMEDIATE');
+ try{
+  for(const [i,event] of events.entries()){
+   f.db.prepare('UPDATE core_task_journals SET revision=? WHERE user_id=? AND workspace_id=? AND task_id=?').run(i+1,...keys);
+   f.db.prepare('INSERT INTO core_task_events VALUES (?,?,?,?,?,?)').run(...keys,i+1,event.type,JSON.stringify(event));
+  }
+  f.db.exec('COMMIT');
+ }catch(error){f.db.exec('ROLLBACK');throw error;}
 }
 async function verifiedFinish(f,taskId='t1'){
  f.start().record(session,{...target,taskId});
