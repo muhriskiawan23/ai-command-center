@@ -39,6 +39,10 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
     assets: structuredClone(source.assets),
     d1_databases: [{binding: 'DB', database_name: 'bor-ai-v3-isolated-staging-20261130', database_id: STAGE_DB, migrations_dir: 'migrations'}],
     vars: {
+      // F7 review pilot requires separate approval for HTTP, ticks and retention.
+      BOR_CORE_AUTOMATIONS_ENABLED: 'false',
+      BOR_CORE_AUTOMATION_TICK_ENABLED: 'false',
+      BOR_CORE_AUTOMATION_RETENTION_ENABLED: 'false',
       BOR_VOICE_ENABLED: 'false',
       BOR_WEB_SEARCH_MODE: 'off',
       SEARCH_PROVIDER: 'disabled',
