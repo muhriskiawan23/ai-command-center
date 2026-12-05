@@ -17,6 +17,7 @@ export async function handleCoreTaskDetail(request,env,{getSession}={}){
   if(typeof limit?.success!=='boolean')throw Error('task_detail_unavailable');
   if(!limit.success)return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
   const summary=await readTaskJournalSummary(env.DB,{userId:user.id,workspaceId,taskId});
+  if((await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat tugas.'},401);
   return summary?json({version:1,task:summary}):json({error:'Tugas tidak ditemukan.'},404);
  }catch{return json({error:'Detail tugas belum tersedia.',code:'core_task_detail_unavailable'},503);}
 }
