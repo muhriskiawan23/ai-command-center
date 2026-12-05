@@ -134,3 +134,31 @@ test('provider failure or no-effect claim cannot become definitive result',async
  begin(j);const result=await finish(j);
  assert.equal(result.status,'reconciliation_required');assert.equal(row(db).evidence_digest,null);
 });
+
+function injectLegacyReview(db){
+ const saved=db.prepare('SELECT plan_json FROM core_task_journals WHERE task_id=?').get(scope.taskId);
+ const steps=JSON.parse(saved.plan_json);
+ steps.push({id:'review',capability:'automations',action:'automations.review_due',dependsOn:[]});
+ db.prepare('UPDATE core_task_journals SET plan_json=? WHERE task_id=?').run(JSON.stringify(steps),scope.taskId);
+}
+test('legacy mixed review rejects signed Forge receipt before independent provider verification',async t=>{
+ let calls=0;
+ const {db,j}=fixture(t,{verifyEffect:async()=>{calls++;return true;}});
+ begin(j);injectLegacyReview(db);
+ const before=j.read(scope);
+ await assert.rejects(()=>finish(j),/automation_review_adapter_required/);
+ assert.equal(calls,0);assert.deepEqual(j.read(scope),before);
+ assert.equal(row(db).finish_revision,null);assert.equal(row(db).evidence_digest,null);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_outbox').get().n,3);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('reserved review introduced during verification still blocks final receipt transaction',async t=>{
+ let calls=0;
+ const {db,j}=fixture(t,{verifyEffect:async()=>{calls++;injectLegacyReview(db);return true;}});
+ begin(j);
+ await assert.rejects(()=>finish(j),/automation_review_adapter_required/);
+ assert.equal(calls,1);assert.equal(j.read(scope).revision,3);
+ assert.equal(row(db).finish_revision,null);assert.equal(row(db).evidence_digest,null);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_outbox').get().n,3);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});

@@ -38,5 +38,5 @@ test('invalid context, task identity and mismatched capability namespace rejecte
  const s=initial();assert.throws(()=>ready(s,{context:{...context,taskId:'other'}}),/invalid_scheduler_context/);
  assert.throws(()=>ready(s,{context:{...context,maxSteps:1}}),/invalid_scheduler_context/);
  const bad=createTaskState('t1',buildTaskPlan([{id:'x',capability:'chat',action:'research.example',dependsOn:[]}]));
- assert.equal(ready(bad).steps[0].disposition,'unknown_action');
+ assert.equal(ready(bad).status,'reconciliation_required');assert.deepEqual(ready(bad).steps,[]);
 });
