@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createStudioReportStore} from '../src/core/studio-report-store.js';
+const sha=x=>createHash('sha256').update(x).digest('hex'),token='A'.repeat(43),other='B'.repeat(43),origin='https://fixture.example.invalid';
+const input={conversationId:'fixture-chat',responseId:1},workspace='chat:'+input.conversationId,producer='chat-research:1',studio='chat-studio:1',task='chat-report:1',receipt='chat-response:1';
+const request=(value=token,site=origin)=>new Request(origin+'/report',{method:'POST',headers:{Origin:site,Cookie:'__Host-borai_session='+value}});
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+ db.exec(readFileSync(new URL('../migrations/0001_auth_and_chat.sql',import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-artifact-handoff.sql','core-research-evidence.sql','core-chat-research.sql','core-studio-reports.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ const at=db.prepare('SELECT unixepoch() t').get().t;
+ for(const [u,v] of [['owner',token],['other',other]]){db.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)').run(u,u+'@example.invalid',at-100,at-100);db.prepare('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)').run(sha(v),u,at-100,at+600);}
+ db.prepare('INSERT INTO conversations(id,user_id,created_at,updated_at) VALUES(?,?,?,?)').run(input.conversationId,'owner',at,at);
+ db.prepare('INSERT INTO messages(id,conversation_id,user_id,role,content,created_at) VALUES(?,?,?,?,?,?)').run(1,input.conversationId,'owner','assistant','private original answer',at);
+ db.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run(workspace,'owner','Fixture',at);
+ for(const id of [producer,studio])db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(id,'owner',workspace,id,at);
+ db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,2)').run('owner',workspace,producer,JSON.stringify([{id:'record-evidence',capability:'research',action:'research.record_evidence',dependsOn:[]}]));
+ for(const [i,e] of [{taskId:producer,type:'start',expectedRevision:0,stepId:'record-evidence',runId:'record:1',admissionRef:receipt},{taskId:producer,type:'finish',expectedRevision:1,stepId:'record-evidence',runId:'record:1',receiptRef:receipt,outcome:'succeeded'}].entries())db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run('owner',workspace,producer,i+1,i?'finish':'start',JSON.stringify(e));
+ const evidence=JSON.stringify({version:1,provider:'tavily',status:'partial',sources:[{sourceId:1,coverage:'citation_only',truncated:false}],excludedCount:1});
+ const artifactId='research:'+sha(JSON.stringify(['owner',workspace,producer,2,receipt])),digest=sha(evidence);
+ db.prepare("INSERT INTO core_artifacts VALUES(?,?,?,?,'research',?)").run(artifactId,'owner',workspace,producer,at);
+ db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,1,?,2,?)').run('owner',workspace,artifactId,producer,digest);
+ db.prepare('INSERT INTO core_research_evidence VALUES(?,?,?,1,?)').run('owner',workspace,artifactId,evidence);
+ db.prepare('INSERT INTO core_chat_research VALUES(?,?,?,?,?,?,?,?)').run(1,'owner',input.conversationId,workspace,producer,studio,artifactId,digest);
+ const api={beforeBatch:null,batches:[],prepare(sql){return {bind(...args){return {sql,args,first:async()=>db.prepare(sql).get(...args)??null};}};},async batch(items){api.beforeBatch?.();api.batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))stmt.all(...args);else stmt.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const service=createStudioReportStore(api,{now:()=>at});const save=(req=request(),data=input)=>service.save(req,data);
+ const count=()=>db.prepare('SELECT count(*) n FROM core_studio_reports').get().n;
+ return {db,api,save,count};
+}
+test('explicit save persists one version and exact task completion; replay is identical',async t=>{const f=fixture(t);const a=await f.save(),b=await f.save();assert.deepEqual(a,b);assert.equal(a.version,1);assert.equal(a.taskId,task);assert.equal(f.count(),1);const row=f.db.prepare('SELECT * FROM core_studio_reports').get();assert.equal(sha(row.report_text),a.digest);assert.equal(Buffer.byteLength(row.report_text),a.bytes);assert.match(row.report_text,/Referensi sitasi saja/);assert.doesNotMatch(row.report_text,/private original answer/);assert.equal(f.db.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(task).revision,2);assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(task).n,2);assert.deepEqual(f.api.batches,[11,11]);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);});
+test('wrong owner, origin, or extra client claims cannot save',async t=>{const f=fixture(t);assert.equal(await f.save(request(other)),null);assert.equal(await f.save(request(token,'https://other.invalid')),null);await assert.rejects(f.save(request(),{...input,userId:'owner'}),/invalid_report_target/);assert.equal(f.count(),0);});
+test('changed source digest or incomplete journal blocks save',async t=>{const f=fixture(t);f.db.exec("UPDATE core_research_evidence SET evidence_json='{}'");await assert.rejects(f.save(),/source_integrity_failed/);f.db.exec("UPDATE core_task_journals SET revision=1 WHERE task_id='chat-research:1'");assert.equal(await f.save(),null);assert.equal(f.count(),0);});
+test('source mutation or session revocation before transaction rolls back all report rows',async t=>{for(const sql of ["UPDATE core_research_evidence SET evidence_json='{}'","DELETE FROM sessions WHERE user_id='owner'"]){const f=fixture(t);f.api.beforeBatch=()=>f.db.exec(sql);await assert.rejects(f.save());assert.equal(f.count(),0);assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks WHERE id=?').get(task).n,0);}});
+test('source deletion cascades to report, task and artifact without orphan rows',async t=>{for(const sql of ["DELETE FROM messages WHERE id=1","DELETE FROM core_research_evidence"]){const f=fixture(t);const saved=await f.save();assert.ok(saved);f.db.exec(sql);assert.equal(f.count(),0);assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks WHERE id=?').get(task).n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM core_artifacts WHERE id=?').get(saved.artifactId).n,0);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);}});
+test('conflicting saved payload cannot be silently overwritten on replay',async t=>{const f=fixture(t);await f.save();f.db.exec("UPDATE core_studio_reports SET report_text='changed'");await assert.rejects(f.save());assert.equal(f.db.prepare('SELECT report_text FROM core_studio_reports').get().report_text,'changed');assert.equal(f.count(),1);});
