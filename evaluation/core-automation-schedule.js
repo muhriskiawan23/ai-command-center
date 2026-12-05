@@ -1,5 +1,5 @@
 // Offline SQLite pilot: authenticated server adapters must independently verify
-// owner and consent. Only enqueues a zero-spend review task; never executes it.
+// owner and consent. Only enqueues and records explicit review acknowledgement; no external execution.
 import {createHash} from 'node:crypto';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 // Pilot policy: explicit consent valid for at most 30 days. All timestamps
@@ -16,14 +16,20 @@ export function createAutomationSchedule(db){
  // An unexpected or started journal is not proof that an effect has stopped.
  const latest=k=>db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? ORDER BY due_at DESC LIMIT 1').get(...k);
  const taskWhere='user_id=? AND workspace_id=? AND task_id=?';
+ const completion=taskId=>[
+  {taskId,expectedRevision:0,type:'start',stepId:'review',runId:'review:'+taskId,admissionRef:'owner-ack:'+taskId},
+  {taskId,expectedRevision:1,type:'finish',stepId:'review',runId:'review:'+taskId,receiptRef:'reviewed:'+taskId,outcome:'succeeded'}
+ ];
+ const resolved=state=>state==='cancelled'||state==='succeeded';
  const cancellation=taskId=>JSON.stringify({taskId,expectedRevision:0,type:'cancel_requested'});
  function status(k,taskId){
   const keys=[k[0],k[1],taskId];
   const row=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+taskWhere).get(...keys);
   if(!row||row.plan_json!==plan)return 'unverified';
-  const events=db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+taskWhere+' ORDER BY revision LIMIT 2').all(...keys);
+  const events=db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+taskWhere+' ORDER BY revision LIMIT 3').all(...keys);
   if(row.revision===0&&events.length===0)return 'pending';
   if(row.revision===1&&events.length===1&&events[0].revision===1&&events[0].event_id==='automation-cancel'&&events[0].event_json===cancellation(taskId))return 'cancelled';
+  if(row.revision===2&&events.length===2&&completion(taskId).every((e,i)=>events[i].revision===i+1&&events[i].event_id===['review-start','review-finish'][i]&&events[i].event_json===JSON.stringify(e)))return 'succeeded';
   return 'unverified';
  }
  function cancel(k,taskId){
@@ -58,7 +64,7 @@ export function createAutomationSchedule(db){
    if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||expectedVersion===Number.MAX_SAFE_INTEGER||!validConsent(c))throw Error('invalid_renewal');
    return tx(()=>{
     const row=get(k);if(!row||row.revoked!==1||row.consent_version!==expectedVersion||!consentMatches(k,row))return null;
-    const last=latest([...k,expectedVersion]);if(last&&status(k,last.task_id)!=='cancelled')return null;
+    const last=latest([...k,expectedVersion]);if(last&&!resolved(status(k,last.task_id)))return null;
     if(db.prepare('SELECT 1 FROM core_automation_consents WHERE user_id=? AND consent_ref=?').get(k[0],c.consentRef))return null;
     const version=expectedVersion+1;
     recordConsent(k,version,c);
@@ -91,6 +97,25 @@ export function createAutomationSchedule(db){
     return Object.freeze({taskId:occurrence.task_id,status:cancel(k,occurrence.task_id)});
    });
   },
+  // This records the owner's explicit acknowledgement of the fixed review
+  // reminder, not a provider result or permission to execute a connector.
+  acknowledgeReview(s,{expectedVersion,expectedDue,now}={}){
+   const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now))throw Error('invalid_occurrence');
+   return tx(()=>{
+    const row=get(k);if(!row||row.revoked!==0||row.consent_version!==expectedVersion)return null;
+    const consent=consentMatches(k,row);
+    if(!consent||now<expectedDue||expectedDue<consent.first_due||now>=consent.expires_at||(expectedDue-consent.first_due)%row.interval_seconds!==0)return null;
+    const occurrence=db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? AND due_at=?').get(...k,expectedVersion,expectedDue);
+    if(!occurrence)return null;
+    const taskId=occurrence.task_id, state=status(k,taskId);
+    if(state==='succeeded')return Object.freeze({taskId,status:state,replayed:true});
+    if(state!=='pending')return null;
+    const keys=[k[0],k[1],taskId];
+    for(const [i,event] of completion(taskId).entries())db.prepare('INSERT INTO core_task_events(user_id,workspace_id,task_id,revision,event_id,event_json) VALUES(?,?,?,?,?,?)').run(...keys,i+1,['review-start','review-finish'][i],JSON.stringify(event));
+    if(db.prepare('UPDATE core_task_journals SET revision=2 WHERE '+taskWhere+' AND revision=0').run(...keys).changes!==1||status(k,taskId)!=='succeeded')throw Error('review_unverified');
+    return Object.freeze({taskId,status:'succeeded',replayed:false});
+   });
+  },
   enqueueDue(s,{expectedVersion,expectedDue,now}={}){
    const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now))throw Error('invalid_occurrence');
    return tx(()=>{
@@ -100,10 +125,10 @@ export function createAutomationSchedule(db){
     const previous=db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? AND due_at=?').get(...k,expectedVersion,expectedDue);
     if(previous)return Object.freeze({taskId:previous.task_id,replayed:true});
     if(row.next_due!==expectedDue||now<expectedDue)return null;
-    // This pending-only pilot does not know how to execute or reconcile a task.
+    // An unresolved review blocks subsequent occurrences.
     // Never accumulate an unbounded queue behind an unresolved occurrence.
     const last=latest([...k,expectedVersion]);
-    if(last&&status(k,last.task_id)!=='cancelled')return null;
+    if(last&&!resolved(status(k,last.task_id)))return null;
     // Coalesce missed slots; no backlog burst. Exactly one pending review task.
     const next=expectedDue+(Math.floor((now-expectedDue)/row.interval_seconds)+1)*row.interval_seconds;
     if(!time(next)||next<=now)throw Error('schedule_overflow');
