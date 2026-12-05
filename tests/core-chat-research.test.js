@@ -9,7 +9,7 @@ const origin = 'https://bor.example';
 const question = 'Cari berita terbaru tentang penelitian AI';
 const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
 
-function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false } = {}) {
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false } = {}) {
   const DB = createD1();
   t.after(() => DB.sqlite.close());
   if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
@@ -17,7 +17,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   const other = seedSession(DB, { id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;
   const env = {
-    DB, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    DB, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
     BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
     BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
     SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
@@ -159,4 +159,29 @@ test('source removal after preflight aborts the atomic publication without delet
     assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
   }
   assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM messages WHERE id=?').get(result.responseId).n, 1);
+});
+
+test('explicit Studio inspection records a scoped no-spend completion exactly once',async t=>{
+ const {chat,fetch,DB,other,searchCalls}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();
+ assert.equal(saved.researchEvidenceAvailable,true);
+ const taskId='chat-studio:'+saved.responseId;
+ const head=()=>DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision;
+ const events=()=>DB.sqlite.prepare('SELECT count(*) AS n FROM core_task_events WHERE task_id=?').get(taskId).n;
+ assert.equal(head(),0);
+ assert.equal((await fetch(studio(saved))).status,200);assert.equal(head(),0);
+ assert.equal((await fetch(studio(saved),other,{method:'POST'})).status,404);assert.equal(head(),0);
+ const results=await Promise.all([fetch(studio(saved),undefined,{method:'POST'}),fetch(studio(saved),undefined,{method:'POST'})]);
+ for(const response of results){assert.equal(response.status,200);assert.deepEqual((await response.json()).task,{taskId,revision:2,status:'succeeded'});}
+ assert.equal(head(),2);assert.equal(events(),2);assert.equal(searchCalls(),1);
+ const detail=await fetch('/api/core/tasks/detail?'+new URLSearchParams({workspaceId:'chat:'+saved.conversationId,taskId}));
+ assert.equal(detail.status,200);assert.equal((await detail.json()).task.status,'succeeded');
+});
+test('Studio inspection gate remains off by default and refuses a corrupted target',async t=>{
+ const disabled=fixture(t);const first=await (await disabled.chat()).json();
+ assert.equal((await disabled.fetch(studio(first),undefined,{method:'POST'})).status,405);
+ const {chat,fetch,DB}=fixture(t,{inspect:true});const saved=await (await chat()).json();
+ DB.sqlite.prepare('UPDATE core_task_journals SET revision=1 WHERE task_id=?').run('chat-studio:'+saved.responseId);
+ assert.equal((await fetch(studio(saved),undefined,{method:'POST'})).status,503);
+ assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_task_events WHERE task_id=?').get('chat-studio:'+saved.responseId).n,0);
 });
