@@ -99,3 +99,40 @@ jobs:
           NODE
       - name: Compile isolated full app (dry-run only)
         run: npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false --config wrangler.v3-app-staging.generated.jsonc --outdir .wrangler/v3-no-spend-preview
+
+      - name: Package verified no-spend preview (no deployment)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/bor-core-unified-ecosystem-20261204'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=.wrangler/v3-preview-artifact
+          build=.wrangler/v3-no-spend-preview
+          config=wrangler.v3-app-staging.generated.jsonc
+          test -d "$build" && test -f "$config"
+          test ! -e "$pkg"
+          # Only package regular build files; never follow links or collect environment files.
+          if find "$build" -mindepth 1 ! -type d ! -type f -print -quit | grep -q .; then
+            echo 'Unexpected build entry' >&2; exit 1
+          fi
+          if find "$build" -type f ! -name '*.js' ! -name '*.mjs' ! -name '*.map' ! -name 'README.md' -print -quit | grep -q .; then
+            echo 'Unexpected build file type' >&2; exit 1
+          fi
+          if ! find "$build" -type f \( -name '*.js' -o -name '*.mjs' \) -print -quit | grep -q .; then
+            echo 'Missing compiled Worker' >&2; exit 1
+          fi
+          mkdir -p "$pkg/worker"
+          cp -R "$build/." "$pkg/worker/"
+          cp "$config" "$pkg/staging-config.json"
+          git archive HEAD public | tar -xf - -C "$pkg"
+          diff -qr public "$pkg/public"
+          node --input-type=module -e 'import {writeFileSync} from "node:fs"; import {execFileSync} from "node:child_process"; const checkedOutSha=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(); if(!/^[a-f0-9]{40}$/.test(checkedOutSha)) throw Error("invalid checkout SHA"); writeFileSync(process.argv[1],JSON.stringify({version:1,checkedOutSha,githubSha:process.env.GITHUB_SHA??null,runId:process.env.GITHUB_RUN_ID??null,wranglerVersion:"4.165.0",purpose:"staging-dry-run-only"},null,2)+"\n")' "$pkg/build.json"
+          (cd "$pkg"; { find public worker -type f -print0; printf '%s\0' staging-config.json build.json; } | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+
+      - name: Retain staging dry-run bundle for authorized review
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/bor-core-unified-ecosystem-20261204'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: v3-no-spend-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .wrangler/v3-preview-artifact/
+          if-no-files-found: error
+          retention-days: 3
