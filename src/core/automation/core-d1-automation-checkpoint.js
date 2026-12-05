@@ -31,7 +31,21 @@ export async function runD1AutomationCheckpoint(env,{now=()=>Math.floor(Date.now
  const out=await tickD1AutomationReviews(env,{cursor,now:()=>t});
  if(!out)throw Error('tick_checkpoint_unconfirmed');
  const next=out.nextCursor===null?null:JSON.stringify(out.nextCursor);parseCursor(next);
+ // Opt-in maintenance: remove at most 32 abandoned proposals after a 24-hour
+ // grace period. Keep confirmed proposals, receipts, consent history and tasks.
+ // The candidate scan is bounded even if inconsistent references prevent deletion.
+ // Cleanup shares the exact checkpoint release transaction and clock fence.
+ const maintenance=env.BOR_CORE_AUTOMATION_RETENTION_ENABLED==='true'&&t>=86400?[
+  p(`DELETE FROM core_automation_consent_proposals AS proposal
+   WHERE proposal.consent_ref IN (SELECT consent_ref FROM core_automation_consent_proposals
+    WHERE confirmed_at IS NULL AND expires_at<=? ORDER BY expires_at,consent_ref LIMIT 32)
+   AND proposal.confirmed_at IS NULL AND proposal.expires_at<=?
+   AND NOT EXISTS (SELECT 1 FROM core_automation_consent_receipts r WHERE r.consent_ref=proposal.consent_ref)
+   AND NOT EXISTS (SELECT 1 FROM core_automation_consents c WHERE c.user_id=proposal.user_id AND c.consent_ref=proposal.consent_ref)
+   AND unixepoch()>=? AND unixepoch()<?`,t-86400,t-86400,t,until)
+ ]:[];
  await batch([
+  ...maintenance,
   p(`UPDATE core_automation_tick_state SET cursor_json=?,lease_id=NULL,lease_until=NULL WHERE ${exact} AND unixepoch()>=? AND unixepoch()<?`,next,g,old.cursor_json,lease,until,t,until),
   guard(`EXISTS (SELECT 1 FROM core_automation_tick_state WHERE ${exact}) AND unixepoch()>=? AND unixepoch()<?`,g,next,null,null,t,until)
  ]);
