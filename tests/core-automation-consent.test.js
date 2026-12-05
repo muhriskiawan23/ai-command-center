@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createAutomationConsentReceiptStore} from '../evaluation/core-automation-consent.js';
+import {createAutomationController} from '../evaluation/core-automation-controller.js';
+import {createAutomationSchedule} from '../evaluation/core-automation-schedule.js';
+const intent={version:1,userId:'owner',workspaceId:'workspace',scheduleId:'schedule',sessionRef:'session-1',action:'automation.create',expectedVersion:0,consentRef:'receipt-1',intervalSeconds:60,firstDue:100,expiresAt:1000,taskAction:'automations.review_due',maxCostMicroUsd:0};
+const input={workspaceId:'workspace',scheduleId:'schedule',expectedVersion:0,consentRef:'receipt-1',intervalSeconds:60,firstDue:100,expiresAt:1000};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('owner'),('other');");
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-automation-schedule.sql','core-automation-consent.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES('workspace','owner','Fixture',0)");
+ return {db,store:createAutomationConsentReceiptStore(db)};
+}
+test('receipt binds exact intent and is consumed once',t=>{const {db,store}=fixture(t);assert.match(store.recordVerifiedConsent(intent,10,60),/^[a-f0-9]{64}$/);for(const change of [{sessionRef:'session-2'},{scheduleId:'other'},{userId:'other'},{workspaceId:'other'},{intervalSeconds:120},{firstDue:101},{expiresAt:1001},{action:'automation.renew',expectedVersion:1}])assert.equal(store.consumeVerifiedConsent({...intent,...change},20),false);assert.equal(store.consumeVerifiedConsent(intent,20),true);assert.equal(store.consumeVerifiedConsent(intent,21),false);assert.equal(db.prepare('SELECT consumed_at FROM core_automation_consent_receipts').get().consumed_at,20);assert.throws(()=>store.recordVerifiedConsent(intent,22,60));});
+test('freshness window denies early and expiry boundary',t=>{const {store}=fixture(t);store.recordVerifiedConsent(intent,10,60);assert.equal(store.consumeVerifiedConsent(intent,9),false);assert.equal(store.consumeVerifiedConsent(intent,60),false);assert.equal(store.consumeVerifiedConsent(intent,61),false);});
+test('issuer refuses unbounded, foreign, malformed or paid intents',t=>{const {store}=fixture(t);for(const x of [{...intent,userId:'other'},{...intent,maxCostMicroUsd:1},{...intent,taskAction:'forge.merge'},{...intent,expiresAt:2592011},{...intent,extra:'x'}])assert.throws(()=>store.recordVerifiedConsent(x,10,60));assert.throws(()=>store.recordVerifiedConsent(intent,0,61));});
+test('real controller consumes exact persisted receipt and cannot replay',async t=>{const {db,store}=fixture(t);store.recordVerifiedConsent(intent,0,60);const controller=createAutomationController({service:createAutomationSchedule(db),now:()=>10,authenticateSession:async()=>({kind:'user',subjectId:'owner',sessionRef:'session-1',expiresAt:2000}),verifyConsent:store.consumeVerifiedConsent});assert.equal(await controller.create('transport',{...input,firstDue:101}),null);assert.equal(await controller.create('transport',input),1);assert.equal(await controller.create('transport',input),null);assert.equal(db.prepare('SELECT COUNT(*) n FROM core_automation_consents').get().n,1);assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);});
+test('session change after receipt consumption fails closed without restoring receipt',async t=>{const {db,store}=fixture(t);store.recordVerifiedConsent(intent,0,60);let reads=0;const controller=createAutomationController({service:createAutomationSchedule(db),now:()=>10,authenticateSession:async()=>({kind:'user',subjectId:'owner',sessionRef:++reads===1?'session-1':'session-2',expiresAt:2000}),verifyConsent:store.consumeVerifiedConsent});assert.equal(await controller.create('transport',input),null);assert.equal(store.consumeVerifiedConsent(intent,11),false);assert.equal(db.prepare('SELECT COUNT(*) n FROM core_automation_schedules').get().n,0);});
