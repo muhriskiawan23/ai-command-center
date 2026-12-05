@@ -45,5 +45,19 @@ Immediately before any provisioning, record the Workers plan and D1 count/limit 
 
 Set `BOR_PILOT_ACCOUNT_ID` to the independently verified account ID and run `node scripts/check-core-pilot-d1-capacity.mjs /path/to/snapshot.json`. The script returns exit 1 on full quota, conflicting counts, stale evidence over five minutes, or unverifiable inputs. Exit 0 records that a slot was visible at the two observations. This read-only check performs no API requests, authenticates no inputs, and reserves no quota. Refresh immediately before creating the database. Keep the local input uncommitted. The result carries no approval to provision, reuse, or delete any database. All of the pilot's other authorization, ingress, usage, telemetry and cleanup requirements still apply.
 
+## F7 retention progress gate (local audit, v10 39ee8b7b)
+The optional retention statement limits the indexed candidate scan to 32 old unconfirmed proposals, then excludes proposals referenced by receipts or consent history. This intentionally preserves audit records, but inconsistent referenced/unconfirmed records at the head of the index can prevent later abandoned proposals from being reached. A focused Python SQLite 3.46.1 in-memory harness using the exact DELETE predicate and a reduced synthetic schema reproduced the following outcomes across 50 passes per case (40 later abandoned proposals in each case):
+
+| Older preserved proposals | Remaining after pass 1 | Pass 2 | Pass 50 |
+| --- | ---: | ---: | ---: |
+| 0 | 8 | 0 | 0 |
+| 31 | 39 | 38 | 0 |
+| 32 | 40 | 40 | 40 |
+| 40 | 40 | 40 | 40 |
+
+All preserved proposals remained intact. These are synthetic inconsistent-reference cases, not proof that normal confirmation creates such records or that any deployed database contains them. This is a cleanup liveness limitation, not evidence of unauthorized deletion, scheduler dispatch failure, or a live incident.
+
+Keep `BOR_CORE_AUTOMATION_RETENTION_ENABLED` off for release readiness until the limitation is addressed and bounded resource usage is verified. Do not delete audit references to unblock the scan, or simply move the anti-joins ahead of LIMIT without measuring worst-case rows scanned. A proposed offline design is an independent durable retention keyset cursor (expiry, consent ref), atomically advanced with the existing checkpoint and reset only at end of scan. It must preserve references, maintain a bounded candidate window, recover after lease failure, and require separate schema review before any migration. Test at least 32/64 protected rows ahead of eligible rows, equal expiry, receipt/history references, cross-owner isolation, crash/replay, clock and consent boundaries, and full statement/row/CPU/memory budgets. No new retention activation or schema migration is approved by this note. G7 remains open.
+
 ## Exit criteria
 Sealed inventory and protected pilot are different states. Protected readiness requires all relevant checks above with exact candidate evidence, no-spend and isolation preserved. This document is not a deployment command or permission grant. Current state: NOT READY (stale deployment, 11 missing flags, incomplete enforcement/rollback/resource evidence, canonical CI pending).
