@@ -1,5 +1,6 @@
 // BOR-010: read-only next-step classifier over a trusted journal snapshot.
 // No execution permission, reservation, clock scheduling or external dispatch.
+import {CORE_CHANNELS} from './contracts.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const integer=x=>Number.isSafeInteger(x)&&x>=0;
 // Revalidate registry metadata at the classifier boundary; a registry adapter is
@@ -9,7 +10,7 @@ const validDescriptor=d=>d?.version===1&&id(d.key)&&id(d.permission)&&
   ['read','write','execute','financial'].includes(d.effect)&&integer(d.maxCostMicroUsd)&&
   d.requiresApproval===(d.effect!=='read');
 export function inspectTaskReadiness({context,state,registry,now,allowedPermissions}={}){
-  if(context?.version!==1||state?.version!==1||context.principal?.kind!=='user'||
+  if(context?.version!==1||state?.version!==1||context.principal?.kind!=='user'||!CORE_CHANNELS.includes(context.channel)||
      !id(context.principal.subjectId)||!id(context.workspaceId)||!id(context.taskId)||context.taskId!==state.taskId||
      !integer(now)||!integer(context.deadlineAt)||!integer(context.maxCostMicroUsd)||
      !integer(state.revision)||!Array.isArray(state.steps)||!integer(context.maxSteps)||
