@@ -1,4 +1,5 @@
-import {test,expect,openSettings,drawerMode,loginAs} from './fixtures.js';
+import {test,expect,openSettings,drawerMode,loginAs,seedSession} from './fixtures.js';
+import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
 async function enter(page,app){await page.goto(app.url);await page.locator('#continueGuest').click();await expect(page.locator('#prompt')).toBeVisible();}
 test('workspace uses the original logo, readable light surfaces and a bounded viewport',async({page,app})=>{
  await enter(page,app);
@@ -229,6 +230,48 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
   await page.locator('#coreTasksRefresh').click();
   await expect(page.locator('#coreTasksList')).toContainText('Dibatalkan');
   expect(app.aiCalls).toHaveLength(0);
+ });
+ test.describe('shared journal on the real Worker and isolated migrated SQLite',()=>{
+  test.use({harnessOptions:{extraEnv:{BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true'}}});
+  test('cross-capability journal is visible only to its owner; inconsistent state clears the UI',async({page,app,context})=>{
+   await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+   seedSession(app.db,{id:'other-owner',email:'other@example.test'});
+   const db=app.db.sqlite;
+   db.exec(loadCoreResearchStagingMigration().sql);
+   const now=Math.floor(Date.now()/1000);
+   const put=(owner,workspace,task,steps,events)=>{
+    db.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run(workspace,owner,'Synthetic workspace',now);
+    db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(task,owner,workspace,'request-'+task,now);
+    db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run(owner,workspace,task,JSON.stringify(steps),events.length);
+    for(const [i,event] of events.entries())db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,workspace,task,i+1,'event-'+i,JSON.stringify({taskId:task,expectedRevision:i,...event}));
+   };
+   const plan=[{id:'research',capability:'research',action:'research.synthesize',dependsOn:[]},{id:'forge',capability:'forge',action:'forge.merge',dependsOn:['research']}];
+   put('tasks-owner','owned-workspace','owned-workflow',plan,[
+    {type:'start',stepId:'research',runId:'private-run',admissionRef:'private-admission'},
+    {type:'finish',stepId:'research',runId:'private-run',receiptRef:'private-receipt',outcome:'succeeded'},
+    {type:'wait_for_approval',stepId:'forge'}
+   ]);
+   put('other-owner','other-workspace','foreign-workflow',plan,[]);
+   await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+   const list=page.locator('#coreTasksList');
+   await expect(list.locator('li')).toHaveCount(1);
+   await expect(list).toContainText('owned-workflow');
+   await expect(list).toContainText('Research → BOR Forge — Menunggu persetujuan');
+   await expect(list).not.toContainText('foreign-workflow');
+   await list.getByRole('button',{name:'Detail tugas'}).click();
+   await expect(list).toContainText('Status tercatat: Menunggu persetujuan · 2 langkah');
+   const data=await context.request.get(app.url+'/api/core/tasks');
+   expect(data.status()).toBe(200);expect(data.headers()['cache-control']).toContain('no-store');
+   expect((await data.json()).tasks.map(x=>x.id)).toEqual(['owned-workflow']);
+   const foreign=await context.request.get(app.url+'/api/core/tasks/detail?workspaceId=other-workspace&taskId=foreign-workflow');
+   expect(foreign.status()).toBe(404);
+   expect(await list.innerText()).not.toMatch(/private-run|private-admission|private-receipt/);
+   db.prepare('DELETE FROM core_task_events WHERE user_id=? AND workspace_id=? AND task_id=? AND revision=?').run('tasks-owner','owned-workspace','owned-workflow',2);
+   await page.locator('#coreTasksRefresh').click();
+   await expect(page.locator('#coreTasksStatus')).toHaveText('Riwayat tugas tidak dapat dimuat. Coba lagi.');
+   await expect(list.locator('li')).toHaveCount(0);
+   expect(app.aiCalls).toHaveLength(0);
+  });
  });
  test('late 401 from a closed Tasks dialog does not expire the active session',async({page,app,context})=>{
   await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
