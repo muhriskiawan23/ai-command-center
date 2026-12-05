@@ -60,7 +60,7 @@ test('explicit Studio inspection button records one completion without new infer
   app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
   Object.assign(app.env,{
     BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',
-    BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',
+    BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true',
     BOR_WEB_SEARCH_MODE:'legacy',SEARCH_PROVIDER:'tavily',TAVILY_API_KEY:'fixture',
     SEARCH_FETCHER:async()=>Response.json({results:[{title:'Synthetic research source',url:'https://publisher.example/research',content:'Synthetic excerpt from a public source.',published_date:new Date().toISOString()}]})
   });
@@ -81,5 +81,20 @@ test('explicit Studio inspection button records one completion without new infer
   await page.getByRole('button',{name:'Bukti di Studio'}).click();await button.click();
   await expect(dialog.getByRole('status')).toHaveText('Pemeriksaan bukti tercatat · Berhasil');
   expect(app.db.sqlite.prepare('SELECT count(*) AS n FROM core_task_events WHERE task_id=?').get(initial.task_id).n).toBe(2);
+  await dialog.getByRole('button',{name:'Tutup'}).click();
+  if(drawerMode(page)){
+    const toggle=page.locator('#menuBtn');
+    if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded','true');
+    await expect(page.locator('#sidebarTasks')).toBeVisible();
+  }
+  await expect(page.locator('#sidebarTasks')).toBeEnabled();
+  await page.locator('#sidebarTasks').click();
+  const tasks=page.getByRole('dialog',{name:'Tasks'});
+  const inspection=tasks.locator('li').filter({hasText:initial.task_id});
+  await expect(inspection).toHaveCount(1);
+  await expect(inspection).toContainText('Studio — Berhasil');
+  await inspection.getByRole('button',{name:'Detail tugas'}).click();
+  await expect(inspection).toContainText('Status tercatat: Berhasil · 1 langkah');
   expect(app.aiCalls).toHaveLength(calls);
 });
