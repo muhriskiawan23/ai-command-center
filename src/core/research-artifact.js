@@ -107,9 +107,7 @@ function validReference(scope, ref) {
     ref.version === 1 && validDigest(ref.digest);
 }
 
-export async function readStudioResearchEvidence(db, scope, ref) {
-  if (!validReference(scope, ref)) throw new TypeError('invalid_research_handoff');
-  const row = await db.prepare(`
+const studioEvidenceQuery = `
     SELECT p.evidence_json, v.producer_task_id, v.producer_revision,
       json_extract(e.event_json,'$.receiptRef') AS receipt_ref
     FROM core_artifact_versions v
@@ -123,7 +121,11 @@ export async function readStudioResearchEvidence(db, scope, ref) {
       AND target.task_id=?1 AND target.task_id<>v.producer_task_id
     WHERE v.user_id=?2 AND v.workspace_id=?3 AND v.artifact_id=?4 AND v.version=1 AND v.digest=?5
       AND j.revision>=e.revision AND ${researchFinish}
-      AND EXISTS (SELECT 1 FROM json_each(target.plan_json) step WHERE json_extract(step.value,'$.capability')='studio')`)
+      AND EXISTS (SELECT 1 FROM json_each(target.plan_json) step WHERE json_extract(step.value,'$.capability')='studio')`;
+
+export async function readStudioResearchEvidence(db, scope, ref) {
+  if (!validReference(scope, ref)) throw new TypeError('invalid_research_handoff');
+  const row = await db.prepare(studioEvidenceQuery)
     .bind(scope.targetTaskId, scope.userId, scope.workspaceId, ref.artifactId, ref.digest).first();
   if (!row) return null;
   if (!validId(row.receipt_ref) || typeof row.evidence_json !== 'string' ||
@@ -133,6 +135,18 @@ export async function readStudioResearchEvidence(db, scope, ref) {
   const evidence = JSON.parse(row.evidence_json);
   if (encodeEvidence(evidence) !== row.evidence_json) throw new Error('research_evidence_integrity_failed');
   return { ...ref, producerTaskId: row.producer_task_id, producerRevision: row.producer_revision, receiptRef: row.receipt_ref, evidence };
+}
+
+// A read-only observation is not a dispatch permit. Fence the exact verified
+// payload and producer reference in the transaction that records inspection.
+export function prepareStudioEvidenceFence(db, scope, artifact) {
+  if (!validReference(scope, artifact) || !validId(artifact.producerTaskId) ||
+      !Number.isSafeInteger(artifact.producerRevision) || !validId(artifact.receiptRef)) throw TypeError('invalid_inspection_proof');
+  return db.prepare(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM (${studioEvidenceQuery}) AS proof
+    WHERE proof.evidence_json=?6 AND proof.producer_task_id=?7 AND proof.producer_revision=?8 AND proof.receipt_ref=?9)
+    THEN 'null' ELSE 'studio evidence changed' END)`)
+    .bind(scope.targetTaskId, scope.userId, scope.workspaceId, artifact.artifactId, artifact.digest,
+      encodeEvidence(artifact.evidence), artifact.producerTaskId, artifact.producerRevision, artifact.receiptRef);
 }
 
 export async function handleStudioResearchArtifact(request, env, getSession) {
