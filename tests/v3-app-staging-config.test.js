@@ -25,6 +25,8 @@ test('full app V3 staging is isolated, uses distinct D1/rate limit, and has no p
 test('all optional paid/provider/OAuth capabilities default OFF; secrets are never copied',()=>{
   const s=stage();
   for(const [key,value] of Object.entries({
+    BOR_CORE_AUTOMATIONS_ENABLED:'false', BOR_CORE_AUTOMATION_TICK_ENABLED:'false',
+    BOR_CORE_AUTOMATION_RETENTION_ENABLED:'false',
     BOR_VOICE_ENABLED:'false', BOR_WEB_SEARCH_MODE:'off', BOR_WEB_SEARCH_KILL_SWITCH:'true',
     SEARCH_PROVIDER:'disabled', BOR_WEB_SEARCH_DAILY_CALLS:'0',
     BOR_WEB_SEARCH_USER_DAILY_CALLS:'0',BOR_WEB_SEARCH_DAILY_MICRO_USD:'0',
