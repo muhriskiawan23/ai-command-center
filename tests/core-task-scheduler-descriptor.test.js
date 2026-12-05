@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectTaskReadiness} from '../src/core/task-scheduler.js';
 const descriptor={version:1,key:'automations.example',permission:'automation.read',effect:'read',dataClass:'private',inputSchemaId:'in',outputSchemaId:'out',requiresApproval:false,maxCostMicroUsd:0};
-const context={version:1,principal:{kind:'user',subjectId:'u1'},workspaceId:'w1',taskId:'t1',deadlineAt:200,maxCostMicroUsd:0,maxSteps:1};
+const context={version:1,channel:'chat',principal:{kind:'user',subjectId:'u1'},workspaceId:'w1',taskId:'t1',deadlineAt:200,maxCostMicroUsd:0,maxSteps:1};
 const state={version:1,taskId:'t1',revision:0,stopping:false,status:'pending',steps:[{id:'s1',capability:'automations',action:'automations.example',dependsOn:[],status:'pending',approvalRef:null}]};
 const inspect=(patch={})=>inspectTaskReadiness({context,state,registry:{get:()=>({...descriptor,...patch})},now:100,allowedPermissions:['automation.read']}).steps[0].disposition;
 test('well-formed read remains a candidate, not an authorization',()=>assert.equal(inspect(),'admission_required'));
