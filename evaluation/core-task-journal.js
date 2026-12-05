@@ -3,7 +3,7 @@
 import {assertSerialTaskStart,assertGenericJournalTask} from '../src/core/task-admission.js';
 import {buildTaskPlan} from '../src/core/task-plan.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
-import {createApprovalStore} from './core-approval.js';
+import {createApprovalStore,createAgentApprovalStore,agentApprovalSnapshotDigest} from './core-approval.js';
 import {bindDraftAdmission} from './core-forge-draft-binding.js';
 import {assertForgeReleaseBinding,isForgeReleaseAction} from './core-forge-release-binding.js';
 import {projectForgeDraftReceipt} from './core-forge-draft-receipt.js';
@@ -32,7 +32,7 @@ const where='user_id=? AND workspace_id=? AND task_id=?';
 // Trust configuration belongs to the server, never the request. Provider
 // evidence is obtained outside transactions, then the exact revision and
 // admission are rechecked atomically. Offline evaluation only.
-export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null}={}){
+export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null,agentApprovalClock=null}={}){
   const trust=draftReceiptTrust&&Object.freeze({...draftReceiptTrust});
   if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
   function load(s){
@@ -53,7 +53,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     try{const result=fn();db.exec('COMMIT');return result;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
-  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false,reservedFinish=false,release=null){
+  function appendEvent(s,eventId,event,approval=null,draftIntent=null,draftReceipt=null,draftIdentity=null,evidence=null,reservedStart=false,reservedFinish=false,release=null,agentApproval=null){
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
     return transaction(()=>{
       const state=load(s);
@@ -75,20 +75,32 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       // A non-Forge approval reference is not verified by this journal.
       // Preserve historical reads, but do not start or replay such an action
       // until a dedicated approval adapter binds and consumes its consent.
-      if(clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability!=='forge'&&x.approvalRef!==null))
+      if(!agentApproval&&clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability!=='forge'&&x.approvalRef!==null))
         throw Error('approval_adapter_required');
       const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
       // No replay of an approved start is an instruction to execute again.
       if(prior){
         if(reservedStart)throw Error('reserved_start_already_recorded');
         if(reservedFinish)throw Error('reserved_finish_already_recorded');
-        if(approval||clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='forge'))throw Error('approved_start_already_recorded');
+        if(approval||agentApproval||clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability==='forge'))throw Error('approved_start_already_recorded');
         if(prior.event_json!==json)throw Error('event_id_conflict');
         return state;
       }
       if(state.revision!==clean.expectedRevision)throw Error('stale_revision');
       assertSerialTaskStart(state,clean);
       const step=state.steps.find(x=>x.id===clean.stepId);
+      if(agentApproval){
+        const {proposal,approvalId}=agentApproval;
+        if(clean.type!=='start'||step?.capability!=='agent'||step.approvalRef!==approvalId||
+           proposal.userId!==s.userId||proposal.workspaceId!==s.workspaceId||proposal.taskId!==s.taskId||
+           proposal.stepId!==step.id||proposal.action!==step.action||proposal.expectedRevision!==state.revision||
+           proposal.runId!==clean.runId||proposal.admissionRef!==clean.admissionRef||
+           proposal.snapshotDigest!==agentApprovalSnapshotDigest(state))throw Error('agent_approval_binding_mismatch');
+      }
+      // This pilot has no independent Agent effect verifier. Do not infer success
+      // or a safe retry from a recorded approval/start.
+      if(clean.type==='finish'&&step?.capability==='agent'&&step.approvalRef!==null&&clean.outcome!=='uncertain')
+        throw Error('agent_effect_evidence_required');
       if(approval){
         const {proposal,approvalId,now}=approval;
         if(clean.type!=='start'||step?.capability!=='forge'||step.action!==proposal?.action||
@@ -115,6 +127,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
         if(clean.type!=='finish'||step?.capability==='forge'||step?.approvalRef!==null||typeof localReservedFinishGuard!=='function'||localReservedFinishGuard(Object.freeze({...s}),state,Object.freeze({...clean}))!==true)throw Error('reserved_finish_not_verified');
       }
       const next=applyTaskEvent(state,clean);
+      if(agentApproval&&!createAgentApprovalStore(db).consume(agentApproval.proposal,agentApproval.approvalId,agentApprovalClock()))throw Error('agent_approval_not_consumable');
       if(approval&&!createApprovalStore(db).consume(approval.proposal,approval.approvalId,approval.now))throw Error('approval_not_consumable');
       const result=db.prepare('UPDATE core_task_journals SET revision=? WHERE '+where+' AND revision=?').run(next.revision,...keys,state.revision);
       if(result.changes!==1)throw Error('stale_revision');
@@ -156,6 +169,13 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     appendApprovedStart(s,eventId,event,approval){
       if(!approval||typeof approval!=='object'||!approval.proposal||!id(approval.approvalId))throw Error('invalid_approval');
       return appendEvent(s,eventId,event,approval);
+    },
+    // Only trusted local callers may supply a verified proposal; no dispatch.
+    appendApprovedAgentStart(s,eventId,event,approval){
+      if(typeof agentApprovalClock!=='function'||!approval?.proposal||!id(approval.approvalId))throw Error('agent_approval_adapter_required');
+      const fixed=Object.freeze({approvalId:approval.approvalId,proposal:Object.freeze({...approval.proposal})});
+      const next=appendEvent(s,eventId,event,null,null,null,null,null,false,false,null,fixed);
+      return Object.freeze({status:'start_recorded',taskId:next.taskId,revision:next.revision,authorization:'not_granted'});
     },
     // Local bookkeeping only. Scope, exact action bytes, and trusted observed
     // effect target are checked before approval is consumed.
