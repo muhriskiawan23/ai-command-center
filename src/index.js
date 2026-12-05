@@ -16,6 +16,7 @@ import { chatCapacityStatus } from "./chat-capacity-status.js";
 import { handleImageRoute, imageConfig, consumeImageQueue, cleanupImageJobs, listChatImageJobs } from "./image-jobs.js";
 import { handleCoreTasksRequest } from "./core/task-view.js";
 import { handleCoreTaskDetail } from "./core/task-journal-route.js";
+import { maybeHandleAutomationHttp, maybeHandleAutomationScheduled } from "./core/automation-runtime.js";
 import { handleStudioResearchArtifact } from "./core/research-artifact.js";
 import { handleStudioChatEvidence, listChatResearchResponses, recordSavedChatResearch } from "./core/chat-research.js";
 import { imageIntent } from "../public/image-intent.js";
@@ -1799,8 +1800,13 @@ async function handleUsageRoute(request, env) {
 
 export default {
   async queue(batch, env) { await consumeImageQueue(batch, env); },
-  async scheduled(event, env, ctx) { ctx.waitUntil(cleanupImageJobs(env)); },
+  async scheduled(event, env, ctx) {
+    if (maybeHandleAutomationScheduled(event, env, ctx)) return;
+    ctx.waitUntil(cleanupImageJobs(env));
+  },
   async fetch(request, env) {
+    const automationResponse = maybeHandleAutomationHttp(request, env);
+    if (automationResponse) return automationResponse;
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&
         (request.headers.get("X-BOR-Activity-Progress") === "1" || (request.headers.get("X-BOR-Chat-Progress") === "1" && searchMode(env) === "v2"))) {
       return streamChatSearch(request, (streamRequest, onSearch, onActivity, onDraft) => handleWorkerRequest(streamRequest, env, onSearch, onActivity, onDraft));

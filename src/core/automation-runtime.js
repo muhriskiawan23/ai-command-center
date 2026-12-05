@@ -1,0 +1,17 @@
+// Server entrypoint for the zero-cost review pilot. Flags default off.
+// No scheduled trigger or deployment configuration is installed here.
+import {handleD1AutomationRoute} from './automation/core-d1-automation-route.js';
+import {runD1AutomationCheckpoint} from './automation/core-d1-automation-checkpoint.js';
+export const AUTOMATION_REVIEW_CRON='7,17,27,37,47,57 * * * *';
+export function maybeHandleAutomationHttp(request,env,options){
+ const path=new URL(request.url).pathname;
+ if(path!=='/api/core/automations'&&!path.startsWith('/api/core/automations/'))return null;
+ return handleD1AutomationRoute(request,env,options);
+}
+// Keep automation ticks separate from existing image cleanup to bound D1 work.
+// An operator must verify the dedicated cron does not collide before enabling it.
+export function maybeHandleAutomationScheduled(event,env,ctx,options){
+ if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true'||event?.cron!==AUTOMATION_REVIEW_CRON)return false;
+ ctx.waitUntil(runD1AutomationCheckpoint(env,options));
+ return true;
+}
