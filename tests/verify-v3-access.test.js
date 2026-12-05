@@ -37,3 +37,14 @@ test('rejects invalid origin without network access', async () => {
 test('network errors cannot pass', async () => {
   await assert.rejects(verifyAnonymousAccess({ accessOrigin, fetchImpl: async () => { throw new Error('DNS'); } }), /no Access evidence/);
 });
+
+test('legacy GET rejects same-tenant redirects for another host or suffix', async () => {
+  for (const location of [accessOrigin + '/cdn-cgi/access/login/other.example', login.replace('v3-staging.getborai.com', 'v3-staging.getborai.com.evil.example'), login.replace('v3-staging.getborai.com', 'v3-staging.getborai.com/extra')]) {
+    await assert.rejects(probe(302, location), /Redirect does not match/);
+  }
+});
+test('legacy GET rejects malformed tenant labels before network', async () => {
+  for (const host of ['-team', 'team-', 'a'.repeat(64)]) {
+    await assert.rejects(verifyAnonymousAccess({ accessOrigin: `https://${host}.cloudflareaccess.com`, fetchImpl: () => assert.fail('network must not be called') }), /Expected an HTTPS/);
+  }
+});
