@@ -36,3 +36,28 @@ test('changed source digest or incomplete journal blocks save',async t=>{const f
 test('source mutation or session revocation before transaction rolls back all report rows',async t=>{for(const sql of ["UPDATE core_research_evidence SET evidence_json='{}'","DELETE FROM sessions WHERE user_id='owner'"]){const f=fixture(t);f.api.beforeBatch=()=>f.db.exec(sql);await assert.rejects(f.save());assert.equal(f.count(),0);assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks WHERE id=?').get(task).n,0);}});
 test('source deletion cascades to report, task and artifact without orphan rows',async t=>{for(const sql of ["DELETE FROM messages WHERE id=1","DELETE FROM core_research_evidence"]){const f=fixture(t);const saved=await f.save();assert.ok(saved);f.db.exec(sql);assert.equal(f.count(),0);assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks WHERE id=?').get(task).n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM core_artifacts WHERE id=?').get(saved.artifactId).n,0);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);}});
 test('conflicting saved payload cannot be silently overwritten on replay',async t=>{const f=fixture(t);await f.save();f.db.exec("UPDATE core_studio_reports SET report_text='changed'");await assert.rejects(f.save());assert.equal(f.db.prepare('SELECT report_text FROM core_studio_reports').get().report_text,'changed');assert.equal(f.count(),1);});
+
+import {handleSavedStudioReport} from '../src/core/studio-report-route.js';
+function routeFixture(t){
+ const f=fixture(t),keys=[];let actor='owner';
+ const env={DB:f.api,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',CHAT_LIMITER:{limit:async({key})=>{keys.push(key);return {success:true};}}};
+ const call=(method='GET',query='?conversationId=fixture-chat&responseId=1',site=origin,value=token,body)=>handleSavedStudioReport(new Request(origin+'/api/core/studio/saved-report'+query,{method,headers:{Origin:site,Cookie:'__Host-borai_session='+value},body}),env,{getSession:async()=>actor?{id:actor}:null});
+ return {...f,env,call,keys,actor:x=>{actor=x}};
+}
+test('saved report API default off, rejects query/body and origin, and GET never creates data',async t=>{
+ const f=routeFixture(t);f.env.BOR_CORE_STUDIO_REPORT_STORE_ENABLED='false';assert.equal((await f.call('POST')).status,404);f.env.BOR_CORE_STUDIO_REPORT_STORE_ENABLED='true';assert.equal((await f.call('GET')).status,404);assert.equal(f.count(),0);
+ assert.equal((await f.call('DELETE')).status,405);assert.equal((await f.call('POST','?conversationId=fixture-chat&responseId=1&userId=other')).status,400);assert.equal((await f.call('POST',undefined,'https://other.invalid')).status,403);assert.equal((await f.call('POST',undefined,origin,token,'{}')).status,400);assert.equal(f.count(),0);
+});
+test('explicit save route and read-only download return exact stored bytes, no duplicate rows',async t=>{
+ const f=routeFixture(t);const first=await f.call('POST');assert.equal(first.status,200);const a=await first.json();assert.equal(a.artifact.taskId,task);assert.equal(a.version,1);assert.deepEqual(await (await f.call('POST')).json(),a);
+ const r=await f.call();assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'private, no-store');const text=await r.text();assert.equal(sha(text),a.artifact.digest);assert.equal(text,f.db.prepare('SELECT report_text FROM core_studio_reports').get().report_text);assert.equal(f.count(),1);assert.deepEqual(f.keys,Array(3).fill('core-studio-reports:owner'));
+});
+test('rate denial, unauthenticated, foreign owner and changed preflight owner cannot save',async t=>{
+ const f=routeFixture(t);f.actor(null);assert.equal((await f.call('POST')).status,401);f.actor('other');assert.equal((await f.call('POST')).status,404);assert.equal((await f.call()).status,404);f.actor('owner');f.env.CHAT_LIMITER.limit=async()=>({success:false});assert.equal((await f.call('POST')).status,429);assert.equal(f.count(),0);
+});
+test('download refuses changed report, journal or source and does not repair records',async t=>{
+ for(const sql of ["UPDATE core_studio_reports SET report_text='changed'","UPDATE core_task_journals SET revision=1 WHERE task_id='chat-report:1'","UPDATE core_research_evidence SET evidence_json='{}'"]){const f=routeFixture(t);assert.equal((await f.call('POST')).status,200);f.db.exec(sql);const r=await f.call();assert.ok([404,503].includes(r.status));assert.equal(f.count(),1);}
+});
+test('saved download disappears when source is deleted and session loss suppresses response',async t=>{
+ const f=routeFixture(t);assert.equal((await f.call('POST')).status,200);f.env.CHAT_LIMITER.limit=async()=>{f.actor(null);return {success:true};};assert.equal((await f.call()).status,401);f.actor('owner');f.env.CHAT_LIMITER.limit=async()=>({success:true});f.db.exec('DELETE FROM messages WHERE id=1');assert.equal((await f.call()).status,404);assert.equal(f.count(),0);
+});
