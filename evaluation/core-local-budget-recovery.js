@@ -20,6 +20,8 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
   const cancellationEvent = db.prepare('SELECT event_id, event_json FROM core_task_events WHERE ' + where + ' AND revision=?');
   const releaseSchema = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_task_budget_cancellation_releases'");
 
+  const dispatchSchema = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_local_openai_dispatches'");
+  const readDispatch = op => dispatchSchema.get() ? db.prepare('SELECT * FROM core_local_openai_dispatches WHERE operation_key=?').get(op) : null;
   function evaluate(state, keys, userId, releaseCancelled) {
     const result = (status, budget) => Object.freeze({
       taskId: state.taskId, revision: state.revision, status, budget, authorization: 'not_granted'
@@ -86,6 +88,8 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
 
     if (step.status === 'blocked' && state.status === 'cancelled' && state.revision === rev + 1 &&
         step.runId === null && step.admissionRef === null && step.receiptRef === null) {
+      // No dispatch intent (accepted or not) may coexist with pre-start release.
+      if (!dispatchSchema.get() || readDispatch(op)) return inconsistent();
       const event = cancellationEvent.get(...keys, state.revision);
       if (!id(event?.event_id) || JSON.parse(event.event_json).type !== 'cancel_requested') return inconsistent();
       const digest = hash(['core-budget-cancel-before-start-v1', op, binding, claim.pricing_digest,
@@ -104,6 +108,7 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
       const changed = update.run(units, Math.floor(Date.now() / 1000), claim.day, ...counters, marker);
       if (changed.changes !== 4) throw Error('cancellation_counters_changed');
       db.prepare('INSERT INTO core_task_budget_cancellation_releases VALUES (?,?,?)').run(op, state.revision, digest);
+      if (!dispatchSchema.get() || readDispatch(op)) throw Error('cancellation_dispatch_conflict');
       return result('cancelled_reservation_released', 'released');
     }
 
@@ -152,9 +157,17 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
       const step = state.steps.find(item => item.id === claim.step_id);
       const cancelled = cancellationEvent.get(...keys, claim.expected_revision + 2);
       if (!id(cancelled?.event_id) || JSON.parse(cancelled.event_json).type !== 'cancel_requested') return {outcome};
+      const dispatch = readDispatch(claim.operation_key);
+      if (!dispatch || dispatch.run_id !== step.runId || dispatch.binding_digest !== claim.binding_digest ||
+          dispatch.pricing_digest !== claim.pricing_digest || dispatch.model_id !== claim.model_id ||
+          !id(dispatch.project_ref) || !hex(dispatch.correlation) || !/^resp_[A-Za-z0-9_-]{1,250}$/.test(dispatch.response_id ?? '') ||
+          !Number.isSafeInteger(dispatch.input_bound) || dispatch.input_bound < 1 ||
+          !Number.isSafeInteger(dispatch.output_bound) || dispatch.output_bound < 0) return {outcome};
+      const head = db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
+      const events = db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys);
       const binding = Object.freeze({scope, stepId: step.id, runId: step.runId, operationKey: claim.operation_key,
         bindingDigest: claim.binding_digest, pricingDigest: claim.pricing_digest, modelId: claim.model_id});
-      return {outcome, binding, cancelled, claim, finished: completion.get(claim.operation_key)};
+      return {outcome, binding, state, head, events, dispatch, cancelled, claim, finished: completion.get(claim.operation_key)};
     });
     const initial = readProof();
     if (!initial.binding) return initial.outcome;
@@ -168,7 +181,8 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
     const {inputTokens, outputTokens, totalTokens} = evidence.usage ?? {};
     if (evidence.status !== 'terminal_usage_observed' ||
         ![inputTokens, outputTokens, totalTokens].every(Number.isSafeInteger) ||
-        inputTokens < 1 || outputTokens < 0 || inputTokens + outputTokens !== totalTokens) return current.outcome;
+        inputTokens < 1 || outputTokens < 0 || inputTokens > current.dispatch.input_bound ||
+        outputTokens > current.dispatch.output_bound || inputTokens + outputTokens !== totalTokens) return current.outcome;
     return Object.freeze({...current.outcome, status: 'provider_cancelled_usage_observed', providerStatus: 'cancelled',
       usage: Object.freeze({inputTokens, outputTokens, totalTokens})});
   }
