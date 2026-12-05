@@ -4,7 +4,7 @@ import { loadCoreStudioReportStagingMigration } from '../scripts/prepare-core-st
 import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
 import test from 'node:test';
 import worker from '../src/index.js';
-import { recordSavedChatResearch } from '../src/core/chat-research.js';
+import { recordSavedChatResearch, handleStudioChatEvidence } from '../src/core/chat-research.js';
 import { createD1, seedSession } from './e2e/harness.js';
 
 const origin = 'https://bor.example';
@@ -243,4 +243,35 @@ test('actual Worker saves and downloads a migrated Studio artifact without new i
  assert.equal((await fetch('/api/conversations/'+saved.conversationId,undefined,{method:'DELETE'})).status,200);
  assert.equal((await fetch(path)).status,404);assert.equal(count(),0);assert.equal((await fetch(detailPath)).status,404);
  assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(searchCalls(),1);
+});
+
+test('Studio evidence suppresses stale session reads and pre-inspection mutations',async t=>{
+ const {chat,DB}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const taskId='chat-studio:'+saved.responseId;
+ const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+ for(const method of ['GET','POST']){
+  for(const stale of [null,{id:'other'}]){
+   let calls=0;
+   const request=new Request(origin+studio(saved),{method,headers:{Origin:origin}});
+   const response=await handleStudioChatEvidence(request,env,async()=>++calls===1?{id:'owner'}:stale);
+   assert.equal(response.status,401);assert.equal(calls,2);
+   assert.equal((await response.json()).evidence,undefined);
+   assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,0);
+   assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,0);
+  }
+ }
+});
+test('Studio inspection suppresses response after late session loss without claiming rollback',async t=>{
+ const {chat,DB}=fixture(t,{inspect:true});
+ const saved=await (await chat()).json();assert.equal(saved.researchEvidenceAvailable,true);
+ const taskId='chat-studio:'+saved.responseId;
+ const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
+ let calls=0;
+ const request=new Request(origin+studio(saved),{method:'POST',headers:{Origin:origin}});
+ const response=await handleStudioChatEvidence(request,env,async()=>++calls<=2?{id:'owner'}:null);
+ assert.equal(response.status,401);assert.equal(calls,3);
+ assert.equal((await response.json()).task,undefined);
+ assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,2);
+ assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,2);
 });
