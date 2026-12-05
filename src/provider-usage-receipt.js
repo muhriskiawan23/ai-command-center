@@ -21,7 +21,8 @@ import {settleProviderBudget} from "./provider-budget-pools.js";
 // Caller supplies the existing metered rate and original request bounds.
 // No token estimate, cache discount, or user-supplied receipt is accepted.
 export async function settleMeasuredTextUsage(env, reservation, response, model, inputBound, outputBound, rates){
-  if(!reservation?.receipt)return false;
+  if(!reservation?.receipt||!Number.isSafeInteger(inputBound)||inputBound<1||
+    !Number.isSafeInteger(outputBound)||outputBound<0)return false;
   try {
     const usage=normalizeTextUsageReceipt(response,model);
     if(!usage||usage.inputTokens>inputBound||usage.outputTokens>outputBound)return false;
