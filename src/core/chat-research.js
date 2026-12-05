@@ -38,7 +38,7 @@ export async function recordSavedChatResearch(db, userId, { conversationId, resp
         SELECT expected.value FROM json_each(?) expected
         EXCEPT
         SELECT json_extract(link.value,'$.sourceId') FROM json_each(m.links_json) link
-        WHERE json_type(link.value,'$.ok')='true')`;
+        WHERE json_type(link.value,'$.ok')='true' AND json_type(link.value,'$.sourceId')='integer')`;
   const sourceArgs = [responseId, userId, conversationId, sourceIds];
   const saved = await db.prepare(savedSourceScope).bind(...sourceArgs).first();
   if (saved?.ok !== 1) return false;
