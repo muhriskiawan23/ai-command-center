@@ -5,3 +5,10 @@ export function assertSerialTaskStart(state,event) {
   if(event.type==='start'&&state.steps.some(step=>step.status==='running'))
     throw Error('task_run_in_progress');
 }
+// The dedicated Automation adapter owns review creation and acknowledgement.
+// Generic journal writes must not manufacture or mutate a review, even if a
+// reserved action was embedded in an ordinary task. Historical reads are unaffected.
+export function assertGenericJournalTask(state) {
+  if(state.taskId.startsWith('automation:')||state.steps.some(step=>step.action==='automations.review_due'))
+    throw Error('automation_review_adapter_required');
+}
