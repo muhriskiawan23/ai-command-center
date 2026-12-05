@@ -12,7 +12,9 @@ CREATE TABLE core_automation_consents (
  user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, schedule_id TEXT NOT NULL,
  consent_version INTEGER NOT NULL CHECK(consent_version BETWEEN 1 AND 9007199254740991),
  consent_ref TEXT NOT NULL, interval_seconds INTEGER NOT NULL CHECK(interval_seconds BETWEEN 60 AND 2592000),
- first_due INTEGER NOT NULL CHECK(first_due >= 0),
+ issued_at INTEGER NOT NULL CHECK(issued_at >= 0),
+ first_due INTEGER NOT NULL CHECK(first_due > issued_at),
+ expires_at INTEGER NOT NULL CHECK(expires_at > first_due AND expires_at - issued_at <= 2592000),
  PRIMARY KEY(user_id,workspace_id,schedule_id,consent_version),
  UNIQUE(user_id,consent_ref),
  FOREIGN KEY(user_id,workspace_id,schedule_id) REFERENCES core_automation_schedules(user_id,workspace_id,schedule_id) ON DELETE CASCADE
