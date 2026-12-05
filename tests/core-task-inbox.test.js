@@ -58,3 +58,26 @@ test('audited journal head is fenced inside consume; stale callers cannot acknow
  assert.equal(other.consume(s,1,{expectedJournalRevision:2}),false);
  assert.equal(other.consume(s,2,{expectedJournalRevision:2}),true);
 });
+
+
+test('audited recovery rejects same-head prefix corruption and rolls back writes',t=>{
+ for(const sql of ["UPDATE core_task_outbox SET receipt_ref='wrong' WHERE revision=1","UPDATE core_task_projection SET event_type='finish'","UPDATE core_task_events SET event_json='{}' WHERE revision=1","CREATE TRIGGER corrupt_prefix AFTER UPDATE ON core_task_outbox WHEN NEW.revision=2 BEGIN UPDATE core_task_outbox SET receipt_ref='wrong' WHERE revision=1; END"]){
+  const {db,inbox}=fixture(t);
+  const consume=revision=>inbox.consume(s,revision,{expectedJournalRevision:2});
+  assert.equal(consume(1),true);
+  db.exec(sql);
+  const snapshot=()=>['core_task_events','core_task_outbox','core_task_inbox','core_task_projection'].map(name=>db.prepare('SELECT * FROM '+name+' ORDER BY revision').all());
+  const before=snapshot();
+  assert.throws(()=>consume(2),/projection_reconciliation_required/);
+  assert.deepEqual(snapshot(),before);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+ }
+});
+test('audited duplicate acknowledgement rejects inconsistent projection',t=>{
+ const {db,inbox}=fixture(t);
+ const consume=revision=>inbox.consume(s,revision,{expectedJournalRevision:2});
+ assert.equal(consume(1),true);
+ db.exec("UPDATE core_task_projection SET event_type='finish'");
+ assert.throws(()=>consume(1),/projection_reconciliation_required/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM core_task_inbox').get().n,1);
+});
