@@ -11,4 +11,8 @@ export function assertSerialTaskStart(state,event) {
 export function assertGenericJournalTask(state) {
   if(state.taskId.startsWith('automation:')||state.steps.some(step=>step.action==='automations.review_due'))
     throw Error('automation_review_adapter_required');
+  // Match the scheduler namespace check before any generic journal write.
+  // Keep legacy malformed plans readable for investigation, never admissible.
+  if(state.steps.some(step=>!step.action.startsWith(step.capability+'.')))
+    throw Error('task_action_capability_mismatch');
 }
