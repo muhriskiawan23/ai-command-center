@@ -341,10 +341,14 @@ const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
-let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false;
+let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,coreAutomationsEnabled=false;
+function clearCoreAutomationSchedules(){
+  $("coreAutomationSchedulePanel").hidden=true;
+  $("coreAutomationScheduleList").replaceChildren();$("coreAutomationScheduleStatus").textContent="";
+}
 function resetCoreTasks(){
   closeStudioEvidence();
-  coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;
+  coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;coreAutomationsEnabled=false;clearCoreAutomationSchedules();
   $("sidebarTasks").disabled=true;$("sidebarTasks").title="Coming soon";$("sidebarTasksState").textContent="Coming soon";
   $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";
   $("coreTasksRefresh").disabled=false;
@@ -359,6 +363,7 @@ async function refreshCoreTasksAvailability(){
     const config=await response.json();
     if(epoch!==coreTasksEpoch||state!==AppState.AUTH||currentUser?.id!==owner)return;
     coreTasksEnabled=config.coreTasksReadEnabled===true;
+    coreAutomationsEnabled=coreTasksEnabled&&config.coreAutomationsEnabled===true;
     $("sidebarTasks").disabled=!coreTasksEnabled;
     $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan":"Coming soon";
     $("sidebarTasksState").textContent=coreTasksEnabled?"Riwayat":"Coming soon";
@@ -400,10 +405,32 @@ function addCoreJournalDetail(item,task,active){
   });
   item.append(button,output);
 }
+async function loadCoreAutomationSchedules(active){
+  clearCoreAutomationSchedules();
+  if(!coreAutomationsEnabled||!active())return;
+  const panel=$("coreAutomationSchedulePanel"),list=$("coreAutomationScheduleList"),status=$("coreAutomationScheduleStatus");
+  panel.hidden=false;status.textContent="Memuat jadwal…";
+  try{
+    const response=await fetch(API+"/api/core/automations/list",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!active())return;
+    if(response.status===401){expireSession();return;}
+    if(!response.ok)throw Error("schedule read failed");
+    const data=await response.json();
+    if(!active())return;
+    const view=globalThis.BorAutomationScheduleView.format(data),fragment=document.createDocumentFragment();
+    for(const row of view.rows){
+      const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
+      heading.textContent=row.heading;detail.textContent=row.detail;
+      item.append(heading,document.createTextNode(" · "),detail);fragment.append(item);
+    }
+    list.replaceChildren(fragment);status.textContent=view.status;
+  }catch{if(active()){list.replaceChildren();status.textContent="Daftar jadwal belum tersedia. Coba lagi.";}}
+}
 async function loadCoreTasks(){
   if(!coreTasksEnabled||state!==AppState.AUTH||!currentUser?.id||!$("coreTasksDialog").open)return;
   const owner=currentUser.id,epoch=coreTasksEpoch,seq=++coreTasksLoadSeq;
   const active=()=>epoch===coreTasksEpoch&&seq===coreTasksLoadSeq&&state===AppState.AUTH&&currentUser?.id===owner&&$("coreTasksDialog").open;
+  void loadCoreAutomationSchedules(active);
   const list=$("coreTasksList"),status=$("coreTasksStatus"),refresh=$("coreTasksRefresh");
   list.replaceChildren();status.textContent="Memuat riwayat pekerjaan…";refresh.disabled=true;
   try{
@@ -465,6 +492,7 @@ function openCoreTasks(){
   $("coreTasksDialog").showModal();loadCoreTasks();
 }
 function closeCoreTasks(){
+  clearCoreAutomationSchedules();
   coreTasksLoadSeq++;$("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";
   $("coreTasksRefresh").disabled=false;
   if($("coreTasksDialog").open)$("coreTasksDialog").close();
