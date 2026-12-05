@@ -72,6 +72,11 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
           event=Object.freeze({...event,outcome:'uncertain'});
       }
       const clean=normalize(event,s.taskId),json=JSON.stringify(clean);
+      // A non-Forge approval reference is not verified by this journal.
+      // Preserve historical reads, but do not start or replay such an action
+      // until a dedicated approval adapter binds and consumes its consent.
+      if(clean.type==='start'&&state.steps.some(x=>x.id===clean.stepId&&x.capability!=='forge'&&x.approvalRef!==null))
+        throw Error('approval_adapter_required');
       const prior=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' AND event_id=?').get(...keys,eventId);
       // No replay of an approved start is an instruction to execute again.
       if(prior){
