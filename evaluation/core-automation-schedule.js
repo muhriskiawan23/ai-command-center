@@ -44,6 +44,17 @@ export function createAutomationSchedule(db){
    // Existing work is handled explicitly by cancelPending, never inferred stopped.
    return db.prepare('UPDATE core_automation_schedules SET revoked=1 WHERE '+where+' AND consent_version=? AND revoked=0').run(...k,expectedVersion).changes===1;
   });},
+  revokeAndCancelPending(s,expectedVersion){
+   const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw Error('invalid_version');
+   return tx(()=>{
+    const row=get(k);if(!row||row.consent_version!==expectedVersion)return null;
+    if(row.revoked===0&&db.prepare('UPDATE core_automation_schedules SET revoked=1 WHERE '+where+' AND consent_version=? AND revoked=0').run(...k,expectedVersion).changes!==1)throw Error('schedule_conflict');
+    const last=latest([...k,expectedVersion]);
+    const task=last?Object.freeze({taskId:last.task_id,status:cancel(k,last.task_id)}):null;
+    // Do not report cancellation when the journal is started or inconsistent.
+    return Object.freeze({revoked:true,task});
+   });
+  },
   cancelPending(s,{expectedVersion,expectedDue}={}){
    const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue))throw Error('invalid_occurrence');
    return tx(()=>{
