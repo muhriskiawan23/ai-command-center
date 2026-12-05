@@ -33,6 +33,8 @@ export function selectModelCandidate(candidates, requirements) {
     integer(c.evidenceExpiresAt) && c.evidenceExpiresAt > r.now &&
     integer(c.allInCostMicroUsd) && c.allInCostMicroUsd <= r.remainingMicroUsd &&
     integer(c.estimatedLatencyMs) && c.estimatedLatencyMs < r.deadlineAt-r.now &&
+    // Conservative planning margin: evidence must outlive estimated completion.
+    c.estimatedLatencyMs < c.evidenceExpiresAt-r.now &&
     (c.provider === 'openai' || r.allowAlternative && c.alternativeApproved === true));
   const preferred = eligible.filter(c => c.provider === 'openai');
   const pool = preferred.length ? preferred : eligible;
