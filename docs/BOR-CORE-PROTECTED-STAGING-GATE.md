@@ -33,5 +33,17 @@ Record each item as PASS / FAIL / NOT RUN; missing evidence is NOT RUN. Capture 
 - F7/F8 resource/transport pilots require a separate approved synthetic test plan: explicit D1 statement and row-read accounting, CPU/memory evidence from actual runtime, session/consent revocation and cancellation, bounded retention/rollback; leave G7/G8 open until evidence is sufficient.
 - Repeat inventory/identity check after probes; stale evidence, version drift, unknown quota or ambiguous result blocks advancement. Founder approval remains required for release.
 
+## Fresh D1 capacity for the disposable resource pilot
+The single-use v10 resource pilot requires one new synthetic D1 in the BOR AI account. The authenticated dashboard on 5 December 2026 showed Workers Free and 10 of 10 database slots in use. Quota for rows and storage is separate from the [account database limit](https://developers.cloudflare.com/d1/platform/limits/).
+
+Immediately before any provisioning, record the Workers plan and D1 count/limit from the authenticated account dashboard. Independently enumerate all D1 database pages through the read-only API for the same account. In a local JSON file, enter these fields from the two observations:
+
+| Object | Fields |
+| --- | --- |
+| `dashboard` | `accountId`, `observedAt` (UTC ISO timestamp with milliseconds), `plan` (`workers-free` when verified), numeric `databaseCount` and `databaseLimit` |
+| `inventory` | `accountId`, `observedAt` (UTC ISO timestamp with milliseconds), `complete` (true only with the complete account-wide inventory), numeric `databaseCount` |
+
+Set `BOR_PILOT_ACCOUNT_ID` to the independently verified account ID and run `node scripts/check-core-pilot-d1-capacity.mjs /path/to/snapshot.json`. The script returns exit 1 on full quota, conflicting counts, stale evidence over five minutes, or unverifiable inputs. Exit 0 records that a slot was visible at the two observations. This read-only check performs no API requests, authenticates no inputs, and reserves no quota. Refresh immediately before creating the database. Keep the local input uncommitted. The result carries no approval to provision, reuse, or delete any database. All of the pilot's other authorization, ingress, usage, telemetry and cleanup requirements still apply.
+
 ## Exit criteria
 Sealed inventory and protected pilot are different states. Protected readiness requires all relevant checks above with exact candidate evidence, no-spend and isolation preserved. This document is not a deployment command or permission grant. Current state: NOT READY (stale deployment, 11 missing flags, incomplete enforcement/rollback/resource evidence, canonical CI pending).
