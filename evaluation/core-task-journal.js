@@ -1,6 +1,6 @@
 // Offline synchronous SQLite adapter. No external actions or D1 runtime wiring.
 // Caller must authenticate owner and verify admission/approval/receipt evidence.
-import {assertSerialTaskStart} from '../src/core/task-admission.js';
+import {assertSerialTaskStart,assertGenericJournalTask} from '../src/core/task-admission.js';
 import {buildTaskPlan} from '../src/core/task-plan.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {createApprovalStore} from './core-approval.js';
@@ -57,6 +57,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
     const keys=scope(s);if(!id(eventId))throw Error('invalid_event_id');
     return transaction(()=>{
       const state=load(s);
+      assertGenericJournalTask(state);
       let admission=null;
       if(draftReceipt){
         if(!id(draftReceipt.runId)||event.expectedRevision!==state.revision)throw Error('stale_or_invalid_draft_receipt');
@@ -130,9 +131,11 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
   return Object.freeze({
     create(s,plan){
       const keys=scope(s),checked=buildTaskPlan(plan?.steps);
+      const state=createTaskState(s.taskId,checked);
+      assertGenericJournalTask(state);
       const json=JSON.stringify(checked.steps);
       db.prepare('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json) VALUES (?,?,?,?)').run(...keys,json);
-      return createTaskState(s.taskId,checked);
+      return state;
     },
     read(s){return transaction(()=>load(s));},
     // Trusted synchronous SQLite callback. Keep proof replay and its local
