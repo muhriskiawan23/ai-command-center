@@ -27,7 +27,7 @@ export async function runLocalD1AutomationCheckpoint(env,{now=()=>Math.floor(Dat
   p(`UPDATE core_automation_tick_state SET generation=?,lease_id=?,lease_until=? WHERE ${exact} AND unixepoch()>=? AND unixepoch()<=? AND (lease_until IS NULL OR lease_until<=unixepoch())`,g,lease,until,old.generation,old.cursor_json,old.lease_id,old.lease_until,t,t+5),
   guard(`EXISTS (SELECT 1 FROM core_automation_tick_state WHERE ${exact})`,g,old.cursor_json,lease,until)
  ]);
- const out=await tickD1AutomationReviews(env,{cursor,now:()=>t});
+ const out=await tickD1AutomationReviews(env,{cursor,now:()=>t,checkpoint:Object.freeze({generation:g,cursorJson:old.cursor_json,leaseId:lease,leaseUntil:until})});
  if(!out)throw Error('tick_checkpoint_unconfirmed');
  const next=out.nextCursor===null?null:JSON.stringify(out.nextCursor);parseCursor(next);
  // Only this offline candidate replaces the optional retention path.
