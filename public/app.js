@@ -512,6 +512,32 @@ async function openStudioEvidence(conversationId,responseId){
     }
     list.replaceChildren(fragment);
     status.textContent=studioProviders[evidence.provider]+" · "+evidence.sources.length+" sumber";
+    if(data.inspectionAvailable===true){
+      const item=document.createElement("li"),button=document.createElement("button");
+      button.type="button";button.textContent="Periksa bukti dan catat tugas";
+      button.addEventListener("click",async()=>{
+        if(!active()||button.disabled)return;
+        button.disabled=true;status.textContent="Memeriksa bukti riset…";
+        try{
+          const response=await fetch(API+"/api/core/studio/chat-evidence?"+params,{
+            method:"POST",credentials:"same-origin",cache:"no-store",
+            signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
+          });
+          if(!active())return;
+          if(response.status===401){expireSession();return;}
+          if(!response.ok)throw Error("inspection failed");
+          const result=await response.json();
+          if(!active())return;
+          if(result?.version!==1||result.task?.taskId!=="chat-studio:"+responseId||
+            result.task.revision!==2||result.task.status!=="succeeded")throw Error("invalid inspection");
+          status.textContent="Pemeriksaan bukti tercatat · Berhasil";
+          button.textContent="Pemeriksaan tercatat";
+        }catch{
+          if(active()){status.textContent="Status pemeriksaan belum terkonfirmasi. Coba lagi.";button.disabled=false;}
+        }
+      });
+      item.append(button);list.append(item);
+    }
   }catch{
     if(active())status.textContent="Bukti riset belum dapat dimuat.";
   }
