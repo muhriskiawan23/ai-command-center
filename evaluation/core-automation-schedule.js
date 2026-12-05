@@ -32,12 +32,36 @@ export function createAutomationSchedule(db){
   if(status(k,taskId)!=='cancelled')throw Error('cancellation_unverified');
   return 'cancelled';
  }
+ const validConsent=({consentRef,intervalSeconds,firstDue,now})=>id(consentRef)&&Number.isSafeInteger(intervalSeconds)&&intervalSeconds>=60&&intervalSeconds<=2592000&&time(firstDue)&&time(now)&&firstDue>now;
+ const recordConsent=(k,version,c)=>db.prepare('INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,first_due) VALUES(?,?,?,?,?,?,?)').run(...k,version,c.consentRef,c.intervalSeconds,c.firstDue);
+ function consentMatches(k,row){
+  const c=db.prepare('SELECT consent_ref,interval_seconds,first_due FROM core_automation_consents WHERE '+where+' AND consent_version=?').get(...k,row.consent_version);
+  return !!c&&id(row.consent_ref)&&c.consent_ref===row.consent_ref&&Number.isSafeInteger(row.interval_seconds)&&row.interval_seconds>=60&&row.interval_seconds<=2592000&&c.interval_seconds===row.interval_seconds&&time(c.first_due)&&time(row.next_due)&&row.next_due>=c.first_due&&(row.next_due-c.first_due)%row.interval_seconds===0;
+ }
  const get=k=>db.prepare('SELECT * FROM core_automation_schedules WHERE '+where).get(...k);
  return Object.freeze({
-  create(s,{consentRef,intervalSeconds,firstDue,now}={}){
+  create(s,c={}){
    const k=scope(s);
-   if(!id(consentRef)||!Number.isSafeInteger(intervalSeconds)||intervalSeconds<60||intervalSeconds>2592000||!time(firstDue)||!time(now)||firstDue<=now)throw Error('invalid_schedule');
-   return tx(()=>{db.prepare('INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES(?,?,?,1,?,?,?)').run(...k,consentRef,intervalSeconds,firstDue);return 1;});
+   if(!validConsent(c))throw Error('invalid_schedule');
+   return tx(()=>{
+    db.prepare('INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES(?,?,?,1,?,?,?)').run(...k,c.consentRef,c.intervalSeconds,c.firstDue);
+    recordConsent(k,1,c);return 1;
+   });
+  },
+  // Only a separately verified new consent may reactivate a revoked schedule.
+  // No reuse of old consent refs, or bypass of unresolved prior work.
+  renew(s,expectedVersion,c={}){
+   const k=scope(s);
+   if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||expectedVersion===Number.MAX_SAFE_INTEGER||!validConsent(c))throw Error('invalid_renewal');
+   return tx(()=>{
+    const row=get(k);if(!row||row.revoked!==1||row.consent_version!==expectedVersion||!consentMatches(k,row))return null;
+    const last=latest([...k,expectedVersion]);if(last&&status(k,last.task_id)!=='cancelled')return null;
+    if(db.prepare('SELECT 1 FROM core_automation_consents WHERE user_id=? AND consent_ref=?').get(k[0],c.consentRef))return null;
+    const version=expectedVersion+1;
+    recordConsent(k,version,c);
+    if(db.prepare('UPDATE core_automation_schedules SET consent_version=?,consent_ref=?,interval_seconds=?,next_due=?,revoked=0 WHERE '+where+' AND consent_version=? AND revoked=1').run(version,c.consentRef,c.intervalSeconds,c.firstDue,...k,expectedVersion).changes!==1)throw Error('schedule_conflict');
+    return version;
+   });
   },
   revoke(s,expectedVersion){const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw Error('invalid_version');return tx(()=>{
    // Revocation stops new enqueue even if an existing journal is unverified.
@@ -67,7 +91,7 @@ export function createAutomationSchedule(db){
   enqueueDue(s,{expectedVersion,expectedDue,now}={}){
    const k=scope(s);if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now))throw Error('invalid_occurrence');
    return tx(()=>{
-    const row=get(k);if(!row||row.revoked!==0||row.consent_version!==expectedVersion)return null;
+    const row=get(k);if(!row||row.revoked!==0||row.consent_version!==expectedVersion||!consentMatches(k,row))return null;
     const previous=db.prepare('SELECT task_id FROM core_automation_occurrences WHERE '+where+' AND consent_version=? AND due_at=?').get(...k,expectedVersion,expectedDue);
     if(previous)return Object.freeze({taskId:previous.task_id,replayed:true});
     if(row.next_due!==expectedDue||now<expectedDue)return null;
