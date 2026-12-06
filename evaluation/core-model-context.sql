@@ -25,3 +25,21 @@ CREATE TABLE core_model_context_dispatch_checks (
   upper_micro_usd INTEGER NOT NULL CHECK(upper_micro_usd BETWEEN 1 AND 9007199254740991),
   checked_at INTEGER NOT NULL
 );
+
+-- Offline synthetic transport claim. Missing acceptance is uncertain, never retryable.
+CREATE TABLE core_model_context_dispatch_attempts (
+  operation_key TEXT PRIMARY KEY REFERENCES core_model_context_dispatch_checks(operation_key) ON DELETE CASCADE,
+  request_digest TEXT NOT NULL CHECK(length(request_digest)=64),
+  attempt_id TEXT NOT NULL UNIQUE,
+  claimed_at INTEGER NOT NULL
+);
+
+-- Verified synthetic terminal usage, bound to the one-shot claim and acceptance.
+CREATE TABLE core_model_context_usage (
+  operation_key TEXT PRIMARY KEY REFERENCES core_model_context_dispatch_attempts(operation_key) ON DELETE CASCADE,
+  response_id TEXT NOT NULL,
+  evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+  input_tokens INTEGER NOT NULL CHECK(input_tokens>0),
+  output_tokens INTEGER NOT NULL CHECK(output_tokens>=0),
+  total_tokens INTEGER NOT NULL CHECK(total_tokens=input_tokens+output_tokens)
+);
