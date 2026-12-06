@@ -22,6 +22,64 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
 
   const dispatchSchema = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_local_openai_dispatches'");
   const readDispatch = op => dispatchSchema.get() ? db.prepare('SELECT * FROM core_local_openai_dispatches WHERE operation_key=?').get(op) : null;
+  // Read-only classification of #585's persisted uncertain terminal settlement.
+  // A digest is NOT independently reconstructable provider billing evidence.
+  // Called under the existing journal snapshot; no external lookup or writes.
+  function recordedContextSettlement(state, keys, claim, step, settled) {
+    try {
+      const op = claim.operation_key;
+      const one = table => db.prepare('SELECT * FROM '+table+' WHERE operation_key=?').get(op);
+      const d = readDispatch(op);
+      const g = one('core_model_context_grants');
+      const r = one('core_model_context_dispatch_checks');
+      const a = one('core_model_context_dispatch_attempts');
+      const nonnegative = x => Number.isSafeInteger(x) && x >= 0;
+      if (!d || !g || !r || !a || one('core_model_context_usage') ||
+          step.capability === 'forge' || step.approvalRef !== null ||
+          d.run_id !== step.runId || d.binding_digest !== claim.binding_digest ||
+          d.pricing_digest !== claim.pricing_digest || d.model_id !== claim.model_id ||
+          !id(d.model_id) || !id(d.project_ref) || !hex(d.correlation) ||
+          !/^resp_[A-Za-z0-9_-]{1,250}$/.test(d.response_id ?? '') ||
+          settled.provider_request_digest !== hash(['openai', d.response_id]) ||
+          g.user_id !== keys[0] || g.workspace_id !== keys[1] || g.task_id !== keys[2] ||
+          !id(g.grant_id) || !hex(g.binding_digest) || !hex(g.prepared_digest) ||
+          r.grant_id !== g.grant_id || r.context_digest !== g.prepared_digest ||
+          !hex(r.request_digest) || a.request_digest !== r.request_digest || !id(a.attempt_id) ||
+          ![g.issued_at,g.expires_at,r.checked_at,a.claimed_at].every(nonnegative) ||
+          g.expires_at <= g.issued_at || g.expires_at-g.issued_at > 60000 ||
+          r.checked_at < g.issued_at || a.claimed_at < r.checked_at || a.claimed_at >= g.expires_at ||
+          (g.revoked_at !== null && (!nonnegative(g.revoked_at) || g.revoked_at < a.claimed_at)) ||
+          ![d.input_bound,d.output_bound,r.input_tokens,r.output_bound,r.upper_micro_usd].every(nonnegative) ||
+          d.input_bound < 1 || r.input_tokens < 1 || r.input_tokens > d.input_bound ||
+          r.output_bound !== d.output_bound || r.upper_micro_usd < 1 ||
+          r.upper_micro_usd > claim.reserved_micro_usd || settled.actual_micro_usd > r.upper_micro_usd) return false;
+      const b = JSON.parse(g.binding_json);
+      const head = db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
+      const events = db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys);
+      const start = claim.expected_revision + 1;
+      const tail = events.slice(claim.expected_revision).map(e => JSON.parse(e.event_json));
+      const finish = tail.at(-1);
+      if (head?.revision !== state.revision || events.length !== state.revision ||
+          events.some((e,i) => e.revision !== i+1 || !id(e.event_id)) ||
+          tail[0]?.type !== 'start' || tail[0].stepId !== step.id ||
+          tail[0].runId !== step.runId || tail[0].admissionRef !== op ||
+          finish?.type !== 'finish' || finish.stepId !== step.id || finish.runId !== step.runId ||
+          finish.outcome !== 'uncertain' || finish.receiptRef !== step.receiptRef ||
+          !(tail.length === 2 || tail.length === 3 && tail[1].type === 'cancel_requested')) return false;
+      return hash(b) === g.binding_digest &&
+        hash(['context-prepared-v1',g.grant_id,g.binding_digest,g.issued_at,g.expires_at]) === g.prepared_digest &&
+        b.version === 1 && b.purpose === 'model_context' && b.scope?.userId === keys[0] &&
+        b.scope?.workspaceId === keys[1] && b.scope?.taskId === keys[2] &&
+        b.operationKey === op && b.stepId === step.id && b.action === step.action &&
+        b.revision === start && b.runId === step.runId && b.provider === 'openai' &&
+        b.reservationDigest === hash(claim) && b.dispatchBindingDigest === d.binding_digest &&
+        b.pricingDigest === d.pricing_digest && b.modelId === d.model_id &&
+        b.projectRef === d.project_ref && b.correlation === d.correlation &&
+        b.inputBound === d.input_bound && b.outputBound === d.output_bound &&
+        b.targetHistory === hash(['context-history-v1',{plan_json:head.plan_json,revision:start},events.slice(0,start)]);
+    } catch { return false; }
+  }
+
   function evaluate(state, keys, userId, releaseCancelled) {
     const result = (status, budget) => Object.freeze({
       taskId: state.taskId, revision: state.revision, status, budget, authorization: 'not_granted'
@@ -75,8 +133,12 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
           finished.finish_revision !== state.revision || !hex(finished.evidence_digest) ||
           step.receiptRef !== 'completion:' + finished.evidence_digest) return inconsistent();
       if (finished.outcome === 'uncertain' && step.status === 'uncertain' &&
-          state.status === 'reconciliation_required' && !settled && [rev + 2, rev + 3].includes(state.revision)) {
-        return result('reconciliation_required', 'held');
+          state.status === 'reconciliation_required' && [rev + 2, rev + 3].includes(state.revision)) {
+        if (!settled) return result('reconciliation_required', 'held');
+        if (!recordedContextSettlement(state, keys, claim, step, settled)) return inconsistent();
+        // Ledger state only: neither task completion nor independently verified final billing.
+        return Object.freeze({...result('reconciliation_required', 'settled'),
+          billingEvidence: 'local_record_only', retryAllowed: false});
       }
       if (finished.outcome === 'succeeded' && step.status === 'succeeded' &&
           state.status === 'succeeded' && state.revision === rev + 2) {

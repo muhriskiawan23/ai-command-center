@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {createLocalBudgetRecovery} from '../evaluation/core-local-budget-recovery.js';
 import {createContextLateAcceptance} from '../evaluation/core-context-late-acceptance.js';
 import {createTaskBudgetPricing} from '../evaluation/core-task-budget-pricing.js';
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -86,3 +87,37 @@ for(const [label,patch] of [['missing metering',{usage:null}],['wrong context',{
 test('final billing and provider token counts must agree even if both are individually valid',async t=>{const f=await unresolved(t),before=f.snapshot();f.setBillingPatch({inputTokens:3,totalTokens:5,actualMicroUsd:5});assert.deepEqual(await f.reconcile(),noBilling);assert.equal(f.billingCalls(),1);assert.deepEqual(f.snapshot(),before);});
 test('final billing and provider terminal status must agree',async t=>{const f=await unresolved(t),before=f.snapshot();f.setProviderPatch({status:'completed'});assert.deepEqual(await f.reconcile(),noBilling);assert.equal(f.billingCalls(),1);assert.deepEqual(f.snapshot(),before);});
 test('receipt drift during provider retrieval blocks the billing verifier',async t=>{const f=await unresolved(t);f.setProviderHook(()=>f.db.exec("UPDATE core_local_openai_dispatches SET response_id='resp_other'"));assert.deepEqual(await f.reconcile(),noBilling);assert.equal(f.billingCalls(),0);assert.deepEqual(guard(f),[]);});
+
+const recoveryTarget = expectedRevision => ({workspaceId:'w1',taskId:'t1',expectedRevision});
+const recordedBudget = revision => ({taskId:'t1',revision,status:'reconciliation_required',budget:'settled',
+ authorization:'not_granted',billingEvidence:'local_record_only',retryAllowed:false});
+for (const [stage,revision] of [['uncertain',2],['cancelled-uncertain',3]]) {
+ test('generic recovery reports recorded terminal settlement without resolving '+stage,async t=>{
+  const f=await unresolved(t,{stage});let lookups=0;
+  const recovery=createLocalBudgetRecovery(f.db,{usageSalt:'fixture',providerEvidence:{inspect:async()=>{lookups++;throw Error('must not inspect settled attempt');}}});
+  const target=recoveryTarget(revision);
+  assert.equal(recovery.inspect(session,target).budget,'held');
+  assert.deepEqual(await f.reconcile(),reconciled);
+  const before=f.snapshot();
+  assert.deepEqual(recovery.inspect(session,target),recordedBudget(revision));
+  assert.deepEqual(await recovery.inspectStoppingProvider(session,target),recordedBudget(revision));
+  assert.throws(()=>recovery.releaseCancelled(session,target),/cancellation_release_unavailable/);
+  assert.deepEqual(f.snapshot(),before);assert.equal(lookups,0);
+  assert.throws(()=>recovery.inspect(session,recoveryTarget(revision-1)),/stale_revision/);
+  assert.throws(()=>recovery.inspect({id:'u2'},target),/journal_not_found/);
+ });
+}
+for (const [label,sql] of [
+ ['response identity',"UPDATE core_local_openai_dispatches SET response_id='resp_other'"],
+ ['grant digest',"UPDATE core_model_context_grants SET binding_digest='"+'b'.repeat(64)+"'"],
+ ['request digest',"UPDATE core_model_context_dispatch_attempts SET request_digest='"+'b'.repeat(64)+"'"],
+ ['start history',"UPDATE core_task_events SET event_id='changed' WHERE revision=1"],
+ ['guard',"DELETE FROM core_task_budget_response_guard"],
+ ['hold marker',"UPDATE daily_usage SET units=1 WHERE subject LIKE '%:receipt:v2:%'"],
+ ['context usage',"INSERT INTO core_model_context_usage SELECT operation_key,'resp_existing','"+'b'.repeat(64)+"',4,2,6 FROM core_model_context_dispatch_attempts"]
+]) test('generic recovery fails closed on recorded settlement '+label,async t=>{
+ const f=await unresolved(t);assert.deepEqual(await f.reconcile(),reconciled);f.db.exec(sql);
+ const before=f.snapshot();const recovery=createLocalBudgetRecovery(f.db,{usageSalt:'fixture'});
+ assert.deepEqual(recovery.inspect(session,recoveryTarget(2)),{taskId:'t1',revision:2,status:'reconciliation_required',budget:'unverified',authorization:'not_granted'});
+ assert.deepEqual(f.snapshot(),before);
+});
