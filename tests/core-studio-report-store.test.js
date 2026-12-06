@@ -56,7 +56,7 @@ import {handleSavedStudioReport} from '../src/core/studio-report-route.js';
 function routeFixture(t,options){
  const f=fixture(t,options),keys=[];let actor='owner';
  const env={DB:f.api,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',CHAT_LIMITER:{limit:async({key})=>{keys.push(key);return {success:true};}}};
- const call=(method='GET',query='?conversationId=fixture-chat&responseId=1',site=origin,value=token,body)=>handleSavedStudioReport(new Request(origin+'/api/core/studio/saved-report'+query,{method,headers:{Origin:site,Cookie:'__Host-borai_session='+value},body}),env,{getSession:async()=>actor?{id:actor}:null});
+ const call=(method='GET',query='?conversationId=fixture-chat&responseId=1',site=origin,value=token,body)=>handleSavedStudioReport(new Request(origin+'/api/core/studio/saved-report'+query,{method,headers:{Origin:site,Cookie:'__Host-borai_session='+value},body,duplex:'half'}),env,{getSession:async()=>actor?{id:actor}:null});
  return {...f,env,call,keys,actor:x=>{actor=x}};
 }
 test('saved report API default off, rejects query/body and origin, and GET never creates data',async t=>{
@@ -101,4 +101,28 @@ test('additive report migration preserves saved Research and Automations state, 
  assert.equal(f.db.prepare('SELECT count(*) n FROM core_artifacts WHERE id=?').get(a.artifactId).n,0);
  assert.equal(f.db.prepare('SELECT generation FROM core_automation_tick_state').get().generation,0);
  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('network-shaped zero-byte POST is accepted and replays exactly once',async t=>{
+ const f=routeFixture(t);
+ const stream=new ReadableStream({start(c){c.close();}});
+ const first=await f.call('POST',undefined,origin,token,stream);
+ assert.equal(first.status,200);
+ const receipt=await first.json();
+ assert.deepEqual(await (await f.call('POST',undefined,origin,token,new Uint8Array(0))).json(),receipt);
+ assert.deepEqual(await (await f.call('POST')).json(),receipt);
+ assert.equal(f.count(),1);
+});
+test('all nonempty, broken, misleading and stalled report bodies fail before admission',async t=>{
+ const f=routeFixture(t);
+ for(const body of [' ',new Uint8Array([0]),new Uint8Array([239,187,191]),'{}',new ReadableStream({start(c){c.error(Error('broken'));}}),new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));c.close();}})]){
+  assert.equal((await f.call('POST',undefined,origin,token,body)).status,400);
+ }
+ let cancelled=false;
+ const stalled=new ReadableStream({cancel(){cancelled=true;}});
+ assert.equal((await f.call('POST',undefined,origin,token,stalled)).status,400);
+ assert.equal(cancelled,true);
+ const req=new Request(origin+'/api/core/studio/saved-report?conversationId=fixture-chat&responseId=1',{method:'POST',headers:{Origin:origin,'Content-Length':'0',Cookie:'__Host-borai_session='+token},body:'x'});
+ assert.equal((await handleSavedStudioReport(req,f.env,{getSession:async()=>{throw Error('unexpected session');}})).status,400);
+ assert.equal(f.count(),0);assert.deepEqual(f.keys,[]);
 });

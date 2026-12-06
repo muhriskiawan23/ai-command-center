@@ -47,6 +47,8 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
       BOR_CORE_TASKS_READ_ENABLED: 'false',
       BOR_CORE_JOURNAL_READ_ENABLED: 'false',
       BOR_CORE_JOURNAL_LIST_ENABLED: 'false',
+      BOR_CORE_RECOVERY_PILOT_ENABLED: 'false',
+      BOR_CORE_OPENAI_RECOVERY_READ_ENABLED: 'false',
       BOR_CORE_RESEARCH_HANDOFF_ENABLED: 'false',
       BOR_CORE_STUDIO_REPORT_ENABLED: 'false',
       BOR_CORE_STUDIO_INSPECT_ENABLED: 'false',

@@ -76,8 +76,20 @@ test("guest chat remains temporary: only usage counters touch D1, never conversa
   assert.equal(res.status, 200);
   assert.equal(data.saved, false);
   assert.equal("conversationId" in data, false);
-  const statements = db.calls.filter((call) => call.sql).map((call) => call.sql);
-  assert.ok(statements.length > 0 && statements.every((sql) => sql.includes("daily_usage")), `statement tak terduga: ${statements.join(" | ")}`);
+  const statements = db.calls.filter((call) => call.sql);
+  // Usage retention now checks whether the two Core reservation tables exist.
+  // Permit only the exact metadata SELECT, never arbitrary user-table reads.
+  const schemaProbe = "SELECT name FROM sqlite_schema WHERE type='table' AND name=?";
+  assert.ok(statements.some(call => call.sql.includes("daily_usage")));
+  for (const call of statements) {
+    if (call.sql.includes("daily_usage")) continue;
+    assert.equal(call.sql, schemaProbe, "statement tak terduga");
+    assert.ok(["prepare", "first"].includes(call.type));
+    if (call.type === "first") assert.ok(
+      call.values.length === 1 && ["core_task_budget_reservations", "core_task_budget_account_pins"].includes(call.values[0]),
+      "unexpected metadata target"
+    );
+  }
   assert.equal(db.calls.filter((call) => call.type === "batch").length, 0);
 });
 
