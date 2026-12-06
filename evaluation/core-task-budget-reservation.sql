@@ -20,6 +20,9 @@ CREATE TABLE core_task_budget_reservations (
   FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE
 );
 
+-- Supports the guarded historical cleanup lookup; offline candidate only.
+CREATE INDEX core_task_budget_reservations_day ON core_task_budget_reservations(day);
+
 -- Verified usage metadata only; no second debit and no raw provider response.
 CREATE TABLE core_task_budget_settlements (
   operation_key TEXT PRIMARY KEY REFERENCES core_task_budget_reservations(operation_key) ON DELETE CASCADE,
