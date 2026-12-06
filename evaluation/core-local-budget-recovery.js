@@ -1,5 +1,6 @@
 // Offline SQLite only. Recovery never grants execution or changes the journal.
 import {createHash} from 'node:crypto';
+import {verifyTerminalBillingProof} from './core-terminal-billing-proof.js';
 import {createTaskJournal} from './core-task-journal.js';
 
 const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -66,7 +67,7 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
           finish?.type !== 'finish' || finish.stepId !== step.id || finish.runId !== step.runId ||
           finish.outcome !== 'uncertain' || finish.receiptRef !== step.receiptRef ||
           !(tail.length === 2 || tail.length === 3 && tail[1].type === 'cancel_requested')) return false;
-      return hash(b) === g.binding_digest &&
+      if (!(hash(b) === g.binding_digest &&
         hash(['context-prepared-v1',g.grant_id,g.binding_digest,g.issued_at,g.expires_at]) === g.prepared_digest &&
         b.version === 1 && b.purpose === 'model_context' && b.scope?.userId === keys[0] &&
         b.scope?.workspaceId === keys[1] && b.scope?.taskId === keys[2] &&
@@ -76,7 +77,13 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
         b.pricingDigest === d.pricing_digest && b.modelId === d.model_id &&
         b.projectRef === d.project_ref && b.correlation === d.correlation &&
         b.inputBound === d.input_bound && b.outputBound === d.output_bound &&
-        b.targetHistory === hash(['context-history-v1',{plan_json:head.plan_json,revision:start},events.slice(0,start)]);
+        b.targetHistory === hash(['context-history-v1',{plan_json:head.plan_json,revision:start},events.slice(0,start)]))) return false;
+      const proof = one('core_terminal_billing_proofs');
+      const finished = completion.get(op);
+      const binding = {projectRef:d.project_ref,modelId:d.model_id,responseId:d.response_id,correlation:d.correlation,contextDigest:r.context_digest,requestDigest:r.request_digest,attemptId:a.attempt_id,operationKey:op,pricingDigest:d.pricing_digest,rateVersion:claim.rate_version};
+      return verifyTerminalBillingProof(proof?.proof_json,{binding,bindingDigest:claim.binding_digest,
+        completionDigest:finished?.evidence_digest,settlement:settled,inputBound:d.input_bound,outputBound:d.output_bound,
+        upperMicroUsd:r.upper_micro_usd,reservedMicroUsd:claim.reserved_micro_usd});
     } catch { return false; }
   }
 
@@ -138,7 +145,7 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
         if (!recordedContextSettlement(state, keys, claim, step, settled)) return inconsistent();
         // Ledger state only: neither task completion nor independently verified final billing.
         return Object.freeze({...result('reconciliation_required', 'settled'),
-          billingEvidence: 'local_record_only', retryAllowed: false});
+          billingEvidence: 'local_metadata_reconstructed', retryAllowed: false});
       }
       if (finished.outcome === 'succeeded' && step.status === 'succeeded' &&
           state.status === 'succeeded' && state.revision === rev + 2) {

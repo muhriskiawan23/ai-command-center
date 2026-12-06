@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {assertGenericJournalTask,assertSerialTaskStart} from '../src/core/task-admission.js';
+import {encodeTerminalBillingProof,verifyTerminalBillingProof} from './core-terminal-billing-proof.js';
 import {createTaskBudgetPricing} from './core-task-budget-pricing.js';
 import {createOpenAIResponseEvidence} from './core-openai-response-evidence.js';
 import {calculateProviderCostMicroUsd} from '../src/credit-metering.js';
@@ -27,7 +28,7 @@ export function createContextLateAcceptance(db,{projectRef,authenticate,readAcce
   db.exec('BEGIN IMMEDIATE');
   try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}
  }
- function read(s,target,settled=null){
+ function read(s,target,settled=null,proof=null){
   if(authenticate(s)!==true)return deny();
   const keys=[s.userId,s.workspaceId,s.taskId];
   const head=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
@@ -52,6 +53,8 @@ export function createContextLateAcceptance(db,{projectRef,authenticate,readAcce
    if(!completion||completion.run_id!==step.runId||completion.finish_revision!==state.revision||completion.outcome!=='uncertain'||!hex(completion.evidence_digest)||step.receiptRef!=='completion:'+completion.evidence_digest||finish.type!=='finish'||finish.stepId!==step.id||finish.outcome!=='uncertain'||!(tail.length===2||tail.length===3&&tail[1].type==='cancel_requested'))return deny();
   }else if(completion||!(tail.length===1||tail.length===2&&tail[1].type==='cancel_requested'))return deny();
   const savedSettlement=one('core_task_budget_settlements',op);
+  const savedProof=one('core_terminal_billing_proofs',op);
+  if(proof?!same(savedProof,proof):savedProof)return deny();
   if((settled?!same(savedSettlement,settled):savedSettlement)||one('core_task_budget_cancellation_releases',op)||one('core_model_context_usage',op))return deny();
   const g=one('core_model_context_grants',op),r=one('core_model_context_dispatch_checks',op),a=one('core_model_context_dispatch_attempts',op),d=one('core_local_openai_dispatches',op);
   if(!g||!r||!a||!d||g.grant_id!==target.grantId||g.user_id!==s.userId||g.workspace_id!==s.workspaceId||g.task_id!==s.taskId||!hex(g.binding_digest)||!hex(g.prepared_digest)||!hex(r.request_digest)||r.grant_id!==g.grant_id||r.context_digest!==g.prepared_digest||a.request_digest!==r.request_digest||!id(a.attempt_id)||!integer(g.issued_at)||!integer(g.expires_at)||g.expires_at<=g.issued_at||g.expires_at-g.issued_at>60000||!integer(r.checked_at)||!integer(a.claimed_at)||r.checked_at<g.issued_at||a.claimed_at<r.checked_at||a.claimed_at>=g.expires_at||(g.revoked_at!==null&&(!integer(g.revoked_at)||g.revoked_at<a.claimed_at)))return deny();
@@ -102,6 +105,8 @@ export function createContextLateAcceptance(db,{projectRef,authenticate,readAcce
    if(actual<1n||actual>BigInt(c.reserved_micro_usd)||actual!==BigInt(observed.actualMicroUsd))return unavailable();
    const charge=Number(actual),released=c.reserved_micro_usd-charge;
    const settlement={operation_key:c.operation_key,provider_request_digest:hash(['openai',d.response_id]),actual_micro_usd:charge,evidence_digest:hash(['context-terminal-billing-v1',binding,completion.evidence_digest,observed])};
+   const proof={operation_key:c.operation_key,proof_json:encodeTerminalBillingProof(observed,pricing.input,pricing.output)};
+   if(!verifyTerminalBillingProof(proof.proof_json,{binding,bindingDigest:c.binding_digest,completionDigest:completion.evidence_digest,settlement,inputBound:d.input_bound,outputBound:d.output_bound,upperMicroUsd:r.upper_micro_usd,reservedMicroUsd:c.reserved_micro_usd}))return unavailable();
    return transaction(()=>{
     if(!same(read(s,fixed),before))return deny();
     const expected=before.held.map((row,i)=>({...row,units:i===3?0:row.units-released}));
@@ -109,7 +114,8 @@ export function createContextLateAcceptance(db,{projectRef,authenticate,readAcce
     for(const [i,row] of before.held.entries())if(update.run(expected[i].units,row.day,row.subject,row.units,row.updated_at).changes!==1)return deny();
     if(db.prepare('INSERT INTO core_task_budget_response_guard VALUES(?,?)').run(settlement.provider_request_digest,c.day).changes!==1)return deny();
     if(db.prepare('INSERT INTO core_task_budget_settlements VALUES(?,?,?,?)').run(...Object.values(settlement)).changes!==1)return deny();
-    if(!same(read(s,fixed,settlement),{...before,held:expected}))return deny();
+    if(db.prepare('INSERT INTO core_terminal_billing_proofs VALUES(?,?)').run(proof.operation_key,proof.proof_json).changes!==1)return deny();
+    if(!same(read(s,fixed,settlement,proof),{...before,held:expected}))return deny();
     return Object.freeze({...result('terminal_billing_reconciled'),actualMicroUsd:charge,releasedMicroUsd:released,taskStatus:'reconciliation_required'});
    });
   }catch{return unavailable();}
