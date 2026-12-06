@@ -33,6 +33,7 @@ CREATE TABLE core_task_budget_account_pins (
     AND length(substr(account_subject,length('provider:openai:backup:text:global:micro-usd:pool:user:account:')+1))=64
     AND substr(account_subject,length('provider:openai:backup:text:global:micro-usd:pool:user:account:')+1) NOT GLOB '*[^0-9a-f]*')
 );
+CREATE INDEX core_task_budget_account_pins_subject ON core_task_budget_account_pins(account_subject);
 CREATE TRIGGER core_budget_account_pin_insert BEFORE INSERT ON core_task_budget_account_pins
 WHEN EXISTS (SELECT 1 FROM core_task_budget_account_pins p WHERE p.operation_key=NEW.operation_key)
 BEGIN SELECT RAISE(ABORT,'budget_account_pin_immutable'); END;
