@@ -6,20 +6,21 @@ import {createHash} from 'node:crypto';
 import {createLocalBudgetRecovery} from '../evaluation/core-local-budget-recovery.js';
 import {createContextLateAcceptance} from '../evaluation/core-context-late-acceptance.js';
 import {createTaskBudgetPricing} from '../evaluation/core-task-budget-pricing.js';
+import {enforceDailyLimits} from '../src/daily-limits.js';
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const h='a'.repeat(64),global='provider:openai:backup:text:global:micro-usd',pool=global+':pool:user',scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
-function fixture(t,{stage='running',attempt=true,billingEnabled=true,rateVersion='rate',rates=[1000000n,1000000n]}={}){
+function fixture(t,{stage='running',attempt=true,billingEnabled=true,rateVersion='rate',rates=[1000000n,1000000n],reservationDay='2026-12-06'}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
  for(const path of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-local-openai-dispatch.sql','evaluation/core-model-context.sql'])db.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
  db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1),('w2','u2','Two',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u2','w2','r2',1);");
- const op='task-budget:'+hash(['core-budget-operation-v1','u1','w1','t1','chat',0]),binding=hash(['core-budget-intent-v1',op,'chat.answer','2026-12-06','openai','fixture-luna',10]);
+ const op='task-budget:'+hash(['core-budget-operation-v1','u1','w1','t1','chat',0]),binding=hash(['core-budget-intent-v1',op,'chat.answer',reservationDay,'openai','fixture-luna',10]);
  const pricingDigest=createTaskBudgetPricing({rateVersion:'rate',rates:[1000000n,1000000n]}).digest(binding);
- const counters=[global,pool,pool+':account:'+hash(['2026-12-06','user:u1','fixture'])],nonce='12345678-1234-4234-8234-123456789abc',marker=global+':receipt:v2:'+nonce+':'+hash(['provider-reservation-v2','2026-12-06',counters,10,nonce]);
+ const counters=[global,pool,pool+':account:'+hash([reservationDay,'user:u1','fixture'])],nonce='12345678-1234-4234-8234-123456789abc',marker=global+':receipt:v2:'+nonce+':'+hash(['provider-reservation-v2',reservationDay,counters,10,nonce]);
  const plan=JSON.stringify([{id:'chat',capability:'chat',action:'chat.answer',dependsOn:[]}]);
  db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run('u1','w1','t1',plan,1);
  db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run('u1','w1','t1',1,'start',JSON.stringify({taskId:'t1',expectedRevision:0,type:'start',stepId:'chat',runId:'run1',admissionRef:op}));
- db.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('u1','w1','t1','chat',0,op,binding,'2026-12-06','openai','fixture-luna',10,marker,'rate',pricingDigest);
+ db.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('u1','w1','t1','chat',0,op,binding,reservationDay,'openai','fixture-luna',10,marker,'rate',pricingDigest);
  db.prepare('INSERT INTO core_local_openai_dispatches VALUES(?,?,?,?,?,?,?,?,?,?)').run(op,'run1',binding,pricingDigest,'fixture-luna','project','c'.repeat(64),6,4,null);
  const c=db.prepare('SELECT * FROM core_task_budget_reservations').get(),head=db.prepare('SELECT plan_json,revision FROM core_task_journals').get(),events=db.prepare('SELECT revision,event_id,event_json FROM core_task_events').all();
  const b={version:1,purpose:'model_context',scope,artifact:{artifactId:'a1',version:1,digest:h},stepId:'chat',action:'chat.answer',revision:1,runId:'run1',operationKey:op,provider:'openai',modelId:'fixture-luna',projectRef:'project',correlation:'c'.repeat(64),inputBound:6,outputBound:4,dispatchBindingDigest:binding,pricingDigest,reservationDigest:hash(c),targetHistory:hash(['context-history-v1',head,events]),producerHistory:h};
@@ -34,7 +35,7 @@ function fixture(t,{stage='running',attempt=true,billingEnabled=true,rateVersion
   const outcome=stage==='succeeded'?'succeeded':'uncertain';append({type:'finish',stepId:'chat',runId:'run1',receiptRef:'completion:'+h,outcome});
   db.prepare('INSERT INTO core_task_budget_completions VALUES(?,?,?,?,?)').run(op,'run1',revision,outcome,h);
  }
- for(const key of [...counters,marker])db.prepare('INSERT INTO daily_usage VALUES(?,?,?,?)').run('2026-12-06',key,10,1);
+ for(const key of [...counters,marker])db.prepare('INSERT INTO daily_usage VALUES(?,?,?,?)').run(reservationDay,key,10,1);
  const target={workspaceId:'w1',taskId:'t1',grantId:'g1',expectedRevision:revision};
  let calls=0,authenticated=true,hook=()=>{},patch={},billingCalls=0,billingHook=()=>{},billingPatch={},providerPatch={},providerHook=()=>{},providerCalls=0;
  const service=createContextLateAcceptance(db,{projectRef:'project',usageSalt:'fixture',authenticate:s=>authenticated&&s.userId==='u1',...(billingEnabled?{billing:{rateVersion,rates,readResponse:async q=>{providerCalls++;assert.deepEqual(q,{projectRef:'project',responseId:'resp_existing'});await providerHook();return {object:'response',id:q.responseId,model:'fixture-luna',status:billingPatch.providerStatus??'cancelled',metadata:{bor_dispatch_correlation:'c'.repeat(64),bor_context_digest:prepared},usage:{input_tokens:4,output_tokens:2,total_tokens:6},...providerPatch};},readFinalBilling:async q=>{billingCalls++;assert.ok(Object.isFrozen(q));assert.deepEqual(q,{projectRef:'project',modelId:'fixture-luna',responseId:'resp_existing',correlation:'c'.repeat(64),contextDigest:prepared,requestDigest,attemptId:'attempt1',operationKey:op,pricingDigest,rateVersion:'rate'});await billingHook();return {...q,verified:true,final:true,allIn:true,standardTextOnly:true,providerStatus:'cancelled',actualMicroUsd:6,inputTokens:4,outputTokens:2,totalTokens:6,evidenceRef:'fixture-billing',...billingPatch};}}}:{}),readAcceptance:async q=>{calls++;assert.ok(Object.isFrozen(q));assert.deepEqual(q,{projectRef:'project',modelId:'fixture-luna',correlation:'c'.repeat(64),contextDigest:prepared,requestDigest,attemptId:'attempt1'});await hook();return {verified:true,matches:1,object:'response',id:'resp_existing',...q,output:'private fixture',...patch};}});
@@ -154,4 +155,66 @@ for(const [label,sql] of [
 test('final charge above recorded readiness ceiling retains entire hold',async t=>{
  const f=await unresolved(t);f.db.exec('UPDATE core_model_context_dispatch_checks SET upper_micro_usd=5');
  const before=f.snapshot();assert.deepEqual(await f.reconcile(),noBilling);assert.equal(savedBillingProof(f),undefined);assert.deepEqual(f.snapshot(),before);assert.deepEqual(guard(f),[]);
+});
+
+// Actual daily quota path + original recovery adapters on synthetic SQLite.
+const historicDay='2000-01-01';
+function cleanupShim(db,{probeFailure=false,probeInvalid=false,writeFailure=false}={}){
+ const calls=[];
+ const env={DB:{prepare(sql){return {bind(...args){return {
+  async first(){calls.push(sql);if(sql.includes('sqlite_schema')){if(probeFailure)throw Error('fixture probe');if(probeInvalid)return {};}
+   return db.prepare(sql).get(...args)??null;},
+  async run(){calls.push(sql);if(writeFailure&&sql.startsWith('DELETE FROM daily_usage'))throw Error('fixture cleanup');const r=db.prepare(sql).run(...args);return {success:true,meta:{changes:r.changes}};}
+ };}};}}};
+ const run=()=>enforceDailyLimits(env,new Request('https://fixture.invalid/'),{id:'u2'},1);
+ return {run,calls};
+}
+const historicalRows=(db,day=historicDay)=>db.prepare('SELECT subject,units FROM daily_usage WHERE day=? ORDER BY subject').all(day);
+const seedUsage=(db,subject,day=historicDay,units=1)=>db.prepare('INSERT INTO daily_usage VALUES(?,?,?,?)').run(day,subject,units,1);
+test('daily cleanup preserves historical hold and actual adapter can settle afterwards',async t=>{
+ const f=await unresolved(t,{reservationDay:historicDay}),before=historicalRows(f.db);
+ seedUsage(f.db,'user:unrelated');seedUsage(f.db,global+':receipt:v2:unrelated');seedUsage(f.db,'provider:unrelated');
+ const recovery=createLocalBudgetRecovery(f.db,{usageSalt:'fixture'});
+ assert.equal(recovery.inspect(session,recoveryTarget(2)).budget,'held');
+ const shim=cleanupShim(f.db);assert.equal((await shim.run()).ok,true);
+ assert.deepEqual(historicalRows(f.db),before);assert.equal(shim.calls.filter(x=>x.startsWith('DELETE FROM daily_usage')).length,1);
+ assert.equal(recovery.inspect(session,recoveryTarget(2)).budget,'held');
+ assert.deepEqual(await f.reconcile(),reconciled);assert.deepEqual(recovery.inspect(session,recoveryTarget(2)),recordedBudget(2));
+});
+test('daily cleanup preserves already settled historical reconstruction and replay evidence',async t=>{
+ const f=await unresolved(t,{reservationDay:historicDay});assert.deepEqual(await f.reconcile(),reconciled);
+ const before=historicalRows(f.db),g=guard(f),p=savedBillingProof(f);
+ seedUsage(f.db,'guest:unrelated');assert.equal((await cleanupShim(f.db).run()).ok,true);
+ assert.deepEqual(historicalRows(f.db),before);assert.deepEqual(guard(f),g);assert.equal(savedBillingProof(f),p);
+ assert.deepEqual(createLocalBudgetRecovery(f.db,{usageSalt:'fixture'}).inspect(session,recoveryTarget(2)),recordedBudget(2));
+});
+test('cleanup preserves same-day account namespace conservatively, not other days or namespaces',async t=>{
+ const f=fixture(t,{reservationDay:historicDay}),otherAccount=pool+':account:'+h;
+ seedUsage(f.db,otherAccount);seedUsage(f.db,otherAccount,'2000-01-02');seedUsage(f.db,global+':pool:guest:account:'+h);
+ seedUsage(f.db,'keep-current-day',new Date().toISOString().slice(0,10));
+ assert.equal((await cleanupShim(f.db).run()).ok,true);
+ assert.ok(historicalRows(f.db).some(x=>x.subject===otherAccount));assert.equal(historicalRows(f.db).length,5);
+ assert.deepEqual(historicalRows(f.db,'2000-01-02'),[]);
+ assert.ok(historicalRows(f.db,new Date().toISOString().slice(0,10)).some(x=>x.subject==='keep-current-day'));
+});
+test('cleanup releases no money and historical counters become eligible after task deletion',async t=>{
+ const f=await unresolved(t,{reservationDay:historicDay});assert.deepEqual(await f.reconcile(),reconciled);const g=guard(f);
+ f.db.exec("DELETE FROM core_tasks WHERE id='t1'");assert.equal(historicalRows(f.db).length,4);
+ assert.equal((await cleanupShim(f.db).run()).ok,true);assert.deepEqual(historicalRows(f.db),[]);assert.deepEqual(guard(f),g);
+});
+test('guarded cleanup bounds deleted rows to 128 per first daily admission',async t=>{
+ const f=fixture(t,{reservationDay:historicDay}),before=historicalRows(f.db);
+ for(let i=0;i<200;i++)seedUsage(f.db,'legacy:'+String(i).padStart(3,'0'));
+ const shim=cleanupShim(f.db);assert.equal((await shim.run()).ok,true);assert.equal(historicalRows(f.db).length,76);
+ assert.deepEqual(historicalRows(f.db).filter(x=>!x.subject.startsWith('legacy:')),before);
+ assert.equal((await shim.run()).ok,true);assert.equal(historicalRows(f.db).length,76);
+ assert.equal(shim.calls.filter(x=>x.startsWith('DELETE FROM daily_usage')).length,1);
+});
+for(const option of ['probeFailure','probeInvalid','writeFailure'])test('cleanup failure preserves evidence and does not deny normal quota admission: '+option,async t=>{
+ const f=fixture(t,{reservationDay:historicDay});seedUsage(f.db,'unrelated');const before=historicalRows(f.db);
+ assert.equal((await cleanupShim(f.db,{[option]:true}).run()).ok,true);assert.deepEqual(historicalRows(f.db),before);
+});
+test('legacy schema without Core keeps normal historical cleanup',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../migrations/0002_daily_usage.sql',import.meta.url),'utf8'));
+ seedUsage(db,'user:old');seedUsage(db,pool+':account:'+h);assert.equal((await cleanupShim(db).run()).ok,true);assert.deepEqual(historicalRows(db),[]);
 });
