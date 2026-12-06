@@ -88,3 +88,18 @@ test('task detail suppresses private journal after session change during request
   assert.equal(f.reads(),1);
  }
 });
+
+test('detail cannot switch owner after rate limiting even if session object mutates',async t=>{
+ const f=fixture(t),actor={id:'u1'},keys=[];
+ const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
+ const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB:f.adapter,CHAT_LIMITER:{limit:async({key})=>{keys.push(key);actor.id='u2';return {success:true};}}};
+ const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w2&taskId=t2'),env,{getSession:async()=>actor});
+ assert.equal(response.status,401);assert.equal(response.headers.get('cache-control'),'no-store');assert.equal((await response.json()).task,undefined);assert.deepEqual(keys,['core-tasks:u1']);assert.equal(f.reads(),1);
+});
+test('detail cannot return original task after in-place session mutation during query',async t=>{
+ const f=fixture(t),actor={id:'u1'};const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
+ const DB={prepare(sql){return {bind(...args){assert.deepEqual(args,['u1','w1','t1']);return {async all(){const rows=await f.adapter.prepare(sql).bind(...args).all();actor.id='u2';return rows;}};}};}};
+ const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB,CHAT_LIMITER:{limit:async()=>({success:true})}};
+ const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1'),env,{getSession:async()=>actor});
+ assert.equal(response.status,401);assert.equal((await response.json()).task,undefined);assert.equal(f.reads(),1);
+});
