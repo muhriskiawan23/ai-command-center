@@ -466,3 +466,22 @@ test('V2 adapter returns no settlement if provider status has wrong order, refer
     }finally{h.close()}
   }
 });
+
+
+test('pricing policy cannot override authenticated quote identity or create side effects',async()=>{
+  const h=await harness();try{
+    for(const fields of [{userId:ownerB},{quoteId:uid('BQUOTE')}]){
+      await assert.rejects(()=>h.start({
+        policyForSku:async(sku,time)=>({...await h.policyForSku(sku,time),...fields})
+      }),/invalid_server_pricing_identity/);
+    }
+    assert.equal(h.count('billing_quotes'),0);
+    assert.equal(h.count('billing_orders'),0);
+    assert.equal(h.calls.length,0);
+    assert.equal((await h.wallet(ownerA)).availableCredits,0);
+    assert.equal((await h.wallet(ownerB)).availableCredits,0);
+    const order=await h.start();
+    assert.equal(order.status,'pending');
+    assert.equal(h.sqlite.prepare('SELECT user_id FROM billing_quotes WHERE id=?').get(order.quoteId).user_id,ownerA);
+  }finally{h.close()}
+});
