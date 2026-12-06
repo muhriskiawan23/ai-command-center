@@ -42,7 +42,7 @@ test('exact consented synthetic schedule invokes real checkpoint at most twice w
  const f=fixture(t);let count=f.calls();const a=await f.call();assert.equal(a.status,200);const x=await a.json();
  assert.equal(x.generation,1);assert.equal(x.consentVersion,1);assert.equal(x.result.created,1);assert.equal(x.result.unconfirmed,0);assert.equal(x.d1Statements,f.calls()-count);assert.ok(x.d1Statements<=40);
  count=f.calls();const b=await f.call();assert.equal(b.status,200);const y=await b.json();assert.equal(y.generation,2);assert.equal(y.consentVersion,1);assert.equal(y.result.created,0);assert.equal(y.d1Statements,f.calls()-count);assert.ok(y.d1Statements<=40);
- assert.equal((await f.call()).status,409);assert.deepEqual(f.state(),{generation:2,occurrences:1,tasks:1,events:0});assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+ const denied=await f.call();assert.equal(denied.status,409);const proof=await denied.json();assert.equal(proof.code,'qa_generation_limit');assert.equal(proof.generation,2);assert.equal(proof.consentVersion,1);assert.ok(proof.d1Statements<=40);assert.deepEqual(f.state(),{generation:2,occurrences:1,tasks:1,events:0});assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
 test('foreign or additional active schedule, changed consent, and concurrent scope change fail closed',async t=>{
  for(const mode of ['extra','digest','race']){
@@ -122,4 +122,10 @@ test('expired v1 to v2 through authenticated routes, checkpoint and review journ
  assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_outbox').get().n,2);
  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
  t.diagnostic('D1-shaped statements: first='+a.d1Statements+', second='+b.d1Statements);
+});
+
+test('unrelated conflict cannot masquerade as exhausted pilot',async t=>{
+ const f=fixture(t);f.db.exec('UPDATE core_automation_tick_state SET generation=2');
+ const r=await f.call();assert.equal(r.status,409);assert.notEqual((await r.json()).code,'qa_generation_limit');
+ assert.deepEqual(f.state(),{generation:2,occurrences:0,tasks:0,events:0});
 });
