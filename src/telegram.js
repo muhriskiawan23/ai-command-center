@@ -25,10 +25,41 @@ function commandName(text) {
   return first.split("@", 1)[0];
 }
 
+// Authenticate before reading. Bound actual bytes while streaming, not merely Content-Length.
+async function readUpdate(request) {
+  const length = request.headers.get("Content-Length");
+  if (length !== null && !/^\d+$/.test(length)) return { error: response({ error: "Ukuran update tidak valid." }, 400) };
+  if (length !== null && Number(length) > MAX_UPDATE_BYTES) return { error: response({ error: "Update terlalu besar." }, 413) };
+  if (!/^\s*application\/json(?:\s*;|\s*$)/i.test(request.headers.get("Content-Type") || "")) return { error: response({ error: "Content-Type harus application/json." }, 415) };
+  let reader;
+  try {
+    reader = request.body?.getReader();
+    if (!reader) return { error: response({ error: "Update tidak dapat dibaca." }, 400) };
+    const bytes = new Uint8Array(MAX_UPDATE_BYTES);
+    let used = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > MAX_UPDATE_BYTES - used) return { error: response({ error: "Update terlalu besar." }, 413) };
+      bytes.set(value, used);
+      used += value.byteLength;
+    }
+    return { update: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used))) };
+  } catch {
+    return { error: response({ error: "JSON update tidak valid." }, 400) };
+  } finally {
+    if (reader) {
+      try { void reader.cancel().catch(() => {}); } catch {}
+      try { reader.releaseLock(); } catch {}
+    }
+  }
+}
+
 async function sendTelegramMessage(token, chatId, text, fetcher) {
   const safeText = String(text || "Maaf, BOR AI belum bisa memberikan jawaban. Coba lagi.").slice(0, TELEGRAM_TEXT_LIMIT);
   const result = await fetcher(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, text: safeText, disable_web_page_preview: true })
   });
@@ -46,13 +77,9 @@ export async function handleTelegramWebhook(request, env, deps) {
   }
   if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) return response({ error: "Webhook tidak terautentikasi." }, 401);
 
-  const length = Number(request.headers.get("Content-Length") || 0);
-  if (Number.isFinite(length) && length > MAX_UPDATE_BYTES) return response({ error: "Update terlalu besar." }, 413);
-  let raw;
-  try { raw = await request.text(); } catch { return response({ error: "Update tidak dapat dibaca." }, 400); }
-  if (new TextEncoder().encode(raw).byteLength > MAX_UPDATE_BYTES) return response({ error: "Update terlalu besar." }, 413);
-  let update;
-  try { update = JSON.parse(raw); } catch { return response({ error: "JSON update tidak valid." }, 400); }
+  const parsed = await readUpdate(request);
+  if (parsed.error) return parsed.error;
+  const update = parsed.update;
 
   const message = update?.message;
   const chat = message?.chat;
@@ -61,6 +88,18 @@ export async function handleTelegramWebhook(request, env, deps) {
     return response({ ok: true, ignored: true });
   }
   if (typeof message.text !== "string" || !message.text.trim()) return response({ ok: true, ignored: true });
+  // All actionable updates, including commands, require working admission.
+  // Do not send outbound replies for denied requests (prevents reply amplification).
+  if (typeof env.CHAT_LIMITER?.limit !== "function")
+    return response({ error: "Pembatasan permintaan belum tersedia." }, 503);
+  try {
+    const limited = await env.CHAT_LIMITER.limit({ key: `telegram:${sender.id}` });
+    if (limited?.success === false) return response({ ok: true, rateLimited: true });
+    if (limited?.success !== true) return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
+  } catch (error) {
+    console.error("Telegram rate limiter failed:", safeError(error));
+    return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
+  }
   const text = message.text.trim();
   if (text.length > MAX_MESSAGE_CHARS) {
     try { await sendTelegramMessage(token, chat.id, "Pesan terlalu panjang. Batasnya 4.000 karakter per pesan.", deps.fetcher); }
@@ -82,19 +121,6 @@ export async function handleTelegramWebhook(request, env, deps) {
     try { await sendTelegramMessage(token, chat.id, "Perintah tidak dikenal. Gunakan /help untuk melihat daftar perintah BOR AI.", deps.fetcher); }
     catch (error) { console.error("Telegram unknown-command reply failed:", safeError(error)); }
     return response({ ok: true, unknownCommand: true });
-  }
-
-  if (env.CHAT_LIMITER?.limit) {
-    try {
-      const limited = await env.CHAT_LIMITER.limit({ key: `telegram:${sender.id}` });
-      if (!limited?.success) {
-        await sendTelegramMessage(token, chat.id, "Terlalu banyak permintaan. Tunggu sekitar satu menit lalu coba lagi.", deps.fetcher);
-        return response({ ok: true, rateLimited: true });
-      }
-    } catch (error) {
-      console.error("Telegram rate limiter failed:", safeError(error));
-      return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
-    }
   }
 
   if (isConfidentialityRequest(text)) {
