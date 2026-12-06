@@ -8,7 +8,7 @@ const seconds = value => Number.isSafeInteger(value) && value >= 0;
 export async function listStudioTasks(db, ownerId, now) {
   if (!id(ownerId) || !seconds(now)) throw new TypeError('invalid_task_read_scope');
   const result = await db.prepare("SELECT id, status, error_code, created_at, updated_at, expires_at FROM image_jobs WHERE user_id=? AND status!='expired' AND (status!='completed' OR expires_at>?) ORDER BY created_at DESC, id DESC LIMIT 50").bind(ownerId,now).all();
-  if (!Array.isArray(result?.results) || result.results.length>50) throw Error('invalid_task_rows');
+  if (result?.success!==true || !Array.isArray(result.results) || result.results.length>50) throw Error('invalid_task_rows');
   return Object.freeze(result.results.map(row=>{
     if (!row || !id(row.id) || !Object.hasOwn(statuses,row.status) || !seconds(row.created_at) || !seconds(row.updated_at) || !seconds(row.expires_at) || row.updated_at<row.created_at || (row.status==='completed' && row.expires_at<=now)) throw Error('invalid_task_row');
     return Object.freeze({id:row.id,capability:'studio',kind:'image',
@@ -23,7 +23,7 @@ export async function listSavedResearchTasks(db, ownerId, includeDetail = false)
     JOIN core_artifact_versions v ON v.user_id=h.user_id AND v.workspace_id=h.workspace_id AND v.artifact_id=h.artifact_id AND v.version=1 AND v.digest=h.digest AND v.producer_task_id=h.producer_task_id
     JOIN core_research_evidence e ON e.user_id=v.user_id AND e.workspace_id=v.workspace_id AND e.artifact_id=v.artifact_id AND e.version=v.version
     WHERE h.user_id=? ORDER BY m.created_at DESC,h.producer_task_id DESC LIMIT 50`).bind(ownerId).all();
-  if(!Array.isArray(result?.results)||result.results.length>50)throw Error('invalid_task_rows');
+  if(result?.success!==true||!Array.isArray(result.results)||result.results.length>50)throw Error('invalid_task_rows');
   return Object.freeze(result.results.map(row=>{
     if(!id(row?.id)||!seconds(row.created_at))throw Error('invalid_task_row');
     if(includeDetail===true&&!id(row.workspace_id))throw Error('invalid_task_row');
