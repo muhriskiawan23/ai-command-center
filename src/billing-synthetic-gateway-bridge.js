@@ -91,7 +91,10 @@ export async function startOfflineDuitkuCheckout({
   const policy=await policyForSku(sku,nowMs);
   if(!policy||policy.sku!==sku||policy.issuedAtMs!==nowMs)
     throw new Error('invalid_server_pricing_policy');
-  const quote=await createSyntheticBillingQuote(db,{quoteId,userId,...policy});
+  // Pricing adapters may supply prices, never the authenticated identity or quote ID.
+  if(Object.hasOwn(policy,'userId')||Object.hasOwn(policy,'quoteId'))
+    throw new Error('invalid_server_pricing_identity');
+  const quote=await createSyntheticBillingQuote(db,{...policy,quoteId,userId});
   const order=await createSyntheticBillingOrder(db,{orderId,quoteId,userId,nowMs});
   if(order.duplicate){
     const existing=await getOrder(db,orderId);
