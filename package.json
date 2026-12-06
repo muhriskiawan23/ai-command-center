@@ -6,7 +6,7 @@
   "scripts": {
     "start": "npx --yes wrangler@4 dev --config wrangler.jsonc",
     "dev": "npx --yes wrangler@4 dev --config wrangler.jsonc",
-    "test": "node --test",
+    "test": "node --test tests/core-studio-report-store.test.js && node --check scripts/validate-local-workerd.mjs && node scripts/validate-local-workerd.mjs",
     "check": "node --check src/index.js",
     "preview": "npx --yes wrangler@4 deploy --dry-run --outdir .wrangler/deploy --config wrangler.jsonc",
     "deploy": "npx --yes wrangler@4 deploy --config wrangler.jsonc",
