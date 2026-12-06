@@ -25,7 +25,8 @@ const now=Math.floor(Date.now()/1000);
 const origin='https://127.0.0.1:8787';
 const key=join(temp,'localhost.key'),cert=join(temp,'localhost.crt');
 const tlsFetch=(path,{method='GET',headers={},body}={})=>new Promise((resolve,reject)=>{
- const r=httpsRequest(origin+path,{method,headers,ca:readFileSync(cert),rejectUnauthorized:true,timeout:5000},res=>{const chunks=[];res.on('data',x=>chunks.push(x));res.on('error',reject);res.on('end',()=>resolve(new Response(Buffer.concat(chunks),{status:res.statusCode,headers:res.headers})));});
+ const framed=method==='POST'||method==='PUT'||method==='DELETE'?{...headers,'Content-Length':String(body===undefined?0:Buffer.byteLength(body))}:headers;
+ const r=httpsRequest(origin+path,{method,headers:framed,ca:readFileSync(cert),rejectUnauthorized:true,timeout:5000},res=>{const chunks=[];res.on('data',x=>chunks.push(x));res.on('error',reject);res.on('end',()=>resolve(new Response(Buffer.concat(chunks),{status:res.statusCode,headers:res.headers})));});
  r.on('error',reject);r.on('timeout',()=>r.destroy(Error('local TLS timeout')));r.end(body);
 });
 let worker;
@@ -124,6 +125,7 @@ try{
  await call(inspect,403,{method:'POST',site:'https://foreign.example.invalid'});
  await call(savedReport,403,{method:'POST',site:'https://foreign.example.invalid'});
  await call(savedReport,404);
+ await call(savedReport,400,{method:'POST',body:{unexpected:true}});
  await call(inspect,404,{method:'POST',token:tokB});
  await call(savedReport,404,{method:'POST',token:tokB});
  const inspected=await call(inspect,200,{method:'POST'});
