@@ -20,10 +20,10 @@ function setup(options = {}) {
   const env = {
     TELEGRAM_BOT_TOKEN: token,
     TELEGRAM_WEBHOOK_SECRET: secret,
-    ...(Object.prototype.hasOwnProperty.call(options, "limiter") ? { CHAT_LIMITER: { limit: async value => { calls.push(value); return { success: options.limiter }; } } } : {})
+    CHAT_LIMITER: { limit: async value => { calls.push(value); return { success: options.limiter ?? true }; } }
   };
   const deps = {
-    fetcher: async (_url, init) => { sent.push(JSON.parse(init.body)); return Response.json({ ok: true }); },
+    fetcher: async (_url, init) => { assert.equal(init.redirect, "error"); sent.push(JSON.parse(init.body)); return Response.json({ ok: true }); },
     shouldUseMultiAgent: () => false,
     runAgent: async (_env, agent, message) => `Jawaban untuk ${message} dari ${agent}.`,
     runMultiAgent: async () => ({ response: "Jawaban multi-agent." }),
@@ -119,7 +119,8 @@ test("uses per-Telegram-user rate limiting", async () => {
   assert.equal(result.status, 200);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], { key: "telegram:77" });
-  assert.match(sent[0].text, /Terlalu banyak permintaan/);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await result.json(), { ok: true, rateLimited: true });
 });
 
 test("charges the existing guest daily quota using a Telegram-specific identity", async () => {
@@ -157,4 +158,59 @@ test('Telegram blocks internal BOR AI requests without inference or daily usage 
  assert.equal((await handleTelegramWebhook(request(body,{webhookSecret:'wrong'}),env,deps)).status,401);
  const r=await handleTelegramWebhook(request(body),env,deps);assert.equal(r.status,200);assert.equal((await r.json()).protected,true);
  assert.equal(calls,0);assert.equal(sent.length,1);assert.match(sent[0].text,/tidak dapat/);
+});
+
+test("fails closed on missing or malformed admission before command or inference", async () => {
+  for (const limiter of [undefined, { limit: async () => ({}) }, { limit: async () => { throw Error("synthetic failure"); } }]) {
+    const { env, deps, sent } = setup();
+    env.CHAT_LIMITER = limiter;
+    deps.runAgent = async () => { assert.fail("unexpected inference"); };
+    deps.enforceDailyLimits = async () => { assert.fail("unexpected quota"); };
+    for (const text of ["/help", "Synthetic message"]) {
+      const result = await handleTelegramWebhook(request(update({ text })), env, deps);
+      assert.equal(result.status, 503);
+    }
+    assert.equal(sent.length, 0);
+  }
+});
+
+test("denied commands and oversized messages cannot amplify outbound requests", async () => {
+  const { env, deps, sent } = setup({ limiter: false });
+  for (const text of ["/help", "/unknown", "x".repeat(4001)]) {
+    const result = await handleTelegramWebhook(request(update({ text })), env, deps);
+    assert.deepEqual(await result.json(), { ok: true, rateLimited: true });
+  }
+  assert.equal(sent.length, 0);
+});
+
+test("streamed webhook bodies are bounded without trusting Content-Length", async () => {
+  const { env, deps, sent, calls } = setup();
+  for (const advertised of [undefined, "10"]) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(40000)); controller.enqueue(new Uint8Array(40000)); },
+      cancel() { cancelled = true; }
+    });
+    const headers = { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secret };
+    if (advertised !== undefined) headers["Content-Length"] = advertised;
+    const req = new Request("https://example.test/api/integrations/telegram/webhook", { method:"POST", headers, body, duplex:"half" });
+    const result = await handleTelegramWebhook(req, env, deps);
+    assert.equal(result.status, 413);
+    assert.equal(cancelled, true);
+  }
+  assert.equal(sent.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("rejects invalid UTF-8 and non-JSON content before admission", async () => {
+  const { env, deps, sent, calls } = setup();
+  for (const [type, body, status] of [
+    ["application/json", new Uint8Array([0xff]), 400],
+    ["text/plain", JSON.stringify(update()), 415]
+  ]) {
+    const req = new Request("https://example.test/api/integrations/telegram/webhook", {method:"POST",headers:{"Content-Type":type,"X-Telegram-Bot-Api-Secret-Token":secret},body});
+    assert.equal((await handleTelegramWebhook(req,env,deps)).status,status);
+  }
+  assert.equal(calls.length,0);
+  assert.equal(sent.length,0);
 });
