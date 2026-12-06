@@ -338,11 +338,13 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     if (state.length > 200) return fail("state_cookie");
     const now = Math.floor(Date.now() / 1000);
     callbackStage = "state_lookup";
-    const pending = await env.DB.prepare("SELECT user_id FROM github_oauth_states WHERE state_hash = ? AND expires_at > ?")
-      .bind(await sha256Hex(state), now).first();
-    if (!pending || pending.user_id !== user.id) return fail("state_expired_or_session");
+    // Atomically claim the state for the authenticated owner. A concurrent
+    // replay must never reach the provider, even if both requests arrived
+    // before the first callback completed.
     callbackStage = "state_consume";
-    await env.DB.prepare("DELETE FROM github_oauth_states WHERE state_hash = ?").bind(await sha256Hex(state)).run();
+    const claimed = await env.DB.prepare("DELETE FROM github_oauth_states WHERE state_hash = ? AND user_id = ? AND expires_at > ?")
+      .bind(await sha256Hex(state), user.id, now).run();
+    if (claimed.meta?.changes !== 1) return fail("state_expired_or_session");
     // GitHub returns an error (for example access_denied) without an authorization code.
     // Handle this before validating code so cancellations are not misreported as state failures.
     if (url.searchParams.has("error")) {
@@ -351,7 +353,7 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     if (!code || code.length > 500) return fail("missing_code");
     callbackStage = "token_exchange";
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: env.GITHUB_APP_CLIENT_ID, client_secret: env.GITHUB_APP_CLIENT_SECRET, code, redirect_uri: env.GITHUB_APP_REDIRECT_URI })
     });

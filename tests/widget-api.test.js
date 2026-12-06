@@ -43,6 +43,7 @@ const deps = {
   runAgent: async (_env, agent, message) => "Jawaban BOR AI untuk: " + message,
   withAiDeadline: env => env,
   json: (data, status = 200, headers = {}) => Response.json(data, { status, headers }),
+  CHAT_LIMITER: { limit: async () => ({ success: true }) },
   readJsonRequest: async request => ({ body: await request.json() })
 };
 
@@ -123,6 +124,10 @@ test("developer key creation stores only the hash and returns the secret once", 
     sameOrigin: () => true,
     randomToken: () => "a".repeat(43),
     sha256Hex: async value => "hash:" + value,
+    readJsonRequest: async (request, maxBytes) => {
+      assert.equal(maxBytes, 4096);
+      return { body: await request.json() };
+    },
     json: deps.json
   });
   const data = await response.json();
@@ -196,4 +201,71 @@ test('public widget blocks BOR AI internals after origin/key validation without 
  assert.equal(r.headers.get('Access-Control-Allow-Origin'),'https://shop.example');assert.equal(generated,0);
  assert.equal(DB.calls.some(c=>/UPDATE|INSERT/.test(c.sql)),false);
  const unauthorized=await handlePublicChatRoute(req(),{DB:makeDb()},deps);assert.equal(unauthorized.status,401);
+});
+
+test("public chat rejects missing, broken, or denied IP admission before database access", async () => {
+  for (const [limiter, status] of [
+    [undefined,503],
+    [{limit:async()=>{throw Error("synthetic failure");}},503],
+    [{limit:async()=>({})},503],
+    [{limit:async()=>({success:false})},429]
+  ]) {
+    const DB = makeDb({key:validKey});
+    let parsed = 0;
+    const request = new Request("https://api.example/api/public/chat", {
+      method:"POST", headers:{Origin:"https://shop.example",Authorization:"Bearer "+secret,"Content-Type":"application/json"},
+      body:JSON.stringify({message:"Synthetic request"})
+    });
+    const response = await handlePublicChatRoute(request,{DB},{
+      ...deps, CHAT_LIMITER:limiter,
+      readJsonRequest:async()=>{parsed++;throw Error("unexpected parse");},
+      runAgent:async()=>{throw Error("unexpected inference");}
+    });
+    assert.equal(response.status,status);
+    assert.equal(DB.calls.length,0);
+    assert.equal(parsed,0);
+  }
+});
+
+test("public chat checks per-key admission before parsing or spending", async () => {
+  const DB = makeDb({key:validKey});
+  const keys = [];
+  let parsed = 0;
+  const request = new Request("https://api.example/api/public/chat", {
+    method:"POST",headers:{Origin:"https://shop.example",Authorization:"Bearer "+secret,"Content-Type":"application/json"},
+    body:JSON.stringify({message:"Synthetic request"})
+  });
+  const response = await handlePublicChatRoute(request,{DB},{
+    ...deps, CHAT_LIMITER:{limit:async({key})=>{keys.push(key);return {success:keys.length===1};}},
+    readJsonRequest:async()=>{parsed++;throw Error("unexpected parse");},
+    runAgent:async()=>{throw Error("unexpected inference");}
+  });
+  assert.equal(response.status,429);
+  assert.deepEqual(keys,["widget-ip:unknown-client","widget-key:key-1"]);
+  assert.equal(parsed,0);
+  assert.equal(DB.calls.length,1);
+  assert.match(DB.calls[0].sql,/WHERE key_hash/);
+});
+
+test("developer key creation propagates bounded parser rejection without writing", async () => {
+  const DB = makeDb();
+  const request = new Request("https://app.example/api/developer/keys",{
+    method:"POST",headers:{Origin:"https://app.example","Content-Type":"application/json"},
+    body:JSON.stringify({label:"x".repeat(5000)})
+  });
+  const response=await handleDeveloperKeysRoute(request,{DB},new URL(request.url),{
+    getSession:async()=>({id:"fixture-owner"}),sameOrigin:()=>true,json:deps.json,
+    readJsonRequest:async(_,maxBytes)=>{assert.equal(maxBytes,4096);return {error:deps.json({error:"too large"},413)};}
+  });
+  assert.equal(response.status,413);
+  assert.equal(DB.calls.length,0);
+});
+
+test("public chat preflight rejects noncanonical and insecure origins", async () => {
+  for(const origin of ["null","http://external.example","https://shop.example/path"]){
+    const request=new Request("https://api.example/api/public/chat",{method:"OPTIONS",headers:{Origin:origin}});
+    const response=await handlePublicChatRoute(request,{},deps);
+    assert.equal(response.status,403);
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"),null);
+  }
 });

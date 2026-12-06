@@ -42,6 +42,9 @@ const MATRIX=Object.freeze([
   // regular chat route. These counters matter for a safe recovery cutover.
   ['src/widget-api.js','INSERT INTO','daily_usage',1,'usage_budget'],
   ['src/widget-api.js','UPDATE','daily_usage',3,'usage_budget'],
+  // Telegram update claims use existing daily_usage retention. A rollback or
+  // stale restore must not re-admit an already dispatched update.
+  ['src/telegram.js','INSERT INTO','daily_usage',1,'telegram_replay_admission'],
   ['src/github-oauth.js','UPDATE','github_connections',1,'github_oauth'],
   ['src/github-oauth.js','DELETE FROM','github_oauth_states',2,'github_oauth'],
   ['src/github-oauth.js','INSERT INTO','github_oauth_states',1,'github_oauth'],
@@ -78,6 +81,7 @@ export const CURRENT_CUTOVER_BLOCKERS=Object.freeze([
   'no_original_integer_message_id_and_fk_stability_contract',
   'no_complete_user_session_memory_image_api_key_or_oauth_recovery_contract',
   'no_proof_that_restore_cannot_reactivate_consumed_or_revoked_recovery_codes',
+  'no_proof_that_restore_preserves_active_telegram_replay_claims',
   'no_history_backfill_with_deletion_privacy_and_retention_proof',
   'no_production_sql_export_and_nonproduction_full_fidelity_restore_proof',
   'no_cross_store_crash_consistency_replay_and_read_your_writes_at_scale',

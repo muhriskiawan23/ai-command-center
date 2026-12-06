@@ -19,13 +19,17 @@ const PRIVATE_ACTION_PATH = /(?:^|\/)(?:reset[-_]password|password[-_]reset|forg
 const JWT_PATH_SEGMENT = /(?:^|\/)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\/|$)/;
 function privateUrlPath(pathname) {
   let path = pathname;
-  // Detect singly or doubly escaped separators; malformed escaping fails closed.
-  for (let pass = 0; pass < 3; pass++) {
-    if (PRIVATE_ACTION_PATH.test(path) || JWT_PATH_SEGMENT.test(path)) return true;
+  // Inspect decoded separators, reject control characters and refuse unresolved
+  // nested encodings rather than treating them as ordinary public paths.
+  for (let pass = 0; pass <= 3; pass++) {
+    if (/[\x00-\x1f\x7f]/.test(path)) return true;
+    const normalized = path.replace(/\\/g, "/");
+    if (PRIVATE_ACTION_PATH.test(normalized) || JWT_PATH_SEGMENT.test(normalized)) return true;
     if (!/%[0-9a-f]{2}/i.test(path)) return false;
+    if (pass === 3) return true;
     try { path = decodeURIComponent(path); } catch { return true; }
   }
-  return PRIVATE_ACTION_PATH.test(path) || JWT_PATH_SEGMENT.test(path);
+  return true;
 }
 
 function checkPublicUrl(raw, ownHost) {
@@ -130,7 +134,18 @@ export async function extractWithTavily(urls, env = {}, { fetcher = fetch, ownHo
     const payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (!Array.isArray(payload?.results)) throw Error("invalid_response");
     const allowed = new Set(eligible.map(x => x.check.url.toString()));
-    extracted = new Map(payload.results.filter(x => typeof x?.url === "string" && allowed.has(x.url)).map(x => [x.url, x]));
+    // An ambiguous duplicate result must not silently overwrite a previously
+    // accepted result. Reject only that URL; unrelated public results remain usable.
+    const duplicates = new Set();
+    for (const item of payload.results) {
+      if (typeof item?.url !== "string" || !allowed.has(item.url) || duplicates.has(item.url)) continue;
+      if (extracted.has(item.url)) {
+        extracted.delete(item.url);
+        duplicates.add(item.url);
+      } else {
+        extracted.set(item.url, item);
+      }
+    }
   } catch {
     // A timed-out or unknown provider attempt still consumes its reserved
     // allowance: never assume upstream billable cost was zero.
