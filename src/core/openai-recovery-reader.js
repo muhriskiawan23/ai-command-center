@@ -40,7 +40,11 @@ export function createOpenAIRecoveryReader(env, {authorizeLookup, fetchImpl = gl
           !hex(raw.metadata?.bor_dispatch_correlation)) return null;
       // No raw response, prompt, error payload or output leaves this boundary.
       const metadata = {bor_dispatch_correlation:raw.metadata.bor_dispatch_correlation};
-      if (hex(raw.metadata.bor_context_digest)) metadata.bor_context_digest = raw.metadata.bor_context_digest;
+      // A malformed context marker must never be projected as generic evidence.
+      if (Object.hasOwn(raw.metadata, 'bor_context_digest')) {
+        if (!hex(raw.metadata.bor_context_digest)) return null;
+        metadata.bor_context_digest = raw.metadata.bor_context_digest;
+      }
       const usage = raw.usage == null ? null : Object.freeze({input_tokens:count(raw.usage.input_tokens),
         output_tokens:count(raw.usage.output_tokens),total_tokens:count(raw.usage.total_tokens)});
       if (await authorizeLookup(target) !== true || !enabled() || controller.signal.aborted) return null;
