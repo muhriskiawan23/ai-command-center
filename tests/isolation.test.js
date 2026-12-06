@@ -90,3 +90,56 @@ test("token sesi tidak pernah disimpan mentah di database", async () => {
   assert.ok(rows.length > 0 && rows.every((h) => h !== alice && /^[0-9a-f]{64}$/.test(h)));
   await app.close();
 });
+
+
+test("server session controls conversation scope; client identity fields cannot transfer ownership", async t => {
+  const { app, alice, bob, call } = await setup();
+  t.after(() => app.close());
+  const foreign = await call(alice, "/api/conversations/conv-bob-000001", {
+    method: "PATCH", body: JSON.stringify({ title: "Synthetic attempted change", user_id: BOB.id, role: "admin" })
+  });
+  assert.equal(foreign.status, 404);
+  const own = await call(alice, "/api/conversations/conv-alice-0001", {
+    method: "PATCH", body: JSON.stringify({ title: "Updated own title", user_id: BOB.id, role: "admin" })
+  });
+  assert.equal(own.status, 200);
+  const rows = app.db.sqlite.prepare("SELECT id,user_id,title FROM conversations ORDER BY id").all();
+  assert.deepEqual(rows.map(({id,user_id,title}) => ({id,user_id,title})), [
+    {id:"conv-alice-0001",user_id:ALICE.id,title:"Updated own title"},
+    {id:"conv-bob-000001",user_id:BOB.id,title:"Bob 1"}
+  ]);
+  const bobList = await (await call(bob, "/api/conversations")).json();
+  assert.deepEqual(bobList.conversations.map(c => c.id), ["conv-bob-000001"]);
+});
+
+test("contradictory cross-site browser metadata denies mutations even with matching Origin", async t => {
+  const { app, alice, call } = await setup();
+  t.after(() => app.close());
+  const headers = { "Sec-Fetch-Site": "cross-site" };
+  assert.equal((await call(alice, "/api/conversations/conv-alice-0001", {
+    method: "PATCH", headers, body: JSON.stringify({title:"Blocked"})
+  })).status, 403);
+  assert.equal((await call(alice, "/api/conversations", {method:"DELETE",headers})).status,403);
+  assert.equal((await call(alice, "/api/memory/settings", {
+    method:"PUT",headers,body:JSON.stringify({enabled:true})
+  })).status,403);
+  assert.equal(count(app,"SELECT COUNT(*) n FROM conversations"),2);
+  const own = await call(alice, "/api/conversations/conv-alice-0001", {
+    method:"PATCH",headers:{"Sec-Fetch-Site":"same-origin"},body:JSON.stringify({title:"Allowed"})
+  });
+  assert.equal(own.status,200);
+});
+
+test("conversation search treats punctuation as literal data and retains tenant scope", async t => {
+  const { app, alice, call } = await setup();
+  t.after(() => app.close());
+  for(const query of ["b-secret", "'quoted'_%", "b-secret --"]){
+    const response=await call(alice,"/api/conversations?q="+encodeURIComponent(query));
+    assert.equal(response.status,200);
+    assert.deepEqual((await response.json()).conversations,[]);
+  }
+  const owned=await call(alice,"/api/conversations?q="+encodeURIComponent("a-secret"));
+  assert.equal(owned.status,200);
+  assert.deepEqual((await owned.json()).conversations.map(c=>c.id),["conv-alice-0001"]);
+  assert.equal(count(app,"SELECT COUNT(*) n FROM conversations"),2);
+});

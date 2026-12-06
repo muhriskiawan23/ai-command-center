@@ -1081,6 +1081,10 @@ function cookieHeader(name, value, maxAge) {
 }
 function sameOrigin(request) {
   const origin = request.headers.get("Origin");
+  // Browser Fetch Metadata is defense in depth, never a substitute for
+  // the authenticated session or exact Origin check. Clients without
+  // Fetch Metadata remain compatible with the original origin requirement.
+  if (request.headers.get("Sec-Fetch-Site") === "cross-site") return false;
   return Boolean(origin) && origin === new URL(request.url).origin;
 }
 async function verifyGoogleCredential(credential, nonce, env) {
@@ -1843,7 +1847,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       }
     }
     if (url.pathname === "/api/developer/keys" || url.pathname.startsWith("/api/developer/keys/")) {
-      try { return await handleDeveloperKeysRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json }); }
+      try { return await handleDeveloperKeysRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json, readJsonRequest }); }
       catch (error) { console.error("Developer key request failed:", safeError(error)); return json({ error: "Pengelolaan API key gagal diproses." }, 503); }
     }
     if (url.pathname === "/api/public/chat") {
