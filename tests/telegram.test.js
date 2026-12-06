@@ -295,3 +295,24 @@ test("a downstream failure does not release the committed Telegram replay claim"
   assert.equal(aiCalls,1);
   assert.equal(attempts,2); // existing error reply path; no repeat on replay
 });
+
+
+test("Telegram replay claims use the original UTC day and isolate bot identities", async () => {
+  const {env,deps,sent}=setup();
+  const sqlite=new DatabaseSync(":memory:");
+  try {
+    sqlite.exec(readFileSync(new URL("../migrations/0002_daily_usage.sql",import.meta.url),"utf8"));
+    env.DB={prepare(sql){return {bind(...args){return {async first(){return sqlite.prepare(sql).get(...args)??null;}};}};}};
+    const date=Math.floor(Date.now()/1000)-86400;
+    const body=update({date,text:"/help"});
+    const first=await handleTelegramWebhook(request(body),env,deps);
+    assert.equal(first.status,200);
+    const day=new Date(date*1000).toISOString().slice(0,10);
+    assert.equal(sqlite.prepare("SELECT day FROM daily_usage").get().day,day);
+    assert.deepEqual(await (await handleTelegramWebhook(request(body),env,deps)).json(),{ok:true,duplicate:true});
+    env.TELEGRAM_BOT_TOKEN="654321:separate-fixture";
+    assert.equal((await handleTelegramWebhook(request(body),env,deps)).status,200);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM daily_usage").get().n,2);
+    assert.equal(sent.length,2);
+  } finally {sqlite.close();}
+});
