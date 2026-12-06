@@ -48,8 +48,9 @@ export async function handleHostedSchedulerQa(request,env){
   const ready=await db.prepare(`SELECT generation,lease_id,cursor_json,CASE WHEN ${scopeProof} THEN 1 ELSE 0 END AS scoped,
    (SELECT count(*) FROM core_automation_occurrences WHERE user_id=? AND workspace_id=? AND schedule_id=? AND consent_version=?) AS occurrences
    FROM core_automation_tick_state WHERE id=1`).bind(...args,...keys,admitted.consent_version).first();
-  if(ready?.scoped!==1||![0,1].includes(ready.generation)||ready.lease_id!==null||ready.cursor_json!==null||ready.occurrences!==ready.generation)return json(409,{error:'Fixture belum siap atau batas pilot tercapai.'});
-  const fence=()=>db.prepare(`SELECT json(CASE WHEN ${scopeProof} THEN 'null' ELSE 'scheduler QA scope changed' END)`).bind(...args);
+  if(ready?.scoped===1&&ready.generation===2&&ready.lease_id===null&&ready.cursor_json===null&&ready.occurrences===1)return json(409,{error:'Batas pilot tercapai.',code:'qa_generation_limit',generation:2,consentVersion:admitted.consent_version,d1Statements:db.used,limit:cap});
+  if(ready?.scoped!==1||![0,1].includes(ready.generation)||ready.lease_id!==null||ready.cursor_json!==null||ready.occurrences!==ready.generation)return json(409,{error:'Fixture belum siap.'});
+  const fence=()=>db.prepare(`SELECT json(CASE WHEN ${scopeProof} AND EXISTS(SELECT 1 FROM core_automation_tick_state WHERE id=1 AND generation BETWEEN ? AND ?) THEN 'null' ELSE 'scheduler QA scope changed' END)`).bind(...args,ready.generation,ready.generation+1);
   const scoped={prepare:sql=>db.prepare(sql),async batch(items){
    // Every checkpoint, enqueue and release batch independently revalidates the same session,
    // the exact sole active synthetic schedule, and the persistent two-generation limit.
@@ -59,7 +60,7 @@ export async function handleHostedSchedulerQa(request,env){
   }};
   const result=await runD1AutomationCheckpoint({DB:scoped,BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_AUTOMATION_TICK_ENABLED:'true',BOR_CORE_AUTOMATION_RETENTION_ENABLED:'false'});
   const after=await db.prepare('SELECT generation,lease_id FROM core_automation_tick_state WHERE id=1').bind().first();
-  if(result?.status!=='completed'||result.unconfirmed!==0||![1,2].includes(after?.generation)||after.lease_id!==null)return json(409,{error:'Scheduler QA belum terkonfirmasi.',d1Statements:db.used});
+  if(result?.status!=='completed'||result.unconfirmed!==0||result.created!==(ready.generation===0?1:0)||after?.generation!==ready.generation+1||after.lease_id!==null)return json(409,{error:'Scheduler QA belum terkonfirmasi.',d1Statements:db.used});
   return json(200,{version:1,result,generation:after.generation,consentVersion:admitted.consent_version,d1Statements:db.used,limit:cap});
  }catch{return json(503,{error:'Scheduler QA belum tersedia.',d1Statements:db?.used??0});}
 }
