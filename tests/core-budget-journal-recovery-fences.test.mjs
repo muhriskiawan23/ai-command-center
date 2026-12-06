@@ -10,6 +10,7 @@ import {createLocalTaskCompletion} from '../evaluation/core-local-task-completio
 import {createLocalOpenAIDispatchReceipts} from '../evaluation/core-local-openai-dispatch.js';
 import {createOpenAIResponseEvidence} from '../evaluation/core-openai-response-evidence.js';
 import {createLocalJournalRecoveryBridge} from '../evaluation/core-local-journal-recovery-bridge.js';
+import {readD1RecoverySnapshot} from '../src/core/task-recovery-snapshot.js';
 import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
 const steps=[{id:'memory',capability:'memory',action:'memory.read',dependsOn:[]},{id:'chat',capability:'chat',action:'chat.answer',dependsOn:['memory']}];
@@ -119,4 +120,39 @@ test('journal bridge does not use generic lookup for a context-bound dispatch',a
  f.db.prepare('INSERT INTO core_model_context_grants VALUES(?)').run(f.claim().operation_key);
  const b=bridgeFixture(f),r=await b.bridge.inspectStoppingProvider(session,f.target());
  assert.equal(r.status,'await_cancellation_evidence');assert.equal(r.budget,'held');assert.equal(b.calls(),0);assert.deepEqual(f.counters(),before);f.check();
+});
+
+async function d1RecoveryFixture(t){
+ const f=await acceptedStopping(t);f.db.exec(readFileSync(new URL('../evaluation/core-model-context.sql',import.meta.url),'utf8'));
+ let reads=0;
+ const adapter={prepare(sql){reads++;assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({success:true,results:f.db.prepare(sql).all(...args)})};}};}};
+ const options={expectedRevision:f.state().revision,usageSalt:'fixture',projectRef:'proj_fixture'};
+ return {...f,reads:()=>reads,options,read:(s=scope,o=options)=>readD1RecoverySnapshot(adapter,s,o)};
+}
+test('D1 recovery preflight reads exact real reservation and accepted stopping snapshot in one query',async t=>{
+ const f=await d1RecoveryFixture(t),before=f.counters(),d=f.db.prepare('SELECT * FROM core_local_openai_dispatches').get();
+ const r=await f.read();assert.ok(r);assert.equal(f.reads(),1);assert.equal(r.authorization,'not_granted');assert.equal(r.revision,f.state().revision);assert.equal(r.operationKey,d.operation_key);assert.equal(r.expectedDispatch.responseId,d.response_id);assert.equal(r.expectedDispatch.correlation,d.correlation);assert.match(r.snapshotDigest,/^[a-f0-9]{64}$/);assert.ok(Object.isFrozen(r.expectedDispatch));assert.deepEqual(await f.read(),r);assert.deepEqual(f.counters(),before);f.check();
+});
+test('D1 recovery preflight rejects other owner, workspace, task, revision, project and salt',async t=>{
+ const f=await d1RecoveryFixture(t);
+ for(const s of [{...scope,userId:'u2'},{...scope,workspaceId:'w2'},{...scope,taskId:'t2'}])assert.equal(await f.read(s),null);
+ for(const o of [{...f.options,expectedRevision:3},{...f.options,projectRef:'proj_other'},{...f.options,usageSalt:'wrong'}])assert.equal(await f.read(scope,o),null);
+ const n=f.reads();assert.equal(await f.read({...scope,userId:"u1' OR 1=1"}),null);assert.equal(f.reads(),n);f.check();
+});
+test('D1 recovery preflight fails closed for missing context schema',async t=>{
+ const f=await acceptedStopping(t);const adapter={prepare:sql=>({bind:(...args)=>({all:async()=>({success:true,results:f.db.prepare(sql).all(...args)})})})};
+ assert.equal(await readD1RecoverySnapshot(adapter,scope,{expectedRevision:f.state().revision,usageSalt:'fixture',projectRef:'proj_fixture'}),null);f.check();
+});
+for(const [label,sql] of [
+ ['unaccepted dispatch',"UPDATE core_local_openai_dispatches SET response_id=NULL"],
+ ['invalid binding',"UPDATE core_local_openai_dispatches SET binding_digest=replace(binding_digest,substr(binding_digest,1,1),'z')"],
+ ['missing hold',"UPDATE daily_usage SET units=0"],
+ ['invalid journal',"UPDATE core_task_events SET event_json='{}' WHERE revision=1"],
+ ['existing completion',"INSERT INTO core_task_budget_completions SELECT operation_key,run_id,4,'uncertain',correlation FROM core_local_openai_dispatches"],
+ ['existing settlement',"INSERT INTO core_task_budget_settlements SELECT operation_key,correlation,1,binding_digest FROM core_local_openai_dispatches"],
+ ['existing release',"INSERT INTO core_task_budget_cancellation_releases SELECT operation_key,4,correlation FROM core_local_openai_dispatches"],
+ ['context grant',"INSERT INTO core_model_context_grants(grant_id,user_id,workspace_id,task_id,operation_key,binding_json,binding_digest,issued_at,expires_at) SELECT 'g1',user_id,workspace_id,task_id,operation_key,'{}',binding_digest,1,2 FROM core_task_budget_reservations"]
+])test('D1 recovery preflight rejects '+label,async t=>{const f=await d1RecoveryFixture(t);f.db.exec(sql);assert.equal(await f.read(),null);assert.equal(f.reads(),1);});
+test('D1 recovery fingerprint detects same-revision event and counter changes',async t=>{
+ const f=await d1RecoveryFixture(t),a=await f.read();assert.ok(a);f.db.exec("UPDATE core_task_events SET event_id='changed' WHERE revision=1");const b=await f.read();assert.ok(b);assert.notEqual(a.snapshotDigest,b.snapshotDigest);f.db.exec("UPDATE daily_usage SET units=units+1 WHERE subject NOT LIKE '%:receipt:%'");const c=await f.read();assert.ok(c);assert.notEqual(b.snapshotDigest,c.snapshotDigest);f.check();
 });
