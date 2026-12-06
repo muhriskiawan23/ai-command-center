@@ -1,8 +1,12 @@
 import { isConfidentialityRequest, confidentialityReply } from "./confidentiality.js";
 import { safeError } from "./safe-error.js";
+import { sha256Hex } from "./http.js";
+import { usageDay } from "./daily-limits.js";
 const MAX_UPDATE_BYTES = 64 * 1024;
 const MAX_MESSAGE_CHARS = 4000;
 const TELEGRAM_TEXT_LIMIT = 3900;
+const MAX_UPDATE_AGE_SECONDS = 48 * 60 * 60;
+const MAX_CLOCK_SKEW_SECONDS = 300;
 
 const COMMANDS = {
   "/start": "Halo! Gw BOR AI. Gw adalah AI assistant dengan kemampuan multi-agent untuk membantu menjawab pertanyaan, menganalisis informasi, menyusun tulisan, merencanakan pekerjaan, dan membantu coding.\n\nKirim pertanyaan atau instruksi untuk mulai. Gunakan /help untuk melihat perintah.\n\nCatatan: bot belum menyimpan riwayat percakapan Telegram. Jangan kirim password, API key, atau data sensitif.",
@@ -55,6 +59,30 @@ async function readUpdate(request) {
   }
 }
 
+// The message timestamp fixes the UTC partition across delivery retries.
+// Existing daily_usage retention keeps that partition for the full admission window.
+// Store only a namespaced hash of the bot ID and update ID, never message text,
+// sender ID or credentials. A committed claim is intentionally not refunded on
+// an ambiguous downstream failure: at-most-once dispatch, not guaranteed delivery.
+async function claimUpdate(env, token, update, now) {
+  const botId = /^([1-9][0-9]{0,19}):/.exec(token)?.[1];
+  if (!botId || !env.DB?.prepare) return "unavailable";
+  const date = update.message.date;
+  if (!validTelegramId(update.update_id) || !validTelegramId(date)) return "invalid";
+  if (date < now - MAX_UPDATE_AGE_SECONDS || date > now + MAX_CLOCK_SKEW_SECONDS) return "expired";
+  const day = usageDay(new Date(date * 1000));
+  try {
+    const subject = "telegram-update:" + await sha256Hex(JSON.stringify([botId, update.update_id]));
+    const row = await env.DB.prepare(
+      "INSERT INTO daily_usage(day, subject, units, updated_at) VALUES (?, ?, 1, ?) ON CONFLICT(day, subject) DO NOTHING RETURNING units"
+    ).bind(day, subject, now).first();
+    return row === null ? "duplicate" : row?.units === 1 ? "claimed" : "unavailable";
+  } catch (error) {
+    console.error("Telegram replay admission unavailable:", safeError(error));
+    return "unavailable";
+  }
+}
+
 async function sendTelegramMessage(token, chatId, text, fetcher) {
   const safeText = String(text || "Maaf, BOR AI belum bisa memberikan jawaban. Coba lagi.").slice(0, TELEGRAM_TEXT_LIMIT);
   const result = await fetcher(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -100,6 +128,11 @@ export async function handleTelegramWebhook(request, env, deps) {
     console.error("Telegram rate limiter failed:", safeError(error));
     return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
   }
+  const claim = await claimUpdate(env, token, update, Math.floor(Date.now() / 1000));
+  if (claim === "invalid") return response({ error: "Identitas update tidak valid." }, 400);
+  if (claim === "expired") return response({ ok: true, expired: true });
+  if (claim === "duplicate") return response({ ok: true, duplicate: true });
+  if (claim !== "claimed") return response({ error: "Penyimpanan status update belum tersedia." }, 503);
   const text = message.text.trim();
   if (text.length > MAX_MESSAGE_CHARS) {
     try { await sendTelegramMessage(token, chat.id, "Pesan terlalu panjang. Batasnya 4.000 karakter per pesan.", deps.fetcher); }
