@@ -90,7 +90,7 @@ test('receipt drift during provider retrieval blocks the billing verifier',async
 
 const recoveryTarget = expectedRevision => ({workspaceId:'w1',taskId:'t1',expectedRevision});
 const recordedBudget = revision => ({taskId:'t1',revision,status:'reconciliation_required',budget:'settled',
- authorization:'not_granted',billingEvidence:'local_record_only',retryAllowed:false});
+ authorization:'not_granted',billingEvidence:'local_metadata_reconstructed',retryAllowed:false});
 for (const [stage,revision] of [['uncertain',2],['cancelled-uncertain',3]]) {
  test('generic recovery reports recorded terminal settlement without resolving '+stage,async t=>{
   const f=await unresolved(t,{stage});let lookups=0;
@@ -120,4 +120,32 @@ for (const [label,sql] of [
  const before=f.snapshot();const recovery=createLocalBudgetRecovery(f.db,{usageSalt:'fixture'});
  assert.deepEqual(recovery.inspect(session,recoveryTarget(2)),{taskId:'t1',revision:2,status:'reconciliation_required',budget:'unverified',authorization:'not_granted'});
  assert.deepEqual(f.snapshot(),before);
+});
+
+const savedBillingProof=f=>f.db.prepare('SELECT proof_json FROM core_terminal_billing_proofs WHERE operation_key=?').get(f.op)?.proof_json;
+test('terminal billing persists only reconstructable metadata and no provider output',async t=>{
+ const f=await unresolved(t);f.setBillingPatch({output:'private raw output',prompt:'private raw prompt'});assert.deepEqual(await f.reconcile(),reconciled);
+ const raw=savedBillingProof(f),p=JSON.parse(raw);assert.equal(p.version,1);assert.equal(p.inputRate,'1000000');assert.equal(p.outputRate,'1000000');assert.equal(p.observed.actualMicroUsd,6);assert.equal(raw.includes('private'),false);
+ assert.deepEqual(createLocalBudgetRecovery(f.db,{usageSalt:'fixture'}).inspect(session,recoveryTarget(2)),recordedBudget(2));
+});
+for(const [label,sql] of [
+ ['deleted proof',"DELETE FROM core_terminal_billing_proofs"],
+ ['altered proof',"UPDATE core_terminal_billing_proofs SET proof_json='{}'"],
+ ['altered settlement digest',"UPDATE core_task_budget_settlements SET evidence_digest='"+'b'.repeat(64)+"'"]
+])test('recovery refuses '+label,async t=>{
+ const f=await unresolved(t);assert.deepEqual(await f.reconcile(),reconciled);f.db.exec(sql);
+ const before=f.snapshot(),proof=savedBillingProof(f);
+ assert.equal(createLocalBudgetRecovery(f.db,{usageSalt:'fixture'}).inspect(session,recoveryTarget(2)).budget,'unverified');
+ assert.deepEqual(f.snapshot(),before);assert.equal(savedBillingProof(f),proof);
+});
+for(const [label,sql] of [
+ ['insert failure',"CREATE TRIGGER fail_proof BEFORE INSERT ON core_terminal_billing_proofs BEGIN SELECT RAISE(ABORT,'fixture'); END;"],
+ ['proof mutation',"CREATE TRIGGER fail_proof AFTER INSERT ON core_terminal_billing_proofs BEGIN UPDATE core_terminal_billing_proofs SET proof_json='{}'; END;"]
+])test('billing rolls back atomically on '+label,async t=>{
+ const f=await unresolved(t),before=f.snapshot();f.db.exec(sql);
+ assert.deepEqual(await f.reconcile(),noBilling);assert.equal(savedBillingProof(f),undefined);assert.deepEqual(f.snapshot(),before);assert.deepEqual(guard(f),[]);
+});
+test('final charge above recorded readiness ceiling retains entire hold',async t=>{
+ const f=await unresolved(t);f.db.exec('UPDATE core_model_context_dispatch_checks SET upper_micro_usd=5');
+ const before=f.snapshot();assert.deepEqual(await f.reconcile(),noBilling);assert.equal(savedBillingProof(f),undefined);assert.deepEqual(f.snapshot(),before);assert.deepEqual(guard(f),[]);
 });
