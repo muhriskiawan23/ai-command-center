@@ -98,11 +98,21 @@ export async function getMemoryState(env, userId) {
   }
 }
 
+// D1 may return a result envelope without a confirmed successful write.
+// Never report a settings change or erasure on an unconfirmed outcome.
+function confirmedMemoryChanges(result, max = Number.MAX_SAFE_INTEGER) {
+  const changes = result?.meta?.changes;
+  if (result?.success !== true || !Number.isSafeInteger(changes) || changes < 0 || changes > max)
+    throw new Error("memory_write_unconfirmed");
+  return changes;
+}
+
 export async function setMemoryEnabled(env, userId, enabled) {
   const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare(
+  const result = await env.DB.prepare(
     "INSERT INTO user_settings (user_id, memory_enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET memory_enabled = excluded.memory_enabled, updated_at = excluded.updated_at"
   ).bind(userId, enabled ? 1 : 0, now).run();
+  if (confirmedMemoryChanges(result, 1) !== 1) throw new Error("memory_write_unconfirmed");
 }
 
 // Returns { ok: true, item } or { ok: false, code, error }.
@@ -137,9 +147,10 @@ export async function addMemory(env, userId, rawContent, { requireEnabled = fals
 
 export async function deleteMemory(env, userId, id) {
   const result = await env.DB.prepare("DELETE FROM user_memories WHERE id = ? AND user_id = ?").bind(id, userId).run();
-  return Boolean(result.meta?.changes);
+  return confirmedMemoryChanges(result, 1) === 1;
 }
 
 export async function deleteAllMemories(env, userId) {
-  await env.DB.prepare("DELETE FROM user_memories WHERE user_id = ?").bind(userId).run();
+  const result = await env.DB.prepare("DELETE FROM user_memories WHERE user_id = ?").bind(userId).run();
+  confirmedMemoryChanges(result);
 }
