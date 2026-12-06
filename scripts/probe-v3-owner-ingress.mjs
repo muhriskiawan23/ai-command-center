@@ -1,0 +1,23 @@
+// Dedicated CI probe, not part of the application regression or a login attempt.
+import assert from 'node:assert/strict';
+const origin = 'https://v3-staging.getborai.com';
+for (const path of ['/', '/api/health', '/api/core/tasks/recovery-pilot']) {
+  const response = await fetch(origin + path, {
+    method: 'GET', redirect: 'manual', cache: 'no-store',
+    signal: AbortSignal.timeout(10000)
+  });
+  const status = response.status;
+  const location = response.headers.get('location');
+  await response.body?.cancel();
+  // A redirect must go to the Cloudflare Access login, not arbitrary ingress.
+  if ([301,302,303,307,308].includes(status)) {
+    const target = new URL(location ?? '', origin);
+    assert.equal(target.protocol, 'https:');
+    assert.ok(target.hostname.endsWith('.cloudflareaccess.com'), 'unexpected redirect host');
+    assert.ok(target.pathname.startsWith('/cdn-cgi/access/login'), 'unexpected redirect path');
+  } else {
+    assert.ok([401,403].includes(status), 'anonymous response unexpectedly accessible: ' + status);
+  }
+  console.log(JSON.stringify({path,status,accessDenied:true,redirect:Boolean(location)}));
+}
+console.log('Anonymous ingress denied on all three paths; owner sign-in not tested.');
