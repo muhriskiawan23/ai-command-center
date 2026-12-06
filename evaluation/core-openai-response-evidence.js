@@ -38,10 +38,24 @@ export function createOpenAIResponseEvidence({projectRef, readDispatchReceipt, r
       throw Error('invalid_provider_evidence_binding');
     }
     const result = (status, details = {}) => Object.freeze({status, ...details, authorization: 'not_granted'});
+    // The recovery caller may pin the exact local dispatch snapshot. Copy it
+    // synchronously before either asynchronous reader can run.
+    const expected = input.expectedDispatch === undefined ? null : {
+      projectRef: input.expectedDispatch?.projectRef,
+      responseId: input.expectedDispatch?.responseId,
+      correlation: input.expectedDispatch?.correlation,
+      inputBound: input.expectedDispatch?.inputBound,
+      outputBound: input.expectedDispatch?.outputBound
+    };
+    if (expected && (expected.projectRef !== projectRef || !responseId(expected.responseId) ||
+        !digest(expected.correlation) || !Number.isSafeInteger(expected.inputBound) || expected.inputBound < 1 ||
+        !Number.isSafeInteger(expected.outputBound) || expected.outputBound < 0)) return result('evidence_unavailable');
     let response, receipt;
     try {
       receipt = projectReceipt(await readDispatchReceipt(binding), binding, projectRef);
-      if (!receipt) return result('evidence_unavailable');
+      if (!receipt || expected && (receipt.responseId !== expected.responseId ||
+          receipt.correlation !== expected.correlation || receipt.inputBound !== expected.inputBound ||
+          receipt.outputBound !== expected.outputBound)) return result('evidence_unavailable');
       const raw = await readResponse(Object.freeze({projectRef, responseId: receipt.responseId}));
       // Pin only the evidence fields before the second asynchronous receipt read.
       // Never retain or project raw response content into the recovery result.
