@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 import { handleTelegramWebhook } from "../src/telegram.js";
 
 const token = "123456:telegram-test-token";
@@ -8,6 +10,7 @@ const update = (overrides = {}) => ({
   update_id: 123,
   message: {
     message_id: 1,
+    date: Math.floor(Date.now() / 1000),
     from: { id: 77, is_bot: false },
     chat: { id: 77, type: "private" },
     text: "Halo BOR AI",
@@ -17,7 +20,17 @@ const update = (overrides = {}) => ({
 function setup(options = {}) {
   const sent = [];
   const calls = [];
+  const claims = new Set();
   const env = {
+    DB: { prepare(sql) {
+      assert.match(sql, /ON CONFLICT\(day, subject\) DO NOTHING RETURNING units/);
+      return { bind(day, subject) { return { async first() {
+        const key = day + "|" + subject;
+        if (claims.has(key)) return null;
+        claims.add(key);
+        return { units: 1 };
+      } }; } };
+    } },
     TELEGRAM_BOT_TOKEN: token,
     TELEGRAM_WEBHOOK_SECRET: secret,
     CHAT_LIMITER: { limit: async value => { calls.push(value); return { success: options.limiter ?? true }; } }
@@ -213,4 +226,72 @@ test("rejects invalid UTF-8 and non-JSON content before admission", async () => 
   }
   assert.equal(calls.length,0);
   assert.equal(sent.length,0);
+});
+
+test("concurrent duplicate webhook deliveries share one durable claim across handlers", async () => {
+  const { env, deps, sent } = setup();
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    sqlite.exec(readFileSync(new URL("../migrations/0002_daily_usage.sql", import.meta.url), "utf8"));
+    env.DB = { prepare(sql) { return { bind(...values) {
+      return { async first() { return sqlite.prepare(sql).get(...values) ?? null; } };
+    } }; } };
+    let quotaCalls = 0, aiCalls = 0;
+    deps.enforceDailyLimits = async () => { quotaCalls++; return {ok:true,day:"fixture",charges:[]}; };
+    deps.runAgent = async () => { aiCalls++; return "Synthetic answer"; };
+    const body = update();
+    // Independent handler invocations share only the database.
+    const outcomes = await Promise.all([0,1,2].map(async () => {
+      const res=await handleTelegramWebhook(request(body),env,deps);
+      assert.equal(res.status,200);
+      return res.json();
+    }));
+    assert.equal(outcomes.filter(x=>x.duplicate===true).length,2);
+    assert.equal(quotaCalls,1);
+    assert.equal(aiCalls,1);
+    assert.equal(sent.length,1);
+    const rows=sqlite.prepare("SELECT subject, units FROM daily_usage").all();
+    assert.equal(rows.length,1);
+    assert.match(rows[0].subject,/^telegram-update:[a-f0-9]{64}$/);
+    assert.equal(rows[0].units,1);
+    // Rotation of the token suffix keeps the stable bot identity.
+    env.TELEGRAM_BOT_TOKEN="123456:rotated-fixture";
+    const replay=await handleTelegramWebhook(request(body),env,deps);
+    assert.deepEqual(await replay.json(),{ok:true,duplicate:true});
+    assert.equal(sent.length,1);
+  } finally { sqlite.close(); }
+});
+
+test("Telegram replay admission refuses stale, future, malformed and unclaimable updates", async () => {
+  const {env,deps,sent}=setup();
+  const now=Math.floor(Date.now()/1000);
+  for(const [body,status,expected] of [
+    [update({date:now-48*3600-10}),200,{ok:true,expired:true}],
+    [update({date:now+600}),200,{ok:true,expired:true}],
+    [update({date:0}),400,null],
+    [{...update(),update_id:-1},400,null]
+  ]){
+    const res=await handleTelegramWebhook(request(body),env,deps);
+    assert.equal(res.status,status);
+    if(expected) assert.deepEqual(await res.json(),expected);
+  }
+  env.DB=undefined;
+  assert.equal((await handleTelegramWebhook(request(update()),env,deps)).status,503);
+  env.DB={prepare(){throw Error("synthetic database failure");}};
+  assert.equal((await handleTelegramWebhook(request(update()),env,deps)).status,503);
+  assert.equal(sent.length,0);
+});
+
+test("a downstream failure does not release the committed Telegram replay claim", async () => {
+  const {env,deps}=setup();
+  let aiCalls=0, attempts=0;
+  deps.runAgent=async()=>{aiCalls++;return "Synthetic answer";};
+  deps.fetcher=async()=>{attempts++;throw Error("ambiguous outbound failure");};
+  const body=update();
+  const first=await handleTelegramWebhook(request(body),env,deps);
+  assert.equal(first.status,200);
+  const second=await handleTelegramWebhook(request(body),env,deps);
+  assert.deepEqual(await second.json(),{ok:true,duplicate:true});
+  assert.equal(aiCalls,1);
+  assert.equal(attempts,2); // existing error reply path; no repeat on replay
 });
