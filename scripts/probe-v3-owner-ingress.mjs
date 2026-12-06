@@ -1,7 +1,7 @@
 // Dedicated CI probe, not part of the application regression or a login attempt.
 import assert from 'node:assert/strict';
 const origin = 'https://v3-staging.getborai.com';
-for (const path of ['/', '/api/health', '/api/core/tasks', '/api/core/tasks/detail?workspaceId=synthetic-missing&taskId=synthetic-missing', '/api/core/tasks/recovery-pilot']) {
+for (const path of ['/', '/api/health', '/api/core/tasks', '/api/core/tasks/detail?workspaceId=synthetic-missing&taskId=synthetic-missing', '/api/core/tasks/recovery-pilot', '/api/core/connectors', '/api/core/studio/chat-evidence?conversationId=synthetic-v14-research&responseId=1', '/api/core/studio/research-report?conversationId=synthetic-v14-research&responseId=1', '/qa-core-read.html', '/qa-core-read.js']) {
   const response = await fetch(origin + path, {
     method: 'GET', redirect: 'manual', cache: 'no-store',
     signal: AbortSignal.timeout(10000)
@@ -20,4 +20,4 @@ for (const path of ['/', '/api/health', '/api/core/tasks', '/api/core/tasks/deta
   }
   console.log(JSON.stringify({path,status,accessDenied:true,redirect:Boolean(location)}));
 }
-console.log('Anonymous ingress denied on all five paths; owner sign-in not tested.');
+console.log('Anonymous ingress denied on all ten paths; owner sign-in not tested.');
