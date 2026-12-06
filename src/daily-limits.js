@@ -68,18 +68,33 @@ async function cleanupHistoricalUsage(env, cutoff) {
   const pins = schema === null ? null : await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?")
     .bind("core_task_budget_account_pins").first();
   if (pins !== null && pins?.name !== "core_task_budget_account_pins") throw Error("usage_retention_schema_unavailable");
-  const accountPredicate = pins === null ? "u.subject GLOB ?" : `(u.subject GLOB ? AND (
-        NOT EXISTS (SELECT 1 FROM core_task_budget_account_pins p WHERE p.operation_key=r.operation_key)
-        OR EXISTS (SELECT 1 FROM core_task_budget_account_pins p WHERE p.operation_key=r.operation_key AND p.account_subject=u.subject)))`;
-  // Legacy schema keeps its existing cleanup behavior. With Core, bound the
-  // number of deleted rows; live D1 scan/CPU cost still needs measurement.
+  // Resolve legacy days once per cleanup, rather than scanning every same-day
+  // reservation for every account counter. Exact pins use the account index.
+  // CASE keeps unrelated counters off the more expensive account lookup.
+  const legacyDays = pins === null ? "" : `WITH legacy_days AS MATERIALIZED (
+    SELECT DISTINCT r.day FROM core_task_budget_reservations r
+    LEFT JOIN core_task_budget_account_pins p ON p.operation_key=r.operation_key
+    WHERE r.day < ? AND p.operation_key IS NULL
+  )`;
+  const dayExists = "EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.day=u.day)";
+  const accountExists = pins === null ? dayExists : `(EXISTS (SELECT 1 FROM legacy_days l WHERE l.day=u.day)
+    OR EXISTS (SELECT 1 FROM core_task_budget_account_pins p
+      JOIN core_task_budget_reservations r ON r.operation_key=p.operation_key
+      WHERE p.account_subject=u.subject AND r.day=u.day))`;
+  // Legacy schema keeps its existing cleanup behavior. Core limits writes,
+  // not the number of historical rows scanned or the D1 CPU budget.
   const predicate = schema === null ? "day < ?" : `(day,subject) IN (
+    ${legacyDays}
     SELECT u.day,u.subject FROM daily_usage u WHERE u.day < ?
-    AND NOT EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.day=u.day
-      AND (u.subject=r.receipt_marker OR u.subject IN (?,?) OR ${accountPredicate}))
+    AND NOT CASE
+      WHEN EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.receipt_marker=u.subject AND r.day=u.day) THEN 1
+      WHEN u.subject IN (?,?) THEN ${dayExists}
+      WHEN u.subject GLOB ? THEN ${accountExists}
+      ELSE 0
+    END
     ORDER BY u.day,u.subject LIMIT 128
   )`;
-  const args = schema === null ? [cutoff] : [cutoff,counter,pool,pool+":account:*"];
+  const args = schema === null ? [cutoff] : [...(pins === null ? [] : [cutoff]),cutoff,counter,pool,pool+":account:*"];
   await env.DB.prepare("DELETE FROM daily_usage WHERE " + predicate).bind(...args).run();
 }
 
