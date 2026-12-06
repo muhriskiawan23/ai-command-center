@@ -132,3 +132,51 @@ CREATE TABLE core_terminal_billing_proofs (
   operation_key TEXT PRIMARY KEY REFERENCES core_task_budget_settlements(operation_key) ON DELETE CASCADE,
   proof_json TEXT NOT NULL CHECK(typeof(proof_json)='text' AND length(proof_json) BETWEEN 1 AND 2048)
 );
+
+-- Offline retention of a recorded terminal charge while the owning task exists.
+-- Parent deletion cascades, but must not debit/refund or remove replay guards.
+CREATE VIEW core_terminal_billing_retained AS
+SELECT p.operation_key,s.provider_request_digest
+FROM core_terminal_billing_proofs p
+JOIN core_task_budget_settlements s ON s.operation_key=p.operation_key
+JOIN core_task_budget_reservations c ON c.operation_key=s.operation_key
+JOIN core_tasks t ON t.id=c.task_id AND t.user_id=c.user_id AND t.workspace_id=c.workspace_id;
+CREATE TRIGGER core_terminal_proof_delete BEFORE DELETE ON core_terminal_billing_proofs
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+CREATE TRIGGER core_terminal_proof_insert BEFORE INSERT ON core_terminal_billing_proofs
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.operation_key=NEW.operation_key)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+CREATE TRIGGER core_terminal_proof_update BEFORE UPDATE ON core_terminal_billing_proofs
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.operation_key IN (OLD.operation_key,NEW.operation_key))
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+-- Require a scoped context attempt, uncertain completion and matching-day guard
+-- before retaining proof. This checks local linkage, not provider attestation.
+CREATE TRIGGER core_terminal_proof_binding BEFORE INSERT ON core_terminal_billing_proofs
+WHEN NOT EXISTS (
+ SELECT 1 FROM core_context_retained_operations v
+ JOIN core_model_context_dispatch_attempts a ON a.operation_key=v.operation_key
+ JOIN core_task_budget_completions f ON f.operation_key=v.operation_key AND f.outcome='uncertain'
+ JOIN core_task_budget_reservations c ON c.operation_key=v.operation_key
+ JOIN core_task_budget_settlements s ON s.operation_key=v.operation_key
+ JOIN core_task_budget_response_guard g ON g.provider_request_digest=s.provider_request_digest AND g.reservation_day=c.day
+ WHERE v.operation_key=NEW.operation_key)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_proof_binding_required'); END;
+CREATE TRIGGER core_terminal_settlement_delete BEFORE DELETE ON core_task_budget_settlements
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+CREATE TRIGGER core_terminal_settlement_insert BEFORE INSERT ON core_task_budget_settlements
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.operation_key=NEW.operation_key OR v.provider_request_digest=NEW.provider_request_digest)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+CREATE TRIGGER core_terminal_settlement_update BEFORE UPDATE ON core_task_budget_settlements
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.operation_key IN (OLD.operation_key,NEW.operation_key) OR v.provider_request_digest=NEW.provider_request_digest)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+CREATE TRIGGER core_terminal_guard_delete BEFORE DELETE ON core_task_budget_response_guard
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.provider_request_digest=OLD.provider_request_digest)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+CREATE TRIGGER core_terminal_guard_insert BEFORE INSERT ON core_task_budget_response_guard
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.provider_request_digest=NEW.provider_request_digest)
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
+CREATE TRIGGER core_terminal_guard_update BEFORE UPDATE ON core_task_budget_response_guard
+WHEN EXISTS (SELECT 1 FROM core_terminal_billing_retained v WHERE v.provider_request_digest IN (OLD.provider_request_digest,NEW.provider_request_digest))
+BEGIN SELECT RAISE(ABORT,'terminal_billing_evidence_retained'); END;
