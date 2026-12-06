@@ -1,6 +1,7 @@
 import { safeError } from "./safe-error.js";
 import { searchAccountUnits } from "./web-search-turn-quota.js";
 import { json, sha256Hex } from "./http.js";
+import { sweepHistoricalUsage } from "./core/usage-cleanup.js";
 
 // ---- Daily usage limits (cost protection) -------------------------------------------------------------
 // Units per UTC day. A normal message costs 1; a multi-agent request (several model calls) costs MULTI_AGENT_UNITS.
@@ -60,6 +61,7 @@ export function limitResponse(scope, limit) {
 // reservations without a pin keep the conservative original-day namespace.
 // Missing/invalid schema evidence must skip cleanup, not assume no reservations.
 async function cleanupHistoricalUsage(env, cutoff) {
+  if (env.BOR_CORE_BOUNDED_USAGE_CLEANUP === "true") return sweepHistoricalUsage(env.DB, cutoff);
   const schema = await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?")
     .bind("core_task_budget_reservations").first();
   if (schema !== null && schema?.name !== "core_task_budget_reservations") throw Error("usage_retention_schema_unavailable");
