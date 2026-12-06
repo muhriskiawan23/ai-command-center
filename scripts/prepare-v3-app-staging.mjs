@@ -92,7 +92,8 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const source = JSON.parse(readFileSync(SOURCE_URL, 'utf8'));
-  const cfg = prepareV3AppStagingConfig(source, process.argv[2] || STAGE_DB);
+  const {attachDedicatedStagingOAuth} = await import('./staging-oauth-candidate.mjs');
+  const cfg = await attachDedicatedStagingOAuth(prepareV3AppStagingConfig(source, process.argv[2] || STAGE_DB));
   writeFileSync(OUTPUT_URL, JSON.stringify(cfg, null, 2) + '\n', {flag: 'w', mode: 0o600});
   process.stdout.write('Generated isolated BOR AI V3 staging config (no deploy): wrangler.v3-app-staging.generated.jsonc\n');
 }
