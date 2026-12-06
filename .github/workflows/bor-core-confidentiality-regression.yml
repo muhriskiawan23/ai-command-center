@@ -1,0 +1,40 @@
+name: BOR AI P0 confidentiality regression (NO DEPLOY)
+on:
+  push:
+    branches:
+      - security/core-output-secret-forms-20261207
+  pull_request:
+    branches:
+      - integration/bor-core-recovery-consolidated-20261206
+    paths:
+      - src/confidentiality.js
+      - tests/confidentiality-secret-forms.test.js
+      - .github/workflows/bor-core-confidentiality-regression.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      WRANGLER_SEND_METRICS: "false"
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify exact source
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          node --check src/confidentiality.js
+          node --test tests/confidentiality-secret-forms.test.js tests/confidentiality.test.js tests/logging-privacy.test.js tests/safe-ai-errors.test.js tests/core-release-isolation.test.js
+      - name: Full regression (no provider calls)
+        run: node --test
