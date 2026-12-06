@@ -40,8 +40,8 @@ test('manual scheduler rejects production origin, unsafe flag, GET and invalid s
 });
 test('exact consented synthetic schedule invokes real checkpoint at most twice with no duplicate and D1 cap',async t=>{
  const f=fixture(t);let count=f.calls();const a=await f.call();assert.equal(a.status,200);const x=await a.json();
- assert.equal(x.generation,1);assert.equal(x.result.created,1);assert.equal(x.result.unconfirmed,0);assert.equal(x.d1Statements,f.calls()-count);assert.ok(x.d1Statements<=40);
- count=f.calls();const b=await f.call();assert.equal(b.status,200);const y=await b.json();assert.equal(y.generation,2);assert.equal(y.result.created,0);assert.equal(y.d1Statements,f.calls()-count);assert.ok(y.d1Statements<=40);
+ assert.equal(x.generation,1);assert.equal(x.consentVersion,1);assert.equal(x.result.created,1);assert.equal(x.result.unconfirmed,0);assert.equal(x.d1Statements,f.calls()-count);assert.ok(x.d1Statements<=40);
+ count=f.calls();const b=await f.call();assert.equal(b.status,200);const y=await b.json();assert.equal(y.generation,2);assert.equal(y.consentVersion,1);assert.equal(y.result.created,0);assert.equal(y.d1Statements,f.calls()-count);assert.ok(y.d1Statements<=40);
  assert.equal((await f.call()).status,409);assert.deepEqual(f.state(),{generation:2,occurrences:1,tasks:1,events:0});assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
 test('foreign or additional active schedule, changed consent, and concurrent scope change fail closed',async t=>{
@@ -52,5 +52,32 @@ test('foreign or additional active schedule, changed consent, and concurrent sco
   if(mode==='race')f.api.beforeBatch=()=>{f.api.beforeBatch=null;f.seed('other-active','consent:other');};
   const r=await f.call();assert.equal(r.status,mode==='race'?503:409);
   assert.deepEqual(f.state(),{generation:0,occurrences:0,tasks:0,events:0});
+ }
+});
+
+test('renewed v2 retains prior consent and runs at most two generations',async t=>{
+ const f=fixture(t);
+ const old=f.db.prepare('SELECT * FROM core_automation_consents').get();
+ const ref='consent:renewed';
+ f.db.prepare('INSERT INTO core_automation_consents VALUES(?,?,?,2,?,60,?,?,?)').run(old.user_id,old.workspace_id,old.schedule_id,ref,old.issued_at,old.first_due,old.expires_at);
+ f.db.prepare('INSERT INTO core_automation_consent_proposals VALUES(?,?,?,?,?,?,?)').run(ref,old.user_id,old.workspace_id,'b'.repeat(64),old.issued_at,old.issued_at+60,old.issued_at+10);
+ f.db.prepare('INSERT INTO core_automation_consent_receipts VALUES(?,?,?,?,?,?,?)').run(ref,old.user_id,old.workspace_id,'b'.repeat(64),old.issued_at+10,old.issued_at+60,old.issued_at+10);
+ f.db.prepare('UPDATE core_automation_schedules SET consent_version=2,consent_ref=?').run(ref);
+ for(const generation of [1,2]){
+  const before=f.calls(),r=await f.call();assert.equal(r.status,200);const j=await r.json();
+  assert.equal(j.generation,generation);assert.equal(j.consentVersion,2);assert.equal(j.result.created,generation===1?1:0);assert.equal(j.d1Statements,f.calls()-before);assert.ok(j.d1Statements<=40);
+ }
+ assert.equal((await f.call()).status,409);
+ assert.deepEqual(f.db.prepare('SELECT consent_version FROM core_automation_consents ORDER BY consent_version').all().map(x=>x.consent_version),[1,2]);
+ assert.deepEqual(f.state(),{generation:2,occurrences:1,tasks:1,events:0});
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('manual pilot refuses inconsistent generation, initial due or lease',async t=>{
+ for(const sql of [
+  'UPDATE core_automation_tick_state SET generation=1',
+  'UPDATE core_automation_schedules SET next_due=next_due+60',
+  "UPDATE core_automation_tick_state SET lease_id='tick:other',lease_until=unixepoch()+90"
+ ]){
+  const f=fixture(t);f.db.exec(sql);const old=f.state();assert.equal((await f.call()).status,409);assert.deepEqual(f.state(),old);
  }
 });
