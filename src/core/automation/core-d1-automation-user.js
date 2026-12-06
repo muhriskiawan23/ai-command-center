@@ -4,8 +4,8 @@ import {createAutomationSessionWriteBoundary} from '../automation-session.js';
 import {acknowledgeD1AutomationReview,revokeD1AutomationSchedule} from './core-d1-automation-mutations.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
-export function createD1AutomationUserActions(db,{now=()=>Math.floor(Date.now()/1000)}={}){
- const withSession=createAutomationSessionWriteBoundary(db,{now});
+export function createD1AutomationUserActions(db,{now=()=>Math.floor(Date.now()/1000),expectedPrincipal}={}){
+ const withSession=createAutomationSessionWriteBoundary(db,{now,expectedPrincipal});
  async function run(request,input,ack){
   const fields=['workspaceId','scheduleId','expectedVersion',...(ack?['expectedDue']:[])];
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==fields.length||!fields.every(k=>Object.hasOwn(input,k))||![input.workspaceId,input.scheduleId].every(id)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1||(ack&&!time(input.expectedDue)))throw Error('invalid_automation_action');
