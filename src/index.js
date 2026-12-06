@@ -1847,7 +1847,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       }
     }
     if (url.pathname === "/api/developer/keys" || url.pathname.startsWith("/api/developer/keys/")) {
-      try { return await handleDeveloperKeysRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json }); }
+      try { return await handleDeveloperKeysRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json, readJsonRequest }); }
       catch (error) { console.error("Developer key request failed:", safeError(error)); return json({ error: "Pengelolaan API key gagal diproses." }, 503); }
     }
     if (url.pathname === "/api/public/chat") {
