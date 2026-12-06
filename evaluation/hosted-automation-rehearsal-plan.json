@@ -1,0 +1,26 @@
+{
+  "purpose": "Disposable synthetic hosted rehearsal only; not a remote application migration. No Worker binding, no real consent or dispatch.",
+  "sourceCommit": "5a37697c564eab377a47918f6d6c6e4362b4b0bc",
+  "target": {
+    "name": "bor-ai-core-rehearsal-20261206",
+    "uuid": "7c16fff2-84b4-4fc1-b055-55823e880cb8"
+  },
+  "pins": {
+    "evaluation/core-automation-schedule.sql": "b4eeb4eb33c9b10230e0ad9369c3c67ea54addf9",
+    "evaluation/core-automation-consent.sql": "fce9af1bcfcecb5b52a352efd665cdefea9d22b7",
+    "evaluation/core-automation-retention-cursor-schema.sql": "aa5781448e9c84ea89ffad22478b7ef042f1f24f"
+  },
+  "statements": [
+    "CREATE TABLE core_automation_schedules (\n user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, schedule_id TEXT NOT NULL,\n consent_version INTEGER NOT NULL CHECK(consent_version >= 1),\n consent_ref TEXT NOT NULL, interval_seconds INTEGER NOT NULL CHECK(interval_seconds BETWEEN 60 AND 2592000),\n next_due INTEGER NOT NULL CHECK(next_due >= 0), revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),\n PRIMARY KEY(user_id,workspace_id,schedule_id),\n FOREIGN KEY(user_id,workspace_id) REFERENCES core_workspaces(user_id,id) ON DELETE CASCADE\n)",
+    "CREATE TABLE core_automation_consents (\n user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, schedule_id TEXT NOT NULL,\n consent_version INTEGER NOT NULL CHECK(consent_version BETWEEN 1 AND 9007199254740991),\n consent_ref TEXT NOT NULL, interval_seconds INTEGER NOT NULL CHECK(interval_seconds BETWEEN 60 AND 2592000),\n issued_at INTEGER NOT NULL CHECK(issued_at >= 0),\n first_due INTEGER NOT NULL CHECK(first_due > issued_at),\n expires_at INTEGER NOT NULL CHECK(expires_at > first_due AND expires_at - issued_at <= 2592000),\n PRIMARY KEY(user_id,workspace_id,schedule_id,consent_version),\n UNIQUE(user_id,consent_ref),\n FOREIGN KEY(user_id,workspace_id,schedule_id) REFERENCES core_automation_schedules(user_id,workspace_id,schedule_id) ON DELETE CASCADE\n)",
+    "CREATE TABLE core_automation_occurrences (\n user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, schedule_id TEXT NOT NULL,\n consent_version INTEGER NOT NULL, due_at INTEGER NOT NULL, task_id TEXT NOT NULL UNIQUE,\n PRIMARY KEY(user_id,workspace_id,schedule_id,consent_version,due_at),\n FOREIGN KEY(user_id,workspace_id,schedule_id,consent_version) REFERENCES core_automation_consents(user_id,workspace_id,schedule_id,consent_version) ON DELETE CASCADE,\n FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_tasks(user_id,workspace_id,id) ON DELETE CASCADE\n)",
+    "CREATE INDEX core_automation_due_scan ON core_automation_schedules(next_due,user_id,workspace_id,schedule_id) WHERE revoked=0",
+    "CREATE TABLE core_automation_tick_state (\n id INTEGER PRIMARY KEY CHECK(id=1),\n generation INTEGER NOT NULL CHECK(generation BETWEEN 0 AND 9007199254740991),\n cursor_json TEXT CHECK(cursor_json IS NULL OR (json_valid(cursor_json) AND length(cursor_json)<=600)),\n lease_id TEXT,\n lease_until INTEGER,\n CHECK((lease_id IS NULL AND lease_until IS NULL) OR (lease_id IS NOT NULL AND lease_until IS NOT NULL AND lease_until>=0))\n)",
+    "INSERT INTO core_automation_tick_state(id,generation) VALUES(1,0)",
+    "CREATE TABLE core_automation_consent_receipts (\n consent_ref TEXT PRIMARY KEY NOT NULL,\n user_id TEXT NOT NULL,\n workspace_id TEXT NOT NULL,\n intent_digest TEXT NOT NULL CHECK(length(intent_digest)=64 AND intent_digest NOT GLOB '*[^0-9a-f]*'),\n issued_at INTEGER NOT NULL CHECK(issued_at>=0),\n expires_at INTEGER NOT NULL CHECK(expires_at>issued_at AND expires_at-issued_at<=60),\n consumed_at INTEGER CHECK(consumed_at>=issued_at AND consumed_at<expires_at),\n FOREIGN KEY(user_id,workspace_id) REFERENCES core_workspaces(user_id,id) ON DELETE CASCADE\n)",
+    "CREATE TABLE core_automation_consent_proposals (\n consent_ref TEXT PRIMARY KEY NOT NULL,\n user_id TEXT NOT NULL,\n workspace_id TEXT NOT NULL,\n intent_digest TEXT NOT NULL CHECK(length(intent_digest)=64 AND intent_digest NOT GLOB '*[^0-9a-f]*'),\n issued_at INTEGER NOT NULL CHECK(issued_at>=0),\n expires_at INTEGER NOT NULL CHECK(expires_at>issued_at AND expires_at-issued_at<=60),\n confirmed_at INTEGER CHECK(confirmed_at>=issued_at AND confirmed_at<expires_at),\n FOREIGN KEY(user_id,workspace_id) REFERENCES core_workspaces(user_id,id) ON DELETE CASCADE\n)",
+    "CREATE INDEX core_automation_proposal_expiry ON core_automation_consent_proposals(expires_at,consent_ref) WHERE confirmed_at IS NULL",
+    "CREATE TABLE core_automation_retention_cursor (\n id INTEGER PRIMARY KEY CHECK(id=1), expires_at INTEGER, consent_ref TEXT,\n CHECK((expires_at IS NULL AND consent_ref IS NULL) OR\n (expires_at IS NOT NULL AND expires_at>=0 AND consent_ref IS NOT NULL))\n)",
+    "INSERT INTO core_automation_retention_cursor(id) VALUES(1)"
+  ]
+}
