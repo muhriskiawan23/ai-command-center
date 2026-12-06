@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createContextLateAcceptance} from '../evaluation/core-context-late-acceptance.js';
+const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const h='a'.repeat(64),global='provider:openai:backup:text:global:micro-usd',pool=global+':pool:user',scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
+function fixture(t,{stage='running',attempt=true}={}){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
+ for(const path of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-local-openai-dispatch.sql','evaluation/core-model-context.sql'])db.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1),('w2','u2','Two',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u2','w2','r2',1);");
+ const op='task-budget:'+hash(['core-budget-operation-v1','u1','w1','t1','chat',0]),binding=hash(['core-budget-intent-v1',op,'chat.answer','2026-12-06','openai','fixture-luna',10]);
+ const counters=[global,pool,pool+':account:'+hash(['2026-12-06','user:u1','fixture'])],nonce='12345678-1234-4234-8234-123456789abc',marker=global+':receipt:v2:'+nonce+':'+hash(['provider-reservation-v2','2026-12-06',counters,10,nonce]);
+ const plan=JSON.stringify([{id:'chat',capability:'chat',action:'chat.answer',dependsOn:[]}]);
+ db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run('u1','w1','t1',plan,1);
+ db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run('u1','w1','t1',1,'start',JSON.stringify({taskId:'t1',expectedRevision:0,type:'start',stepId:'chat',runId:'run1',admissionRef:op}));
+ db.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('u1','w1','t1','chat',0,op,binding,'2026-12-06','openai','fixture-luna',10,marker,'rate',h);
+ db.prepare('INSERT INTO core_local_openai_dispatches VALUES(?,?,?,?,?,?,?,?,?,?)').run(op,'run1',binding,h,'fixture-luna','project','c'.repeat(64),6,4,null);
+ const c=db.prepare('SELECT * FROM core_task_budget_reservations').get(),head=db.prepare('SELECT plan_json,revision FROM core_task_journals').get(),events=db.prepare('SELECT revision,event_id,event_json FROM core_task_events').all();
+ const b={version:1,purpose:'model_context',scope,artifact:{artifactId:'a1',version:1,digest:h},stepId:'chat',action:'chat.answer',revision:1,runId:'run1',operationKey:op,provider:'openai',modelId:'fixture-luna',projectRef:'project',correlation:'c'.repeat(64),inputBound:6,outputBound:4,dispatchBindingDigest:binding,pricingDigest:h,reservationDigest:hash(c),targetHistory:hash(['context-history-v1',head,events]),producerHistory:h};
+ const digest=hash(b),prepared=hash(['context-prepared-v1','g1',digest,100,200]),requestDigest='d'.repeat(64);
+ db.prepare('INSERT INTO core_model_context_grants VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('g1','u1','w1','t1',op,JSON.stringify(b),digest,100,200,null,prepared);
+ db.prepare('INSERT INTO core_model_context_dispatch_checks VALUES(?,?,?,?,?,?,?,?)').run(op,'g1',prepared,requestDigest,4,4,10,110);
+ if(attempt)db.prepare('INSERT INTO core_model_context_dispatch_attempts VALUES(?,?,?,?)').run(op,requestDigest,'attempt1',120);
+ let revision=1;
+ const append=e=>{db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run('u1','w1','t1',revision+1,'e'+(revision+1),JSON.stringify({taskId:'t1',expectedRevision:revision,...e}));revision++;db.prepare('UPDATE core_task_journals SET revision=?').run(revision);};
+ if(['stopping','cancelled-uncertain'].includes(stage))append({type:'cancel_requested'});
+ if(['uncertain','cancelled-uncertain','succeeded'].includes(stage)){
+  const outcome=stage==='succeeded'?'succeeded':'uncertain';append({type:'finish',stepId:'chat',runId:'run1',receiptRef:'completion:'+h,outcome});
+  db.prepare('INSERT INTO core_task_budget_completions VALUES(?,?,?,?,?)').run(op,'run1',revision,outcome,h);
+ }
+ for(const key of [...counters,marker])db.prepare('INSERT INTO daily_usage VALUES(?,?,?,?)').run('2026-12-06',key,10,1);
+ const target={workspaceId:'w1',taskId:'t1',grantId:'g1',expectedRevision:revision};
+ let calls=0,authenticated=true,hook=()=>{},patch={};
+ const service=createContextLateAcceptance(db,{projectRef:'project',usageSalt:'fixture',authenticate:s=>authenticated&&s.userId==='u1',readAcceptance:async q=>{calls++;assert.ok(Object.isFrozen(q));assert.deepEqual(q,{projectRef:'project',modelId:'fixture-luna',correlation:'c'.repeat(64),contextDigest:prepared,requestDigest,attemptId:'attempt1'});await hook();return {verified:true,matches:1,object:'response',id:'resp_existing',...q,output:'private fixture',...patch};}});
+ const run=(override={},actor=session)=>service.recover(actor,{...target,...override});
+ const response=()=>db.prepare('SELECT response_id FROM core_local_openai_dispatches WHERE operation_key=?').get(op)?.response_id;
+ const snapshot=()=>['daily_usage','core_task_events','core_task_budget_completions','core_task_budget_settlements','core_task_budget_cancellation_releases','core_model_context_grants','core_model_context_dispatch_checks','core_model_context_dispatch_attempts','core_model_context_usage'].map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY 1').all());
+ return {db,run,response,snapshot,append,op,prepared,requestDigest,calls:()=>calls,setHook:f=>hook=f,setAuth:x=>authenticated=x,setPatch:x=>patch=x};
+}
+const unavailable={status:'evidence_unavailable',authorization:'not_granted',retryAllowed:false};
+const recovered={status:'acceptance_recovered',authorization:'not_granted',retryAllowed:false};
+for(const stage of ['running','stopping','uncertain','cancelled-uncertain'])test('recovers acceptance for '+stage+' without changing lifecycle or counters',async t=>{
+ const f=fixture(t,{stage}),before=f.snapshot();assert.deepEqual(await f.run(),recovered);assert.equal(f.response(),'resp_existing');assert.deepEqual(f.snapshot(),before);assert.deepEqual(await f.run(),{...recovered,status:'acceptance_already_recorded'});assert.equal(f.calls(),1);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('revocation after attempt preserves recovery of historical acceptance',async t=>{const f=fixture(t);f.db.exec('UPDATE core_model_context_grants SET revoked_at=201');const before=f.snapshot();assert.deepEqual(await f.run(),recovered);assert.deepEqual(f.snapshot(),before);});
+test('missing attempt, succeeded state and invalid revision do not invoke lookup',async t=>{for(const options of [{attempt:false},{stage:'succeeded'}]){const f=fixture(t,options);assert.deepEqual(await f.run(),unavailable);assert.equal(f.calls(),0);}const f=fixture(t);assert.deepEqual(await f.run({expectedRevision:2}),unavailable);assert.equal(f.calls(),0);});
+test('wrong actor, workspace, grant and missing authentication deny lookup',async t=>{const f=fixture(t);assert.deepEqual(await f.run({}, {id:'u2'}),unavailable);for(const patch of [{workspaceId:'w2'},{grantId:'g2'},{taskId:'t2'}])assert.deepEqual(await f.run(patch),unavailable);f.setAuth(false);assert.deepEqual(await f.run(),unavailable);assert.equal(f.calls(),0);});
+for(const patch of [{verified:false},{matches:0},{matches:2},{id:'../response'},{projectRef:'other'},{modelId:'other'},{correlation:h},{contextDigest:h},{requestDigest:h},{attemptId:'other'},{object:'chat.completion'}])test('mismatched lookup is not accepted: '+Object.keys(patch)[0]+'='+Object.values(patch)[0],async t=>{const f=fixture(t),before=f.snapshot();f.setPatch(patch);assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);assert.deepEqual(f.snapshot(),before);});
+for(const [label,sql] of [['history',"UPDATE core_task_events SET event_id='drift'"],['dispatch',"UPDATE core_local_openai_dispatches SET input_bound=5"],['readiness',"UPDATE core_model_context_dispatch_checks SET upper_micro_usd=9"],['attempt',"UPDATE core_model_context_dispatch_attempts SET attempt_id='changed'"],['revocation','UPDATE core_model_context_grants SET revoked_at=201']])test('async '+label+' drift prevents acceptance',async t=>{const f=fixture(t);f.setHook(()=>f.db.exec(sql));assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);});
+test('cancellation during lookup invalidates snapshot but later read-only recovery is allowed',async t=>{const f=fixture(t);f.setHook(()=>f.append({type:'cancel_requested'}));assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);f.setHook(()=>{});assert.deepEqual(await f.run({expectedRevision:2}),recovered);assert.equal(f.calls(),2);});
+test('session revoked during lookup blocks acceptance',async t=>{const f=fixture(t);f.setHook(()=>f.setAuth(false));assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);});
+test('lookup failure retains claim, counters, and permits no dispatch retry',async t=>{const f=fixture(t),before=f.snapshot();f.setHook(()=>{throw Error('fixture unavailable');});assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);assert.deepEqual(f.snapshot(),before);});
+test('concurrent recovery persists acceptance at most once',async t=>{const f=fixture(t);const results=await Promise.all([f.run(),f.run()]);assert.equal(results.filter(r=>r.status==='acceptance_recovered').length,1);assert.equal(f.response(),'resp_existing');assert.equal(f.calls(),2);});
+test('trigger-time proof mutation rolls back acceptance',async t=>{const f=fixture(t),before=f.snapshot();f.db.exec("CREATE TRIGGER mutate AFTER UPDATE OF response_id ON core_local_openai_dispatches BEGIN UPDATE core_model_context_dispatch_attempts SET attempt_id='changed'; END;");assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);assert.deepEqual(f.snapshot(),before);});
+test('grant revoked before the claimed attempt is inconsistent',async t=>{const f=fixture(t);f.db.exec('UPDATE core_model_context_grants SET revoked_at=119');assert.deepEqual(await f.run(),unavailable);assert.equal(f.calls(),0);});
+test('caller-supplied response identity is ignored',async t=>{const f=fixture(t);assert.deepEqual(await f.run({responseId:'resp_attacker',projectRef:'other'}),recovered);assert.equal(f.response(),'resp_existing');});
+test('existing usage settlement or release prevents late acceptance mutation',async t=>{for(const table of ['core_task_budget_settlements','core_task_budget_cancellation_releases']){const f=fixture(t);if(table.endsWith('settlements'))f.db.prepare('INSERT INTO core_task_budget_settlements VALUES(?,?,?,?)').run(f.op,h,6,h);else f.db.prepare('INSERT INTO core_task_budget_cancellation_releases VALUES(?,?,?)').run(f.op,1,h);assert.deepEqual(await f.run(),unavailable);assert.equal(f.calls(),0);}});
+test('missing held marker denies lookup',async t=>{const f=fixture(t);f.db.exec("DELETE FROM daily_usage WHERE subject LIKE '%:receipt:v2:%'");assert.deepEqual(await f.run(),unavailable);assert.equal(f.calls(),0);});
+test('counter drift during lookup invalidates observation',async t=>{const f=fixture(t);f.setHook(()=>f.db.exec("UPDATE daily_usage SET units=units+1 WHERE subject='"+global+"'"));assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);});
+test('acceptance trigger cannot release held budget',async t=>{const f=fixture(t),before=f.snapshot();f.db.exec("CREATE TRIGGER drop_hold AFTER UPDATE OF response_id ON core_local_openai_dispatches BEGIN UPDATE daily_usage SET units=0 WHERE subject LIKE '%:receipt:v2:%'; END;");assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);assert.deepEqual(f.snapshot(),before);});
+test('previously settled provider response cannot be attached to an unresolved attempt',async t=>{const f=fixture(t);f.db.prepare('INSERT INTO core_task_budget_response_guard VALUES(?,?)').run(hash(['openai','resp_existing']),'2026-12-05');assert.deepEqual(await f.run(),unavailable);assert.equal(f.response(),null);});
