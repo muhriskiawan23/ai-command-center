@@ -40,14 +40,22 @@ export function createAutomationSessionResolver(db,{now=()=>Math.floor(Date.now(
 // Trusted server code only. Guard both ends of each atomic write batch with
 // the exact session row and the database clock. Never expose the session hash.
 // The callback must be a server-selected operation, not client-provided code.
-export function createAutomationSessionWriteBoundary(db,{now=()=>Math.floor(Date.now()/1000)}={}){
+export function createAutomationSessionWriteBoundary(db,{now=()=>Math.floor(Date.now()/1000),expectedPrincipal}={}){
  if(typeof db?.batch!=='function')throw Error('automation_session_unconfigured');
  const lookup=createSessionLookup(db,now);
+ // A trusted route may pin the principal it admitted before asynchronous work.
+ // Direct offline adapters without an admission stage retain the old contract.
+ const admitted=expectedPrincipal===undefined?null:Object.freeze({...expectedPrincipal});
+ if(admitted!==null&&(admitted.kind!=='user'||!id(admitted.subjectId)||
+    typeof admitted.sessionRef!=='string'||!/^automation-session:[a-f0-9]{64}$/.test(admitted.sessionRef)||
+    !time(admitted.expiresAt)))throw Error('invalid_admitted_principal');
  return async (request,operation)=>{
   if(typeof operation!=='function')throw Error('invalid_session_operation');
   const session=await lookup(request);
   if(!session)return null;
   const {principal,tokenHash,createdAt,checkedAt}=session;
+  if(admitted&&(principal.kind!==admitted.kind||principal.subjectId!==admitted.subjectId||
+    principal.sessionRef!==admitted.sessionRef||principal.expiresAt!==admitted.expiresAt))return null;
   const guard=()=>db.prepare(`SELECT json(CASE WHEN EXISTS (
    SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
    WHERE s.token_hash=? AND s.user_id=? AND s.created_at=? AND s.expires_at=?
