@@ -31,7 +31,7 @@ export async function handleD1AutomationRoute(request,env,{now=()=>Math.floor(Da
   if(!input||typeof input!=='object'||Array.isArray(input))return json(400,{error:'Request tidak valid.'});
   // The write operations independently re-authenticate and fence the exact
   // session inside the database batch. No caller-provided owner or clock.
-  const service=action==='prepare'||action==='confirm'?createD1AutomationConsent(env.DB,{now}):createD1AutomationUserActions(env.DB,{now});
+  const service=action==='prepare'||action==='confirm'?createD1AutomationConsent(env.DB,{now,expectedPrincipal:principal}):createD1AutomationUserActions(env.DB,{now,expectedPrincipal:principal});
   let result;
   try{result=await service[action](request,input);}catch(e){if(['invalid_consent_request','invalid_automation_action'].includes(e?.message))return json(400,{error:'Request tidak valid.'});throw e;}
   return result?json(200,{version:1,result}):json(409,{error:'Permintaan tidak dapat dikonfirmasi.'});

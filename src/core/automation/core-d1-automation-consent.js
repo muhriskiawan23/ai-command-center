@@ -17,8 +17,8 @@ async function digest(p,x,ref){
 }
 const guard=(db,condition,...args)=>db.prepare(`SELECT json(CASE WHEN (${condition}) THEN 'null' ELSE 'automation consent conflict' END)`).bind(...args);
 const scopeWhere='user_id=? AND workspace_id=? AND schedule_id=?';
-export function createD1AutomationConsent(db,{now=()=>Math.floor(Date.now()/1000)}={}){
- const withSession=createAutomationSessionWriteBoundary(db,{now});
+export function createD1AutomationConsent(db,{now=()=>Math.floor(Date.now()/1000),expectedPrincipal}={}){
+ const withSession=createAutomationSessionWriteBoundary(db,{now,expectedPrincipal});
  const clock=()=>{const t=now();if(!time(t))throw Error('invalid_server_clock');return t;};
  return Object.freeze({
   async prepare(request,input){

@@ -3,6 +3,8 @@
 // independent of the runner. This module has no network or credential access.
 // Do not promote a signed claim to success without exact external evidence.
 import {createHash} from 'node:crypto';
+import {draftProposal} from './core-forge-draft-binding.js';
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const numeric=x=>typeof x==='string'&&/^[1-9][0-9]{0,19}$/.test(x);
@@ -50,6 +52,10 @@ export async function verifyForgeDraftEffect({admission:inputAdmission,receipt:i
      !Number.isSafeInteger(receipt.pullRequest)||receipt.pullRequest<1||typeof read!=='function'||
      !Array.isArray(reviewedPaths)||reviewedPaths.length<1||reviewedPaths.length>16||
      !reviewedPaths.every(pathOK)||new Set(reviewedPaths).size!==reviewedPaths.length)return false;
+  // Equal claims are not proof of an approved intent. Reconstruct the
+  // canonical binding from the same fields used by the approval issuer.
+  if(![admission.runId,admission.admissionRef,admission.approvalRef,receipt.receiptRef].every(id)||
+     draftProposal(admission,admission.stepId,admission).actionDigest!==admission.actionDigest)return false;
   const paths=[...reviewedPaths].sort((a,b)=>a.localeCompare(b));
   const get=(operation,args={})=>read(operation,Object.freeze({repositoryId:admission.repositoryId,...args}));
   const pr=await get('pull',{number:receipt.pullRequest});

@@ -42,7 +42,13 @@ export function createOpenAIResponseEvidence({projectRef, readDispatchReceipt, r
     try {
       receipt = projectReceipt(await readDispatchReceipt(binding), binding, projectRef);
       if (!receipt) return result('evidence_unavailable');
-      response = await readResponse(Object.freeze({projectRef, responseId: receipt.responseId}));
+      const raw = await readResponse(Object.freeze({projectRef, responseId: receipt.responseId}));
+      // Pin only the evidence fields before the second asynchronous receipt read.
+      // Never retain or project raw response content into the recovery result.
+      response = {object: raw?.object, id: raw?.id, model: raw?.model, status: raw?.status,
+        metadata: {bor_dispatch_correlation: raw?.metadata?.bor_dispatch_correlation},
+        usage: {input_tokens: raw?.usage?.input_tokens, output_tokens: raw?.usage?.output_tokens,
+          total_tokens: raw?.usage?.total_tokens}};
       const current = projectReceipt(await readDispatchReceipt(binding), binding, projectRef);
       if (!current || JSON.stringify(current) !== JSON.stringify(receipt)) return result('evidence_unavailable');
     } catch {

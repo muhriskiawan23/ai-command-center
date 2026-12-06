@@ -11,7 +11,7 @@ function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec('CREATE TABLE image_jobs(id TEXT,user_id TEXT,status TEXT,error_code TEXT,created_at INTEGER,updated_at INTEGER,expires_at INTEGER,prompt TEXT,output_key TEXT)');
  const put=(id,owner,status,error=null,created=10,expiry=200)=>db.prepare('INSERT INTO image_jobs VALUES(?,?,?,?,?,?,?,?,?)').run(id,owner,status,error,created,created,expiry,'private prompt','private object key');
- const D1={prepare(sql){assert.match(sql,/^SELECT /);const statement=db.prepare(sql);return {bind(...args){return {all:async()=>({results:statement.all(...args)})};}};}};
+ const D1={prepare(sql){assert.match(sql,/^SELECT /);const statement=db.prepare(sql);return {bind(...args){return {all:async()=>({success:true,results:statement.all(...args)})};}};}};
  const env={...enabled,DB:D1,CHAT_LIMITER:{limit:async({key})=>{assert.equal(key,'core-tasks:u1');return {success:true};}}};
  return {put,env};
 }

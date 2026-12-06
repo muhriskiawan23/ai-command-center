@@ -1,5 +1,6 @@
 // Offline SQLite only. Recovery never grants execution or changes the journal.
 import {createHash} from 'node:crypto';
+import {verifyTerminalBillingProof} from './core-terminal-billing-proof.js';
 import {createTaskJournal} from './core-task-journal.js';
 
 const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -19,6 +20,72 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
   const usage = db.prepare("SELECT CAST(units AS TEXT) AS units, typeof(units) AS kind FROM daily_usage WHERE day=? AND subject=?");
   const cancellationEvent = db.prepare('SELECT event_id, event_json FROM core_task_events WHERE ' + where + ' AND revision=?');
   const releaseSchema = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_task_budget_cancellation_releases'");
+
+  const dispatchSchema = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_local_openai_dispatches'");
+  const readDispatch = op => dispatchSchema.get() ? db.prepare('SELECT * FROM core_local_openai_dispatches WHERE operation_key=?').get(op) : null;
+  // Read-only classification of #585's persisted uncertain terminal settlement.
+  // A digest is NOT independently reconstructable provider billing evidence.
+  // Called under the existing journal snapshot; no external lookup or writes.
+  function recordedContextSettlement(state, keys, claim, step, settled) {
+    try {
+      const op = claim.operation_key;
+      const one = table => db.prepare('SELECT * FROM '+table+' WHERE operation_key=?').get(op);
+      const d = readDispatch(op);
+      const g = one('core_model_context_grants');
+      const r = one('core_model_context_dispatch_checks');
+      const a = one('core_model_context_dispatch_attempts');
+      const nonnegative = x => Number.isSafeInteger(x) && x >= 0;
+      if (!d || !g || !r || !a || one('core_model_context_usage') ||
+          step.capability === 'forge' || step.approvalRef !== null ||
+          d.run_id !== step.runId || d.binding_digest !== claim.binding_digest ||
+          d.pricing_digest !== claim.pricing_digest || d.model_id !== claim.model_id ||
+          !id(d.model_id) || !id(d.project_ref) || !hex(d.correlation) ||
+          !/^resp_[A-Za-z0-9_-]{1,250}$/.test(d.response_id ?? '') ||
+          settled.provider_request_digest !== hash(['openai', d.response_id]) ||
+          g.user_id !== keys[0] || g.workspace_id !== keys[1] || g.task_id !== keys[2] ||
+          !id(g.grant_id) || !hex(g.binding_digest) || !hex(g.prepared_digest) ||
+          r.grant_id !== g.grant_id || r.context_digest !== g.prepared_digest ||
+          !hex(r.request_digest) || a.request_digest !== r.request_digest || !id(a.attempt_id) ||
+          ![g.issued_at,g.expires_at,r.checked_at,a.claimed_at].every(nonnegative) ||
+          g.expires_at <= g.issued_at || g.expires_at-g.issued_at > 60000 ||
+          r.checked_at < g.issued_at || a.claimed_at < r.checked_at || a.claimed_at >= g.expires_at ||
+          (g.revoked_at !== null && (!nonnegative(g.revoked_at) || g.revoked_at < a.claimed_at)) ||
+          ![d.input_bound,d.output_bound,r.input_tokens,r.output_bound,r.upper_micro_usd].every(nonnegative) ||
+          d.input_bound < 1 || r.input_tokens < 1 || r.input_tokens > d.input_bound ||
+          r.output_bound !== d.output_bound || r.upper_micro_usd < 1 ||
+          r.upper_micro_usd > claim.reserved_micro_usd || settled.actual_micro_usd > r.upper_micro_usd) return false;
+      const b = JSON.parse(g.binding_json);
+      const head = db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
+      const events = db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys);
+      const start = claim.expected_revision + 1;
+      const tail = events.slice(claim.expected_revision).map(e => JSON.parse(e.event_json));
+      const finish = tail.at(-1);
+      if (head?.revision !== state.revision || events.length !== state.revision ||
+          events.some((e,i) => e.revision !== i+1 || !id(e.event_id)) ||
+          tail[0]?.type !== 'start' || tail[0].stepId !== step.id ||
+          tail[0].runId !== step.runId || tail[0].admissionRef !== op ||
+          finish?.type !== 'finish' || finish.stepId !== step.id || finish.runId !== step.runId ||
+          finish.outcome !== 'uncertain' || finish.receiptRef !== step.receiptRef ||
+          !(tail.length === 2 || tail.length === 3 && tail[1].type === 'cancel_requested')) return false;
+      if (!(hash(b) === g.binding_digest &&
+        hash(['context-prepared-v1',g.grant_id,g.binding_digest,g.issued_at,g.expires_at]) === g.prepared_digest &&
+        b.version === 1 && b.purpose === 'model_context' && b.scope?.userId === keys[0] &&
+        b.scope?.workspaceId === keys[1] && b.scope?.taskId === keys[2] &&
+        b.operationKey === op && b.stepId === step.id && b.action === step.action &&
+        b.revision === start && b.runId === step.runId && b.provider === 'openai' &&
+        b.reservationDigest === hash(claim) && b.dispatchBindingDigest === d.binding_digest &&
+        b.pricingDigest === d.pricing_digest && b.modelId === d.model_id &&
+        b.projectRef === d.project_ref && b.correlation === d.correlation &&
+        b.inputBound === d.input_bound && b.outputBound === d.output_bound &&
+        b.targetHistory === hash(['context-history-v1',{plan_json:head.plan_json,revision:start},events.slice(0,start)]))) return false;
+      const proof = one('core_terminal_billing_proofs');
+      const finished = completion.get(op);
+      const binding = {projectRef:d.project_ref,modelId:d.model_id,responseId:d.response_id,correlation:d.correlation,contextDigest:r.context_digest,requestDigest:r.request_digest,attemptId:a.attempt_id,operationKey:op,pricingDigest:d.pricing_digest,rateVersion:claim.rate_version};
+      return verifyTerminalBillingProof(proof?.proof_json,{binding,bindingDigest:claim.binding_digest,
+        completionDigest:finished?.evidence_digest,settlement:settled,inputBound:d.input_bound,outputBound:d.output_bound,
+        upperMicroUsd:r.upper_micro_usd,reservedMicroUsd:claim.reserved_micro_usd});
+    } catch { return false; }
+  }
 
   function evaluate(state, keys, userId, releaseCancelled) {
     const result = (status, budget) => Object.freeze({
@@ -73,8 +140,12 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
           finished.finish_revision !== state.revision || !hex(finished.evidence_digest) ||
           step.receiptRef !== 'completion:' + finished.evidence_digest) return inconsistent();
       if (finished.outcome === 'uncertain' && step.status === 'uncertain' &&
-          state.status === 'reconciliation_required' && !settled && [rev + 2, rev + 3].includes(state.revision)) {
-        return result('reconciliation_required', 'held');
+          state.status === 'reconciliation_required' && [rev + 2, rev + 3].includes(state.revision)) {
+        if (!settled) return result('reconciliation_required', 'held');
+        if (!recordedContextSettlement(state, keys, claim, step, settled)) return inconsistent();
+        // Ledger state only: neither task completion nor independently verified final billing.
+        return Object.freeze({...result('reconciliation_required', 'settled'),
+          billingEvidence: 'local_metadata_reconstructed', retryAllowed: false});
       }
       if (finished.outcome === 'succeeded' && step.status === 'succeeded' &&
           state.status === 'succeeded' && state.revision === rev + 2) {
@@ -86,6 +157,8 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
 
     if (step.status === 'blocked' && state.status === 'cancelled' && state.revision === rev + 1 &&
         step.runId === null && step.admissionRef === null && step.receiptRef === null) {
+      // No dispatch intent (accepted or not) may coexist with pre-start release.
+      if (!dispatchSchema.get() || readDispatch(op)) return inconsistent();
       const event = cancellationEvent.get(...keys, state.revision);
       if (!id(event?.event_id) || JSON.parse(event.event_json).type !== 'cancel_requested') return inconsistent();
       const digest = hash(['core-budget-cancel-before-start-v1', op, binding, claim.pricing_digest,
@@ -104,6 +177,7 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
       const changed = update.run(units, Math.floor(Date.now() / 1000), claim.day, ...counters, marker);
       if (changed.changes !== 4) throw Error('cancellation_counters_changed');
       db.prepare('INSERT INTO core_task_budget_cancellation_releases VALUES (?,?,?)').run(op, state.revision, digest);
+      if (!dispatchSchema.get() || readDispatch(op)) throw Error('cancellation_dispatch_conflict');
       return result('cancelled_reservation_released', 'released');
     }
 
@@ -152,9 +226,17 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
       const step = state.steps.find(item => item.id === claim.step_id);
       const cancelled = cancellationEvent.get(...keys, claim.expected_revision + 2);
       if (!id(cancelled?.event_id) || JSON.parse(cancelled.event_json).type !== 'cancel_requested') return {outcome};
+      const dispatch = readDispatch(claim.operation_key);
+      if (!dispatch || dispatch.run_id !== step.runId || dispatch.binding_digest !== claim.binding_digest ||
+          dispatch.pricing_digest !== claim.pricing_digest || dispatch.model_id !== claim.model_id ||
+          !id(dispatch.project_ref) || !hex(dispatch.correlation) || !/^resp_[A-Za-z0-9_-]{1,250}$/.test(dispatch.response_id ?? '') ||
+          !Number.isSafeInteger(dispatch.input_bound) || dispatch.input_bound < 1 ||
+          !Number.isSafeInteger(dispatch.output_bound) || dispatch.output_bound < 0) return {outcome};
+      const head = db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
+      const events = db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys);
       const binding = Object.freeze({scope, stepId: step.id, runId: step.runId, operationKey: claim.operation_key,
         bindingDigest: claim.binding_digest, pricingDigest: claim.pricing_digest, modelId: claim.model_id});
-      return {outcome, binding, cancelled, claim, finished: completion.get(claim.operation_key)};
+      return {outcome, binding, state, head, events, dispatch, cancelled, claim, finished: completion.get(claim.operation_key)};
     });
     const initial = readProof();
     if (!initial.binding) return initial.outcome;
@@ -168,7 +250,8 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
     const {inputTokens, outputTokens, totalTokens} = evidence.usage ?? {};
     if (evidence.status !== 'terminal_usage_observed' ||
         ![inputTokens, outputTokens, totalTokens].every(Number.isSafeInteger) ||
-        inputTokens < 1 || outputTokens < 0 || inputTokens + outputTokens !== totalTokens) return current.outcome;
+        inputTokens < 1 || outputTokens < 0 || inputTokens > current.dispatch.input_bound ||
+        outputTokens > current.dispatch.output_bound || inputTokens + outputTokens !== totalTokens) return current.outcome;
     return Object.freeze({...current.outcome, status: 'provider_cancelled_usage_observed', providerStatus: 'cancelled',
       usage: Object.freeze({inputTokens, outputTokens, totalTokens})});
   }

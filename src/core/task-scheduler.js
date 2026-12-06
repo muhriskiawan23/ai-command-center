@@ -1,6 +1,7 @@
 // BOR-010: read-only next-step classifier over a trusted journal snapshot.
 // No execution permission, reservation, clock scheduling or external dispatch.
 import {CORE_CHANNELS} from './contracts.js';
+import {hasTaskActionCapabilityMismatch} from './task-admission.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const integer=x=>Number.isSafeInteger(x)&&x>=0;
 // Revalidate registry metadata at the classifier boundary; a registry adapter is
@@ -21,11 +22,15 @@ export function inspectTaskReadiness({context,state,registry,now,allowedPermissi
   if(state.status==='reconciliation_required')return result('reconciliation_required');
   if(state.stopping||['succeeded','failed','cancelled'].includes(state.status))return result('stopped');
   if(now>=context.deadlineAt)return result('deadline');
+  const reservedAutomation=context.channel==='automation'||state.taskId.startsWith('automation:')||
+    state.steps.some(s=>s.action==='automations.review_due');
+  // A legacy namespace mismatch blocks the entire generic plan, including running steps.
+  if(!reservedAutomation&&hasTaskActionCapabilityMismatch(state))return result('reconciliation_required');
   if(state.steps.some(s=>s.status==='running'))return result('wait_for_running'); // deliberately serial until conflict/lease design
   // A scheduled review is a user acknowledgement, not delegated execution.
   // Reserve the automation task namespace as well as the automation channel:
   // a later chat request must not turn a persisted review into a dispatch grant.
-  if(context.channel==='automation'||state.taskId.startsWith('automation:')){
+  if(reservedAutomation){
     const step=state.steps[0];
     const manual=state.steps.length===1&&step.id==='review'&&step.capability==='automations'&&
       step.action==='automations.review_due'&&Array.isArray(step.dependsOn)&&step.dependsOn.length===0&&

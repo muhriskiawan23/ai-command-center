@@ -1,6 +1,7 @@
 import { safeError } from "./safe-error.js";
 import { searchAccountUnits } from "./web-search-turn-quota.js";
 import { json, sha256Hex } from "./http.js";
+import { sweepHistoricalUsage } from "./core/usage-cleanup.js";
 
 // ---- Daily usage limits (cost protection) -------------------------------------------------------------
 // Units per UTC day. A normal message costs 1; a multi-agent request (several model calls) costs MULTI_AGENT_UNITS.
@@ -54,6 +55,51 @@ export function limitResponse(scope, limit) {
   return json({ error: message, code: "daily_limit", scope }, 429, { "Retry-After": String(secondsUntilNextUtcDay()) });
 }
 
+// Cleanup is not a settlement or a refund. Core reservation metadata pins the
+// original day even after financial settlement while the task remains readable.
+// Exact account pins are written atomically with new Core reservations. Legacy
+// reservations without a pin keep the conservative original-day namespace.
+// Missing/invalid schema evidence must skip cleanup, not assume no reservations.
+async function cleanupHistoricalUsage(env, cutoff) {
+  if (env.BOR_CORE_BOUNDED_USAGE_CLEANUP === "true") return sweepHistoricalUsage(env.DB, cutoff);
+  const schema = await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?")
+    .bind("core_task_budget_reservations").first();
+  if (schema !== null && schema?.name !== "core_task_budget_reservations") throw Error("usage_retention_schema_unavailable");
+  const counter = "provider:openai:backup:text:global:micro-usd";
+  const pool = counter + ":pool:user";
+  const pins = schema === null ? null : await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?")
+    .bind("core_task_budget_account_pins").first();
+  if (pins !== null && pins?.name !== "core_task_budget_account_pins") throw Error("usage_retention_schema_unavailable");
+  // Resolve legacy days once per cleanup, rather than scanning every same-day
+  // reservation for every account counter. Exact pins use the account index.
+  // CASE keeps unrelated counters off the more expensive account lookup.
+  const legacyDays = pins === null ? "" : `WITH legacy_days AS MATERIALIZED (
+    SELECT DISTINCT r.day FROM core_task_budget_reservations r
+    LEFT JOIN core_task_budget_account_pins p ON p.operation_key=r.operation_key
+    WHERE r.day < ? AND p.operation_key IS NULL
+  )`;
+  const dayExists = "EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.day=u.day)";
+  const accountExists = pins === null ? dayExists : `(EXISTS (SELECT 1 FROM legacy_days l WHERE l.day=u.day)
+    OR EXISTS (SELECT 1 FROM core_task_budget_account_pins p
+      JOIN core_task_budget_reservations r ON r.operation_key=p.operation_key
+      WHERE p.account_subject=u.subject AND r.day=u.day))`;
+  // Legacy schema keeps its existing cleanup behavior. Core limits writes,
+  // not the number of historical rows scanned or the D1 CPU budget.
+  const predicate = schema === null ? "day < ?" : `(day,subject) IN (
+    ${legacyDays}
+    SELECT u.day,u.subject FROM daily_usage u WHERE u.day < ?
+    AND NOT CASE
+      WHEN EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.receipt_marker=u.subject AND r.day=u.day) THEN 1
+      WHEN u.subject IN (?,?) THEN ${dayExists}
+      WHEN u.subject GLOB ? THEN ${accountExists}
+      ELSE 0
+    END
+    ORDER BY u.day,u.subject LIMIT 128
+  )`;
+  const args = schema === null ? [cutoff] : [...(pins === null ? [] : [cutoff]),cutoff,counter,pool,pool+":account:*"];
+  await env.DB.prepare("DELETE FROM daily_usage WHERE " + predicate).bind(...args).run();
+}
+
 // Returns { ok:true, day, charges } or { ok:false, response }. Without a DB binding limits are skipped (local/dev).
 export async function enforceDailyLimits(env, request, user, units, guestSession = null, attachmentFeature = null, legacySearchCharge = 0) {
   if (!env.DB) return { ok: true, day: null, charges: [] };
@@ -103,9 +149,9 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       return { ok: false, response: limitResponse("global", globalLimit) };
     }
     charges.push({ subject: "global", units });
-    // First consumption of the day: drop counters older than two days so the table stays small.
+    // First consumption of the day: prune old counters without losing Core billing evidence.
     if (globalTotal === units) {
-      try { await env.DB.prepare("DELETE FROM daily_usage WHERE day < ?").bind(usageDay(new Date(Date.now() - 2 * 86400000))).run(); }
+      try { await cleanupHistoricalUsage(env, usageDay(new Date(Date.now() - 2 * 86400000))); }
       catch (error) { console.error("Usage cleanup failed:", safeError(error)); }
     }
     return { ok: true, day, charges, identitySubject:subject, ...(guestSession && !user ? { guestNetworkLimit:guestSession.networkLimit } : {}) };

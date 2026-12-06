@@ -344,7 +344,11 @@ export async function withForgeDraftEvidenceReader(user, env, admission, receipt
     };
     const result = await evaluate({admission:target,receipt:claim,reviewedPaths:paths,read});
     if(result!==true||!repoMatches(await fetchJson(""))||!await scope.stillCurrent())return false;
-    return true;
+    // The evaluator saw frozen copies, not the caller-owned inputs. Reject
+    // a changed caller binding rather than certify a different request.
+    return user?.id===target.userId&&Object.keys(target).every(key=>admission[key]===target[key])&&
+      Object.keys(claim).every(key=>receipt[key]===claim[key])&&reviewedPaths.length===paths.length&&
+      paths.every((path,index)=>reviewedPaths[index]===path);
   } catch { return false; }
   finally { active=false; }
 }

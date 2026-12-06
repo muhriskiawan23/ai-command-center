@@ -2462,8 +2462,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         // cannot silently mutate memory while the UI reports that the request failed.
         if (pendingRememberText !== null) {
           try {
-            const saved = await addMemory(env, user.id, pendingRememberText);
-            memoryNote = saved.ok ? localizedChatNotice(language, "memorySaved", saved.item.content) : localizedChatNotice(language, saved.code === "memory_rejected" ? "memoryRejected" : "memorySaveFailed");
+            const saved = await addMemory(env, user.id, pendingRememberText, { requireEnabled: true });
+            memoryNote = saved.ok ? localizedChatNotice(language, "memorySaved", saved.item.content) : localizedChatNotice(language, saved.code === "memory_disabled" ? "memoryDisabled" : saved.code === "memory_rejected" ? "memoryRejected" : "memorySaveFailed");
           } catch (error) {
             console.error("Memory save failed:", safeError(error));
             memoryNote = localizedChatNotice(language, "memorySaveFailed");

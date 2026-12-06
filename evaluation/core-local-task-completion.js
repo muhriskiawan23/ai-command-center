@@ -3,6 +3,7 @@
 // automatic retry, or balance changes. Unknown proof retains the reservation.
 import {createHash,randomUUID} from 'node:crypto';
 import {createTaskJournal} from './core-task-journal.js';
+import {readContextUsage} from './core-context-transport-proof.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -19,7 +20,7 @@ export function createLocalTaskCompletion(db,{verifyOutcome}={}){
   const binding=hash(['core-budget-intent-v1',op,step.action,claim.day,claim.provider,claim.model_id,claim.reserved_micro_usd]);
   if(claim.operation_key!==op||claim.binding_digest!==binding||!hex(claim.pricing_digest)||claim.provider!=='openai')throw Error('completion_binding_invalid');
   if(db.prepare('SELECT 1 FROM core_task_budget_completions WHERE operation_key=?').get(op)||db.prepare('SELECT 1 FROM core_task_budget_settlements WHERE operation_key=?').get(op))throw Error('completion_already_recorded');
-  return {claim,stepId:step.id,runId:step.runId,revision};
+  return {claim,stepId:step.id,runId:step.runId,revision,contextUsage:readContextUsage(db,claim)};
  };
  // A cancellation request is not proof that external work stopped. Only an
  // explicitly verified uncertain outcome is accepted on the stopping path.
@@ -31,6 +32,7 @@ export function createLocalTaskCompletion(db,{verifyOutcome}={}){
   const binding=Object.freeze({scope,taskId:scope.taskId,stepId:initial.stepId,runId:initial.runId,expectedRevision:revision,stopping:stopped,operationKey:c.operation_key,bindingDigest:c.binding_digest,pricingDigest:c.pricing_digest,modelId:c.model_id});
   const proof=await verifyOutcome(binding);
   if(proof?.verified!==true||!(stopped?proof.outcome==='uncertain':['succeeded','uncertain'].includes(proof.outcome))||!id(proof.evidenceRef)||!['taskId','stepId','runId','expectedRevision','stopping','operationKey','bindingDigest','pricingDigest','modelId'].every(k=>proof[k]===binding[k]))throw Error('completion_evidence_unverified');
+  if(proof.outcome==='succeeded'&&initial.contextUsage?.required&&(!initial.contextUsage.evidence||proof.evidenceRef!=='context:'+initial.contextUsage.evidence.evidence_digest))throw Error('context_receipt_unverified');
   const outcome=proof.outcome,digest=hash(['core-completion-v1',scope.userId,scope.workspaceId,scope.taskId,binding.stepId,binding.runId,revision,binding.operationKey,binding.bindingDigest,binding.pricingDigest,binding.modelId,outcome,proof.evidenceRef]);
   const receiptRef='completion:'+digest,snapshot=JSON.stringify(initial);
   const guarded=createTaskJournal(db,{localReservedFinishGuard(s,state,event){

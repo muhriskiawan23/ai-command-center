@@ -90,7 +90,7 @@ export async function getMemoryState(env, userId) {
       FROM settings LEFT JOIN items ON 1=1 ORDER BY items.updated_at DESC, items.memory_rowid DESC`)
       .bind(userId, userId, MEMORY_MAX_ITEMS).all();
     if (rows?.success !== true || !Array.isArray(rows.results) || !rows.results.length) throw new Error("memory_read_unavailable");
-    return { available: true, enabled: Boolean(rows.results[0].memory_enabled),
+    return { available: true, enabled: rows.results[0].memory_enabled === 1,
       items: rows.results.filter(row => row.memory_rowid !== null).map(({id, content, updated_at}) => ({id, content, updated_at})) };
   } catch (error) {
     if (missingTable(error)) return { available: false, enabled: false, items: [] };
@@ -98,15 +98,26 @@ export async function getMemoryState(env, userId) {
   }
 }
 
+// D1 may return a result envelope without a confirmed successful write.
+// Never report a settings change or erasure on an unconfirmed outcome.
+function confirmedMemoryChanges(result, max = Number.MAX_SAFE_INTEGER) {
+  const changes = result?.meta?.changes;
+  if (result?.success !== true || !Number.isSafeInteger(changes) || changes < 0 || changes > max)
+    throw new Error("memory_write_unconfirmed");
+  return changes;
+}
+
 export async function setMemoryEnabled(env, userId, enabled) {
   const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare(
+  const result = await env.DB.prepare(
     "INSERT INTO user_settings (user_id, memory_enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET memory_enabled = excluded.memory_enabled, updated_at = excluded.updated_at"
   ).bind(userId, enabled ? 1 : 0, now).run();
+  if (confirmedMemoryChanges(result, 1) !== 1) throw new Error("memory_write_unconfirmed");
 }
 
 // Returns { ok: true, item } or { ok: false, code, error }.
-export async function addMemory(env, userId, rawContent) {
+export async function addMemory(env, userId, rawContent, { requireEnabled = false } = {}) {
+  if (typeof requireEnabled !== "boolean") throw new TypeError("invalid_memory_consent_requirement");
   const checked = validateMemoryContent(rawContent);
   if (!checked.ok) return checked;
   // One conditional INSERT makes the capacity check and write a single SQLite statement.
@@ -118,12 +129,17 @@ export async function addMemory(env, userId, rawContent) {
     "SELECT ?, ?, ?, ?, ? WHERE " +
     "(SELECT COUNT(*) FROM user_memories WHERE user_id = ?) < ? AND " +
     "NOT EXISTS (SELECT 1 FROM user_memories WHERE user_id = ? AND lower(content) = lower(?)) " +
+    (requireEnabled ? "AND EXISTS (SELECT 1 FROM user_settings WHERE user_id = ? AND memory_enabled = 1 AND typeof(memory_enabled) = 'integer') " : "") +
     "RETURNING id, content, updated_at"
-  ).bind(id, userId, checked.content, now, now, userId, MEMORY_MAX_ITEMS, userId, checked.content).first();
+  ).bind(id, userId, checked.content, now, now, userId, MEMORY_MAX_ITEMS, userId, checked.content, ...(requireEnabled ? [userId] : [])).first();
   if (inserted) return { ok: true, item: inserted };
 
   // Explain why the atomic insert did not happen. These reads do not participate
   // in the capacity decision; they only select the appropriate API error.
+  if (requireEnabled) {
+    const setting = await env.DB.prepare("SELECT memory_enabled FROM user_settings WHERE user_id = ?").bind(userId).first();
+    if (setting?.memory_enabled !== 1) return { ok: false, code: "memory_disabled", error: "Memori tidak aktif." };
+  }
   const duplicate = await env.DB.prepare("SELECT id FROM user_memories WHERE user_id = ? AND lower(content) = lower(?)").bind(userId, checked.content).first();
   if (duplicate) return { ok: false, code: "memory_duplicate", error: "Hal itu sudah tersimpan di memori." };
   return { ok: false, code: "memory_full", error: `Memori penuh (maksimal ${MEMORY_MAX_ITEMS} butir). Hapus beberapa dulu.` };
@@ -131,9 +147,10 @@ export async function addMemory(env, userId, rawContent) {
 
 export async function deleteMemory(env, userId, id) {
   const result = await env.DB.prepare("DELETE FROM user_memories WHERE id = ? AND user_id = ?").bind(id, userId).run();
-  return Boolean(result.meta?.changes);
+  return confirmedMemoryChanges(result, 1) === 1;
 }
 
 export async function deleteAllMemories(env, userId) {
-  await env.DB.prepare("DELETE FROM user_memories WHERE user_id = ?").bind(userId).run();
+  const result = await env.DB.prepare("DELETE FROM user_memories WHERE user_id = ?").bind(userId).run();
+  confirmedMemoryChanges(result);
 }
