@@ -15,6 +15,6 @@ try{
  assert.equal(await page.locator('#fixture').isVisible(),true);
  console.log('PASS serverless Chromium launch and fixture click',browser.version());
 }finally{await browser.close();}
-const result=spawnSync(process.execPath,['node_modules/@playwright/test/cli.js','test','--config','tests/e2e/playwright.config.js','--project=phone-390x844','--project=desktop-1280x800','foundation.spec.js','security-ui.spec.js','chat-core.spec.js','memory.spec.js','automation-controls.spec.js','research-studio.spec.js','--workers=1'],{stdio:'inherit',env:{...process.env,PLAYWRIGHT_CHROMIUM_PATH:executablePath},timeout:600000});
+const result=spawnSync(process.execPath,['node_modules/@playwright/test/cli.js','test','--config','tests/e2e/playwright.config.js','--workers=2'],{stdio:'inherit',env:{...process.env,PLAYWRIGHT_CHROMIUM_PATH:executablePath},timeout:1200000});
 if(result.error)throw result.error;
 assert.equal(result.status,0,'browser suite failed');
