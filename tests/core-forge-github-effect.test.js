@@ -15,6 +15,7 @@ const path='example/a.js',body='export const a=1;\n';
 const patchDigest=createHash('sha256').update(JSON.stringify([[path,body]])).digest('hex');
 const blobSha=createHash('sha1').update('blob '+Buffer.byteLength(body)+'\0').update(body).digest('hex');
 const admission={bindingVersion:2,userId:'owner',workspaceId:'work',taskId:'task',stepId:'draft',runId:'run',admissionRef:'admit',approvalRef:'approval',githubUserId:'101',appId:'202',installationId:'303',repositoryId:'404',action:'forge.pull_request',baseRef:'refs/heads/main',baseSha:'a'.repeat(40),patchDigest,actionDigest:'b'.repeat(64)};
+admission.actionDigest=draftProposal(admission,admission.stepId,admission).actionDigest;
 const receipt={...admission,version:1,receiptRef:'receipt',outcome:'draft_verified',draft:true,merged:false,parentSha:admission.baseSha,headSha:'c'.repeat(40),pullRequest:1};
 const before='d'.repeat(40),after='e'.repeat(40);
 async function fixture(t){
