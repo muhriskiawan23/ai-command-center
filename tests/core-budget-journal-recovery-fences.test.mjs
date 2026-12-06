@@ -9,11 +9,12 @@ import {createLocalReservedStart} from '../evaluation/core-local-admission-audit
 import {createLocalTaskCompletion} from '../evaluation/core-local-task-completion.js';
 import {createLocalOpenAIDispatchReceipts} from '../evaluation/core-local-openai-dispatch.js';
 import {createOpenAIResponseEvidence} from '../evaluation/core-openai-response-evidence.js';
+import {createLocalJournalRecoveryBridge} from '../evaluation/core-local-journal-recovery-bridge.js';
 import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
 const steps=[{id:'memory',capability:'memory',action:'memory.read',dependsOn:[]},{id:'chat',capability:'chat',action:'chat.answer',dependsOn:['memory']}];
 const registry=createCoreRegistry(steps.map(s=>({key:s.action,effect:'read',dataClass:'private',permission:s.action,inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:s.id==='chat'?10:0})));
-function fixture(t,{pinnedCost=10,quote=10}={}){
+function fixture(t,{pinnedCost=10,quote=10,projectRef='fixture-project'}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1');");
  for(const n of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-local-openai-dispatch.sql'])db.exec(readFileSync(new URL('../'+n,import.meta.url),'utf8'));
  db.exec("INSERT INTO core_workspaces VALUES('w1','u1','Fixture',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1);");
@@ -27,8 +28,8 @@ function fixture(t,{pinnedCost=10,quote=10}={}){
  start('memory');finish('memory');
  const config={registry,inspector:{inspect({state,stepId}){return {taskId:state.taskId,stepId,expectedRevision:state.revision,status:'admission_required',selection:{status:'candidate',requiresReservation:true,provider:'openai',modelId:'fixture-luna',estimatedCostMicroUsd:quote}}}},readPolicyInputs(){return {channel:'api',deadlineAt:1000,maxCostMicroUsd:20,maxSteps:2,allowedPermissions:steps.map(s=>s.action),candidates:[],remainingMicroUsd:20}},clock:()=>100,lunaModelId:'fixture-luna',rateVersion:'r1',rates:[1000000n,1000000n],budgetEnv:{USAGE_SALT:'fixture',BOR_TEXT_PROVIDER_POOLS_ENABLED:'true',BOR_TEXT_PROVIDER_ACCOUNT_POOLS_ENABLED:'true',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0.001',BOR_LUNA_TEXT_POOL_USER:'0.001',BOR_LUNA_TEXT_POOL_GUEST:'0',BOR_LUNA_TEXT_POOL_OTHER:'0',BOR_LUNA_TEXT_POOL_USER_FIRST_COUNT:'2',BOR_LUNA_TEXT_POOL_USER_FIRST_USD:'0.0001',BOR_LUNA_TEXT_POOL_USER_ACCOUNT_USD:'0.0005'}};
  const reserve=()=>createLocalTaskReservation(db,config).reserve(session,target());
- const record=()=>createLocalReservedStart(db,{...config,dispatchEvidence:{projectRef:'fixture-project',inputBound:6,outputBound:4}}).record(session,target());
- const accept=()=>{const row=db.prepare('SELECT * FROM core_local_openai_dispatches').get();return createLocalOpenAIDispatchReceipts(db,{projectRef:'fixture-project'}).recordAcceptance(session,{...target(),runId:row.run_id,operationKey:row.operation_key},{projectRef:row.project_ref,object:'response',model:row.model_id,correlation:row.correlation,id:'resp_fixture'});};
+ const record=()=>createLocalReservedStart(db,{...config,dispatchEvidence:{projectRef,inputBound:6,outputBound:4}}).record(session,target());
+ const accept=()=>{const row=db.prepare('SELECT * FROM core_local_openai_dispatches').get();return createLocalOpenAIDispatchReceipts(db,{projectRef}).recordAcceptance(session,{...target(),runId:row.run_id,operationKey:row.operation_key},{projectRef:row.project_ref,object:'response',model:row.model_id,correlation:row.correlation,id:'resp_fixture'});};
  const claim=()=>db.prepare('SELECT * FROM core_task_budget_reservations').get(),counters=()=>db.prepare('SELECT subject,units FROM daily_usage ORDER BY subject').all();
  const recovery=providerEvidence=>createLocalBudgetRecovery(db,{usageSalt:'fixture',providerEvidence});
  const stop=()=>append('cancel_requested');
@@ -64,4 +65,58 @@ test('generic stopping recovery composes actual scoped reader and provider evide
  const accepted=await recovery.inspectStoppingProvider(session,f.target());
  assert.equal(accepted.status,'provider_cancelled_usage_observed');assert.equal(accepted.budget,'held');assert.equal(accepted.authorization,'not_granted');assert.equal(calls,1);
  assert.deepEqual(f.counters(),before);f.check();
+});
+
+function bridgeFixture(f,{authorize=()=>true,hook=()=>{},enabled=true}={}){
+ const env={BOR_CORE_OPENAI_RECOVERY_READ_ENABLED:enabled?'true':'false',BOR_CORE_OPENAI_RECOVERY_PROJECT_ID:'proj_fixture',BOR_CORE_OPENAI_RECOVERY_READ_KEY:'fixture-key'};
+ let calls=0,auths=0;
+ const bridge=createLocalJournalRecoveryBridge(f.db,env,{usageSalt:'fixture',authenticateSession:async scope=>{auths++;return scope.userId==='u1'&&scope.workspaceId==='w1'&&scope.taskId==='t1'&&await authorize(scope)===true;},fetchImpl:async(url,opts)=>{
+  calls++;assert.equal(url,'https://api.openai.com/v1/responses/resp_fixture');assert.equal(opts.method,'GET');
+  const row=f.db.prepare('SELECT * FROM core_local_openai_dispatches').get();await hook();
+  return Response.json({object:'response',id:row.response_id,model:row.model_id,status:'cancelled',metadata:{bor_dispatch_correlation:row.correlation},usage:{input_tokens:3,output_tokens:1,total_tokens:4}});
+ }});
+ return {bridge,env,calls:()=>calls,auths:()=>auths};
+}
+const bridgeUnavailable={status:'evidence_unavailable',authorization:'not_granted'};
+async function acceptedStopping(t){
+ const f=fixture(t,{projectRef:'proj_fixture'});await f.reserve();f.record();f.accept();f.stop();return f;
+}
+test('journal bridge observes actual accepted stopping dispatch while preserving all held counters',async t=>{
+ const f=await acceptedStopping(t),before=f.counters(),state=f.state(),b=bridgeFixture(f);
+ const result=await b.bridge.inspectStoppingProvider(session,f.target());
+ assert.equal(result.status,'provider_cancelled_usage_observed');assert.equal(result.budget,'held');assert.equal(result.authorization,'not_granted');assert.equal(b.calls(),1);
+ assert.deepEqual(result.usage,{inputTokens:3,outputTokens:1,totalTokens:4});assert.deepEqual(f.state(),state);assert.deepEqual(f.counters(),before);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_budget_settlements').get().n,0);assert.equal(Object.hasOwn(b.bridge,'releaseCancelled'),false);f.check();
+});
+test('journal bridge disabled, wrong owner, denied session or stale revision does not read provider',async t=>{
+ const f=await acceptedStopping(t),before=f.counters();
+ for(const [b,actor,target] of [[bridgeFixture(f,{enabled:false}),session,f.target()],[bridgeFixture(f),{id:'u2'},f.target()],[bridgeFixture(f,{authorize:()=>false}),session,f.target()],[bridgeFixture(f),session,{...f.target(),expectedRevision:0}]]){
+  assert.deepEqual(await b.bridge.inspectStoppingProvider(actor,target),bridgeUnavailable);assert.equal(b.calls(),0);
+ }
+ assert.deepEqual(f.counters(),before);f.check();
+});
+test('journal bridge has no provider read before persisted acceptance',async t=>{
+ const f=fixture(t,{projectRef:'proj_fixture'});await f.reserve();f.record();f.stop();
+ const b=bridgeFixture(f),before=f.counters(),r=await b.bridge.inspectStoppingProvider(session,f.target());
+ assert.equal(r.status,'await_cancellation_evidence');assert.equal(r.budget,'held');assert.equal(b.calls(),0);assert.deepEqual(f.counters(),before);f.check();
+});
+test('journal bridge denies output after session revocation during provider read',async t=>{
+ const f=await acceptedStopping(t),before=f.counters();let authorized=true;
+ const b=bridgeFixture(f,{authorize:()=>authorized,hook:()=>{authorized=false;}});
+ assert.deepEqual(await b.bridge.inspectStoppingProvider(session,f.target()),bridgeUnavailable);assert.equal(b.calls(),1);assert.deepEqual(f.counters(),before);f.check();
+});
+test('journal bridge rejects same-revision persisted receipt drift without releasing reservation',async t=>{
+ const f=await acceptedStopping(t),before=f.counters();
+ const b=bridgeFixture(f,{hook:()=>f.db.exec("UPDATE core_local_openai_dispatches SET response_id='resp_changed'")});
+ const r=await b.bridge.inspectStoppingProvider(session,f.target());
+ assert.equal(r.status,'await_cancellation_evidence');assert.equal(r.budget,'held');assert.equal(b.calls(),1);assert.deepEqual(f.counters(),before);f.check();
+});
+test('journal bridge does not use generic lookup for a context-bound dispatch',async t=>{
+ const f=await acceptedStopping(t),before=f.counters();
+ // Minimal context marker simulates the existence check only; context
+ // lifecycle and its full schema are covered in the dedicated context suite.
+ f.db.exec('CREATE TABLE core_model_context_grants(operation_key TEXT PRIMARY KEY)');
+ f.db.prepare('INSERT INTO core_model_context_grants VALUES(?)').run(f.claim().operation_key);
+ const b=bridgeFixture(f),r=await b.bridge.inspectStoppingProvider(session,f.target());
+ assert.equal(r.status,'await_cancellation_evidence');assert.equal(r.budget,'held');assert.equal(b.calls(),0);assert.deepEqual(f.counters(),before);f.check();
 });
