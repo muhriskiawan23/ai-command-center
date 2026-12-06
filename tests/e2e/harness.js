@@ -34,7 +34,7 @@ export function createD1() {
     bind: (...v) => stmt(sql, v),
     first: async () => sqlite.prepare(sql).get(...parameters(sql, values)) ?? null,
     all: async () => ({ success: true, results: sqlite.prepare(sql).all(...parameters(sql, values)) }),
-    run: async () => { const r = sqlite.prepare(sql).run(...parameters(sql, values)); return { meta: { changes: Number(r.changes) } }; },
+    run: async () => { const r = sqlite.prepare(sql).run(...parameters(sql, values)); return { success: true, meta: { changes: Number(r.changes) } }; },
     _run: () => {
       const statement = sqlite.prepare(sql);
       const args = parameters(sql, values);
