@@ -17,6 +17,7 @@ function classifySchedulerPreflight(j,workspaceId,scheduleId,now){
  if(s.status!=='active'||s.expiresAt<=now+30)return deny('fixture_not_resumable');
  return {mode:'resume',reason:'existing_active_consent',due:s.nextDue,expiresAt:s.expiresAt,consentVersion:s.consentVersion};
 }
+const validBudget=j=>Number.isSafeInteger(j?.d1Statements)&&j.d1Statements>0&&j.d1Statements<=40&&j.limit===40;
 const records=[];let due=null,expiresAt=null,taskId=null,result=null,mode='fresh',preflightReason=null,consentVersion=1,renewNeedsRevoke=false;
 const publish=()=>{result={version:1,scope:mode==='resume'?'owner-browser-synthetic-scheduler-manual-resume-only':mode==='renew'?'owner-browser-synthetic-scheduler-manual-renew-only':'owner-browser-synthetic-scheduler-manual-only',allPassed:records.length===(mode==='resume'?8:mode==='renew'&&renewNeedsRevoke?11:10)&&records.every(r=>r.pass),records};out.textContent=JSON.stringify(result,null,2);copy.disabled=false;};
 const step=async(name,path,method,expected,validate,body,manual=false)=>{
@@ -24,7 +25,7 @@ const step=async(name,path,method,expected,validate,body,manual=false)=>{
  try{
   const r=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000),...(manual?{headers:{'X-BOR-QA':'scheduler-v1'}}:body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
   const j=await r.json(),pass=r.status===expected&&Boolean(validate(j));
-  records.push({name,http:r.status,pass,elapsedMs:Math.round((performance.now()-start)*10)/10,...(manual&&Number.isSafeInteger(j?.d1Statements)?{d1Statements:j.d1Statements}:{}),...(name==='preflight'&&preflightReason?{reason:preflightReason}:{})});return pass;
+  records.push({name,http:r.status,pass,elapsedMs:Math.round((performance.now()-start)*10)/10,...(manual&&Number.isSafeInteger(j?.d1Statements)?{d1Statements:j.d1Statements}:{}),...(name==='preflight'&&preflightReason?{reason:preflightReason}:{}),...(name==='third_tick_denied'&&j?.code==='qa_generation_limit'?{reason:j.code}:{})});return pass;
  }catch{records.push({name,http:null,pass:false,elapsedMs:Math.round((performance.now()-start)*10)/10});return false;}
 };
 const stop=()=>{publish();state.textContent='Pemeriksaan terhenti. Salin hasil; jangan ulangi sebelum ditinjau.';};
@@ -48,9 +49,9 @@ run.addEventListener('click',async()=>{
  if(Math.floor(Date.now()/1000)+30>=expiresAt){run.disabled=true;state.textContent='Consent kedaluwarsa atau terlalu dekat kedaluwarsa; tidak ada tick dijalankan.';return;}
  if(Math.floor(Date.now()/1000)<due){state.textContent='Jadwal belum jatuh tempo. Tombol belum menjalankan request.';return;}
  run.disabled=true;const tick=base+'/qa-scheduler';
- if(!await step('tick_first',tick,'POST',200,j=>j?.generation===1&&j.consentVersion===consentVersion&&j.result?.status==='completed'&&j.result.created===1&&j.result.unconfirmed===0&&j.d1Statements<=40,undefined,true))return stop();
- if(!await step('tick_second',tick,'POST',200,j=>j?.generation===2&&j.consentVersion===consentVersion&&j.result?.status==='completed'&&j.result.created===0&&j.result.unconfirmed===0&&j.d1Statements<=40,undefined,true))return stop();
- if(!await step('third_tick_denied',tick,'POST',409,j=>typeof j?.error==='string',undefined,true))return stop();
+ if(!await step('tick_first',tick,'POST',200,j=>j?.generation===1&&j.consentVersion===consentVersion&&j.result?.status==='completed'&&j.result.created===1&&j.result.unconfirmed===0&&validBudget(j),undefined,true))return stop();
+ if(!await step('tick_second',tick,'POST',200,j=>j?.generation===2&&j.consentVersion===consentVersion&&j.result?.status==='completed'&&j.result.created===0&&j.result.unconfirmed===0&&validBudget(j),undefined,true))return stop();
+ if(!await step('third_tick_denied',tick,'POST',409,j=>j?.code==='qa_generation_limit'&&j.generation===2&&j.consentVersion===consentVersion&&validBudget(j),undefined,true))return stop();
  if(!await step('pending_review',base+'/list','GET',200,j=>{const s=j?.schedules?.find(x=>x.scheduleId===scheduleId&&x.workspaceId===workspaceId);if(s?.consentVersion!==consentVersion||s?.latestReview?.status!=='pending'||s.latestReview.dueAt!==due||!/^automation:[a-f0-9]{64}$/.test(s.latestReview.taskId))return false;taskId=s.latestReview.taskId;return true;}))return stop();
  if(!await step('acknowledge',base+'/acknowledge','POST',200,j=>j?.result?.taskId===taskId&&j.result.status==='succeeded',{workspaceId,scheduleId,expectedVersion:consentVersion,expectedDue:due}))return stop();
  if(!await step('revoke',base+'/revoke','POST',200,j=>j?.result?.revoked===true,{workspaceId,scheduleId,expectedVersion:consentVersion}))return stop();
