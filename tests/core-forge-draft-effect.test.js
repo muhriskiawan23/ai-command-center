@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {draftProposal} from '../evaluation/core-forge-draft-binding.js';
 import {verifyForgeDraftEffect} from '../evaluation/core-forge-draft-effect.js';
 const hash=(alg,x)=>createHash(alg).update(x).digest('hex');
 function fixture(){
@@ -8,6 +9,7 @@ function fixture(){
  const content=['export const a=1;\n','export const b=2;\n'];
  const digest=hash('sha256',JSON.stringify(paths.map((p,i)=>[p,content[i]])));
  const admission={bindingVersion:2,userId:'owner',workspaceId:'work',taskId:'task',stepId:'draft',runId:'run',admissionRef:'admit',approvalRef:'approval',githubUserId:'101',appId:'202',installationId:'303',repositoryId:'404',action:'forge.pull_request',baseRef:'refs/heads/main',baseSha:'a'.repeat(40),patchDigest:digest,actionDigest:'b'.repeat(64)};
+ admission.actionDigest=draftProposal(admission,admission.stepId,admission).actionDigest;
  const receipt={...admission,version:1,receiptRef:'receipt',outcome:'draft_verified',draft:true,merged:false,parentSha:admission.baseSha,headSha:'c'.repeat(40),pullRequest:1};
  const pr={number:1,state:'open',draft:true,merged:false,merged_at:null,base:{repo:{id:404},ref:'main',sha:admission.baseSha},head:{repo:{id:404},ref:'forge/review-'+digest.slice(0,12),sha:receipt.headSha}};
  const baseTree='d'.repeat(40),headTree='e'.repeat(40);
@@ -43,7 +45,7 @@ test('extra file, deletion, mode change, truncated tree and wrong parent fail',a
 test('blob body corruption, wrong declared digest and changed review set fail',async()=>{
  const f=fixture();f.data.blobs[0].content=Buffer.from('tampered').toString('base64');assert.equal(await verifyForgeDraftEffect(f),false);
  const g=fixture();g.reviewedPaths=['example/a.js'];assert.equal(await verifyForgeDraftEffect(g),false);
- const h=fixture();h.admission.patchDigest='1'.repeat(64);h.receipt.patchDigest=h.admission.patchDigest;h.data.pull.head.ref='forge/review-'+h.admission.patchDigest.slice(0,12);
+ const h=fixture();h.admission.patchDigest='1'.repeat(64);h.receipt.patchDigest=h.admission.patchDigest;h.receipt.actionDigest=h.admission.actionDigest=draftProposal(h.admission,h.admission.stepId,h.admission).actionDigest;h.data.pull.head.ref='forge/review-'+h.admission.patchDigest.slice(0,12);
  assert.equal(await verifyForgeDraftEffect(h),false);
 });
 test('partial result, mismatched admission or unsafe reviewed path denies before provider read',async()=>{
@@ -88,4 +90,21 @@ test('changed receipt metadata or review paths at final read cannot certify the 
   f.read=async(op,args)=>{const data=await read(op,args);if(op==='pull'&&++pulls===2)change(f);return data;};
   assert.equal(await verifyForgeDraftEffect(f),false);
  }
+});
+
+test('equally malformed action digest is denied before independent provider reads',async()=>{
+ const f=fixture();f.admission.actionDigest=f.receipt.actionDigest='0'.repeat(64);
+ assert.equal(await verifyForgeDraftEffect(f),false);assert.equal(f.calls.length,0);
+});
+for(const key of ['userId','workspaceId','taskId','stepId','runId','admissionRef','approvalRef','githubUserId','appId','installationId'])test('missing '+key+' in both bindings cannot certify an effect',async()=>{
+ const f=fixture();delete f.admission[key];delete f.receipt[key];
+ assert.equal(await verifyForgeDraftEffect(f),false);assert.equal(f.calls.length,0);
+});
+test('malformed receipt reference fails before independent provider reads',async()=>{
+ const f=fixture();f.receipt.receiptRef='bad receipt ref';
+ assert.equal(await verifyForgeDraftEffect(f),false);assert.equal(f.calls.length,0);
+});
+test('changed valid identity with an old canonical digest cannot certify a draft',async()=>{
+ const f=fixture();f.admission.installationId=f.receipt.installationId='999';
+ assert.equal(await verifyForgeDraftEffect(f),false);assert.equal(f.calls.length,0);
 });
