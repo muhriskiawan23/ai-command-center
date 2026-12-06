@@ -35,7 +35,8 @@ async function scenario(db,name){
 }
 export class CoreRecoveryPrivateQa extends WorkflowEntrypoint {
  async run(event,step){
-  if(event.instanceId!=='bor-core-recovery-qa-20261207-once'||JSON.stringify(event.payload)!=='{"scope":"synthetic-recovery-only"}')throw Error('instance_not_authorized');
+  const payload=typeof event.payload==='string'?event.payload:JSON.stringify(event.payload);
+  if(event.instanceId!=='bor-core-recovery-qa-20261207-v2-once'||payload!=='{"scope":"synthetic-recovery-only"}')throw Error('instance_not_authorized');
   const records=[];
   for(const name of names)records.push(await step.do(name,{retries:{limit:0,delay:'1 second'},timeout:'1 minute'},()=>scenario(this.env.DB,name)));
   return {version:1,scope:'private-workflow-native-d1-mock-provider',allPassed:records.every(r=>r.pass),records};
