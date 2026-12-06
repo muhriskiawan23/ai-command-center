@@ -24,7 +24,7 @@ function fixture(t){
   db.prepare('INSERT INTO image_wallets VALUES(?,10,1)').run(owner);
   db.prepare("INSERT INTO image_jobs(id,user_id,request_id,request_hash,mode,prompt,model,output_format,size,status,credits,tariff_version,created_at,updated_at,expires_at,conversation_id) VALUES(?,?,?,'fixture','generate','private prompt','fixture','png','1024x1024','queued',1,'fixture',20,20,200,?)").run('i'+n,owner,'image-request-'+n,chat);
  }
- const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_IMAGE_CHAT_HISTORY_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})},DB:{prepare(sql){assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({results:db.prepare(sql).all(...args)})};}};}}};
+ const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_IMAGE_CHAT_HISTORY_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})},DB:{prepare(sql){assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({success:true,results:db.prepare(sql).all(...args)})};}};}}};
  const read=async owner=>{const response=await handleCoreTasksRequest(request,env,{getSession:async()=>({id:owner}),now:()=>100});assert.equal(response.status,200);return response.json();};
  return {db,read};
 }
