@@ -1081,6 +1081,10 @@ function cookieHeader(name, value, maxAge) {
 }
 function sameOrigin(request) {
   const origin = request.headers.get("Origin");
+  // Browser Fetch Metadata is defense in depth, never a substitute for
+  // the authenticated session or exact Origin check. Clients without
+  // Fetch Metadata remain compatible with the original origin requirement.
+  if (request.headers.get("Sec-Fetch-Site") === "cross-site") return false;
   return Boolean(origin) && origin === new URL(request.url).origin;
 }
 async function verifyGoogleCredential(credential, nonce, env) {
