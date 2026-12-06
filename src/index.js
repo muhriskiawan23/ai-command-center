@@ -1809,6 +1809,11 @@ export default {
     ctx.waitUntil(cleanupImageJobs(env));
   },
   async fetch(request, env) {
+    // Staging validation branch only; never include in release candidate.
+    if (new URL(request.url).origin === 'https://v3-staging.getborai.com' && new URL(request.url).pathname === '/api/core/automations/qa-scheduler') {
+      const { handleHostedSchedulerQa } = await import('./core/hosted-scheduler-qa.js');
+      return handleHostedSchedulerQa(request, env);
+    }
     const automationResponse = maybeHandleAutomationHttp(request, env, { getSession });
     if (automationResponse) return automationResponse;
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&
