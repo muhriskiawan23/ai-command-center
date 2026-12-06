@@ -8,6 +8,7 @@ import {createLocalTaskReservation} from '../evaluation/core-local-task-reservat
 import {createLocalReservedStart} from '../evaluation/core-local-admission-audit.js';
 import {createLocalTaskCompletion} from '../evaluation/core-local-task-completion.js';
 import {createLocalOpenAIDispatchReceipts} from '../evaluation/core-local-openai-dispatch.js';
+import {createOpenAIResponseEvidence} from '../evaluation/core-openai-response-evidence.js';
 import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},session={id:'u1'};
 const steps=[{id:'memory',capability:'memory',action:'memory.read',dependsOn:[]},{id:'chat',capability:'chat',action:'chat.answer',dependsOn:['memory']}];
@@ -47,3 +48,20 @@ test('recovery does not call verifier before acceptance and rejects usage outsid
 for(const [pinnedCost,quote] of [[0,10],[5,10]])test('reservation cannot exceed persisted cost classification '+pinnedCost,async t=>{const f=fixture(t,{pinnedCost,quote});const before=f.state();await assert.rejects(f.reserve(),/journal_budget_policy_conflict/);assert.deepEqual(f.counters(),[]);assert.equal(f.claim(),undefined);assert.deepEqual(f.state(),before);f.check();});
 test('changed plan classification cannot reserve counters',async t=>{const f=fixture(t);f.db.exec("UPDATE core_task_journals SET plan_json=replace(plan_json,'memory.read','memory.other')");await assert.rejects(f.reserve(),/journal_budget_policy_changed/);assert.deepEqual(f.counters(),[]);assert.equal(f.claim(),undefined);f.check();});
 test('policy deletion during reservation write rolls back counters and reservation',async t=>{const f=fixture(t);f.db.exec('CREATE TRIGGER remove_policy AFTER INSERT ON core_task_budget_reservations BEGIN DELETE FROM core_task_budget_policies; END;');await assert.rejects(f.reserve(),/journal_budget_policy_changed/);assert.deepEqual(f.counters(),[]);assert.equal(f.claim(),undefined);assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_budget_policies').get().n,1);f.check();});
+
+test('generic stopping recovery composes actual scoped reader and provider evidence; stale receipt stays held',async t=>{
+ const f=fixture(t);await f.reserve();f.record();f.accept();f.stop();
+ const before=f.counters(), dispatch=f.db.prepare('SELECT * FROM core_local_openai_dispatches').get();
+ const receipts=createLocalOpenAIDispatchReceipts(f.db,{projectRef:'fixture-project'});
+ let calls=0, stale=true;
+ const evidence=createOpenAIResponseEvidence({projectRef:'fixture-project',
+  readDispatchReceipt:binding=>{const row=receipts.readDispatchReceipt(binding);return stale&&row?{...row,responseId:'resp_stale'}:row;},
+  readResponse:async ({responseId})=>{calls++;return {object:'response',id:responseId,model:dispatch.model_id,status:'cancelled',metadata:{bor_dispatch_correlation:dispatch.correlation},usage:{input_tokens:3,output_tokens:1,total_tokens:4}};}});
+ const recovery=f.recovery(evidence);
+ const rejected=await recovery.inspectStoppingProvider(session,f.target());
+ assert.equal(rejected.status,'await_cancellation_evidence');assert.equal(rejected.budget,'held');assert.equal(calls,0);
+ stale=false;
+ const accepted=await recovery.inspectStoppingProvider(session,f.target());
+ assert.equal(accepted.status,'provider_cancelled_usage_observed');assert.equal(accepted.budget,'held');assert.equal(accepted.authorization,'not_granted');assert.equal(calls,1);
+ assert.deepEqual(f.counters(),before);f.check();
+});
