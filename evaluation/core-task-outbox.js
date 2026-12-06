@@ -13,24 +13,45 @@ export function createTaskOutbox(db){
     try{const value=fn();db.exec('COMMIT');return value;}
     catch(error){db.exec('ROLLBACK');throw error;}
   }
+  // The journal, events and outbox must describe the same contiguous history.
+  // Acknowledged rows must form a prefix. Check inside the same transaction
+  // as the acknowledgement; never silently skip a missing event or outbox row.
+  function assertHistory(scope){
+    const journal=db.prepare('SELECT revision FROM core_task_journals WHERE '+where).get(...scope);
+    const events=db.prepare('SELECT revision FROM core_task_events WHERE '+where+' ORDER BY revision LIMIT 513').all(...scope);
+    const rows=db.prepare('SELECT revision,receipt_ref FROM core_task_outbox WHERE '+where+' ORDER BY revision LIMIT 513').all(...scope);
+    if(!journal&&!events.length&&!rows.length)return rows;
+    if(!Number.isSafeInteger(journal?.revision)||journal.revision<0||journal.revision>512||events.length!==journal.revision||rows.length!==journal.revision)throw Error('outbox_inconsistent');
+    let pending=false;
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i];
+      if(events[i].revision!==i+1||row.revision!==i+1)throw Error('outbox_inconsistent');
+      if(row.receipt_ref===null)pending=true;
+      else if(pending||!id(row.receipt_ref))throw Error('outbox_inconsistent');
+    }
+    return rows;
+  }
   return Object.freeze({
     pending(s,limit=32){
       const scope=keys(s);
       if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw Error('invalid_limit');
-      return Object.freeze(db.prepare('SELECT revision FROM core_task_outbox WHERE '+where+' AND receipt_ref IS NULL ORDER BY revision LIMIT ?').all(...scope,limit)
-        .map(row=>Object.freeze({version:1,kind:'task.state_changed',taskId:s.taskId,revision:row.revision})));
+      return transaction(()=>Object.freeze(assertHistory(scope).filter(row=>row.receipt_ref===null).slice(0,limit)
+        .map(row=>Object.freeze({version:1,kind:'task.state_changed',taskId:scope[2],revision:row.revision}))));
     },
     acknowledgeSynthetic(s,revision,receiptRef){
       const scope=keys(s);
       if(!Number.isSafeInteger(revision)||revision<1||revision>512||!id(receiptRef))throw Error('invalid_ack');
       return transaction(()=>{
-        const row=db.prepare('SELECT receipt_ref FROM core_task_outbox WHERE '+where+' AND revision=?').get(...scope,revision);
+        const rows=assertHistory(scope);
+        const row=rows.find(r=>r.revision===revision);
         if(!row)throw Error('outbox_not_found');
         if(row.receipt_ref!==null){if(row.receipt_ref!==receiptRef)throw Error('receipt_conflict');return false;}
-        const first=db.prepare('SELECT min(revision) AS revision FROM core_task_outbox WHERE '+where+' AND receipt_ref IS NULL').get(...scope);
+        const first=rows.find(r=>r.receipt_ref===null);
         if(first.revision!==revision)throw Error('out_of_order');
         const result=db.prepare('UPDATE core_task_outbox SET receipt_ref=? WHERE '+where+' AND revision=? AND receipt_ref IS NULL').run(receiptRef,...scope,revision);
         if(result.changes!==1)throw Error('ack_conflict');
+        const after=assertHistory(scope);
+        if(after.length!==rows.length||after.some((r,i)=>r.revision!==rows[i].revision||r.receipt_ref!==(r.revision===revision?receiptRef:rows[i].receipt_ref)))throw Error('ack_conflict');
         return true;
       });
     }
