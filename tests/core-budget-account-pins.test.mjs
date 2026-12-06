@@ -58,3 +58,19 @@ test('task deletion removes only its pin and permits exact account cleanup witho
 test('older Core schema without pin table retains legacy reservation and account namespace',async t=>{
  const f=fixture(t,{legacy:true});assert.equal((await f.reserve(1)).status,'reserved');f.seed(account('u3'));f.seed('guest:unrelated');assert.equal((await f.cleanup()).ok,true);assert.equal(f.usage().some(x=>x.subject===account('u3')),true);assert.equal(f.usage().some(x=>x.subject==='guest:unrelated'),false);
 });
+test('large unrelated account backlog keeps exact retained keys and bounds deletions',async t=>{
+ const f=fixture(t);await f.reserve(1);await f.reserve(2);const before=f.usage();
+ for(let i=0;i<300;i++)f.seed(pool+':account:'+i.toString(16).padStart(64,'0'));
+ assert.equal((await f.cleanup()).ok,true);const after=f.usage();
+ assert.equal(after.length,before.length+172);
+ assert.deepEqual(after.filter(x=>before.some(y=>y.subject===x.subject)),before);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('explicit legacy receipt marker is retained even if it overlaps account namespace',async t=>{
+ const f=fixture(t);await f.reserve(1);const odd=account('u3');f.seed(odd);
+ // A malformed historical row cannot be used to settle. Cleanup must not
+ // destroy its explicitly referenced evidence even with exact account pins.
+ f.db.prepare('UPDATE core_task_budget_reservations SET receipt_marker=?').run(odd);
+ assert.equal((await f.cleanup()).ok,true);
+ assert.equal(f.usage().some(x=>x.subject===odd),true);
+});
