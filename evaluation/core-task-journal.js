@@ -11,6 +11,7 @@ import {authenticateForgeReceipt,forgeReceiptSigningBytes} from './core-forge-re
 import {createHash} from 'node:crypto';
 import {readAgentEffectProof} from './core-agent-effect-proof.js';
 import {recordJournalBudgetPolicy,assertJournalBudgetBoundary,assertJournalReservation} from './core-budget-journal-policy.js';
+import {captureTaskOutboxAppend,assertEmptyTaskOutbox} from './core-task-outbox.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const fields = new Map([
   ['cancel_requested',[]],['wait_for_approval',['stepId']],
@@ -34,9 +35,13 @@ const where='user_id=? AND workspace_id=? AND task_id=?';
 // Trust configuration belongs to the server, never the request. Provider
 // evidence is obtained outside transactions, then the exact revision and
 // admission are rechecked atomically. Offline evaluation only.
-export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null,agentApprovalClock=null,agentEffectClock=null,budgetRegistry=null}={}){
+export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartGuard=null,localReservedFinishGuard=null,agentApprovalClock=null,agentEffectClock=null,budgetRegistry=null,requireOutbox=false}={}){
   const trust=draftReceiptTrust&&Object.freeze({...draftReceiptTrust});
   if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw Error('foreign_keys_required');
+  // Legacy fixtures without an outbox keep their original contract. Once
+  // configured or detected, the requirement remains sticky for this instance.
+  if(typeof requireOutbox!=='boolean')throw Error('invalid_outbox_requirement');
+  const outboxRequired=requireOutbox||Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_task_outbox'").get());
   function load(s){
     const keys=scope(s);
     const row=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
@@ -93,6 +98,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
         return state;
       }
       if(state.revision!==clean.expectedRevision)throw Error('stale_revision');
+      const verifyOutbox=outboxRequired?captureTaskOutboxAppend(db,{userId:keys[0],workspaceId:keys[1],taskId:keys[2]},state.revision):null;
       assertSerialTaskStart(state,clean);
       const step=state.steps.find(x=>x.id===clean.stepId);
       if(agentApproval){
@@ -178,6 +184,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
             verified?evidence.digest:null,verified?evidence.observedAt:null,...keys,admission.runId);
         if(result.changes!==1)throw Error('draft_receipt_conflict');
       }
+      if(verifyOutbox)verifyOutbox(eventId,json);
       return next;
     });
   }
@@ -190,6 +197,7 @@ export function createTaskJournal(db,{draftReceiptTrust=null,localReservedStartG
       return transaction(()=>{
         db.prepare('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json) VALUES (?,?,?,?)').run(...keys,json);
         if(budgetRegistry!==null)recordJournalBudgetPolicy(db,keys,state,budgetRegistry);
+        if(outboxRequired)assertEmptyTaskOutbox(db,{userId:keys[0],workspaceId:keys[1],taskId:keys[2]});
         return state;
       });
     },
