@@ -56,8 +56,8 @@ export function limitResponse(scope, limit) {
 
 // Cleanup is not a settlement or a refund. Core reservation metadata pins the
 // original day even after financial settlement while the task remains readable.
-// The offline schema has no account-key column; retain only that provider's user
-// account namespace on pinned days, conservatively, until exact account pins exist.
+// Exact account pins are written atomically with new Core reservations. Legacy
+// reservations without a pin keep the conservative original-day namespace.
 // Missing/invalid schema evidence must skip cleanup, not assume no reservations.
 async function cleanupHistoricalUsage(env, cutoff) {
   const schema = await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?")
@@ -65,12 +65,18 @@ async function cleanupHistoricalUsage(env, cutoff) {
   if (schema !== null && schema?.name !== "core_task_budget_reservations") throw Error("usage_retention_schema_unavailable");
   const counter = "provider:openai:backup:text:global:micro-usd";
   const pool = counter + ":pool:user";
+  const pins = schema === null ? null : await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?")
+    .bind("core_task_budget_account_pins").first();
+  if (pins !== null && pins?.name !== "core_task_budget_account_pins") throw Error("usage_retention_schema_unavailable");
+  const accountPredicate = pins === null ? "u.subject GLOB ?" : `(u.subject GLOB ? AND (
+        NOT EXISTS (SELECT 1 FROM core_task_budget_account_pins p WHERE p.operation_key=r.operation_key)
+        OR EXISTS (SELECT 1 FROM core_task_budget_account_pins p WHERE p.operation_key=r.operation_key AND p.account_subject=u.subject)))`;
   // Legacy schema keeps its existing cleanup behavior. With Core, bound the
   // number of deleted rows; live D1 scan/CPU cost still needs measurement.
   const predicate = schema === null ? "day < ?" : `(day,subject) IN (
     SELECT u.day,u.subject FROM daily_usage u WHERE u.day < ?
     AND NOT EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.day=u.day
-      AND (u.subject=r.receipt_marker OR u.subject IN (?,?) OR u.subject GLOB ?))
+      AND (u.subject=r.receipt_marker OR u.subject IN (?,?) OR ${accountPredicate}))
     ORDER BY u.day,u.subject LIMIT 128
   )`;
   const args = schema === null ? [cutoff] : [cutoff,counter,pool,pool+":account:*"];
