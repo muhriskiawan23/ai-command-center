@@ -6,7 +6,7 @@
   "scripts": {
     "start": "npx --yes wrangler@4 dev --config wrangler.jsonc",
     "dev": "npx --yes wrangler@4 dev --config wrangler.jsonc",
-    "test": "node --test",
+    "test": "playwright install chromium && npm run test:e2e -- --project=phone-390x844 --project=desktop-1280x800 foundation.spec.js security-ui.spec.js chat-core.spec.js memory.spec.js automation-controls.spec.js research-studio.spec.js",
     "check": "node --check src/index.js",
     "preview": "npx --yes wrangler@4 deploy --dry-run --outdir .wrangler/deploy --config wrangler.jsonc",
     "deploy": "npx --yes wrangler@4 deploy --config wrangler.jsonc",
