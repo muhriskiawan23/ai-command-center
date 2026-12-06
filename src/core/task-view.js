@@ -63,18 +63,22 @@ export async function handleCoreTasksRequest(request, env, {getSession, now=()=>
   try {
     const user=await getSession(request,env);
     if(!user) return json({error:'Masuk untuk melihat tugas.'},401);
-    if(!id(user.id)) throw Error('invalid_session_subject');
+    const ownerId=user.id;
+    if(!id(ownerId)) throw Error('invalid_session_subject');
     const studio=env.BOR_IMAGE_CHAT_HISTORY_ENABLED==='true',research=env.BOR_CORE_RESEARCH_HANDOFF_ENABLED==='true';
     const journals=env.BOR_CORE_JOURNAL_READ_ENABLED==='true'&&env.BOR_CORE_JOURNAL_LIST_ENABLED==='true';
     const sources=[{capability:'studio',status:studio?'available':'disabled'}];
     if(research)sources.push({capability:'research',status:'available'});
     if(!studio&&!research&&!journals)return json({version:1,tasks:[],sources});
     if(!env.DB?.prepare||!env.CHAT_LIMITER?.limit) throw Error('task_read_unavailable');
-    const limit=await env.CHAT_LIMITER.limit({key:'core-tasks:'+user.id});
+    const limit=await env.CHAT_LIMITER.limit({key:'core-tasks:'+ownerId});
     if(!limit||typeof limit.success!=='boolean') throw Error('task_read_unavailable');
     if(!limit.success) return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
-    const projected=journals?await listJournalTasks(env.DB,user.id):null;
-    const tasks=[...(studio?await listStudioTasks(env.DB,user.id,now()):[]),...(research?await listSavedResearchTasks(env.DB,user.id,env.BOR_CORE_JOURNAL_READ_ENABLED==='true'):[]),...(projected?.tasks??[])];
+    const projected=journals?await listJournalTasks(env.DB,ownerId):null;
+    const tasks=[...(studio?await listStudioTasks(env.DB,ownerId,now()):[]),...(research?await listSavedResearchTasks(env.DB,ownerId,env.BOR_CORE_JOURNAL_READ_ENABLED==='true'):[]),...(projected?.tasks??[])];
+    // Match the detail endpoint: never return owner metadata after the session
+    // is revoked or replaced during asynchronous reads. Pin the original ID.
+    if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
     tasks.sort((a,b)=>b.createdAt-a.createdAt||(a.id<b.id?1:a.id>b.id?-1:0)||(a.capability<b.capability?-1:a.capability>b.capability?1:0));
     return json({version:1,tasks:tasks.slice(0,50),sources,...(projected?{journalCoverage:{limit:JOURNAL_LIST_LIMIT,truncated:projected.truncated||tasks.length>50}}:{})});
   } catch { return json({error:'Riwayat tugas belum tersedia.',code:'core_tasks_unavailable'},503); }
