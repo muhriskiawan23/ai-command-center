@@ -20,8 +20,8 @@ export async function readD1RecoverySnapshot(db,scope,{expectedRevision,usageSal
   // SQL snapshot. Missing context schema must fail closed, not imply no grant.
   // Metadata is transferred only on the first event; no prompt/output columns.
   const result=await db.prepare(`SELECT j.revision AS journal_revision,e.revision AS event_revision,e.event_id,
-   CASE WHEN length(e.event_json)<=4096 THEN e.event_json END AS event_json,
-   CASE WHEN e.revision=1 AND length(j.plan_json)<=65536 THEN j.plan_json END AS plan_json,
+   CASE WHEN length(CAST(e.event_json AS BLOB))<=4096 THEN e.event_json END AS event_json,
+   CASE WHEN e.revision=1 AND length(CAST(j.plan_json AS BLOB))<=65536 THEN j.plan_json END AS plan_json,
    CASE WHEN e.revision=1 THEN json_object(
     'stepId',c.step_id,'reservedRevision',c.expected_revision,'operationKey',c.operation_key,
     'bindingDigest',c.binding_digest,'day',c.day,'provider',c.provider,'modelId',c.model_id,
@@ -46,7 +46,7 @@ export async function readD1RecoverySnapshot(db,scope,{expectedRevision,usageSal
    AND NOT EXISTS(SELECT 1 FROM core_task_budget_settlements x WHERE x.operation_key=c.operation_key)
    AND NOT EXISTS(SELECT 1 FROM core_task_budget_cancellation_releases x WHERE x.operation_key=c.operation_key)
    AND NOT EXISTS(SELECT 1 FROM core_model_context_grants x WHERE x.operation_key=c.operation_key)
-   ORDER BY e.revision LIMIT 513`).bind(global,pool,userId,workspaceId,taskId,expectedRevision,projectRef).all();
+   ORDER BY e.revision LIMIT ?`).bind(global,pool,userId,workspaceId,taskId,expectedRevision,projectRef,expectedRevision+1).all();
   const rows=result?.results;
   if(result?.success!==true||!Array.isArray(rows)||rows.length!==expectedRevision)return null;
   const first=rows[0];
