@@ -17,7 +17,7 @@ function fixture(t){
   db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,?,?,?)').run(owner,'w'+owner,'a'+n,1,'digest'+n,'r'+n);
   db.prepare('INSERT INTO core_research_evidence VALUES(?,?,?,?,?)').run(owner,'w'+owner,'a'+n,1,'private evidence');
  };
- let reads=0;const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_IMAGE_CHAT_HISTORY_ENABLED:'false',CHAT_LIMITER:{limit:async()=>({success:true})},DB:{prepare(sql){reads++;assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({results:db.prepare(sql).all(...args)})};}};}}};
+ let reads=0;const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_IMAGE_CHAT_HISTORY_ENABLED:'false',CHAT_LIMITER:{limit:async()=>({success:true})},DB:{prepare(sql){reads++;assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({success:true,results:db.prepare(sql).all(...args)})};}};}}};
  return {db,put,env,reads:()=>reads};
 }
 test('saved evidence projection isolates owner and excludes missing or mismatched artifacts',async t=>{
