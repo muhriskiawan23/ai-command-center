@@ -95,7 +95,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const {attachDedicatedStagingOAuth} = await import('./staging-oauth-candidate.mjs');
   const {enableHostedCoreRead} = await import('./enable-hosted-core-read.mjs');
   const {enableHostedResearchRead} = await import('./enable-hosted-research-read.mjs');
-  const cfg = enableHostedResearchRead(enableHostedCoreRead(await attachDedicatedStagingOAuth(prepareV3AppStagingConfig(source, process.argv[2] || STAGE_DB))));
+  const {enableHostedStudioWrite} = await import('./enable-hosted-studio-write.mjs');
+  const cfg = enableHostedStudioWrite(enableHostedResearchRead(enableHostedCoreRead(await attachDedicatedStagingOAuth(prepareV3AppStagingConfig(source, process.argv[2] || STAGE_DB)))));
   writeFileSync(OUTPUT_URL, JSON.stringify(cfg, null, 2) + '\n', {flag: 'w', mode: 0o600});
   process.stdout.write('Generated isolated BOR AI V3 staging config (no deploy): wrangler.v3-app-staging.generated.jsonc\n');
 }
