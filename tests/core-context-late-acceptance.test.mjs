@@ -116,7 +116,10 @@ for (const [label,sql] of [
  ['hold marker',"UPDATE daily_usage SET units=1 WHERE subject LIKE '%:receipt:v2:%'"],
  ['context usage',"INSERT INTO core_model_context_usage SELECT operation_key,'resp_existing','"+'b'.repeat(64)+"',4,2,6 FROM core_model_context_dispatch_attempts"]
 ]) test('generic recovery fails closed on recorded settlement '+label,async t=>{
- const f=await unresolved(t);assert.deepEqual(await f.reconcile(),reconciled);f.db.exec(sql);
+ const f=await unresolved(t);assert.deepEqual(await f.reconcile(),reconciled);
+ // Simulate privileged schema bypass only for the downstream corruption check.
+ if(label==='guard')f.db.exec('DROP TRIGGER core_terminal_guard_delete');
+ f.db.exec(sql);
  const before=f.snapshot();const recovery=createLocalBudgetRecovery(f.db,{usageSalt:'fixture'});
  assert.deepEqual(recovery.inspect(session,recoveryTarget(2)),{taskId:'t1',revision:2,status:'reconciliation_required',budget:'unverified',authorization:'not_granted'});
  assert.deepEqual(f.snapshot(),before);
@@ -133,7 +136,10 @@ for(const [label,sql] of [
  ['altered proof',"UPDATE core_terminal_billing_proofs SET proof_json='{}'"],
  ['altered settlement digest',"UPDATE core_task_budget_settlements SET evidence_digest='"+'b'.repeat(64)+"'"]
 ])test('recovery refuses '+label,async t=>{
- const f=await unresolved(t);assert.deepEqual(await f.reconcile(),reconciled);f.db.exec(sql);
+ const f=await unresolved(t);assert.deepEqual(await f.reconcile(),reconciled);
+ // Deliberate privileged tampering in a disposable local fixture; ordinary writes are fenced.
+ const trigger={'deleted proof':'core_terminal_proof_delete','altered proof':'core_terminal_proof_update','altered settlement digest':'core_terminal_settlement_update'}[label];
+ f.db.exec('DROP TRIGGER '+trigger);f.db.exec(sql);
  const before=f.snapshot(),proof=savedBillingProof(f);
  assert.equal(createLocalBudgetRecovery(f.db,{usageSalt:'fixture'}).inspect(session,recoveryTarget(2)).budget,'unverified');
  assert.deepEqual(f.snapshot(),before);assert.equal(savedBillingProof(f),proof);
