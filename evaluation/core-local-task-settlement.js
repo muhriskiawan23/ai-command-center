@@ -3,6 +3,7 @@
 // user-submitted receipt, execution permission or automatic retry.
 import {createHash} from 'node:crypto';
 import {createTaskJournal} from './core-task-journal.js';
+import {readContextUsage} from './core-context-transport-proof.js';
 import {settleProviderBudget} from '../src/provider-budget-pools.js';
 import {normalizeTextUsageReceipt} from '../src/provider-usage-receipt.js';
 import {calculateProviderCostMicroUsd} from '../src/credit-metering.js';
@@ -37,7 +38,9 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
    if(claim.rate_version!==pricing.rateVersion||claim.pricing_digest!==pricing.digest(binding))throw Error('pricing_binding_mismatch');
    const completion=completed.get(op);
    if(!completion||completion.run_id!==step.runId||completion.finish_revision!==state.revision||completion.outcome!=='succeeded'||typeof completion.evidence_digest!=='string'||!/^[a-f0-9]{64}$/.test(completion.evidence_digest)||step.receiptRef!=='completion:'+completion.evidence_digest)throw Error('completion_provenance_required');
-   return {claim,completion,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision,state};
+   const contextUsage=readContextUsage(db,claim);
+   if(contextUsage?.required&&(!contextUsage.evidence||completion.evidence_digest!==hash(['core-completion-v1',...keys,step.id,step.runId,state.revision-1,op,binding,claim.pricing_digest,claim.model_id,'succeeded','context:'+contextUsage.evidence.evidence_digest])))throw Error('context_receipt_unverified');
+   return {claim,completion,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision,state,contextUsage};
   };
   const read=()=>journal.withSnapshot(scope,readState);
   const initial=read(),{claim,completion,runId,receiptRef}=initial;
@@ -46,6 +49,8 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
   if(evidence?.verified!==true||evidence.operationKey!==binding.operationKey||evidence.bindingDigest!==binding.bindingDigest||evidence.rateVersion!==binding.rateVersion||evidence.pricingDigest!==binding.pricingDigest||evidence.runId!==runId||evidence.receiptRef!==receiptRef||evidence.completionDigest!==binding.completionDigest)throw Error('usage_unverified');
   const usage=normalizeTextUsageReceipt(evidence.response,modelId);
   if(!usage||usage.requestId.length>256||!safe(evidence.inputBound)||!safe(evidence.outputBound)||usage.inputTokens>evidence.inputBound||usage.outputTokens>evidence.outputBound)throw Error('usage_unverified');
+  const context=initial.contextUsage;
+  if(context?.required&&(usage.requestId!==context.evidence.response_id||usage.inputTokens!==context.evidence.input_tokens||usage.outputTokens!==context.evidence.output_tokens||usage.totalTokens!==context.evidence.total_tokens||evidence.inputBound!==context.inputBound||evidence.outputBound!==context.outputBound))throw Error('context_receipt_unverified');
   const actual=Number(calculateProviderCostMicroUsd({inputTokens:usage.inputTokens,outputTokens:usage.outputTokens,inputRateMicroUsdPerMillion,outputRateMicroUsdPerMillion}));
   if(!safe(actual)||actual<1||actual>claim.reserved_micro_usd)throw Error('usage_outside_reservation');
   const requestDigest=hash(['openai',usage.requestId]),evidenceDigest=hash([binding.operationKey,binding.bindingDigest,binding.rateVersion,binding.pricingDigest,runId,receiptRef,binding.completionDigest,usage,actual]);

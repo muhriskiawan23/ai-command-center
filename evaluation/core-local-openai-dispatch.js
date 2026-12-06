@@ -77,6 +77,8 @@ export function createLocalOpenAIDispatchReceipts(db, {projectRef} = {}) {
           if (row.response_id !== acceptance.id) throw Error('dispatch_acceptance_conflict');
           return result('acceptance_recorded');
         }
+        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_model_context_grants'").get() &&
+            db.prepare('SELECT 1 FROM core_model_context_grants WHERE operation_key=?').get(row.operation_key)) throw Error('context_transport_required');
         if (!['running', 'uncertain'].includes(step.status)) throw Error('dispatch_intent_unavailable');
         const updated = db.prepare('UPDATE core_local_openai_dispatches SET response_id=? WHERE operation_key=? AND response_id IS NULL')
           .run(acceptance.id, row.operation_key);
