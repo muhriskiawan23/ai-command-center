@@ -1,0 +1,37 @@
+// Validation-only manual pilot. No polling, automatic retry, provider or recurring scheduler.
+const prepare=document.getElementById('prepare'),run=document.getElementById('run'),copy=document.getElementById('copy'),state=document.getElementById('state'),out=document.getElementById('result');
+const staging=location.origin==='https://v3-staging.getborai.com',base='/api/core/automations',workspaceId='synthetic-v14-journal',scheduleId='synthetic-scheduler-qa';
+const records=[];let due=null,taskId=null,result=null;
+const publish=()=>{result={version:1,scope:'owner-browser-synthetic-scheduler-manual-only',allPassed:records.length===10&&records.every(r=>r.pass),records};out.textContent=JSON.stringify(result,null,2);copy.disabled=false;};
+const step=async(name,path,method,expected,validate,body,manual=false)=>{
+ const start=performance.now();
+ try{
+  const r=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000),...(manual?{headers:{'X-BOR-QA':'scheduler-v1'}}:body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+  const j=await r.json(),pass=r.status===expected&&Boolean(validate(j));
+  records.push({name,http:r.status,pass,elapsedMs:Math.round((performance.now()-start)*10)/10,...(manual&&Number.isSafeInteger(j.d1Statements)?{d1Statements:j.d1Statements}:{})});return pass;
+ }catch{records.push({name,http:null,pass:false,elapsedMs:Math.round((performance.now()-start)*10)/10});return false;}
+};
+const stop=()=>{publish();state.textContent='Pemeriksaan terhenti. Salin hasil; jangan ulangi sebelum ditinjau.';};
+if(!staging){prepare.disabled=true;state.textContent='Hanya tersedia di staging.';}
+prepare.addEventListener('click',async()=>{
+ if(!staging||prepare.disabled)return;prepare.disabled=true;
+ let ref=null;const at=Math.floor(Date.now()/1000),intent={workspaceId,scheduleId,expectedVersion:0,intervalSeconds:60,firstDue:at+45,expiresAt:at+600};
+ if(!await step('preflight',base+'/list','GET',200,j=>j?.version===1&&j.workspaces?.some(w=>w.id===workspaceId&&w.title==='[SYNTHETIC QA] Journal')&&j.schedules?.every(s=>s.status==='revoked'||s.status==='expired')&&!j.schedules.some(s=>s.scheduleId===scheduleId)&&j.truncated===false))return stop();
+ if(!await step('prepare',base+'/prepare','POST',200,j=>{const p=j?.result;if(p?.maxCostMicroUsd!==0||p?.taskAction!=='automations.review_due'||!Object.entries(intent).every(([k,v])=>p[k]===v)||typeof p.consentRef!=='string')return false;ref=p.consentRef;return true;},intent))return stop();
+ if(!await step('confirm',base+'/confirm','POST',200,j=>j?.result?.consentVersion===1&&j.result.scheduleId===scheduleId&&j.result.consentRef===ref,{...intent,consentRef:ref,confirmed:true}))return stop();
+ due=intent.firstDue;run.disabled=false;publish();state.textContent='Consent tersimpan. Jalankan dua tick setelah '+new Date(due*1000).toLocaleTimeString('id-ID')+' (waktu perangkat).';
+});
+run.addEventListener('click',async()=>{
+ if(!staging||run.disabled||due===null)return;
+ if(Math.floor(Date.now()/1000)<due){state.textContent='Jadwal belum jatuh tempo. Tombol belum menjalankan request.';return;}
+ run.disabled=true;const tick=base+'/qa-scheduler';
+ if(!await step('tick_first',tick,'POST',200,j=>j?.generation===1&&j.result?.status==='completed'&&j.result.created===1&&j.result.unconfirmed===0&&j.d1Statements<=40,undefined,true))return stop();
+ if(!await step('tick_second',tick,'POST',200,j=>j?.generation===2&&j.result?.status==='completed'&&j.result.created===0&&j.result.unconfirmed===0&&j.d1Statements<=40,undefined,true))return stop();
+ if(!await step('third_tick_denied',tick,'POST',409,j=>typeof j?.error==='string',undefined,true))return stop();
+ if(!await step('pending_review',base+'/list','GET',200,j=>{const s=j?.schedules?.find(x=>x.scheduleId===scheduleId&&x.workspaceId===workspaceId);if(s?.latestReview?.status!=='pending'||s.latestReview.dueAt!==due||!/^automation:[a-f0-9]{64}$/.test(s.latestReview.taskId))return false;taskId=s.latestReview.taskId;return true;}))return stop();
+ if(!await step('acknowledge',base+'/acknowledge','POST',200,j=>j?.result?.taskId===taskId&&j.result.status==='succeeded',{workspaceId,scheduleId,expectedVersion:1,expectedDue:due}))return stop();
+ if(!await step('revoke',base+'/revoke','POST',200,j=>j?.result?.revoked===true,{workspaceId,scheduleId,expectedVersion:1}))return stop();
+ await step('final_list',base+'/list','GET',200,j=>j?.schedules?.some(s=>s.scheduleId===scheduleId&&s.status==='revoked'&&s.latestReview?.status==='succeeded'&&s.latestReview.taskId===taskId));
+ publish();state.textContent=result.allPassed?'Semua pemeriksaan lulus. Salin hasil.':'Pemeriksaan belum lulus. Salin hasil.';
+});
+copy.addEventListener('click',async()=>{if(!result)return;try{await navigator.clipboard.writeText(JSON.stringify(result));state.textContent='Hasil disalin.';}catch{state.textContent='Salin hasil secara manual.';}});
