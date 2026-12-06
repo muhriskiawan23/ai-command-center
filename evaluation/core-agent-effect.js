@@ -16,9 +16,10 @@ export function createAgentEffectInspector(db,{verifyEffect,now=()=>Date.now()}=
  const result=(status,details={})=>Object.freeze({status,...details,authorization:'not_granted'});
  const unavailable=()=>result('evidence_unavailable');
  async function inspect(session,target,persist=false){
-  if(!id(session?.id))throw Error('authentication_required');
+  const ownerId=session?.id;
+  if(!id(ownerId))throw Error('authentication_required');
   const p=Object.freeze({...target?.proposal}),approvalId=target?.approvalId,receiptRef=target?.receiptRef,revision=target?.expectedRevision;
-  if(p.userId!==session.id||!id(approvalId)||!id(receiptRef)||!Number.isSafeInteger(revision)||revision<1||revision>512)throw Error('invalid_agent_effect_target');
+  if(p.userId!==ownerId||!id(approvalId)||!id(receiptRef)||!Number.isSafeInteger(revision)||revision<1||revision>512)throw Error('invalid_agent_effect_target');
   const proposalDigest=agentApprovalProposalDigest(p);
   const scope=Object.freeze({userId:p.userId,workspaceId:p.workspaceId,taskId:p.taskId}),keys=[scope.userId,scope.workspaceId,scope.taskId];
   const readProof=state=>readAgentEffectProof(db,state,p,approvalId,receiptRef,revision);
@@ -31,7 +32,7 @@ export function createAgentEffectInspector(db,{verifyEffect,now=()=>Date.now()}=
    evidence={verified:raw?.verified,bindingDigest:raw?.bindingDigest,receiptRef:raw?.receiptRef,effectDigest:raw?.effectDigest,observedAt:raw?.observedAt};
    return journal.withSnapshot(scope,state=>{
     const finished=now(),current=readProof(state);
-    if(!current||JSON.stringify(current)!==JSON.stringify(initial)||!time(finished)||finished<started||evidence.verified!==true||evidence.bindingDigest!==binding.bindingDigest||evidence.receiptRef!==receiptRef||!hex(evidence.effectDigest)||!time(evidence.observedAt)||evidence.observedAt<started||evidence.observedAt>finished)return unavailable();
+    if(session?.id!==ownerId||!current||JSON.stringify(current)!==JSON.stringify(initial)||!time(finished)||finished<started||evidence.verified!==true||evidence.bindingDigest!==binding.bindingDigest||evidence.receiptRef!==receiptRef||!hex(evidence.effectDigest)||!time(evidence.observedAt)||evidence.observedAt<started||evidence.observedAt>finished)return unavailable();
     const observationDigest=hash(['agent-effect-observation-v1',binding.bindingDigest,evidence.effectDigest,evidence.observedAt]);
     const details={taskId:scope.taskId,revision,stepId:p.stepId,receiptRef,observationDigest};
     if(!persist)return result('effect_observed',details);
