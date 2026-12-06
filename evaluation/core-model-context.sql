@@ -125,3 +125,10 @@ CREATE TRIGGER core_context_retain_reservation_identity BEFORE UPDATE OF operati
 WHEN (OLD.operation_key IS NOT NEW.operation_key OR OLD.user_id IS NOT NEW.user_id OR OLD.workspace_id IS NOT NEW.workspace_id OR OLD.task_id IS NOT NEW.task_id)
  AND EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
 BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+
+-- Offline terminal billing metadata only. No raw response or prompt.
+-- A missing record cannot establish reconstructable billing evidence.
+CREATE TABLE core_terminal_billing_proofs (
+  operation_key TEXT PRIMARY KEY REFERENCES core_task_budget_settlements(operation_key) ON DELETE CASCADE,
+  proof_json TEXT NOT NULL CHECK(typeof(proof_json)='text' AND length(proof_json) BETWEEN 1 AND 2048)
+);
