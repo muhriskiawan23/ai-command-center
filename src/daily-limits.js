@@ -54,6 +54,29 @@ export function limitResponse(scope, limit) {
   return json({ error: message, code: "daily_limit", scope }, 429, { "Retry-After": String(secondsUntilNextUtcDay()) });
 }
 
+// Cleanup is not a settlement or a refund. Core reservation metadata pins the
+// original day even after financial settlement while the task remains readable.
+// The offline schema has no account-key column; retain only that provider's user
+// account namespace on pinned days, conservatively, until exact account pins exist.
+// Missing/invalid schema evidence must skip cleanup, not assume no reservations.
+async function cleanupHistoricalUsage(env, cutoff) {
+  const schema = await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?")
+    .bind("core_task_budget_reservations").first();
+  if (schema !== null && schema?.name !== "core_task_budget_reservations") throw Error("usage_retention_schema_unavailable");
+  const counter = "provider:openai:backup:text:global:micro-usd";
+  const pool = counter + ":pool:user";
+  // Legacy schema keeps its existing cleanup behavior. With Core, bound the
+  // number of deleted rows; live D1 scan/CPU cost still needs measurement.
+  const predicate = schema === null ? "day < ?" : `(day,subject) IN (
+    SELECT u.day,u.subject FROM daily_usage u WHERE u.day < ?
+    AND NOT EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.day=u.day
+      AND (u.subject=r.receipt_marker OR u.subject IN (?,?) OR u.subject GLOB ?))
+    ORDER BY u.day,u.subject LIMIT 128
+  )`;
+  const args = schema === null ? [cutoff] : [cutoff,counter,pool,pool+":account:*"];
+  await env.DB.prepare("DELETE FROM daily_usage WHERE " + predicate).bind(...args).run();
+}
+
 // Returns { ok:true, day, charges } or { ok:false, response }. Without a DB binding limits are skipped (local/dev).
 export async function enforceDailyLimits(env, request, user, units, guestSession = null, attachmentFeature = null, legacySearchCharge = 0) {
   if (!env.DB) return { ok: true, day: null, charges: [] };
@@ -103,9 +126,9 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       return { ok: false, response: limitResponse("global", globalLimit) };
     }
     charges.push({ subject: "global", units });
-    // First consumption of the day: drop counters older than two days so the table stays small.
+    // First consumption of the day: prune old counters without losing Core billing evidence.
     if (globalTotal === units) {
-      try { await env.DB.prepare("DELETE FROM daily_usage WHERE day < ?").bind(usageDay(new Date(Date.now() - 2 * 86400000))).run(); }
+      try { await cleanupHistoricalUsage(env, usageDay(new Date(Date.now() - 2 * 86400000))); }
       catch (error) { console.error("Usage cleanup failed:", safeError(error)); }
     }
     return { ok: true, day, charges, identitySubject:subject, ...(guestSession && !user ? { guestNetworkLimit:guestSession.networkLimit } : {}) };
