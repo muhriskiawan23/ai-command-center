@@ -74,3 +74,16 @@ test('no-spend generator never copies real AI or other external resource binding
   });
   for(const key of ['ai','services','queues','r2_buckets','kv_namespaces','durable_objects','workflows','hyperdrive'])assert.equal(s[key],undefined);
 });
+
+// Even a future production configuration with a recovery pilot enabled must
+// never propagate that authorization or its owner/project/key to staging.
+test('recovery pilot is explicitly off and no provider identity or credential is copied',()=>{
+  const s=prepareV3AppStagingConfig({...production,vars:{...production.vars,
+    BOR_CORE_RECOVERY_PILOT_ENABLED:'true', BOR_CORE_OPENAI_RECOVERY_READ_ENABLED:'true',
+    BOR_CORE_RECOVERY_PILOT_OWNER_ID:'synthetic-owner', BOR_CORE_OPENAI_RECOVERY_PROJECT_ID:'synthetic-project',
+    BOR_CORE_OPENAI_RECOVERY_READ_KEY:'synthetic-key'
+  }});
+  assert.equal(s.vars.BOR_CORE_RECOVERY_PILOT_ENABLED,'false');
+  assert.equal(s.vars.BOR_CORE_OPENAI_RECOVERY_READ_ENABLED,'false');
+  for(const key of ['BOR_CORE_RECOVERY_PILOT_OWNER_ID','BOR_CORE_OPENAI_RECOVERY_PROJECT_ID','BOR_CORE_OPENAI_RECOVERY_READ_KEY'])assert.equal(s.vars[key],undefined);
+});
