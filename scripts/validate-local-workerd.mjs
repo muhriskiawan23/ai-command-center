@@ -24,12 +24,17 @@ try{
  const cfg={name:'bor-local-synthetic-validation',main:'src/index.js',compatibility_date:'2026-10-28',compatibility_flags:['enable_request_signal'],workers_dev:false,preview_urls:false,
   assets:{directory:'./public',binding:'ASSETS',run_worker_first:['/','/index.html']},
   d1_databases:[{binding:'DB',database_name:'synthetic-local-only',database_id:'00000000-0000-4000-8000-000000000001',remote:false}],
-  vars:{BOR_CORE_RECOVERY_PILOT_ENABLED:'false',BOR_CORE_OPENAI_RECOVERY_READ_ENABLED:'false',BOR_CORE_TASKS_READ_ENABLED:'false',BOR_WEB_SEARCH_MODE:'off',BOR_WEB_SEARCH_KILL_SWITCH:'true',BOR_TEXT_AI_DAILY_USD_LIMIT:'0',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0',BOR_TEXT_BACKUP_ENABLED:'false',BOR_VISION_ENABLED:'false',BOR_IMAGES_ENABLED:'false'}};
+  ratelimits:[{name:'CHAT_LIMITER',namespace_id:'947231099',simple:{limit:12,period:60}}],
+  vars:{BOR_CORE_RECOVERY_PILOT_ENABLED:'false',BOR_CORE_OPENAI_RECOVERY_READ_ENABLED:'false',BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true',BOR_CORE_CONNECTORS_READ_ENABLED:'true',BOR_WEB_SEARCH_MODE:'off',BOR_WEB_SEARCH_KILL_SWITCH:'true',BOR_TEXT_AI_DAILY_USD_LIMIT:'0',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0',BOR_TEXT_BACKUP_ENABLED:'false',BOR_VISION_ENABLED:'false',BOR_IMAGES_ENABLED:'false'}};
  writeFileSync(config,JSON.stringify(cfg),{flag:'wx'});
  const journal=read('evaluation/core-task-journal.sql');
- const sql=[...['0001_auth_and_chat','0002_daily_usage','0003_user_memory'].map(s=>read('migrations/'+s+'.sql')),read('evaluation/core-workspace-schema.sql'),journal.slice(0,journal.indexOf('CREATE TABLE core_task_budget_policies (')),buildRecoverySchemaRehearsal(),read('evaluation/core-task-outbox.sql'),
+ const sql=[...['0001_auth_and_chat','0002_daily_usage','0003_user_memory','0008_message_link_sources','0010_github_connections'].map(s=>read('migrations/'+s+'.sql')),read('evaluation/core-workspace-schema.sql'),journal.slice(0,journal.indexOf('CREATE TABLE core_task_budget_policies (')),buildRecoverySchemaRehearsal(),read('evaluation/core-task-outbox.sql'),...['core-artifact-handoff','core-research-evidence','core-chat-research','core-studio-reports'].map(s=>read('evaluation/'+s+'.sql')),
  "INSERT INTO users(id,email,created_at,updated_at) VALUES('fixture-a','a@example.invalid',"+now+","+now+"),('fixture-b','b@example.invalid',"+now+","+now+");",
- "INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES('"+hash(tokA)+"','fixture-a',"+(now+3600)+","+now+"),('"+hash(tokB)+"','fixture-b',"+(now+3600)+","+now+");"].join('\n');
+ "INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES('"+hash(tokA)+"','fixture-a',"+(now+3600)+","+now+"),('"+hash(tokB)+"','fixture-b',"+(now+3600)+","+now+");",
+ "INSERT INTO core_workspaces VALUES('w-a','fixture-a','Fixture A',1),('w-b','fixture-b','Fixture B',2); INSERT INTO core_tasks VALUES('t-a','fixture-a','w-a','req-a',1),('t-b','fixture-b','w-b','req-b',2);",
+ `INSERT INTO core_task_journals VALUES('fixture-a','w-a','t-a','${JSON.stringify([{id:'research',capability:'research',action:'research.synthesize',dependsOn:[]}])}',1),('fixture-b','w-b','t-b','${JSON.stringify([{id:'plan',capability:'agent',action:'agent.plan',dependsOn:[]}])}',0);`,
+ `INSERT INTO core_task_events VALUES('fixture-a','w-a','t-a',1,'event-a','${JSON.stringify({type:'start',taskId:'t-a',expectedRevision:0,stepId:'research',runId:'private-fixture-run',admissionRef:'private-fixture-admission'})}');`,
+ "INSERT INTO github_connections(user_id,github_user_id,github_login,encrypted_access_token,access_token_expires_at,connected_at,updated_at) VALUES('fixture-a',1,'private-fixture-login','not-a-real-token',"+(now+3600)+","+(now-60)+","+(now-30)+");"].join('\n');
  writeFileSync(file,sql);
  cmd(['d1','execute','DB','--local','--persist-to',persist,'--config',config,'--file',file]);
  console.log('PASS exact canonical Core schema installed in local emulator only');
@@ -44,7 +49,25 @@ try{
  assert.equal((await call('/api/auth/me',200,{token:null})).authenticated,false);
  assert.equal((await call('/api/auth/me',200)).authenticated,true);
  await call('/api/core/tasks/recovery-pilot',404,{method:'POST',body:{workspaceId:'w',taskId:'t',expectedRevision:2}});
- await call('/api/core/tasks',404);
+ await call('/api/core/tasks',401,{token:null});
+ const a=await call('/api/core/tasks',200),b=await call('/api/core/tasks',200,{token:tokB});
+ assert.deepEqual(a.tasks.map(t=>t.id),['t-a']);
+ assert.deepEqual(b.tasks.map(t=>t.id),['t-b']);
+ assert.equal(a.tasks[0].status,'running');assert.equal(b.tasks[0].status,'pending');
+ const detail='/api/core/tasks/detail?workspaceId=w-a&taskId=t-a';
+ const item=await call(detail,200);assert.equal(item.task.revision,1);assert.equal(item.task.status,'running');
+ assert.doesNotMatch(JSON.stringify(item),/private-fixture|admissionRef|research\.synthesize/);
+ await call(detail,404,{token:tokB});
+ await call(detail,401,{token:null});
+ await call('/api/core/tasks/detail?workspaceId=w-a&taskId=t-a&extra=1',400);
+ await call(detail,405,{method:'POST'});
+ const ca=await call('/api/core/connectors',200),cb=await call('/api/core/connectors',200,{token:tokB});
+ assert.equal(ca.connectors[0].connection,'recorded');assert.equal(cb.connectors[0].connection,'not_connected');
+ for(const x of [ca,cb]){assert.equal(x.connectors[0].configured,false);assert.equal(x.connectors[0].liveAccessVerified,false);assert.equal(x.connectors[0].writeActions,false);assert.doesNotMatch(JSON.stringify(x),/private-fixture|not-a-real-token/);}
+ await call('/api/core/connectors',401,{token:null});
+ await call('/api/core/connectors?extra=1',400);
+ await call('/api/core/connectors',405,{method:'POST'});
+ console.log('PASS real local D1 journal/connector read integration, owner boundaries and redaction');
  await call('/api/memory',401,{token:null});
  assert.equal((await call('/api/memory',200)).enabled,false);
  await call('/api/memory/settings',403,{method:'PUT',body:{enabled:true},site:'https://foreign.example.invalid'});
@@ -58,7 +81,7 @@ try{
  assert.equal((await call('/api/memory',200)).memories.length,0);
  await call('/api/auth/logout',200,{method:'POST'});
  assert.equal((await call('/api/auth/me',200)).authenticated,false);
- console.log('PASS local workerd + D1 auth, memory, isolation and default-off checks; no hosted Worker or browser proof');
+ console.log('PASS local workerd + D1 auth, memory, journal/connector reads, isolation and recovery default-off checks; no hosted Worker or browser proof');
 }finally{
  if(worker?.pid){try{process.kill(-worker.pid,'SIGTERM')}catch{}await sleep(500);try{process.kill(-worker.pid,'SIGKILL')}catch{}}
  rmSync(config,{force:true});rmSync(temp,{recursive:true,force:true});
