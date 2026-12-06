@@ -33,7 +33,7 @@ async function fixture(t){
   if(p==='/user/installations/303/repositories')return Response.json({repositories:[{id:404,full_name:'synthetic/repo'}]});
   assert.ok(p.startsWith('/repos/synthetic/repo'));
   const suffix=p.slice('/repos/synthetic/repo'.length);
-  if(!suffix){if(control.lateRevoke&&calls.filter(x=>x===p).length===2)control.row=null;return Response.json({id:control.repoId,full_name:'synthetic/repo'});}
+  if(!suffix){if(calls.filter(x=>x===p).length===2){if(control.lateRevoke)control.row=null;control.onFinalRepoRead?.();}return Response.json({id:control.repoId,full_name:'synthetic/repo'});}
   if(suffix==='/pulls/1')return Response.json(pr);
   if(suffix==='/git/commits/'+admission.baseSha)return Response.json({sha:admission.baseSha,tree:{sha:before}});
   if(suffix==='/git/commits/'+receipt.headSha)return Response.json({sha:receipt.headSha,parents:[{sha:admission.baseSha}],tree:{sha:after}});
@@ -124,5 +124,21 @@ for(const [label,options] of [['missing artifact',{artifact:false}],['changed by
   const {db,calls,finish}=await journalFixture(t,options);const state=await finish();
   assert.equal(state.status,'reconciliation_required');assert.equal(calls.length,0);
   assert.equal(db.prepare('SELECT evidence_digest FROM core_forge_draft_admissions').get().evidence_digest,null);
+ });
+}
+
+for(const [label,mutate] of [
+ ['admission approval',f=>{f.admission.approvalRef='other'}],
+ ['receipt PR number',f=>{f.receipt.pullRequest=2}],
+ ['reviewed paths',f=>{f.paths.push('example/extra.js')}],
+ ['owner identity',f=>{f.user.id='other'}],
+ ['receipt outcome',f=>{f.receipt.outcome='partial'}]
+]){
+ test('late '+label+' drift cannot certify original GitHub evidence',async t=>{
+  const {env,calls,control}=await fixture(t);
+  const input={user:{...user},admission:{...admission},receipt:{...receipt},paths:[path]};
+  control.onFinalRepoRead=()=>mutate(input);
+  assert.equal(await verifyForgeDraftWithGitHub(input.user,env,input.admission,input.receipt,input.paths),false);
+  assert.equal(calls.length,12);
  });
 }
