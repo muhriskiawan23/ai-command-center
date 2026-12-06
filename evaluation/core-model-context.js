@@ -86,6 +86,47 @@ export function createModelContextHandoff(db,{now,verifyConsent,authorizeContext
     return Object.freeze({status:'dispatch_readiness_recorded',authorization:'not_granted',requestDigest,inputTokens,outputBound:b.outputBound,upperMicroUsd:proof.upperMicroUsd});
    });
   },
+  // Synthetic transport only: claim before invoking a fixture, never retry an
+  // unknown outcome. Trusted callbacks must not perform external I/O.
+  async simulateDispatch(session,target,simulate){
+   if(!budget||typeof readiness.authenticate!=='function'||typeof readiness.countInputTokens!=='function'||typeof simulate!=='function')throw Error('context_dispatch_config_required');
+   const s=scope(session,target),fixed=Object.freeze({grantId:target.grantId,stepId:target.stepId,expectedRevision:target.expectedRevision});
+   const attempt=op=>db.prepare('SELECT * FROM core_model_context_dispatch_attempts WHERE operation_key=?').get(op);
+   function inspect(state,related){
+    const c=activePrepared(s,state,related,fixed),r=checked(c.b.operationKey),t=clock();
+    if(!r||r.grant_id!==c.row.grant_id||r.context_digest!==c.row.prepared_digest||!hex(r.request_digest)||r.output_bound!==c.b.outputBound||!Number.isSafeInteger(r.checked_at)||r.checked_at<c.row.issued_at||r.checked_at>t||attempt(c.b.operationKey))return denied();
+    const proof=budget(c.b,state,t,r.input_tokens);if(proof.upperMicroUsd!==r.upper_micro_usd)return denied();
+    return {c,r};
+   }
+   const initial=journal.withScopedSnapshots(s,inspect),{c:{b},r}=initial;
+   let text;try{text=await readArtifactText(b.artifact,s);}catch{return denied();}
+   if(typeof text!=='string'||!text.length||Buffer.byteLength(text)>16384||Buffer.from(text).toString('utf8')!==text||createHash('sha256').update(text,'utf8').digest('hex')!==b.artifact.digest)return denied();
+   const request=Object.freeze({model:b.modelId,input:Object.freeze([Object.freeze({role:'user',content:Object.freeze([Object.freeze({type:'input_text',text})])})]),max_output_tokens:b.outputBound,metadata:Object.freeze({bor_dispatch_correlation:b.correlation,bor_context_digest:r.context_digest})});
+   if(hash(['context-dispatch-request-v1',request])!==r.request_digest)return denied();
+   journal.withScopedSnapshots(s,(state,related)=>{if(JSON.stringify(inspect(state,related))!==JSON.stringify(initial))return denied();});
+   const count=await readiness.countInputTokens(request);
+   const claim=journal.withScopedSnapshots(s,(state,related)=>{
+    if(JSON.stringify(inspect(state,related))!==JSON.stringify(initial)||count!==r.input_tokens)return denied();
+    const row={operation_key:b.operationKey,request_digest:r.request_digest,attempt_id:randomUUID(),claimed_at:clock()};
+    if(db.prepare('INSERT INTO core_model_context_dispatch_attempts VALUES(?,?,?,?)').run(...Object.values(row)).changes!==1)return denied();
+    const after=activePrepared(s,related(s.taskId),related,fixed);
+    if(JSON.stringify(after)!==JSON.stringify(initial.c)||JSON.stringify(checked(b.operationKey))!==JSON.stringify(r)||JSON.stringify(attempt(b.operationKey))!==JSON.stringify(row)||budget(b,related(s.taskId),clock(),count).upperMicroUsd!==r.upper_micro_usd)return denied();
+    return Object.freeze(row);
+   });
+   const unknown=()=>Object.freeze({status:'dispatch_outcome_unknown',authorization:'not_granted',retryAllowed:false});
+   try{
+    const raw=await simulate(request,Object.freeze({attemptId:claim.attempt_id,projectRef:b.projectRef,requestDigest:r.request_digest}));
+    const accepted=Object.freeze({id:raw?.id,object:raw?.object,model:raw?.model,projectRef:raw?.projectRef,correlation:raw?.correlation,contextDigest:raw?.contextDigest,requestDigest:raw?.requestDigest,attemptId:raw?.attemptId});
+    if(accepted.object!=='response'||accepted.model!==b.modelId||accepted.projectRef!==b.projectRef||accepted.correlation!==b.correlation||accepted.contextDigest!==r.context_digest||accepted.requestDigest!==r.request_digest||accepted.attemptId!==claim.attempt_id||!/^resp_[A-Za-z0-9_-]{1,250}$/.test(accepted.id??''))return unknown();
+    return journal.withSnapshot(s,state=>{
+     const row=db.prepare('SELECT * FROM core_local_openai_dispatches WHERE operation_key=?').get(b.operationKey),step=state.steps.find(x=>x.id===b.stepId);
+     if(JSON.stringify(attempt(b.operationKey))!==JSON.stringify(claim)||JSON.stringify(checked(b.operationKey))!==JSON.stringify(r)||!row||row.response_id!==null||row.run_id!==b.runId||row.binding_digest!==b.dispatchBindingDigest||row.pricing_digest!==b.pricingDigest||row.model_id!==b.modelId||row.project_ref!==b.projectRef||row.correlation!==b.correlation||row.input_bound!==b.inputBound||row.output_bound!==b.outputBound||step?.admissionRef!==b.operationKey||step.runId!==b.runId||!['running','uncertain'].includes(step.status))return unknown();
+     if(db.prepare('UPDATE core_local_openai_dispatches SET response_id=? WHERE operation_key=? AND response_id IS NULL').run(accepted.id,b.operationKey).changes!==1)return denied();
+     if(JSON.stringify(db.prepare('SELECT * FROM core_local_openai_dispatches WHERE operation_key=?').get(b.operationKey))!==JSON.stringify({...row,response_id:accepted.id})||JSON.stringify(attempt(b.operationKey))!==JSON.stringify(claim)||JSON.stringify(checked(b.operationKey))!==JSON.stringify(r))return denied();
+     return Object.freeze({status:'synthetic_acceptance_recorded',authorization:'not_granted',retryAllowed:false});
+    });
+   }catch{return unknown();}
+  },
   grant(session,target,ref,{ttlMs=60000}={}){
    const s=scope(session,target);if(!Number.isSafeInteger(ttlMs)||ttlMs<1||ttlMs>60000)return denied();
    return journal.withScopedSnapshots(s,(state,related)=>{
