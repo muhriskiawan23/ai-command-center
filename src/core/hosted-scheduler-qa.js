@@ -16,6 +16,7 @@ const scopeProof=`EXISTS (
  WHERE s.user_id=? AND s.workspace_id=? AND s.schedule_id=?
  AND w.title='[SYNTHETIC QA] Journal' AND s.consent_version=? AND s.consent_ref=? AND s.consent_version IN (1,2) AND s.revoked=0 AND s.interval_seconds=60
  AND c.consent_ref=s.consent_ref AND c.interval_seconds=s.interval_seconds
+ AND (EXISTS(SELECT 1 FROM core_automation_tick_state WHERE id=1 AND generation>0) OR s.next_due=c.first_due)
  AND c.first_due<=unixepoch() AND c.issued_at<=unixepoch() AND c.expires_at>unixepoch()
  AND p.user_id=s.user_id AND r.user_id=s.user_id AND p.workspace_id=s.workspace_id AND r.workspace_id=s.workspace_id
  AND p.intent_digest=r.intent_digest AND p.confirmed_at=r.consumed_at AND p.confirmed_at>=p.issued_at AND p.confirmed_at<p.expires_at
