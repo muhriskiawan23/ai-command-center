@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {createRecoverySessionBoundary} from '../src/core/task-recovery-session.js';
+const token='a'.repeat(43),hash=createHash('sha256').update(token).digest('hex');
+const target={workspaceId:'w1',taskId:'t1',expectedRevision:3};
+const expected={userId:'u1',...target};
+const unavailable={status:'evidence_unavailable',authorization:'not_granted'};
+const observed={status:'terminal_usage_observed',authorization:'not_granted',budget:'held'};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec('CREATE TABLE users(id TEXT PRIMARY KEY); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,created_at INTEGER,expires_at INTEGER); INSERT INTO users VALUES (\'u1\'),(\'u2\');');
+ db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(hash,'u1',90,110);
+ let now=100,queries=0,calls=0;
+ const adapter={prepare(sql){return {bind(...args){return {async first(){queries++;return db.prepare(sql).get(...args)??null;}};}};}};
+ const inspect=createRecoverySessionBoundary(adapter,{now:()=>now});
+ const request=(opts={})=>new Request(opts.url??'https://example.test/internal',{method:opts.method??'POST',headers:{Origin:opts.origin??'https://example.test',Cookie:opts.cookie??'__Host-borai_session='+token}});
+ const run=(req=request(),scope=target,hook=async()=>{})=>inspect(req,scope,async(session,pinned,auth)=>{calls++;assert.deepEqual(session,{id:'u1'});assert.ok(Object.isFrozen(session)&&Object.isFrozen(pinned));await hook(auth,pinned);return observed;});
+ return {db,request,run,inspect,setNow:v=>{now=v;},counts:()=>({queries,calls})};
+}
+test('real session lookup binds owner and revision; final recheck',async t=>{const f=fixture(t);assert.deepEqual(await f.run(undefined,undefined,async auth=>assert.equal(await auth(expected),true)),observed);assert.deepEqual(f.counts(),{queries:4,calls:1});});
+test('wrong method, origin, cookie, duplicate cookie and recovery login denied',async t=>{const f=fixture(t);for(const opts of [{method:'GET'},{origin:'https://other.test'},{url:'http://example.test/internal'},{cookie:''},{cookie:'__Host-borai_session='+token+'; __Host-borai_session='+token},{cookie:'__Host-borai_session=recovery_x'}])assert.deepEqual(await f.run(f.request(opts)),unavailable);assert.deepEqual(f.counts(),{queries:0,calls:0});});
+test('invalid revision or identifiers deny before session lookup',async t=>{const f=fixture(t);for(const scope of [{...target,expectedRevision:513},{...target,taskId:'../x'},{...target,expectedRevision:'3'}])assert.deepEqual(await f.run(undefined,scope),unavailable);assert.deepEqual(f.counts(),{queries:0,calls:0});});
+test('missing and expired sessions deny operation',async t=>{const f=fixture(t);f.setNow(110);assert.deepEqual(await f.run(),unavailable);f.setNow(100);f.db.exec('DELETE FROM sessions');assert.deepEqual(await f.run(),unavailable);assert.equal(f.counts().calls,0);});
+test('revoked session after operation admission discards observation',async t=>{const f=fixture(t);assert.deepEqual(await f.run(undefined,undefined,()=>f.db.exec('DELETE FROM sessions')),unavailable);});
+test('same user session replacement or expiry extension fails closed',async t=>{const f=fixture(t);assert.deepEqual(await f.run(undefined,undefined,()=>f.db.exec('UPDATE sessions SET expires_at=120')),unavailable);});
+test('session reassignment fails closed',async t=>{const f=fixture(t);assert.deepEqual(await f.run(undefined,undefined,()=>f.db.exec("UPDATE sessions SET user_id='u2'")),unavailable);});
+test('session expires during observation',async t=>{const f=fixture(t);assert.deepEqual(await f.run(undefined,undefined,()=>f.setNow(110)),unavailable);});
+test('wrong scope denial remains sticky even if callback retries correct scope',async t=>{const f=fixture(t);assert.deepEqual(await f.run(undefined,undefined,async auth=>{assert.equal(await auth({...expected,taskId:'t2'}),false);assert.equal(await auth(expected),false);}),unavailable);});
+test('caller target and headers mutation cannot replace pinned session or scope',async t=>{const f=fixture(t),req=f.request(),scope={...target};assert.deepEqual(await f.run(req,scope,async(auth,pinned)=>{req.headers.set('Cookie','other');scope.taskId='t2';assert.deepEqual(pinned,target);assert.equal(await auth(expected),true);}),observed);});
+test('operation exceptions and authority-bearing result fail closed',async t=>{const f=fixture(t);assert.deepEqual(await f.inspect(f.request(),target,()=>{throw Error('private');}),unavailable);assert.deepEqual(await f.inspect(f.request(),target,()=>({authorization:'granted'})),unavailable);});
