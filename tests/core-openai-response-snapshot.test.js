@@ -15,3 +15,18 @@ test('initial active response cannot become terminal during second receipt read'
 test('mismatched response correlation cannot be repaired during second receipt read',async()=>{const r=fresh();r.metadata.bor_dispatch_correlation='e'.repeat(64);assert.deepEqual(await inspect(r,x=>{x.metadata.bor_dispatch_correlation=row.correlation;}),unavailable);});
 test('usage mutation cannot replace originally observed counts',async()=>{assert.deepEqual(await inspect(fresh(),x=>{x.usage.input_tokens=9;x.usage.total_tokens=10;}),observed);});
 test('changed dispatch receipt still invalidates pinned response',async()=>{assert.deepEqual(await inspect(fresh(),()=>{}, {...row,inputBound:9}),unavailable);});
+
+const exactDispatch = {projectRef, responseId:row.responseId, correlation:row.correlation,inputBound:row.inputBound,outputBound:row.outputBound};
+for (const [field,value] of [['projectRef','other-project'],['responseId','resp_other'],['correlation','e'.repeat(64)],['inputBound',9],['outputBound',9],['inputBound',0]]) {
+  test('pinned dispatch mismatch blocks provider read: '+field+'='+value,async()=>{
+    let calls=0;
+    const service=createOpenAIResponseEvidence({projectRef,readDispatchReceipt:async()=>row,readResponse:async()=>{calls++;return fresh();}});
+    assert.deepEqual(await service.inspect({...binding,expectedDispatch:{...exactDispatch,[field]:value}}),unavailable);
+    assert.equal(calls,0);
+  });
+}
+test('exact pinned dispatch works and is copied before async read',async()=>{
+  const expectedDispatch={...exactDispatch};
+  const service=createOpenAIResponseEvidence({projectRef,readDispatchReceipt:async()=>{expectedDispatch.responseId='resp_changed';return row;},readResponse:async()=>fresh()});
+  assert.deepEqual(await service.inspect({...binding,expectedDispatch}),observed);
+});

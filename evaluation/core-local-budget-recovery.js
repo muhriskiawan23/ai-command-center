@@ -235,7 +235,9 @@ export function createLocalBudgetRecovery(db, {usageSalt, providerEvidence} = {}
       const head = db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
       const events = db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys);
       const binding = Object.freeze({scope, stepId: step.id, runId: step.runId, operationKey: claim.operation_key,
-        bindingDigest: claim.binding_digest, pricingDigest: claim.pricing_digest, modelId: claim.model_id});
+        bindingDigest: claim.binding_digest, pricingDigest: claim.pricing_digest, modelId: claim.model_id,
+        expectedDispatch: Object.freeze({projectRef: dispatch.project_ref, responseId: dispatch.response_id,
+          correlation: dispatch.correlation, inputBound: dispatch.input_bound, outputBound: dispatch.output_bound})});
       return {outcome, binding, state, head, events, dispatch, cancelled, claim, finished: completion.get(claim.operation_key)};
     });
     const initial = readProof();
