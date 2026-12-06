@@ -43,3 +43,85 @@ CREATE TABLE core_model_context_usage (
   output_tokens INTEGER NOT NULL CHECK(output_tokens>=0),
   total_tokens INTEGER NOT NULL CHECK(total_tokens=input_tokens+output_tokens)
 );
+
+-- Offline evidence retention. While a context-bearing task exists, deleting
+-- or replacing its proof rows must not silently downgrade it to legacy mode.
+-- Parent task/workspace/account deletion still cascades; the independent
+-- budget counters and response replay guard are deliberately untouched.
+CREATE VIEW core_context_retained_operations AS
+SELECT c.operation_key,c.user_id,c.workspace_id,c.task_id
+FROM core_task_budget_reservations c
+JOIN core_model_context_grants g ON g.operation_key=c.operation_key
+JOIN core_tasks t ON t.id=c.task_id AND t.user_id=c.user_id AND t.workspace_id=c.workspace_id;
+CREATE TRIGGER core_context_retain_journal_delete BEFORE DELETE ON core_task_journals
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.user_id=OLD.user_id AND v.workspace_id=OLD.workspace_id AND v.task_id=OLD.task_id)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_journal_insert BEFORE INSERT ON core_task_journals
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.user_id=NEW.user_id AND v.workspace_id=NEW.workspace_id AND v.task_id=NEW.task_id)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_reservation_delete BEFORE DELETE ON core_task_budget_reservations
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_reservation_insert BEFORE INSERT ON core_task_budget_reservations
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_task_budget_reservations x ON x.operation_key=v.operation_key WHERE x.operation_key=NEW.operation_key OR x.receipt_marker=NEW.receipt_marker OR (x.user_id=NEW.user_id AND x.workspace_id=NEW.workspace_id AND x.task_id=NEW.task_id))
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_dispatch_delete BEFORE DELETE ON core_local_openai_dispatches
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_dispatch_insert BEFORE INSERT ON core_local_openai_dispatches
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_local_openai_dispatches x ON x.operation_key=v.operation_key WHERE x.operation_key=NEW.operation_key OR x.correlation=NEW.correlation OR (x.project_ref=NEW.project_ref AND x.response_id=NEW.response_id))
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_grant_delete BEFORE DELETE ON core_model_context_grants
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_grant_insert BEFORE INSERT ON core_model_context_grants
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_model_context_grants x ON x.operation_key=v.operation_key WHERE x.operation_key=NEW.operation_key OR x.grant_id=NEW.grant_id)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_readiness_delete BEFORE DELETE ON core_model_context_dispatch_checks
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_readiness_insert BEFORE INSERT ON core_model_context_dispatch_checks
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_model_context_dispatch_checks x ON x.operation_key=v.operation_key WHERE x.operation_key=NEW.operation_key OR x.grant_id=NEW.grant_id)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_attempt_delete BEFORE DELETE ON core_model_context_dispatch_attempts
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_attempt_insert BEFORE INSERT ON core_model_context_dispatch_attempts
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_model_context_dispatch_attempts x ON x.operation_key=v.operation_key WHERE x.operation_key=NEW.operation_key OR x.attempt_id=NEW.attempt_id)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_usage_delete BEFORE DELETE ON core_model_context_usage
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_usage_insert BEFORE INSERT ON core_model_context_usage
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_model_context_usage x ON x.operation_key=v.operation_key WHERE x.operation_key=NEW.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+-- The grant identity must match its reservation and remain immutable.
+CREATE TRIGGER core_context_grant_scope_insert BEFORE INSERT ON core_model_context_grants
+WHEN NOT EXISTS (SELECT 1 FROM core_task_budget_reservations c
+ WHERE c.operation_key=NEW.operation_key AND c.user_id=NEW.user_id
+ AND c.workspace_id=NEW.workspace_id AND c.task_id=NEW.task_id)
+BEGIN SELECT RAISE(ABORT,'context_evidence_scope_mismatch'); END;
+CREATE TRIGGER core_context_grant_identity_update BEFORE UPDATE OF grant_id,user_id,workspace_id,task_id,operation_key ON core_model_context_grants
+WHEN OLD.grant_id IS NOT NEW.grant_id OR OLD.user_id IS NOT NEW.user_id OR OLD.workspace_id IS NOT NEW.workspace_id OR OLD.task_id IS NOT NEW.task_id OR OLD.operation_key IS NOT NEW.operation_key
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+-- UPDATE OR REPLACE may suppress DELETE triggers when recursive_triggers=OFF.
+CREATE TRIGGER core_context_retain_dispatch_collision BEFORE UPDATE OF operation_key,correlation,project_ref,response_id ON core_local_openai_dispatches
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_local_openai_dispatches x ON x.operation_key=v.operation_key
+ WHERE x.operation_key<>OLD.operation_key AND (x.operation_key=NEW.operation_key OR x.correlation=NEW.correlation OR (x.project_ref=NEW.project_ref AND x.response_id=NEW.response_id)))
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_reservation_collision BEFORE UPDATE OF operation_key,receipt_marker,user_id,workspace_id,task_id ON core_task_budget_reservations
+WHEN EXISTS (SELECT 1 FROM core_context_retained_operations v JOIN core_task_budget_reservations x ON x.operation_key=v.operation_key
+ WHERE x.operation_key<>OLD.operation_key AND (x.operation_key=NEW.operation_key OR x.receipt_marker=NEW.receipt_marker OR (x.user_id=NEW.user_id AND x.workspace_id=NEW.workspace_id AND x.task_id=NEW.task_id)))
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+-- Keep parent identity fixed while evidence is attached. Normal revision,
+-- consent revocation, response acceptance and historical usage are unaffected.
+CREATE TRIGGER core_context_retain_journal_identity BEFORE UPDATE OF user_id,workspace_id,task_id ON core_task_journals
+WHEN (OLD.user_id IS NOT NEW.user_id OR OLD.workspace_id IS NOT NEW.workspace_id OR OLD.task_id IS NOT NEW.task_id)
+ AND EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE
+ (v.user_id=OLD.user_id AND v.workspace_id=OLD.workspace_id AND v.task_id=OLD.task_id) OR
+ (v.user_id=NEW.user_id AND v.workspace_id=NEW.workspace_id AND v.task_id=NEW.task_id))
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
+CREATE TRIGGER core_context_retain_reservation_identity BEFORE UPDATE OF operation_key,user_id,workspace_id,task_id ON core_task_budget_reservations
+WHEN (OLD.operation_key IS NOT NEW.operation_key OR OLD.user_id IS NOT NEW.user_id OR OLD.workspace_id IS NOT NEW.workspace_id OR OLD.task_id IS NOT NEW.task_id)
+ AND EXISTS (SELECT 1 FROM core_context_retained_operations v WHERE v.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'context_evidence_retained'); END;
