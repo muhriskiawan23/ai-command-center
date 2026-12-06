@@ -2,13 +2,15 @@
 // still needs a real dispatch gate, tokenization, policy and consent recheck.
 import {createModelContextHandoff} from './core-model-context.js';
 import {createOpenAIResponseEvidence} from './core-openai-response-evidence.js';
-export function createLocalOpenAIContextAdapter(db,{projectRef,readDispatchReceipt,readResponse,...contextConfig}={}){
+import {createContextUsageRecorder} from './core-context-transport-proof.js';
+export function createLocalOpenAIContextAdapter(db,{projectRef,readDispatchReceipt,readResponse,simulateTransport,...contextConfig}={}){
  const policy=contextConfig.authorizeContext;
  if(typeof policy!=='function')throw Error('context_config_required');
  const handoff=createModelContextHandoff(db,{...contextConfig,authorizeContext:b=>b.projectRef===projectRef&&policy(b)===true});
  const evidence=createOpenAIResponseEvidence({projectRef,readDispatchReceipt,readResponse});
- return Object.freeze({
+ const adapter={
   grant:handoff.grant,revoke:handoff.revoke,recordDispatchReadiness:handoff.recordDispatchReadiness,
+  simulateDispatch:(session,target)=>handoff.simulateDispatch(session,target,simulateTransport),
   async prepare(session,target){
    const c=await handoff.prepare(session,target),b=c.binding;
    if(b.projectRef!==projectRef)throw Error('context_project_mismatch');
@@ -37,5 +39,7 @@ export function createLocalOpenAIContextAdapter(db,{projectRef,readDispatchRecei
     return JSON.stringify(handoff.readPrepared(fixedSession,fixedTarget))===JSON.stringify(initial)?result:unavailable();
    }catch{return unavailable();}
   }
- });
+ };
+ adapter.recordPreparedUsage=createContextUsageRecorder(db,adapter.inspectPreparedResponse);
+ return Object.freeze(adapter);
 }
