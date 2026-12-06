@@ -23,6 +23,25 @@ CREATE TABLE core_task_budget_reservations (
 -- Supports the guarded historical cleanup lookup; offline candidate only.
 CREATE INDEX core_task_budget_reservations_day ON core_task_budget_reservations(day);
 
+-- Exact account counter pin, separate from the hashed reservation row.
+-- Only the trusted atomic reservation writer may insert a new pin. Legacy
+-- reservations without one deliberately retain the whole account namespace.
+CREATE TABLE core_task_budget_account_pins (
+  operation_key TEXT PRIMARY KEY NOT NULL REFERENCES core_task_budget_reservations(operation_key) ON DELETE CASCADE,
+  account_subject TEXT NOT NULL CHECK(typeof(account_subject)='text'
+    AND substr(account_subject,1,length('provider:openai:backup:text:global:micro-usd:pool:user:account:'))='provider:openai:backup:text:global:micro-usd:pool:user:account:'
+    AND length(substr(account_subject,length('provider:openai:backup:text:global:micro-usd:pool:user:account:')+1))=64
+    AND substr(account_subject,length('provider:openai:backup:text:global:micro-usd:pool:user:account:')+1) NOT GLOB '*[^0-9a-f]*')
+);
+CREATE TRIGGER core_budget_account_pin_insert BEFORE INSERT ON core_task_budget_account_pins
+WHEN EXISTS (SELECT 1 FROM core_task_budget_account_pins p WHERE p.operation_key=NEW.operation_key)
+BEGIN SELECT RAISE(ABORT,'budget_account_pin_immutable'); END;
+CREATE TRIGGER core_budget_account_pin_update BEFORE UPDATE ON core_task_budget_account_pins
+BEGIN SELECT RAISE(ABORT,'budget_account_pin_immutable'); END;
+CREATE TRIGGER core_budget_account_pin_delete BEFORE DELETE ON core_task_budget_account_pins
+WHEN EXISTS (SELECT 1 FROM core_task_budget_reservations r WHERE r.operation_key=OLD.operation_key)
+BEGIN SELECT RAISE(ABORT,'budget_account_pin_immutable'); END;
+
 -- Verified usage metadata only; no second debit and no raw provider response.
 CREATE TABLE core_task_budget_settlements (
   operation_key TEXT PRIMARY KEY REFERENCES core_task_budget_reservations(operation_key) ON DELETE CASCADE,
