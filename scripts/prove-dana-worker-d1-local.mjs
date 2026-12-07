@@ -8,11 +8,11 @@ const require=createRequire(import.meta.url);
 const wranglerRequire=createRequire(require.resolve('wrangler/package.json'));
 const {Miniflare}=wranglerRequire('miniflare');
 const token=randomBytes(32).toString('hex');
-const mf=new Miniflare({modules:true,scriptPath:resolve('src/dana-sandbox-worker.js'),compatibilityDate:'2026-12-07',d1Databases:{DANA_SANDBOX_DB:'local-dana-synthetic-only'},bindings:{DANA_SANDBOX_QA_TOKEN_SHA256:createHash('sha256').update(token).digest('hex')}});
+const mf=new Miniflare({workers:[{name:'dana-local-qa',modules:true,scriptPath:resolve('src/dana-sandbox-worker.js'),compatibilityDate:'2026-12-07',d1Databases:{DANA_SANDBOX_DB:'00000000-0000-4000-8000-000000000001'},bindings:{DANA_SANDBOX_QA_TOKEN_SHA256:createHash('sha256').update(token).digest('hex')}}]});
 const origin='https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev';
 const auth={authorization:'Bearer '+token};
 try{
- const db=await mf.getD1Database('DANA_SANDBOX_DB');
+ const db=await mf.getD1Database('DANA_SANDBOX_DB','dana-local-qa');
  // Split only at top-level CREATE lines. Keep each trigger body intact.
  for(const file of ['0001_order_journal.sql','0002_notify_reconciliation.sql']){
   const sql=readFileSync(resolve('sandbox/dana/migrations',file),'utf8').replace(/^--[^\n]*\n/,'');
