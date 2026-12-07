@@ -15,6 +15,9 @@ function createSessionLookup(db,now){
   if(!(request instanceof Request)||request.method!=='POST')return null;
   const url=new URL(request.url);
   if(url.protocol!=='https:'||request.headers.get('Origin')!==url.origin)return null;
+  // Match the main application's Fetch Metadata defense in depth. Missing
+  // metadata remains compatible with trusted non-browser callers.
+  if(request.headers.get('Sec-Fetch-Site')==='cross-site')return null;
   const cookies=(request.headers.get('Cookie')||'').split(';').map(x=>x.trim());
   const matches=cookies.filter(x=>x.split('=',1)[0].trim()===COOKIE);
   if(matches.length!==1)return null;
