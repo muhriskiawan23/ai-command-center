@@ -36,7 +36,7 @@ jobs:
           set -euo pipefail
           qa_dir="$(mktemp -d "$RUNNER_TEMP/dana-qa.XXXXXX")"
           printf '%s\n' '{"name":"dana-runtime-qa","version":"1.0.0","private":true}' > "$qa_dir/package.json"
-          npm --prefix "$qa_dir" install --save-exact --ignore-scripts --no-audit --no-fund wrangler@4.165.0
+          npm --prefix "$qa_dir" install --save-exact --ignore-scripts --no-audit --no-fund wrangler@4.171.1
           echo "DANA_QA_DIR=$qa_dir" >> "$GITHUB_ENV"
       - name: Audit isolated tooling before native execution
         shell: bash
