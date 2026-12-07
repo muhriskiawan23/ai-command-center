@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes,createHash } from 'node:crypto';
 import worker from '../src/dana-sandbox-worker.js';
-import { verifyHosted } from '../scripts/prove-dana-worker-d1-hosted.mjs';
+import { verifyHosted, verifyDisabledCallbacks } from '../scripts/prove-dana-worker-d1-hosted.mjs';
 
 const token=randomBytes(32).toString('hex');
 const env={DANA_SANDBOX_QA_TOKEN_SHA256:createHash('sha256').update(token).digest('hex'),DANA_SANDBOX_DB:{prepare(){return{bind(){return{first:async()=>({invoice_ok:1,attempt_ok:1,evidence_ok:1})}}}}}};
@@ -35,4 +35,21 @@ test('unexpected health or unauthorized acceptance fails closed',async()=>{
   await assert.rejects(verifyHosted({fetcher:async()=>new Response(JSON.stringify({paymentEnabled:true}),{headers:{'cache-control':'no-store'}})}),/Unexpected health state/);
   const f=fixture();
   await assert.rejects(verifyHosted({fetcher:f.fetcher,token,authenticated:true}),/Authenticated QA status/);
+});
+
+test('disabled callbacks remain fail closed using local Worker fixture',async()=>{
+  let calls=0;
+  const fetcher=async(url,init)=>{
+    calls++;
+    assert.equal(new URL(url).origin,'https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev');
+    assert.equal(init.redirect,'error');
+    assert.equal(new Headers(init.headers).has('authorization'),false);
+    if(init.method==='POST') assert.equal(init.body,'{}');
+    return worker.fetch(new Request(url,init),{});
+  };
+  assert.deepEqual(await verifyDisabledCallbacks({fetcher}),{unsignedNotifyDenied:true,accountBindingDenied:true,checkoutReturnUnverified:true,paymentEnabled:false});
+  assert.equal(calls,3);
+});
+test('callback verifier rejects unexpected acceptance',async()=>{
+  await assert.rejects(verifyDisabledCallbacks({fetcher:async()=>new Response('OK',{status:200,headers:{'cache-control':'no-store'}})}),/Callback status/);
 });
