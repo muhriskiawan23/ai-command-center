@@ -23,6 +23,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          node --test tests/v3-app-staging-config.test.js
+          node --test tests/v3-app-staging-config.test.js tests/v3-staging-live-inventory.test.js
           node scripts/prepare-v3-app-staging.mjs
           git diff --exit-code -- wrangler.jsonc src/ public/
