@@ -74,6 +74,7 @@ export async function handleCoreTasksRequest(request, env, {getSession, now=()=>
     const limit=await env.CHAT_LIMITER.limit({key:'core-tasks:'+ownerId});
     if(!limit||typeof limit.success!=='boolean') throw Error('task_read_unavailable');
     if(!limit.success) return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
+    if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
     const projected=journals?await listJournalTasks(env.DB,ownerId):null;
     const tasks=[...(studio?await listStudioTasks(env.DB,ownerId,now()):[]),...(research?await listSavedResearchTasks(env.DB,ownerId,env.BOR_CORE_JOURNAL_READ_ENABLED==='true'):[]),...(projected?.tasks??[])];
     // Match the detail endpoint: never return owner metadata after the session
