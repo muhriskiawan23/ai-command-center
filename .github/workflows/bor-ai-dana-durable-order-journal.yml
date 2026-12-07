@@ -1,0 +1,29 @@
+name: BOR AI DANA durable order journal proof (NO DEPLOY)
+on:
+  push:
+    branches: ['integration/dana-durable-order-journal-20261207']
+  pull_request:
+    branches: ['integration/dana-sandbox-transport-20261207']
+    paths:
+      - 'src/dana-sandbox-order-journal.js'
+      - 'sandbox/dana/migrations/0001_order_journal.sql'
+      - 'tests/dana-sandbox-order-journal.test.mjs'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check src/dana-sandbox-order-journal.js
+      - run: node --test tests/dana-sandbox-order-journal.test.mjs tests/dana-sandbox-transport.test.js tests/dana-synthetic-settlement.test.mjs tests/dana-payment-contracts.test.js tests/dana-snap-signature.test.js tests/dana-sandbox-worker.test.js
