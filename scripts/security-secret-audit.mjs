@@ -18,6 +18,20 @@ const rules = [
 export function classify(text) {
   return rules.filter(([, re]) => re.test(text)).map(([name]) => name);
 }
+// Bounded raw-byte scan, not archive decompression or a complete binary audit.
+// Check both UTF-16 alignments and byte orders for recognizable embedded keys.
+export function classifyBytes(bytes) {
+  const found = new Set(classify(bytes.toString('utf8')));
+  for (const offset of [0, 1]) {
+    const length = (bytes.length - offset) & ~1;
+    if (length <= 0) continue;
+    const view = bytes.subarray(offset, offset + length);
+    for (const type of classify(view.toString('utf16le'))) found.add(type);
+    const swapped = Buffer.from(view).swap16();
+    for (const type of classify(swapped.toString('utf16le'))) found.add(type);
+  }
+  return [...found];
+}
 const MAX = 16 * 1024 * 1024;
 function git(args) {
   const p = spawnSync('git', args, {maxBuffer: MAX, encoding: 'utf8', stdio: ['ignore','pipe','pipe']});
@@ -31,7 +45,12 @@ function scanFile(path, counts, stats) {
   const st = lstatSync(path);
   if (!st.isFile() || st.size > MAX) {stats.unscanned++; return;}
   const bytes = readFileSync(path);
-  if (bytes.includes(0)) {stats.binary++; return;}
+  if (bytes.includes(0)) {
+    stats.binary++;
+    for (const type of classifyBytes(bytes)) counts[type] = (counts[type] || 0) + 1;
+    stats.binaryScanned++;
+    return;
+  }
   collect(counts, bytes.toString('utf8'));
   stats.textFiles++;
 }
@@ -65,7 +84,7 @@ async function scanHistory(counts, stats) {
 }
 export async function audit({history=false, build=false}={}) {
   const counts = Object.create(null);
-  const stats = {textFiles:0,binary:0,binaryDiffs:0,historyLines:0,unscanned:0};
+  const stats = {textFiles:0,binary:0,binaryScanned:0,binaryDiffs:0,historyLines:0,unscanned:0};
   for (const path of git(['ls-files','-z']).split('\0').filter(Boolean)) scanFile(path,counts,stats);
   if (build) scanDirectory('.wrangler/deploy',counts,stats);
   if (history) await scanHistory(counts,stats);
