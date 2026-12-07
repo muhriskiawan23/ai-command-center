@@ -377,6 +377,7 @@ function addCoreJournalDetail(item,task,active){
   const button=document.createElement("button"),output=document.createElement("span"),stepsView=document.createElement("div");
   stepsView.setAttribute("role","group");stepsView.setAttribute("aria-label","Status tiap langkah tercatat");
   button.type="button";button.textContent="Detail tugas";output.setAttribute("role","status");
+  let latestRevision=Number.isSafeInteger(task.revision)?task.revision:0,latestStatus=task.kind==="journal"?task.status:null;
   button.addEventListener("click",async()=>{
     const visible=()=>active()&&item.isConnected;
     if(!visible()||button.disabled)return;
@@ -399,6 +400,15 @@ function addCoreJournalDetail(item,task,active){
            ids.has(step.id)||!coreJournalCapabilities.has(step.capability)||!Object.hasOwn(coreJournalLabels,step.status))throw Error("invalid task step");
         ids.add(step.id);
       }
+      if(detail.revision<latestRevision||(detail.revision===latestRevision&&latestStatus!==null&&detail.status!==latestStatus)){
+        output.textContent="Status detail tidak konsisten. Muat ulang riwayat pekerjaan.";
+        return;
+      }
+      if(task.kind==="journal"){
+        const capabilities=new Set(detail.steps.map(step=>step.capability));
+        if(capabilities.size!==task.capabilities.length||!task.capabilities.every(cap=>capabilities.has(cap)))throw Error("invalid detail capabilities");
+      }
+      latestRevision=detail.revision;latestStatus=detail.status;
       const fragment=document.createDocumentFragment();
       detail.steps.forEach((step,index)=>{
         const line=document.createElement("span");line.style.display="block";
@@ -407,6 +417,7 @@ function addCoreJournalDetail(item,task,active){
       });
       stepsView.replaceChildren(fragment);
       output.textContent="Status tercatat: "+coreJournalLabels[detail.status]+" · "+detail.steps.length+" langkah";
+      if(task.kind==="journal")item.querySelector("strong").textContent=task.capabilities.map(cap=>coreCapabilityLabels[cap]).join(" → ")+" — "+coreJournalLabels[detail.status];
       button.textContent="Muat ulang detail";
     }catch{if(visible())output.textContent="Detail tugas tidak dapat dimuat.";}
     finally{if(visible())button.disabled=false;}
