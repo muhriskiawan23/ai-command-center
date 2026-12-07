@@ -72,7 +72,7 @@ jobs:
           fi
 
   hosted-public:
-    # Same-repository DANA branch only; public GET requests, no real credentials.
+    # Same-repository DANA branch only; public synthetic requests, no real credentials.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/dana-worker-d1-runtime-20261207'
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -91,3 +91,5 @@ jobs:
           node-version: '22'
       - name: Verify hosted public health and QA denial
         run: node scripts/prove-dana-worker-d1-hosted.mjs
+      - name: Verify disabled sandbox callbacks
+        run: node scripts/prove-dana-worker-d1-hosted.mjs --disabled-callbacks
