@@ -222,6 +222,30 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
   await expect(page.locator('#coreTasksCoverage')).toHaveText('');
   expect(app.aiCalls).toHaveLength(0);
  });
+ test('journal detail rejects older or inconsistent revisions and updates heading on confirmed progress',async({page,app,context})=>{
+  await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
+  await page.route('**/api/core/tasks',route=>route.fulfill({json:{version:1,sources:[{capability:'studio',status:'disabled'}],journalCoverage:{limit:8,truncated:false},tasks:[
+   {id:'workflow-1',workspaceId:'workspace-1',capability:'agent',capabilities:['research','forge'],kind:'journal',status:'awaiting_approval',revision:3,createdAt:100,updatedAt:100}
+  ]}}));
+  let calls=0;
+  await page.route('**/api/core/tasks/detail?*',route=>{
+   const n=++calls;
+   const revision=[2,3,4,3,5,5,6][n-1];
+   const status=['running','running','running','awaiting_approval','succeeded','running','succeeded'][n-1];
+   const steps=[{id:'research',capability:'research',status:'succeeded'},{id:'forge',capability:n===5?'studio':'forge',status:status==='succeeded'?'succeeded':status==='awaiting_approval'?'awaiting_approval':'running'}];
+   return route.fulfill({json:{version:1,task:{taskId:'workflow-1',revision,status,steps}}});
+  });
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
+  const list=page.locator('#coreTasksList'),heading=list.locator('strong'),group=list.getByRole('group',{name:'Status tiap langkah tercatat'}),button=list.getByRole('button',{name:/detail/i});
+  await expect(heading).toContainText('Menunggu persetujuan');
+  for(let i=0;i<2;i++){await button.click();await expect(list).toContainText('Status detail tidak konsisten. Muat ulang riwayat pekerjaan.');await expect(group).toBeEmpty();await expect(heading).toContainText('Menunggu persetujuan');}
+  await button.click();await expect(heading).toContainText('Berjalan');await expect(group).toContainText('BOR Forge — Berjalan');
+  await button.click();await expect(list).toContainText('Status detail tidak konsisten');await expect(group).toBeEmpty();await expect(heading).toContainText('Berjalan');
+  await button.click();await expect(list).toContainText('Detail tugas tidak dapat dimuat.');await expect(group).toBeEmpty();await expect(heading).toContainText('Berjalan');
+  await button.click();await expect(group).toContainText('BOR Forge — Berjalan');
+  await button.click();await expect(heading).toContainText('Berhasil');await expect(group).toContainText('BOR Forge — Berhasil');
+  expect(calls).toBe(7);expect(app.aiCalls).toHaveLength(0);
+ });
  test('invalid journal metadata fails closed and refresh accepts a corrected response',async({page,app,context})=>{
   await loginAs(context,app,{id:'tasks-owner',email:'tasks@example.test'});
   let calls=0;
