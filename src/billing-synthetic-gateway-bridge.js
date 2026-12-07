@@ -55,24 +55,38 @@ async function getOrder(db,orderId){
 }
 // Matches BOR AI's existing signed-in sessions (SHA-256 cookie token, expiry in seconds).
 // No browser-supplied userId, name or email is accepted as account proof.
-export async function resolveOfflineBillingSession(db,{sessionToken,nowMs}){
+async function lookupOfflineBillingSession(db,{sessionToken,nowMs}){
   requireTimestamp(nowMs);
   if(typeof sessionToken!=='string'||sessionToken.length<24||sessionToken.length>512)
     throw new Error('authentication_required');
   const tokenHash=await sha256Hex(sessionToken);
   const person=await db.prepare(
-    'SELECT users.id FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>?'
+    'SELECT users.id,sessions.created_at,sessions.expires_at FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>?'
   ).bind(tokenHash,Math.floor(nowMs/1000)).first();
-  if(!person?.id)throw new Error('authentication_required');
-  return person.id;
+  if(typeof person?.id!=='string'||!person.id||!Number.isSafeInteger(person.created_at)||!Number.isSafeInteger(person.expires_at))throw new Error('authentication_required');
+  return Object.freeze({id:person.id,createdAt:person.created_at,expiresAt:person.expires_at});
+}
+export async function resolveOfflineBillingSession(db,input){
+  return (await lookupOfflineBillingSession(db,input)).id;
+}
+// Keep the originally admitted session row pinned across awaited operations.
+// This is a reauthorization fence, not a transaction or a guarantee against revocation during a provider call.
+async function pinBillingSession(db,{sessionToken,nowMs,expectedUserId}){
+  const input={sessionToken,nowMs};
+  const initial=await lookupOfflineBillingSession(db,input);
+  if(expectedUserId!==undefined&&initial.id!==expectedUserId)throw new Error('authentication_required');
+  return {userId:initial.id,async recheck(){
+    const next=await lookupOfflineBillingSession(db,input);
+    if(next.id!==initial.id||next.createdAt!==initial.createdAt||next.expiresAt!==initial.expiresAt)throw new Error('authentication_required');
+  }};
 }
 // Quotes and amount are chosen by server-only policyForSku(), not a customer price.
 export async function startOfflineDuitkuCheckout({
-  db,sessionToken,sku,quoteId,orderId,nowMs,policyForSku,provider,merchantCode
+  db,sessionToken,expectedUserId,sku,quoteId,orderId,nowMs,policyForSku,provider,merchantCode
 }){
   requireTimestamp(nowMs);requireId(quoteId,'quote_id');requireId(orderId,'order_id');
   requireMerchant(merchantCode);requireProvider(provider,'createInvoice');
-  const userId=await resolveOfflineBillingSession(db,{sessionToken,nowMs});
+  const {userId,recheck}=await pinBillingSession(db,{sessionToken,nowMs,expectedUserId});
   if(!['basic','pro','topup'].includes(sku))throw new Error('unsupported_sku');
   // Existing orders always return their original locked quote, even after
   // its expiry or a pricing-policy update; never issue a second invoice.
@@ -80,6 +94,7 @@ export async function startOfflineDuitkuCheckout({
   if(existingOrder){
     if(existingOrder.user_id!==userId||existingOrder.quote_id!==quoteId||existingOrder.sku!==sku)
       throw new Error('order_idempotency_conflict');
+    await recheck();
     return Object.freeze({
       orderId,quoteId,status:existingOrder.provider_reference?'invoice_previously_issued':'invoice_creation_unknown',
       amountIdr:existingOrder.quoted_idr,reference:existingOrder.provider_reference,
@@ -94,11 +109,14 @@ export async function startOfflineDuitkuCheckout({
   // Pricing adapters may supply prices, never the authenticated identity or quote ID.
   if(Object.hasOwn(policy,'userId')||Object.hasOwn(policy,'quoteId'))
     throw new Error('invalid_server_pricing_identity');
+  await recheck();
   const quote=await createSyntheticBillingQuote(db,{...policy,quoteId,userId});
+  await recheck();
   const order=await createSyntheticBillingOrder(db,{orderId,quoteId,userId,nowMs});
   if(order.duplicate){
     const existing=await getOrder(db,orderId);
-    if(!existing||existing.user_id!==userId)throw new Error('order_owner_mismatch');
+    if(!existing||existing.user_id!==userId||existing.quote_id!==quoteId||existing.sku!==sku)throw new Error('order_owner_mismatch');
+    await recheck();
     // Never create another invoice after an ambiguous provider timeout.
     return Object.freeze({
       orderId,quoteId,status:existing.provider_reference?'invoice_previously_issued':'invoice_creation_unknown',
@@ -107,6 +125,7 @@ export async function startOfflineDuitkuCheckout({
     });
   }
   const amountIdr=String(quote.lockedIdr);
+  await recheck();
   const invoice=await provider.createInvoice({
     merchantCode,merchantOrderId:orderId,amount:amountIdr,paymentMethod:'BT',
     // Explicit SANDBOX-only customer identity avoids sending Google profile PII
@@ -124,6 +143,9 @@ export async function startOfflineDuitkuCheckout({
     await db.prepare("UPDATE billing_orders SET sandbox_payment_url=? WHERE id=? AND user_id=? AND status='pending' AND sandbox_payment_url IS NULL")
       .bind(invoice.paymentUrl,orderId,userId).run();
   }
+  // Retain the provider receipt for reconciliation even if the session was revoked during the call.
+  // A revoked caller must never receive the payment URL or order details.
+  await recheck();
   return Object.freeze({
     orderId,quoteId,sku,amountIdr:Number(amountIdr),reference:invoice.reference,
     paymentUrl:provider.sandboxV2TransportOnly===true?invoice.paymentUrl:null,
@@ -215,12 +237,14 @@ export async function verifyOfflineDuitkuCallback({
   });
 }
 export async function readOfflineCustomerOrder({
-  db,sessionToken,orderId,nowMs
+  db,sessionToken,expectedUserId,orderId,nowMs
 }){
-  const userId=await resolveOfflineBillingSession(db,{sessionToken,nowMs});
+  const {userId,recheck}=await pinBillingSession(db,{sessionToken,nowMs,expectedUserId});
   const order=await getOrder(db,orderId);
   if(!order||order.user_id!==userId)throw new Error('order_not_found');
+  await recheck();
   const wallet=await getBillingWalletAudit(db,userId);
+  await recheck();
   return Object.freeze({
     orderId:order.id,sku:order.sku,amountIdr:order.quoted_idr,
     status:order.status,availableCredits:wallet.availableCredits,
