@@ -88,3 +88,28 @@ test('context receipt cannot be synthesized from legacy acceptance alone',async 
 test('missing metering or non-completed provider status cannot establish success',async t=>{const {f,g}=await sent(t),d=f.db.prepare('SELECT * FROM core_local_openai_dispatches').get(),r=f.rows()[0];for(const status of ['cancelled','completed']){f.setResponse({object:'response',id:d.response_id,model:d.model_id,status,metadata:{bor_context_digest:r.prepared_digest,bor_dispatch_correlation:d.correlation},usage:null});await assert.rejects(observe(f,g),/context_receipt_unverified/);}await assert.rejects(finish(f),/context_receipt_unverified/);});
 test('changed durable context usage prevents settlement',async t=>{const {f,g}=await sent(t),o=await observe(f,g);await finish(f,o.evidenceRef);const before=f.counters();f.db.exec('UPDATE core_model_context_usage SET input_tokens=3,total_tokens=5');await assert.rejects(settle(f),/context_receipt_unverified/);assert.deepEqual(f.counters(),before);});
 test('unknown synthetic dispatch may record uncertainty but never success or settlement',async t=>{const f=await fixture(t),g=f.grant(),before=f.counters();await f.prepare(g);await f.record(g);f.setTransportHook(()=>{throw Error('fixture timeout');});await f.send(g);await assert.rejects(finish(f),/context_receipt_unverified/);assert.equal((await finish(f,'unknown','uncertain')).status,'reconciliation_required');await assert.rejects(settle(f),/settlement_evidence_unavailable/);assert.deepEqual(f.counters(),before);});
+
+test('consent withdrawn after grant prevents any context storage read',async t=>{
+ const f=await fixture(t),g=f.grant(),before=f.counters();
+ f.setConsent(false);
+ await assert.rejects(f.prepare(g),/context_unavailable/);
+ assert.equal(f.reads(),0);assert.equal(f.rows()[0].prepared_digest,null);
+ assert.equal(f.providerReads(),0);assert.deepEqual(f.counters(),before);
+});
+test('consent withdrawn during artifact read prevents context disclosure and rolls back preparation',async t=>{
+ const f=await fixture(t),g=f.grant(),before=f.counters();
+ f.setHook(()=>f.setConsent(false));
+ await assert.rejects(f.prepare(g),/context_unavailable/);
+ assert.equal(f.reads(),1);assert.equal(f.rows()[0].prepared_digest,null);
+ assert.equal(f.providerReads(),0);assert.deepEqual(f.counters(),before);
+});
+test('consent is checked again after the preparation write before returning context',async t=>{
+ const f=await fixture(t),g=f.grant(),before=f.counters();
+ // A synthetic trusted policy adapter observes consent withdrawal at the
+ // SQL write boundary. No real network or account is involved.
+ f.db.function('withdraw_context_consent',()=>{f.setConsent(false);return 1;});
+ f.db.exec("CREATE TRIGGER withdraw_consent AFTER UPDATE OF prepared_digest ON core_model_context_grants BEGIN SELECT withdraw_context_consent(); END;");
+ await assert.rejects(f.prepare(g),/context_unavailable/);
+ assert.equal(f.rows()[0].prepared_digest,null);
+ assert.equal(f.providerReads(),0);assert.deepEqual(f.counters(),before);
+});
