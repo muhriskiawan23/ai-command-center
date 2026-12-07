@@ -527,3 +527,39 @@ test('revocation during provider call retains receipt but suppresses customer re
     assert.equal(h.calls.filter(x=>x==='createInvoice').length,1);
   }finally{h.close()}
 });
+
+test('atomic SQL session predicate denies a revocation between recheck and write',async()=>{
+  for(const table of ['billing_quotes','billing_orders']){
+    const h=await harness();try{
+      const tokenHash=await sha256Hex(tokenA),original=h.db.prepare;
+      let intercepted=false;
+      h.db.prepare=sql=>{
+        const stmt=original(sql);
+        if(!sql.startsWith('INSERT INTO '+table+'('))return stmt;
+        return {...stmt,bind(...args){
+          const bound=stmt.bind(...args);
+          return {...bound,async run(){
+            intercepted=true;
+            h.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash);
+            return bound.run();
+          }};
+        }};
+      };
+      await assert.rejects(()=>h.start(),/authentication_required/);
+      assert.equal(intercepted,true);
+      assert.equal(h.count('billing_orders'),0);
+      assert.equal(h.count('billing_quotes'),table==='billing_quotes'?0:1);
+      assert.deepEqual(h.calls,[]);
+    }finally{h.close()}
+  }
+});
+test('elapsed session expiry at pricing boundary prevents checkout without relying on request-start clock',async()=>{
+  const h=await harness();try{
+    let at=now;
+    await assert.rejects(()=>h.start({clock:()=>at,policyForSku:async(sku,time)=>{
+      const policy=await h.policyForSku(sku,time);at=now+900000;return policy;
+    }}),/authentication_required/);
+    assert.equal(h.count('billing_quotes'),0);assert.equal(h.count('billing_orders'),0);
+    assert.deepEqual(h.calls,[]);
+  }finally{h.close()}
+});

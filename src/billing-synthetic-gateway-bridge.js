@@ -64,29 +64,33 @@ async function lookupOfflineBillingSession(db,{sessionToken,nowMs}){
     'SELECT users.id,sessions.created_at,sessions.expires_at FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>?'
   ).bind(tokenHash,Math.floor(nowMs/1000)).first();
   if(typeof person?.id!=='string'||!person.id||!Number.isSafeInteger(person.created_at)||!Number.isSafeInteger(person.expires_at))throw new Error('authentication_required');
-  return Object.freeze({id:person.id,createdAt:person.created_at,expiresAt:person.expires_at});
+  return Object.freeze({id:person.id,createdAt:person.created_at,expiresAt:person.expires_at,tokenHash});
 }
 export async function resolveOfflineBillingSession(db,input){
   return (await lookupOfflineBillingSession(db,input)).id;
 }
 // Keep the originally admitted session row pinned across awaited operations.
 // This is a reauthorization fence, not a transaction or a guarantee against revocation during a provider call.
-async function pinBillingSession(db,{sessionToken,nowMs,expectedUserId}){
-  const input={sessionToken,nowMs};
-  const initial=await lookupOfflineBillingSession(db,input);
+async function pinBillingSession(db,{sessionToken,nowMs,expectedUserId,clock=()=>nowMs,databaseClock=false}){
+  const initial=await lookupOfflineBillingSession(db,{sessionToken,nowMs});
   if(expectedUserId!==undefined&&initial.id!==expectedUserId)throw new Error('authentication_required');
+  let last=nowMs;
   return {userId:initial.id,async recheck(){
-    const next=await lookupOfflineBillingSession(db,input);
+    const at=clock();
+    if(!Number.isSafeInteger(at)||at<last)throw new Error('authentication_required');
+    last=at;
+    const next=await lookupOfflineBillingSession(db,{sessionToken,nowMs:at});
     if(next.id!==initial.id||next.createdAt!==initial.createdAt||next.expiresAt!==initial.expiresAt)throw new Error('authentication_required');
+    return Object.freeze({userId:initial.id,tokenHash:initial.tokenHash,createdAt:initial.createdAt,expiresAt:initial.expiresAt,checkedAt:Math.floor(at/1000),databaseClock});
   }};
 }
 // Quotes and amount are chosen by server-only policyForSku(), not a customer price.
 export async function startOfflineDuitkuCheckout({
-  db,sessionToken,expectedUserId,sku,quoteId,orderId,nowMs,policyForSku,provider,merchantCode
+  db,sessionToken,expectedUserId,sku,quoteId,orderId,nowMs,clock,databaseClock=false,policyForSku,provider,merchantCode
 }){
   requireTimestamp(nowMs);requireId(quoteId,'quote_id');requireId(orderId,'order_id');
   requireMerchant(merchantCode);requireProvider(provider,'createInvoice');
-  const {userId,recheck}=await pinBillingSession(db,{sessionToken,nowMs,expectedUserId});
+  const {userId,recheck}=await pinBillingSession(db,{sessionToken,nowMs,expectedUserId,clock,databaseClock});
   if(!['basic','pro','topup'].includes(sku))throw new Error('unsupported_sku');
   // Existing orders always return their original locked quote, even after
   // its expiry or a pricing-policy update; never issue a second invoice.
@@ -109,10 +113,10 @@ export async function startOfflineDuitkuCheckout({
   // Pricing adapters may supply prices, never the authenticated identity or quote ID.
   if(Object.hasOwn(policy,'userId')||Object.hasOwn(policy,'quoteId'))
     throw new Error('invalid_server_pricing_identity');
-  await recheck();
-  const quote=await createSyntheticBillingQuote(db,{...policy,quoteId,userId});
-  await recheck();
-  const order=await createSyntheticBillingOrder(db,{orderId,quoteId,userId,nowMs});
+  const quoteFence=await recheck();
+  const quote=await createSyntheticBillingQuote(db,{...policy,quoteId,userId,sessionFence:quoteFence});
+  const orderFence=await recheck();
+  const order=await createSyntheticBillingOrder(db,{orderId,quoteId,userId,nowMs,sessionFence:orderFence});
   if(order.duplicate){
     const existing=await getOrder(db,orderId);
     if(!existing||existing.user_id!==userId||existing.quote_id!==quoteId||existing.sku!==sku)throw new Error('order_owner_mismatch');
@@ -237,9 +241,9 @@ export async function verifyOfflineDuitkuCallback({
   });
 }
 export async function readOfflineCustomerOrder({
-  db,sessionToken,expectedUserId,orderId,nowMs
+  db,sessionToken,expectedUserId,orderId,nowMs,clock,databaseClock=false
 }){
-  const {userId,recheck}=await pinBillingSession(db,{sessionToken,nowMs,expectedUserId});
+  const {userId,recheck}=await pinBillingSession(db,{sessionToken,nowMs,expectedUserId,clock,databaseClock});
   const order=await getOrder(db,orderId);
   if(!order||order.user_id!==userId)throw new Error('order_not_found');
   await recheck();
