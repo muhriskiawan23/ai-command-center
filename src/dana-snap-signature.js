@@ -31,7 +31,7 @@ export async function importDanaMerchantPrivateKey(pem) {
 // Deliberately conservative JSON subset: reject duplicate keys, ambiguous escapes,
 // reordered numeric keys and other spellings differing from JSON.stringify.
 // Revisit compatibility against actual DANA sandbox signed fixtures before wiring.
-function strictMinify(raw) {
+export function strictMinify(raw) {
   requireValue(typeof raw==='string' && raw.length<=MAX_BODY && enc.encode(raw).length<=MAX_BODY);
   let quoted=false,escaped=false,min='';
   for(const ch of raw) {
