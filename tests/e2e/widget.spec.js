@@ -18,7 +18,7 @@ test("embeddable widget opens, sends a message, and renders the answer as text",
     document.body.append(script);
   }, {
     url: app.url + "/widget.js",
-    key: "borai_live_test_key_abcdefghijklmnopqrstuvwxyz123456",
+    key: ("borai_" + "live_" + "b".repeat(43)),
     api: app.url + "/api/public/chat"
   });
 

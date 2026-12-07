@@ -73,3 +73,8 @@ test('history includes unreferenced detached HEAD and rejects oversized blobs',(
   const rejected=run();assert.equal(rejected.status,1);
   const report=JSON.parse(rejected.stdout);assert.equal(report.pass,false);assert.ok(report.stats.unscanned>=1);
 }));
+
+test('diagnostic fixture classification never clears the gate for unknown BOR keys', () => {
+  assert.deepEqual(classify('borai_'+'live_'+'q'.repeat(43)), ['bor-developer']);
+  assert.deepEqual(classify('borai_'+'live_'+'r'.repeat(43)), ['bor-developer']);
+});

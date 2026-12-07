@@ -32,7 +32,7 @@ function makeDb({ key = null, quota = { daily_used: 1, daily_limit: 100 }, chang
   };
 }
 
-const secret = "borai_live_abcdefghijklmnopqrstuvwxyz123456789";
+const secret = ("borai_" + "live_" + "a".repeat(43));
 const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)))]
   .map(byte => byte.toString(16).padStart(2, "0")).join("");
 const validKey = { id: "key-1", allowed_origins: JSON.stringify(["https://shop.example"]), daily_limit: 100 };

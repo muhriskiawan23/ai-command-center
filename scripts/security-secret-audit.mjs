@@ -4,6 +4,7 @@ import { readFileSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
 
 const rules = [
   ['bor-developer', /borai_live_[A-Za-z0-9_-]{30,128}/],
@@ -15,8 +16,24 @@ const rules = [
   ['payment-live', /(?:sk_live_|Mid-server-)[A-Za-z0-9_-]{20,}/],
   ['private-key', /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s*\r?\n[A-Za-z0-9+/=]{32,}/],
 ];
+// Diagnostic classification only. Both known test fixtures and unknown keys block the gate.
+// Digests pin the two historical literals independently identified in mocked widget tests.
+const knownWidgetFixtureDigests = new Set([
+  '5d5e698cc94b68dcf5bad0b54523588dbaa1aa283f76718e35a97e35cba442f3',
+  '05781aaad772b56a303a08c27718f021c4fe2165fa9596067f55301e7d675c65',
+]);
 export function classify(text) {
-  return rules.filter(([, re]) => re.test(text)).map(([name]) => name);
+  const out = [];
+  for (const [name, re] of rules) {
+    if (name !== 'bor-developer') { if (re.test(text)) out.push(name); continue; }
+    const kinds = new Set();
+    for (const match of text.matchAll(new RegExp(re.source, 'g'))) {
+      const digest = createHash('sha256').update(match[0]).digest('hex');
+      kinds.add(knownWidgetFixtureDigests.has(digest) ? 'bor-developer-known-widget-fixture' : name);
+    }
+    out.push(...kinds);
+  }
+  return out;
 }
 // Bounded raw-byte scan, not archive decompression or a complete binary audit.
 // Check both UTF-16 alignments and byte orders for recognizable embedded keys.
