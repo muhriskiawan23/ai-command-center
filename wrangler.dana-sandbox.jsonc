@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "bor-ai-dana-sandbox",
   "main": "src/dana-sandbox-worker.js",
-  "compatibility_date": "2026-12-07",
+  "compatibility_date": "2026-11-25",
   "workers_dev": true,
   "preview_urls": false,
   "observability": {

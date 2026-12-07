@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, {DANA_SANDBOX_ORIGIN} from '../src/dana-sandbox-worker.js';
+import worker from '../src/dana-sandbox-worker.js';
+const DANA_SANDBOX_ORIGIN='https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev';
 const request = (path, init) => worker.fetch(new Request(DANA_SANDBOX_ORIGIN + path, init));
 test('health is explicit about disabled payment and binding', async () => {
   const r=await request('/health');

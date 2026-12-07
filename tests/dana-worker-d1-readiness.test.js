@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,createHash} from 'node:crypto';
-import worker,{DANA_SANDBOX_ORIGIN} from '../src/dana-sandbox-worker.js';
+import worker from '../src/dana-sandbox-worker.js';
+const DANA_SANDBOX_ORIGIN='https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev';
 const token=randomBytes(32).toString('hex');
 const hash=createHash('sha256').update(token).digest('hex');
 const path='/internal/d1-readiness';

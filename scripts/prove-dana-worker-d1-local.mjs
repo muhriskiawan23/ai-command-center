@@ -8,7 +8,7 @@ const require=createRequire(import.meta.url);
 const wranglerRequire=createRequire(require.resolve('wrangler/package.json'));
 const {Miniflare,convertV4MiniflareOptions}=wranglerRequire('miniflare');
 const token=randomBytes(32).toString('hex');
-const mf=new Miniflare(convertV4MiniflareOptions({name:'dana-local-qa',modules:true,scriptPath:resolve('src/dana-sandbox-worker.js'),compatibilityDate:'2026-12-07',d1Databases:{DANA_SANDBOX_DB:'00000000-0000-4000-8000-000000000001'},bindings:{DANA_SANDBOX_QA_TOKEN_SHA256:createHash('sha256').update(token).digest('hex')}}));
+const mf=new Miniflare(convertV4MiniflareOptions({name:'dana-local-qa',modules:true,scriptPath:resolve('src/dana-sandbox-worker.js'),compatibilityDate:'2026-11-25',d1Databases:{DANA_SANDBOX_DB:'00000000-0000-4000-8000-000000000001'},bindings:{DANA_SANDBOX_QA_TOKEN_SHA256:createHash('sha256').update(token).digest('hex')}}));
 const origin='https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev';
 const auth={authorization:'Bearer '+token};
 try{

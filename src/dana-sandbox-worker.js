@@ -1,5 +1,5 @@
 // Isolated DANA onboarding boundary. No payments or network; optional read-only QA.
-export const DANA_SANDBOX_ORIGIN = 'https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev';
+const DANA_SANDBOX_ORIGIN = 'https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev';
 const commonHeaders = Object.freeze({
   'cache-control': 'no-store',
   'referrer-policy': 'no-referrer',
