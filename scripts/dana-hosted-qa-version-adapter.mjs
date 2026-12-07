@@ -62,6 +62,8 @@ export function makeVersionAdapter({accountId,apiToken,source,authorized=false,f
       const v=await request('/versions','POST',form);
       check(uuid(v?.id)&&v.id!==baseline.version,'Candidate ID missing');candidate=v.id;
       await verifyCandidate();check(soleVersion(await read('/deployments'))===baseline.version,'Concurrent deployment detected');
+      const s=await read('/script-settings'),o=s?.observability,u=await read('/subdomain');
+      check(s?.logpush===false&&(s.tail_consumers===null||Array.isArray(s.tail_consumers)&&s.tail_consumers.length===0)&&o?.enabled===false&&o?.logs?.enabled===false&&o?.logs?.invocation_logs===false&&o?.traces?.enabled===false&&o?.redact_query_string===true&&u?.enabled===true&&u?.previews_enabled===false,'Logging or preview gate changed');
       check(Date.now()<expiresAt-30000,'Insufficient QA window');
       mayHaveDeployed=true;await deploy(candidate);
     },
