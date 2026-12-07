@@ -20,10 +20,10 @@ function fixture({afterRead=()=>{},onLimit=()=>{},nextSession=()=>({id:'u1'})}={
 }
 for(const source of ['studio','research','journal-list','journal-detail'])test('revoked session during '+source+' never receives task metadata',async()=>{
  let revoked=false;const f=fixture({afterRead:s=>{if(s===source)revoked=true;},nextSession:()=>revoked?null:{id:'u1'}});
- const r=await f.run();assert.equal(r.status,401);assert.equal(r.headers.get('cache-control'),'no-store');assert.doesNotMatch(await r.text(),/private-|workspaceId|capabilities|journalCoverage/);assert.equal(f.authCalls(),3);
+ const r=await f.run();assert.equal(r.status,401);assert.equal(r.headers.get('cache-control'),'no-store');assert.doesNotMatch(await r.text(),/private-|workspaceId|capabilities|journalCoverage/);const order=['journal-list','journal-detail','studio','research'];assert.deepEqual(f.calls,order.slice(0,order.indexOf(source)+1));assert.equal(f.authCalls(),3+order.indexOf(source));
 });
 test('changed identity during projection denies response',async()=>{
- let changed=false;const f=fixture({afterRead:()=>{changed=true;},nextSession:()=>({id:changed?'u2':'u1'})});const r=await f.run();assert.equal(r.status,401);assert.doesNotMatch(await r.text(),/private-/);assert.deepEqual(f.scopes,['u1','u1','u1','u1']);
+ let changed=false;const f=fixture({afterRead:()=>{changed=true;},nextSession:()=>({id:changed?'u2':'u1'})});const r=await f.run();assert.equal(r.status,401);assert.doesNotMatch(await r.text(),/private-/);assert.deepEqual(f.scopes,['u1']);
 });
 test('mutable session object cannot switch owner during async limiter or read',async()=>{
  const f=fixture({onLimit:u=>{u.id='u2';},nextSession:u=>u});const r=await f.run();assert.equal(r.status,401);assert.deepEqual(f.scopes,[]);assert.doesNotMatch(await r.text(),/private-/);
@@ -32,7 +32,7 @@ test('session recheck failure is non-cacheable sanitized 503',async()=>{
  const f=fixture({nextSession:()=>{throw Error('private-auth-error');}});const r=await f.run();assert.equal(r.status,503);assert.equal(r.headers.get('cache-control'),'no-store');assert.doesNotMatch(await r.text(),/private-/);
 });
 test('same principal receives bounded projection of all seven capabilities',async()=>{
- const f=fixture();const r=await f.run();assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal(f.authCalls(),3);const data=await r.json();assert.equal(data.tasks.length,3);assert.deepEqual(new Set(data.tasks[0].capabilities),new Set(['chat','research','memory','automations','agent','forge','studio']));assert.deepEqual(f.scopes,['u1','u1','u1','u1']);
+ const f=fixture();const r=await f.run();assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal(f.authCalls(),6);const data=await r.json();assert.equal(data.tasks.length,3);assert.deepEqual(new Set(data.tasks[0].capabilities),new Set(['chat','research','memory','automations','agent','forge','studio']));assert.deepEqual(f.scopes,['u1','u1','u1','u1']);
 });
 test('disabled sources preserve no-storage behavior and avoid extra session query',async()=>{
  const f=fixture();const r=await f.run({BOR_IMAGE_CHAT_HISTORY_ENABLED:'false',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'false',BOR_CORE_JOURNAL_LIST_ENABLED:'false'});assert.equal(r.status,200);assert.deepEqual((await r.json()).tasks,[]);assert.equal(f.authCalls(),1);assert.deepEqual(f.calls,[]);
