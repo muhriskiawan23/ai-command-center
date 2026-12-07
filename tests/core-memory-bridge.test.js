@@ -30,3 +30,28 @@ test('invalid user, state or rendering result fails without returning memory',as
 test('storage failure propagates to existing chat failure handler; no rendering',async()=>{
  await assert.rejects(readCoreMemory({principal,readState:async()=>{throw Error('synthetic storage failure');},renderContext:()=>{throw Error('unexpected render');}}),/synthetic storage failure/);
 });
+
+test('runtime fence suppresses context if session revoked before second read',async()=>{
+ let reads=0;
+ const result=await readCoreMemory({principal,readState:async()=>{reads++;return {available:true,enabled:true,items:[{content:'private fixture'}]};},reauthorize:async()=>false,renderContext:()=>{throw Error('unexpected render');}});
+ assert.deepEqual(result,empty);assert.equal(reads,1);
+});
+test('runtime fence suppresses disabled or changed memory snapshot',async()=>{
+ for(const second of [{available:true,enabled:false,items:[]},{available:true,enabled:true,items:[]},{available:true,enabled:true,items:[{content:'replacement'}]}]){
+  let reads=0;
+  const r=await readCoreMemory({principal,readState:async()=>++reads===1?{available:true,enabled:true,items:[{content:'private fixture'}]}:second,reauthorize:async()=>true,renderContext:()=>{throw Error('unexpected render');}});
+  assert.equal(r.context,'');assert.equal(r.enabled,false);assert.equal(reads,2);
+ }
+});
+test('runtime fence rechecks principal after second snapshot and permits unchanged snapshot',async()=>{
+ for(const allow of [false,true]){
+  let reads=0,checks=0,renders=0;
+  const result=await readCoreMemory({principal,readState:async id=>{assert.equal(id,'user-a');reads++;return {available:true,enabled:true,items:[{content:'fixture'}]};},reauthorize:async id=>{assert.equal(id,'user-a');return ++checks===1||allow;},renderContext:()=>{renders++;return 'verified';}});
+  assert.equal(result.context,allow?'verified':'');assert.equal(reads,2);assert.equal(checks,2);assert.equal(renders,allow?1:0);
+ }
+});
+test('runtime fence pins owner despite mutable principal object',async()=>{
+ const actor={...principal};let reads=0;
+ const result=await readCoreMemory({principal:actor,readState:async id=>{assert.equal(id,'user-a');reads++;return {available:true,enabled:true,items:[]};},reauthorize:async()=>{actor.subjectId='other';return true;},renderContext:()=>{throw Error('unexpected render');}});
+ assert.deepEqual(result,empty);assert.equal(reads,2);
+});

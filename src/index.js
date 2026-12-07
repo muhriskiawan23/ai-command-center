@@ -2157,6 +2157,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           const memory = await readCoreMemory({
             principal: { kind: "user", subjectId: user.id },
             readState: id => getMemoryState(env, id),
+            reauthorize: async id => (await getSession(request, env))?.id === id,
             renderContext: buildMemoryBlock
           });
           if (rememberText !== null) {
