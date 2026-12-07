@@ -15,16 +15,33 @@ export function buildTaskPlan(steps, maxSteps = 64) {
     byId.set(step.id,Object.freeze({id:step.id,capability:step.capability,action:step.action,
       dependsOn:Object.freeze([...step.dependsOn])}));
   }
-  for (const step of byId.values())
-    if (step.dependsOn.some(id=>!byId.has(id)||id===step.id)) throw new TypeError('invalid_plan_dependency');
-  const remaining = new Set(byId.keys());
-  const ordered = [];
-  const batches = [];
-  while (remaining.size) {
-    const ready = [...remaining].filter(id=>byId.get(id).dependsOn.every(dep=>!remaining.has(dep))).sort();
-    if (!ready.length) throw new TypeError('cyclic_plan');
-    for (const id of ready) { remaining.delete(id); ordered.push(byId.get(id)); }
-    batches.push(Object.freeze(ready));
+  // Process each dependency edge once rather than scanning every remaining
+  // step at every layer. Preserve deterministic lexical ordering per layer.
+  const indegree=new Map(),dependents=new Map();
+  for(const id of byId.keys())dependents.set(id,[]);
+  for(const step of byId.values()){
+    indegree.set(step.id,step.dependsOn.length);
+    for(const dep of step.dependsOn){
+      if(dep===step.id||!byId.has(dep))throw new TypeError('invalid_plan_dependency');
+      dependents.get(dep).push(step.id);
+    }
   }
+  const ordered=[],batches=[];
+  let ready=[...byId.keys()].filter(id=>indegree.get(id)===0);
+  while(ready.length){
+    ready.sort();
+    const next=[];
+    for(const id of ready){
+      ordered.push(byId.get(id));
+      for(const child of dependents.get(id)){
+        const count=indegree.get(child)-1;
+        indegree.set(child,count);
+        if(count===0)next.push(child);
+      }
+    }
+    batches.push(Object.freeze(ready));
+    ready=next;
+  }
+  if(ordered.length!==byId.size)throw new TypeError('cyclic_plan');
   return Object.freeze({version:1,steps:Object.freeze(ordered),dependencyLayers:Object.freeze(batches)});
 }

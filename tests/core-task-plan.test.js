@@ -30,3 +30,34 @@ test('independent dependencies are structural candidates not concurrency permiss
  const p=buildTaskPlan([step('z','chat'),step('a','forge')]);
  assert.deepEqual(p.dependencyLayers,[['a','z']]);assert.equal(p.execute,undefined);
 });
+
+test('maximum dense plan preserves deterministic layers and input independence',()=>{
+ const nodes=Array.from({length:64},(_,i)=>'s'+String(i).padStart(2,'0'));
+ const graph=nodes.map((name,i)=>step(name,['chat','research','memory','automations','agent','forge','studio'][i%7],nodes.slice(0,i)));
+ const expected=nodes.map(x=>[x]);
+ assert.deepEqual(buildTaskPlan(graph).dependencyLayers,expected);
+ assert.deepEqual(buildTaskPlan([...graph].reverse()).dependencyLayers,expected);
+ assert.deepEqual(buildTaskPlan(graph).steps.map(s=>s.id),nodes);
+});
+test('wide fan-in and fan-out preserve layer boundaries',()=>{
+ const roots=Array.from({length:31},(_,i)=>'r'+String(i).padStart(2,'0'));
+ const leaves=Array.from({length:32},(_,i)=>'l'+String(i).padStart(2,'0'));
+ const graph=[...leaves.map(x=>step(x,'studio',['join'])),step('join','research',roots),...roots.map(x=>step(x,'chat'))];
+ assert.deepEqual(buildTaskPlan(graph).dependencyLayers,[roots,['join'],leaves]);
+});
+test('disconnected cycle cannot return a partial plan',()=>{
+ assert.throws(()=>buildTaskPlan([step('free','chat'),step('a','research',['b']),step('b','studio',['a'])]),/cyclic_plan/);
+});
+test('new planner matches reference layer semantics for deterministic generated DAGs',()=>{
+ let seed=7123;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/2**32;};
+ for(let k=0;k<100;k++){
+  const n=1+Math.floor(random()*64),ids=Array.from({length:n},(_,i)=>'node'+i);
+  const graph=ids.map((id,i)=>step(id,'agent',ids.slice(0,i).filter(()=>random()<0.2)));
+  const remaining=new Map(graph.map(x=>[x.id,x])),layers=[];
+  while(remaining.size){
+   const ready=[...remaining.values()].filter(x=>x.dependsOn.every(dep=>!remaining.has(dep))).map(x=>x.id).sort();
+   assert.ok(ready.length);layers.push(ready);for(const id of ready)remaining.delete(id);
+  }
+  assert.deepEqual(buildTaskPlan([...graph].reverse()).dependencyLayers,layers);
+ }
+});
