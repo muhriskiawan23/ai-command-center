@@ -1,0 +1,30 @@
+name: BOR AI DANA sandbox endpoint foundation (NO DEPLOY)
+on:
+  push:
+    branches: ['integration/dana-sandbox-endpoint-foundation-20261207']
+  pull_request:
+    branches: ['security/core-billing-session-fence-20261207']
+    paths:
+      - 'src/dana-sandbox-worker.js'
+      - 'tests/dana-sandbox-worker.test.js'
+      - 'wrangler.dana-sandbox.jsonc'
+      - '.github/workflows/bor-ai-dana-sandbox-endpoint-proof.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check src/dana-sandbox-worker.js
+      - run: node --test tests/dana-sandbox-worker.test.js
