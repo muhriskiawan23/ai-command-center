@@ -106,7 +106,7 @@ function batchGit(args, input, maxBuffer=MAX) {
   if (p.status !== 0 || p.error) throw Error('git_blob_scan_incomplete');
   return p.stdout;
 }
-function scanHistoryBlobs(counts, stats) {
+function scanHistoryBlobs(counts, stats, diagnostic) {
   const ids = batchGit(['rev-list','--objects','--no-object-names','--all','HEAD'], '').toString('ascii').trim().split('\n');
   if (!ids.length || ids.length > 100000 || ids.some(id=>! /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))) throw Error('git_blob_inventory_incomplete');
   const unique = [...new Set(ids)];
@@ -137,10 +137,14 @@ function scanHistoryBlobs(counts, stats) {
       const end=output.indexOf(10,offset);
       if (end<0 || output.toString('ascii',offset,end)!==`${b.id} blob ${b.size}` || output[end+1+b.size]!==10) throw Error('git_blob_frame_invalid');
       const bytes=output.subarray(end+1,end+1+b.size);
-      if (bytes.includes(0)) {
-        stats.historyBinaryBlobs++;
-        for (const type of classifyBytes(bytes)) counts[type]=(counts[type]||0)+1;
-      } else collect(counts,bytes.toString('utf8'));
+      const binary=bytes.includes(0);
+      if (binary) stats.historyBinaryBlobs++;
+      const kinds=binary?classifyBytes(bytes):classify(bytes.toString('utf8'));
+      for (const type of kinds) counts[type]=(counts[type]||0)+1;
+      if (diagnostic && kinds.includes('bor-developer')) {
+        if (diagnostic.unknownBorBlobIds.length<64) diagnostic.unknownBorBlobIds.push(b.id);
+        else diagnostic.truncated=true;
+      }
       stats.historyBlobs++;
       stats.historyBlobBytes+=b.size;
       offset=end+2+b.size;
@@ -148,19 +152,21 @@ function scanHistoryBlobs(counts, stats) {
     if (offset!==output.length) throw Error('git_blob_frame_invalid');
   }
 }
-export async function audit({history=false, build=false}={}) {
+export async function audit({history=false, build=false, historyLocations=false}={}) {
+  if (historyLocations && !history) throw Error('invalid_arguments');
+  const diagnostic=historyLocations?{unknownBorBlobIds:[],truncated:false}:null;
   const counts = Object.create(null);
   const stats = {textFiles:0,binary:0,binaryScanned:0,binaryDiffs:0,historyLines:0,historyBlobs:0,historyBinaryBlobs:0,historyBlobBytes:0,unscanned:0};
   for (const path of git(['ls-files','-z']).split('\0').filter(Boolean)) scanFile(path,counts,stats);
   if (build) scanDirectory('.wrangler/deploy',counts,stats);
-  if (history) { await scanHistory(counts,stats); scanHistoryBlobs(counts,stats); }
-  return {counts,stats,history,build,pass:Object.keys(counts).length===0 && stats.unscanned===0};
+  if (history) { await scanHistory(counts,stats); scanHistoryBlobs(counts,stats,diagnostic); }
+  return {counts,stats,history,build,...(diagnostic?{diagnostic}:{}),pass:Object.keys(counts).length===0 && stats.unscanned===0};
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     const args=process.argv.slice(2);
-    if(args.some(x=>!['--history','--build'].includes(x))) throw Error('invalid_arguments');
-    const result=await audit({history:args.includes('--history'),build:args.includes('--build')});
+    if(args.some(x=>!['--history','--build','--history-locations'].includes(x))) throw Error('invalid_arguments');
+    const result=await audit({history:args.includes('--history'),build:args.includes('--build'),historyLocations:args.includes('--history-locations')});
     console.log(JSON.stringify(result));
     if(!result.pass)process.exitCode=1;
   } catch {

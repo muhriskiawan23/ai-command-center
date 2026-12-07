@@ -78,3 +78,16 @@ test('diagnostic fixture classification never clears the gate for unknown BOR ke
   assert.deepEqual(classify('borai_'+'live_'+'q'.repeat(43)), ['bor-developer']);
   assert.deepEqual(classify('borai_'+'live_'+'r'.repeat(43)), ['bor-developer']);
 });
+
+test('opt-in historical diagnostics return only bounded Git blob IDs, never matched values or paths',()=>fixture(({cwd,git,run})=>{
+  const key='borai_'+'live_'+'w'.repeat(43);
+  const path=join(cwd,'private-diagnostic.bin');
+  writeFileSync(path,Buffer.from(key,'utf16le'));git('add','.');git('commit','-qm','fixture');
+  const blob=git('rev-parse','HEAD:private-diagnostic.bin');
+  unlinkSync(path);git('add','.');git('commit','-qm','removed');
+  const normal=run();assert.equal(normal.status,1);assert.equal(JSON.parse(normal.stdout).diagnostic,undefined);
+  const result=spawnSync(process.execPath,[scanner,'--history','--history-locations'],{cwd,encoding:'utf8'});
+  assert.equal(result.status,1);const report=JSON.parse(result.stdout);
+  assert.deepEqual(report.diagnostic,{unknownBorBlobIds:[blob],truncated:false});
+  assert.equal(report.pass,false);assert.ok(!result.stdout.includes(key));assert.ok(!result.stdout.includes('private-diagnostic.bin'));
+}));
