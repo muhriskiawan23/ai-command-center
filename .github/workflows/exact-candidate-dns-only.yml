@@ -1,0 +1,31 @@
+name: Exact candidate DNS-only proof (NO DEPLOY)
+on:
+  push:
+    branches: [validation/exact-candidate-dns-only-20261207]
+    paths: [.github/workflows/exact-candidate-dns-only.yml]
+permissions:
+  contents: read
+jobs:
+  dns-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      BOR_AI_LIVE_DNS_REBINDING: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2357059dcea78258cf639ff4adf3d8439e6a85c0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify pinned test and transport and run DNS-only proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "2357059dcea78258cf639ff4adf3d8439e6a85c0"
+          test "$(git hash-object tests/egress-proxy-live-dns.test.js)" = "4fee923ef0e6503c1fac4f17b50d8cf1c76a14b6"
+          test "$(git hash-object tools/egress-proxy/pinned-transport.js)" = "4e4d34e8e3f19512c78db8cdad2b228e7dd42125"
+          node --test tests/egress-proxy-live-dns.test.js
