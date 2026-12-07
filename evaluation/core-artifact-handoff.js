@@ -1,5 +1,6 @@
 // Offline metadata lookup. Server must authenticate the owner, authorize both
 // tasks, verify actual artifact bytes/digest and receipt before use. No dispatch.
+import {createHash} from 'node:crypto';
 import {createTaskJournal} from './core-task-journal.js';
 import {assertGenericJournalTask} from '../src/core/task-admission.js';
 
@@ -33,5 +34,30 @@ export function resolveArtifactHandoff(db, scope, ref) {
         kind:row.kind,producerTaskId:producer.taskId,producerRevision:row.producer_revision,
         producerStepId:e.stepId,producerReceiptRef:e.receiptRef,targetTaskId:scope.targetTaskId});
     });
+  }catch{return null;}
+}
+
+// Offline content verification for cross-capability handoff. A trusted adapter
+// must enforce the read bound at the storage boundary before allocating bytes.
+// No content, dispatch authority, or authorization receipt leaves this verifier.
+// This is observational evidence: admission must recheck revision and ownership.
+const MAX_HANDOFF_BYTES=1024*1024;
+export async function verifyArtifactHandoffContent(db,scope,ref,{readBytes,maxBytes=MAX_HANDOFF_BYTES}={}){
+  if(typeof readBytes!=='function'||!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>MAX_HANDOFF_BYTES)throw new TypeError('invalid_handoff_reader');
+  if(!scope||!ref)throw new TypeError('invalid_handoff');
+  const pinnedScope=Object.freeze({userId:scope.userId,workspaceId:scope.workspaceId,targetTaskId:scope.targetTaskId});
+  const pinnedRef=Object.freeze({artifactId:ref.artifactId,version:ref.version,digest:ref.digest});
+  const initial=resolveArtifactHandoff(db,pinnedScope,pinnedRef);
+  if(!initial)return null;
+  try{
+    const bytes=await readBytes(Object.freeze({userId:pinnedScope.userId,workspaceId:pinnedScope.workspaceId,
+      artifactId:initial.artifactId,version:initial.artifactVersion,digest:initial.digest,maxBytes}));
+    if(!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>maxBytes)return null;
+    // Hash an owned snapshot, rather than trusting an adapter-reported digest.
+    const snapshot=Buffer.from(bytes);
+    if(createHash('sha256').update(snapshot).digest('hex')!==initial.digest)return null;
+    const final=resolveArtifactHandoff(db,pinnedScope,pinnedRef);
+    if(!final||JSON.stringify(final)!==JSON.stringify(initial))return null;
+    return Object.freeze({...final,contentVerified:true,byteLength:snapshot.byteLength,authorization:'not_granted'});
   }catch{return null;}
 }

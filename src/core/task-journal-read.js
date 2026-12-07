@@ -20,8 +20,8 @@ export async function readTaskJournalSummary(db,scope){
  const {userId,workspaceId,taskId}=scope;
  // One SQL snapshot avoids a plan/events race. Transfer the bounded plan once.
  const result=await db.prepare(`SELECT j.revision AS journal_revision,
-   CASE WHEN e.revision IS NULL OR e.revision=1 THEN j.plan_json ELSE NULL END AS plan_json,
-   e.revision AS event_revision,e.event_json
+   CASE WHEN (e.revision IS NULL OR e.revision=1) AND length(CAST(j.plan_json AS BLOB))<=65536 THEN j.plan_json ELSE NULL END AS plan_json,
+   e.revision AS event_revision,CASE WHEN length(CAST(e.event_json AS BLOB))<=4096 THEN e.event_json ELSE NULL END AS event_json
    FROM core_task_journals j LEFT JOIN core_task_events e
    ON e.user_id=j.user_id AND e.workspace_id=j.workspace_id AND e.task_id=j.task_id
    WHERE j.user_id=? AND j.workspace_id=? AND j.task_id=?

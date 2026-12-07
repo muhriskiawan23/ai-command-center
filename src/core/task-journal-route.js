@@ -17,6 +17,7 @@ export async function handleCoreTaskDetail(request,env,{getSession}={}){
   const limit=await env.CHAT_LIMITER.limit({key:'core-tasks:'+ownerId});
   if(typeof limit?.success!=='boolean')throw Error('task_detail_unavailable');
   if(!limit.success)return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
+  if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
   const summary=await readTaskJournalSummary(env.DB,{userId:ownerId,workspaceId,taskId});
   if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
   return summary?json({version:1,task:summary}):json({error:'Tugas tidak ditemukan.'},404);

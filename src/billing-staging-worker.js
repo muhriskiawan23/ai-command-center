@@ -464,8 +464,8 @@ export default {
         const idHash=await sha256Hex(userId+'|'+data.requestId);
         const quoteId='BQSTAGE-'+idHash.slice(0,40),orderId='BSTAGE-'+idHash.slice(0,40);
         const checkout=await startOfflineDuitkuCheckout({
-          db:env.BILLING_DB,sessionToken:token,sku:data.sku,quoteId,orderId,
-          nowMs,merchantCode:env.DUITKU_SANDBOX_MERCHANT_CODE,
+          db:env.BILLING_DB,sessionToken:token,expectedUserId:userId,sku:data.sku,quoteId,orderId,
+          nowMs,clock:Date.now,databaseClock:true,merchantCode:env.DUITKU_SANDBOX_MERCHANT_CODE,
           provider:provider(env),policyForSku:async(sku,nowMs)=>policy(env,sku,nowMs)
         });
         // Return only SANDBOX payment links. Never entitle a real user.
@@ -477,9 +477,9 @@ export default {
       const orderMatch=new RegExp('^'+PREFIX+'/orders/(BSTAGE-[a-f0-9]{40})$').exec(u.pathname);
       if(orderMatch){
         if(method!=='GET')fail(405,'get_required');
-        const {token}=await auth(request,env,nowMs);
-        const order=await readOfflineCustomerOrder({db:env.BILLING_DB,sessionToken:token,
-          orderId:orderMatch[1],nowMs});
+        const {token,userId}=await auth(request,env,nowMs);
+        const order=await readOfflineCustomerOrder({db:env.BILLING_DB,sessionToken:token,expectedUserId:userId,
+          orderId:orderMatch[1],nowMs,clock:Date.now,databaseClock:true});
         return json({...order,realCreditsGranted:false});
       }
       fail(404,'not_found');

@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - integration/bor-core-recovery-consolidated-20261206
+      - security/core-billing-session-fence-20261207
   pull_request:
     branches:
       - integration/bor-core-release-candidate-20261206
@@ -29,6 +30,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
@@ -58,7 +60,11 @@ jobs:
           [[ -d .wrangler/deploy ]]
           [[ -n "$(find .wrangler/deploy -type f -name '*.js' -print -quit)" ]]
           [[ -z "$(find .wrangler/deploy ! -type f ! -type d -print -quit)" ]]
-          node scripts/security-secret-audit.mjs --build
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/security/core-billing-session-fence-20261207 ]]; then
+            node scripts/security-secret-audit.mjs --history --build
+          else
+            node scripts/security-secret-audit.mjs --build
+          fi
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import {readFileSync} from 'node:fs';

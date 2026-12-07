@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BILLING_RELEASE_GATES,assessBillingRelease,auditBillingEconomics,auditMonthlyPortfolio} from '../src/billing-launch-audit.js';
+import {BILLING_RELEASE_GATES,MIDTRANS_RELEASE_GATES,assessSelectedBillingRelease,assessBillingRelease,auditBillingEconomics,auditMonthlyPortfolio} from '../src/billing-launch-audit.js';
 
 const assumptions=Object.freeze({
   sku:'basic',credits:3000,fxIdrPerUsd:'18000.25',
@@ -120,4 +120,27 @@ test('portfolio analysis reports monthly fixed-cost break-even as scenario, not 
   assert.throws(()=>auditMonthlyPortfolio({
     basicScenario:pro,proScenario:basic,basicSubscribers:1,proSubscribers:1,fixedOperatingCostIdr:1
   }));
+});
+
+test('selected Midtrans readiness is independent of legacy Duitku approvals',()=>{
+ const r=assessSelectedBillingRelease({provider:'midtrans'});
+ assert.equal(r.status,'NO_GO');assert.equal(r.provider,'midtrans');
+ assert.ok(r.unresolved.includes('midtransMerchantApproved'));
+ assert.ok(r.unresolved.includes('midtransExactCandidateSandboxReviewed'));
+ assert.ok(r.unresolved.includes('midtransLiveAdapterReviewed'));
+ assert.ok(!r.unresolved.includes('duitkuMerchantApproved'));
+ assert.throws(()=>assessSelectedBillingRelease({provider:'midtrans',evidence:{duitkuMerchantApproved:true}}));
+ assert.throws(()=>assessSelectedBillingRelease({provider:'duitku',evidence:{midtransMerchantApproved:true}}));
+});
+test('even all selected provider assertions cannot prove evidence or enable payment',()=>{
+ for(const [provider,gates] of [['midtrans',MIDTRANS_RELEASE_GATES],['duitku',BILLING_RELEASE_GATES]]){
+  const r=assessSelectedBillingRelease({provider,evidence:Object.fromEntries(gates.map(k=>[k,true]))});
+  assert.equal(r.assertedReviewedGates,gates.length);assert.equal(r.unresolved.length,0);
+  assert.equal(r.status,'NO_GO');assert.equal(r.evidenceVerified,false);
+  assert.equal(r.productionCheckoutEnabled,false);assert.ok(Object.isFrozen(r.unresolved));
+ }
+});
+test('provider review rejects missing provider, unknown keys, malformed values and inherited assertions',()=>{
+ for(const input of [{},{provider:'paddle'},{provider:'midtrans',evidence:{midtransMerchantApproved:'true'}},{provider:'midtrans',evidence:Object.create({midtransMerchantApproved:true})},{provider:'midtrans',evidence:[]}])
+  assert.throws(()=>assessSelectedBillingRelease(input));
 });

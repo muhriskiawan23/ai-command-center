@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 const workflow = readFileSync(
   new URL('../.github/workflows/bor-ai-readonly-production-readiness.yml', import.meta.url),
@@ -9,7 +10,7 @@ const workflow = readFileSync(
 const triggers = workflow.split('\npermissions:')[0];
 
 test('read-only production safety checks run after merge of sensitive Worker and release changes', () => {
-  assert.match(triggers, /^on:\n  workflow_dispatch:\n  push:\n    branches: \[main\]\n    paths:/m);
+  assert.match(triggers, /^on:\n  workflow_dispatch:\n    inputs:[\s\S]*?\n  push:\n    branches: \[main\]\n    paths:/m);
   for (const path of [
     '.github/workflows/bor-ai-readonly-production-readiness.yml',
     '.github/workflows/bor-ai-deploy.yml',
@@ -79,4 +80,87 @@ test('public capability schema mismatch is classified without exposing response 
   assert.match(workflow, /Active production capabilities are missing webReading\/webActions/);
   assert.match(workflow, /reading\.enabled !== false \|\| reading\.available !== false \|\| actions\.available !== false/);
   assert.doesNotMatch(workflow, /console\.log\([^;\n]*(?:JSON\.stringify\(data\)|JSON\.stringify\(body\))/);
+});
+
+
+test('active Reader audit preserves approved state on main push; manual safe-off remains explicit', () => {
+  assert.match(triggers, /default: preserve-existing-tavily/);
+  assert.match(triggers, /- safe-off/);
+  assert.match(triggers, /- preserve-existing-tavily/);
+  assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.ok(workflow.includes("github.event_name == 'push' && 'preserve-existing-tavily' || inputs.reader_policy"));
+  assert.doesNotMatch(triggers, /pull_request/);
+  assert.match(workflow, /redirect: "error"/);
+});
+
+const metadataScript = workflow.match(/node --input-type=module <<'NODE'\n([\s\S]*?)\n\s*NODE\n/)?.[1];
+const publicScript = workflow.match(/node -e '\n([\s\S]*?)\n\s*\}\);'/)?.[1];
+const readerBindings = ({enabled='true',provider='tavily',quota='8',secretType='secret_text',images='false'}={}) => [
+  {name:'URL_READER_ENABLED',type:'plain_text',text:enabled},
+  {name:'URL_READER_PROVIDER',type:'plain_text',text:provider},
+  {name:'TAVILY_EXTRACT_DAILY_URL_LIMIT',type:'plain_text',text:quota},
+  {name:'TAVILY_API_KEY',type:secretType,text:'synthetic-secret-do-not-print'},
+  {name:'BOR_IMAGES_ENABLED',type:'plain_text',text:images}
+];
+
+async function inspectMetadata(policy, bindings, traffic=100) {
+  assert.ok(metadataScript, 'actual workflow metadata script');
+  const messages=[];
+  let requests=0;
+  await runInNewContext('(async()=>{'+metadataScript+'})()',{
+    process:{env:{READER_POLICY:policy,CLOUDFLARE_ACCOUNT_ID:'fixture',CLOUDFLARE_API_TOKEN:'fixture',EXPECTED_MAIN_SHA:'fixture'}},
+    AbortSignal,encodeURIComponent,
+    console:{log:(...args)=>messages.push(args.join(' '))},
+    fetch:async (url,options)=>{
+      requests++;
+      assert.match(url,/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/fixture\/workers\/scripts\/ai-command-center\//);
+      assert.equal(options.redirect,'error');
+      const result=requests===1?{deployments:[{annotations:{'workers/message':'github-sha:fixture'},versions:[{percentage:traffic,version_id:'fixture'}]}]}:{resources:{bindings}};
+      return {ok:true,json:async()=>({success:true,result})};
+    }
+  });
+  assert.equal(requests,2);
+  assert.doesNotMatch(messages.join('\n'),/synthetic-secret-do-not-print/);
+  return messages.join('\n');
+}
+
+test('read-only active Reader audit accepts only bounded already-active Tavily metadata',async()=>{
+  assert.match(await inspectMetadata('preserve-existing-tavily',readerBindings()),/upstream safety not attested/);
+  assert.match(await inspectMetadata('preserve-existing-tavily',readerBindings({quota:'1'})),/verified/);
+  for(const bindings of [
+    readerBindings({enabled:'false'}),
+    readerBindings({provider:'direct'}),
+    readerBindings({quota:'9'}),
+    readerBindings({quota:'08'}),
+    readerBindings({quota:'0'}),
+    readerBindings({secretType:'plain_text'}),
+    readerBindings({images:'true'}),
+    readerBindings().filter(b=>b.name!=='TAVILY_API_KEY'),
+    [...readerBindings(),{name:'TAVILY_API_KEY',type:'secret_text'}]
+  ]) await assert.rejects(inspectMetadata('preserve-existing-tavily',bindings));
+  await assert.rejects(inspectMetadata('preserve-existing-tavily',readerBindings(),50));
+});
+
+test('safe-off audit remains fail closed and unknown policy never passes',async()=>{
+  assert.match(await inspectMetadata('safe-off',readerBindings({enabled:'false',quota:'0'})),/URL Reader: OFF/);
+  await assert.rejects(inspectMetadata('safe-off',readerBindings()));
+  await assert.rejects(inspectMetadata('unexpected-policy',readerBindings()));
+});
+
+function inspectPublic(policy, tools) {
+  assert.ok(publicScript,'actual public capability script');
+  const process={env:{READER_POLICY:policy},exitCode:0,stdin:{on(event,handler){if(event==='data')handler(JSON.stringify({tools}));else if(event==='end')handler();return this;}}};
+  runInNewContext(publicScript+'\n});',{process,console:{log(){},error(){}}});
+  return process.exitCode;
+}
+
+test('active Reader public check does not confuse configuration with external verification',()=>{
+  const tools={webReading:{enabled:true,available:true,externallyVerified:false},webActions:{available:false}};
+  assert.equal(inspectPublic('preserve-existing-tavily',tools),0);
+  assert.equal(inspectPublic('safe-off',tools),1);
+  assert.equal(inspectPublic('preserve-existing-tavily',{...tools,webActions:{available:true}}),1);
+  assert.equal(inspectPublic('preserve-existing-tavily',{...tools,webReading:{...tools.webReading,externallyVerified:true}}),1);
+  assert.equal(inspectPublic('preserve-existing-tavily',{...tools,webReading:{enabled:true,available:false}}),1);
+  assert.equal(inspectPublic('preserve-existing-tavily',{}),1);
+  assert.equal(inspectPublic('safe-off',{webReading:{enabled:false,available:false},webActions:{available:false}}),0);
 });

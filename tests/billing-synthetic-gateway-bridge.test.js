@@ -466,3 +466,100 @@ test('V2 adapter returns no settlement if provider status has wrong order, refer
     }finally{h.close()}
   }
 });
+
+
+test('pricing policy cannot override authenticated quote identity or create side effects',async()=>{
+  const h=await harness();try{
+    for(const fields of [{userId:ownerB},{quoteId:uid('BQUOTE')}]){
+      await assert.rejects(()=>h.start({
+        policyForSku:async(sku,time)=>({...await h.policyForSku(sku,time),...fields})
+      }),/invalid_server_pricing_identity/);
+    }
+    assert.equal(h.count('billing_quotes'),0);
+    assert.equal(h.count('billing_orders'),0);
+    assert.equal(h.calls.length,0);
+    assert.equal((await h.wallet(ownerA)).availableCredits,0);
+    assert.equal((await h.wallet(ownerB)).availableCredits,0);
+    const order=await h.start();
+    assert.equal(order.status,'pending');
+    assert.equal(h.sqlite.prepare('SELECT user_id FROM billing_quotes WHERE id=?').get(order.quoteId).user_id,ownerA);
+  }finally{h.close()}
+});
+
+test('revocation or same-user session replacement during server pricing blocks quote and provider',async()=>{
+  for(const replaceSession of [false,true]){
+    const h=await harness();try{
+      const tokenHash=await sha256Hex(tokenA);
+      await assert.rejects(()=>h.start({policyForSku:async(sku,time)=>{
+        const policy=await h.policyForSku(sku,time);
+        if(replaceSession)h.sqlite.prepare('UPDATE sessions SET created_at=created_at+1 WHERE token_hash=?').run(tokenHash);
+        else h.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash);
+        return policy;
+      }}),/authentication_required/);
+      assert.equal(h.count('billing_quotes'),0);
+      assert.equal(h.count('billing_orders'),0);
+      assert.deepEqual(h.calls,[]);
+    }finally{h.close()}
+  }
+});
+test('route-admitted account mismatch denies checkout and order read',async()=>{
+  const h=await harness();try{
+    await assert.rejects(()=>h.start({expectedUserId:ownerB}),/authentication_required/);
+    assert.equal(h.count('billing_orders'),0);
+    const order=await h.start();
+    await assert.rejects(()=>readOfflineCustomerOrder({db:h.db,sessionToken:tokenA,expectedUserId:ownerB,orderId:order.orderId,nowMs:now}),/authentication_required/);
+  }finally{h.close()}
+});
+test('revocation during provider call retains receipt but suppresses customer response',async()=>{
+  const h=await harness();try{
+    const original=h.provider.createInvoice.bind(h.provider);
+    const tokenHash=await sha256Hex(tokenA),orderId=uid('BORDER');
+    h.provider.createInvoice=async input=>{
+      const result=await original(input);
+      h.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash);
+      return result;
+    };
+    await assert.rejects(()=>h.start({orderId}),/authentication_required/);
+    const order=h.sqlite.prepare('SELECT provider_reference,status FROM billing_orders WHERE id=?').get(orderId);
+    assert.equal(order.provider_reference,'REF-'+orderId);
+    assert.equal(order.status,'pending');
+    assert.equal(h.count('billing_credit_ledger'),0);
+    assert.equal(h.calls.filter(x=>x==='createInvoice').length,1);
+  }finally{h.close()}
+});
+
+test('atomic SQL session predicate denies a revocation between recheck and write',async()=>{
+  for(const table of ['billing_quotes','billing_orders']){
+    const h=await harness();try{
+      const tokenHash=await sha256Hex(tokenA),original=h.db.prepare;
+      let intercepted=false;
+      h.db.prepare=sql=>{
+        const stmt=original(sql);
+        if(!sql.startsWith('INSERT INTO '+table+'('))return stmt;
+        return {...stmt,bind(...args){
+          const bound=stmt.bind(...args);
+          return {...bound,async run(){
+            intercepted=true;
+            h.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash);
+            return bound.run();
+          }};
+        }};
+      };
+      await assert.rejects(()=>h.start(),/authentication_required/);
+      assert.equal(intercepted,true);
+      assert.equal(h.count('billing_orders'),0);
+      assert.equal(h.count('billing_quotes'),table==='billing_quotes'?0:1);
+      assert.deepEqual(h.calls,[]);
+    }finally{h.close()}
+  }
+});
+test('elapsed session expiry at pricing boundary prevents checkout without relying on request-start clock',async()=>{
+  const h=await harness();try{
+    let at=now;
+    await assert.rejects(()=>h.start({clock:()=>at,policyForSku:async(sku,time)=>{
+      const policy=await h.policyForSku(sku,time);at=now+900000;return policy;
+    }}),/authentication_required/);
+    assert.equal(h.count('billing_quotes'),0);assert.equal(h.count('billing_orders'),0);
+    assert.deepEqual(h.calls,[]);
+  }finally{h.close()}
+});

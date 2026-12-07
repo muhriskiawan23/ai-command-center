@@ -68,10 +68,27 @@ export function containsProtectedOutput(output, env = {}, systemMessages = []) {
   if (typeof output !== "string") return false;
   // Values stay in the server. They are never inserted into model messages or logs.
   for (const [name, value] of Object.entries(env)) {
-    if (!/(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PRIVATE_KEY)(?:$|_)/i.test(name) || typeof value !== "string" || value.length < 12) continue;
-    const forms = [value, encodeURIComponent(value)];
-    try { forms.push(btoa(value)); } catch { /* non-Latin credentials still use exact/URL matches */ }
-    if (forms.some(secret => output.includes(secret))) return true;
+    if (!/(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PRIVATE_KEY|SALT|PEPPER)(?:$|_)/i.test(name) || typeof value !== "string" || value.length < 12) continue;
+    const forms = new Set([value]);
+    const addBase64 = encoded => {
+      forms.add(encoded);
+      forms.add(encoded.replace(/=+$/, ""));
+      forms.add(encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+    };
+    // Malformed UTF-16 must not bypass the exact-value check or throw out of
+    // the output boundary. Never emit credential values in diagnostics.
+    try { forms.add(encodeURIComponent(value)); } catch {}
+    try { addBase64(btoa(value)); } catch {}
+    // Handle UTF-8 and URL-safe base64 too; chunk conversion to avoid exceeding
+    // argument limits on larger bindings. This is not an exhaustive DLP filter.
+    try {
+      const bytes = new TextEncoder().encode(value);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 8192)
+        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      addBase64(btoa(binary));
+    } catch {}
+    if ([...forms].some(secret => output.includes(secret))) return true;
   }
   const t = normalize(output);
   // Long exact overlaps catch copied policy, including whitespace/case changes.

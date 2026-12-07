@@ -46,7 +46,7 @@ export function createModelContextHandoff(db,{now,verifyConsent,authorizeContext
   const row=get(s,target.grantId),t=clock();
   if(!row||row.revoked_at!==null||row.prepared_digest!==null||t<row.issued_at||t>=row.expires_at)return denied();
   const prior=JSON.parse(row.binding_json),b=binding(s,state,related,target,prior.artifact);
-  if(JSON.stringify(b)!==row.binding_json||hash(b)!==row.binding_digest||row.operation_key!==b.operationKey||authorizeContext(b)!==true)return denied();
+  if(JSON.stringify(b)!==row.binding_json||hash(b)!==row.binding_digest||row.operation_key!==b.operationKey||authorizeContext(b)!==true||verifyConsent(b)!==true)return denied();
   return {row,b};
  }
  // This is a local, non-dispatching acceptance gate. Trust hooks are server-only.
@@ -162,7 +162,7 @@ export function createModelContextHandoff(db,{now,verifyConsent,authorizeContext
     if(db.prepare('UPDATE core_model_context_grants SET prepared_digest=? WHERE grant_id=? AND '+where+' AND prepared_digest IS NULL AND revoked_at IS NULL').run(digest,row.grant_id,...keys(s)).changes!==1)return denied();
     const after=get(s,row.grant_id);
     const t=clock();
-    if(JSON.stringify(after)!==JSON.stringify({...row,prepared_digest:digest})||JSON.stringify(binding(s,related(s.taskId),related,fixed,b.artifact))!==row.binding_json||t<row.issued_at||t>=row.expires_at||authorizeContext(b)!==true)return denied();
+    if(JSON.stringify(after)!==JSON.stringify({...row,prepared_digest:digest})||JSON.stringify(binding(s,related(s.taskId),related,fixed,b.artifact))!==row.binding_json||t<row.issued_at||t>=row.expires_at||authorizeContext(b)!==true||verifyConsent(b)!==true)return denied();
     return Object.freeze({binding:b,contextDigest:digest,text,authorization:'not_granted'});
    });
   }

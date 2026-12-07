@@ -572,3 +572,42 @@ test("Null Extract environment fails without contacting provider", async () => {
   assert.equal(result[0].ok,false);
   assert.match(result[0].reason,/belum diaktifkan/);
 });
+
+
+test("Reader rejects ambiguous nested encoding and control characters before quota or provider access", async () => {
+  const env = testEnv("synthetic-test-key", 2);
+  let dbCalls = 0, providerCalls = 0;
+  const db = env.DB;
+  env.DB = { prepare(...args) { dbCalls++; return db.prepare(...args); } };
+  const denied = [
+    "https://example.com/invite%2525252Ffixture",
+    "https://example.com/invite%5Cfixture",
+    "https://example.com/article%00fixture"
+  ];
+  for (const url of denied) {
+    const result = await extractWithTavily([url], env, {
+      fetcher: async () => { providerCalls++; throw Error("unexpected provider access"); }
+    });
+    assert.equal(result[0].ok, false);
+  }
+  assert.equal(dbCalls, 0);
+  assert.equal(providerCalls, 0);
+});
+
+test("Reader keeps normal encoded public paths usable and isolates ambiguous provider duplicates", async () => {
+  const first = "https://example.com/public";
+  const second = "https://example.com/public%20guide";
+  const result = await extractWithTavily([first, second], testEnv(), {
+    fetcher: async (_endpoint, options) => {
+      assert.deepEqual(JSON.parse(options.body).urls, [first, second]);
+      return Response.json({ results: [
+        { url: first, raw_content: "Synthetic result A ".repeat(5) },
+        { url: first, raw_content: "Synthetic result B ".repeat(5) },
+        { url: first, raw_content: "Synthetic result C ".repeat(5) },
+        { url: second, raw_content: "Ordinary public information ".repeat(5) }
+      ] });
+    }
+  });
+  assert.deepEqual(result.map(x => x.ok), [false, true]);
+  assert.match(result[1].text, /Ordinary public information/);
+});
