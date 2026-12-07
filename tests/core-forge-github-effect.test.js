@@ -78,7 +78,7 @@ test('invalid owner or reviewed paths denied before network access',async t=>{
 });
 
 const reviewBytes=Buffer.from(JSON.stringify([[path,body]]));
-async function journalFixture(t,{artifact=true,corrupt=false,producerOutcome='succeeded',duplicate=false}={}){
+async function journalFixture(t,{artifact=true,corrupt=false,producerOutcome='succeeded',duplicate=false,oversize=false,deleteDuringRead=false}={}){
  const {env,calls,control}=await fixture(t);
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner');");
@@ -98,7 +98,7 @@ async function journalFixture(t,{artifact=true,corrupt=false,producerOutcome='su
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
  const reads=[];
  const j=createForgeEvidenceJournal(db,{user,env,receiptTrust:{issuer:'runner',audience:'core',keyId:'test-key',publicKey,now:()=>1500,verifyEffect:()=>true},
-  readArtifactBytes:async ref=>{assert.equal(db.isTransaction,false);reads.push(ref);return corrupt?Buffer.from('changed bytes'):reviewBytes;}});
+  readArtifactBytes:async ref=>{assert.equal(db.isTransaction,false);reads.push(ref);assert.equal(ref.maxBytes,180000);if(deleteDuringRead)db.exec("DELETE FROM core_artifacts WHERE id='code-review'");return oversize?new Uint8Array(180001):corrupt?Buffer.from('changed bytes'):reviewBytes;}});
  j.create(scope,{steps:[{id:'draft',capability:'forge',action:'forge.pull_request',dependsOn:[]}]});
  const proposal=draftProposal(scope,'draft',admission);
  const a=createApprovalStore(db);a.recordVerifiedApproval(proposal,'approval',100,200);
@@ -115,11 +115,11 @@ async function journalFixture(t,{artifact=true,corrupt=false,producerOutcome='su
 test('signed receipt, reviewed artifact bytes, scoped GitHub reads and journal complete one offline flow',async t=>{
  const {db,calls,reads,finish}=await journalFixture(t);
  const state=await finish();assert.equal(state.status,'succeeded');assert.equal(calls.length,12);
- assert.deepEqual(reads,[{userId:'owner',workspaceId:'work',artifactId:'code-review',version:1,digest:patchDigest}]);
+ assert.deepEqual(reads,[{userId:'owner',workspaceId:'work',artifactId:'code-review',version:1,digest:patchDigest,maxBytes:180000}]);
  const row=db.prepare('SELECT * FROM core_forge_draft_admissions').get();
  assert.equal(row.verified_head_sha,receipt.headSha);assert.equal(row.verified_pr_number,1);assert.match(row.evidence_digest,/^[a-f0-9]{64}$/);
 });
-for(const [label,options] of [['missing artifact',{artifact:false}],['changed bytes',{corrupt:true}],['failed producer',{producerOutcome:'failed'}],['ambiguous versions',{duplicate:true}]]){
+for(const [label,options] of [['missing artifact',{artifact:false}],['changed bytes',{corrupt:true}],['failed producer',{producerOutcome:'failed'}],['ambiguous versions',{duplicate:true}],['oversized reviewed bytes',{oversize:true}],['artifact deleted during read',{deleteDuringRead:true}]]){
  test(label+' prevents external verification and definitive journal completion',async t=>{
   const {db,calls,finish}=await journalFixture(t,options);const state=await finish();
   assert.equal(state.status,'reconciliation_required');assert.equal(calls.length,0);

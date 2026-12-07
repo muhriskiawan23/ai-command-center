@@ -2,7 +2,7 @@
 // and the single task journal. No HTTP route, actual artifact storage or dispatch.
 // The authenticated server supplies the immutable artifact byte reader and keys.
 import {createHash} from 'node:crypto';
-import {resolveArtifactHandoff} from './core-artifact-handoff.js';
+import {resolveArtifactHandoff,verifyArtifactHandoffContent} from './core-artifact-handoff.js';
 import {verifyForgeDraftWithGitHub} from './core-forge-github-effect.js';
 import {createTaskJournal} from './core-task-journal.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
@@ -43,9 +43,18 @@ export function createForgeEvidenceJournal(db,{user,env,receiptTrust,readArtifac
    const scope=Object.freeze({userId:owner.id,workspaceId:admission.workspaceId,targetTaskId:admission.taskId});
    const review=uniqueReview(db,scope,admission.patchDigest);
    if(!review)return false;
-   const ref=Object.freeze({userId:owner.id,workspaceId:scope.workspaceId,artifactId:review.artifactId,version:review.artifactVersion,digest:review.digest});
-   const paths=reviewedPaths(await readArtifactBytes(ref),review.digest);
-   if(!paths||JSON.stringify(uniqueReview(db,scope,admission.patchDigest))!==JSON.stringify(review))return false;
+   const ref=Object.freeze({artifactId:review.artifactId,version:review.artifactVersion,digest:review.digest});
+   let paths=null;
+   const verified=await verifyArtifactHandoffContent(db,scope,ref,{maxBytes:180000,readBytes:async input=>{
+    const bytes=await readArtifactBytes(input);
+    if(!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>input.maxBytes)return null;
+    // Parse only an owned copy of the exact verified bytes.
+    const snapshot=Buffer.from(bytes);
+    paths=reviewedPaths(snapshot,review.digest);
+    return snapshot;
+   }});
+   if(!verified||verified.contentVerified!==true||verified.authorization!=='not_granted'||!paths||
+      JSON.stringify(uniqueReview(db,scope,admission.patchDigest))!==JSON.stringify(review))return false;
    if(!await verifyForgeDraftWithGitHub(owner,env,admission,claim,paths))return false;
    return JSON.stringify(uniqueReview(db,scope,admission.patchDigest))===JSON.stringify(review);
   }catch{return false;}
