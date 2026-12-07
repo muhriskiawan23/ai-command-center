@@ -5,6 +5,7 @@ on:
   pull_request:
     branches: ['integration/dana-sandbox-credential-readiness-20261207']
     paths:
+      - '.github/workflows/bor-ai-dana-worker-d1-runtime.yml'
       - 'src/dana-sandbox-worker.js'
       - 'wrangler.dana-sandbox.jsonc'
       - 'tests/dana-worker-d1-readiness.test.js'
@@ -29,5 +30,40 @@ jobs:
           node-version: '22'
       - run: node --check src/dana-sandbox-worker.js
       - run: node --test tests/dana-worker-d1-readiness.test.js tests/dana-sandbox-configuration.test.js tests/dana-sandbox-notify-reconciliation.test.mjs tests/dana-sandbox-checkout-coordinator.test.mjs tests/dana-sandbox-order-journal.test.mjs tests/dana-sandbox-transport.test.js tests/dana-synthetic-settlement.test.mjs tests/dana-payment-contracts.test.js tests/dana-snap-signature.test.js tests/dana-sandbox-worker.test.js
-      - run: npm install --no-save --package-lock=false --ignore-scripts wrangler@4.165.0
-      - run: node scripts/prove-dana-worker-d1-local.mjs
+      - name: Install isolated dev-only runtime tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          qa_dir="$(mktemp -d "$RUNNER_TEMP/dana-qa.XXXXXX")"
+          printf '%s\n' '{"name":"dana-runtime-qa","version":"1.0.0","private":true}' > "$qa_dir/package.json"
+          npm --prefix "$qa_dir" install --save-exact --ignore-scripts --no-audit --no-fund wrangler@4.165.0
+          echo "DANA_QA_DIR=$qa_dir" >> "$GITHUB_ENV"
+      - name: Audit isolated tooling before native execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          audit_status=0
+          npm --prefix "$DANA_QA_DIR" audit --json --audit-level=high > "$DANA_QA_DIR/audit.json" || audit_status=$?
+          AUDIT_STATUS="$audit_status" node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          const report=JSON.parse(readFileSync(process.env.DANA_QA_DIR+'/audit.json','utf8'));
+          const counts=report.metadata?.vulnerabilities;
+          if(report.error || !counts || !Number.isInteger(counts.high) || !Number.isInteger(counts.critical) || !report.vulnerabilities) throw Error('Audit evidence unavailable');
+          console.log('Audit counts:',JSON.stringify(counts));
+          for(const [name,v] of Object.entries(report.vulnerabilities)){
+            console.log(JSON.stringify({name,severity:v.severity,range:v.range,nodes:v.nodes,via:v.via,fixAvailable:v.fixAvailable}));
+          }
+          if(Number(process.env.AUDIT_STATUS)!==0 || counts.high>0 || counts.critical>0) throw Error('Dependency security gate failed; review advisories before executing native tooling');
+          NODE
+      - name: Native local workerd proof (clean audit only)
+        shell: bash
+        run: |
+          cp scripts/prove-dana-worker-d1-local.mjs "$DANA_QA_DIR/prove-dana-worker-d1-local.mjs"
+          node "$DANA_QA_DIR/prove-dana-worker-d1-local.mjs"
+      - name: Remove temporary tooling
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${DANA_QA_DIR:-}" && "$DANA_QA_DIR" == "$RUNNER_TEMP"/dana-qa.* ]]; then
+            rm -rf -- "$DANA_QA_DIR"
+          fi
