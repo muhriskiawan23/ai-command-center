@@ -2,7 +2,7 @@
 // Deterministic NO-SECRETS review, no network, no provider account calls, no checkout.
 // The nominal and stress workloads below are explicit scenarios, not actual telemetry.
 import {
-  assessBillingRelease,auditBillingEconomics,auditMonthlyPortfolio
+  assessBillingRelease,assessSelectedBillingRelease,auditBillingEconomics,auditMonthlyPortfolio
 } from '../src/billing-launch-audit.js';
 const common={
   fxIdrPerUsd:'18000.25',
@@ -53,6 +53,7 @@ const portfolio=auditMonthlyPortfolio({
 const gate=assessBillingRelease({
   idempotentSettlementAndCreditMeteringVerified:false
 });
+const selectedGate=assessSelectedBillingRelease({provider:'midtrans'});
 const lines=[
   '# BOR AI BILLING: OFFLINE PRE-LAUNCH AUDIT (NO_GO)',
   'FX 18,000.25 IDR/USD, 3,000/15,000 proposed credits, 100 micro-USD provider budget per credit: ALL illustrative.',
@@ -73,6 +74,11 @@ const lines=[
   '',
   `Release decision: ${gate.status}, reviewed ${gate.reviewedGates}/${gate.totalGates} verified gates.`,
   'Live checkout and real credits DISABLED; do not turn on production in CI or on these estimates.',
+  '',
+  'Selected provider: Midtrans. Above economics are legacy Duitku illustrative scenarios, not Midtrans merchant fees.',
+  `Midtrans release: ${selectedGate.status}; ${selectedGate.assertedReviewedGates}/${selectedGate.totalGates} asserted gates, independent evidence not verified.`,
+  'Historical Midtrans sandbox PR #247 does not establish current candidate integration or production approval.',
+  'Outstanding selected-provider gates: '+selectedGate.unresolved.join(', '),
   'Missing: Duitku merchant/channel approval, signed live callback first-settlement test, actual provider bills and credit limits, refund/chargeback SOP, contract fee and FX source, operations and rollback.'
 ];
 const report=lines.join('\n');

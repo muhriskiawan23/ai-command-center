@@ -69,6 +69,34 @@ export function assessBillingRelease(evidence={}){
   });
 }
 
+// Separate selected-provider review from the legacy Duitku diagnostic.
+// A historical sandbox result is not a current exact-candidate review, and
+// no evidence for one gateway can satisfy another gateway's launch gate.
+// These are asserted checklist inputs, not authenticated evidence or consent.
+export const MIDTRANS_RELEASE_GATES=Object.freeze([
+  'midtransExactCandidateSandboxReviewed',
+  'midtransMerchantApproved',
+  'midtransLiveAdapterReviewed',
+  ...BILLING_RELEASE_GATES.filter(key=>key!=='duitkuMerchantApproved')
+]);
+export function assessSelectedBillingRelease({provider,evidence={}}={}){
+  const gates=provider==='midtrans'?MIDTRANS_RELEASE_GATES:
+    provider==='duitku'?BILLING_RELEASE_GATES:null;
+  if(!gates)throw new TypeError('explicit supported billing provider required');
+  if(!evidence||typeof evidence!=='object'||Array.isArray(evidence)||
+     ![Object.prototype,null].includes(Object.getPrototypeOf(evidence)))
+    throw new TypeError('provider-scoped review assertions required');
+  for(const [key,value] of Object.entries(evidence)){
+    if(!gates.includes(key)||typeof value!=='boolean')throw new TypeError('invalid provider review gate');
+  }
+  const pending=gates.filter(key=>!Object.hasOwn(evidence,key)||evidence[key]!==true);
+  return Object.freeze({provider,status:'NO_GO',productionCheckoutEnabled:false,
+    productionActivationImplemented:false,evidenceVerified:false,
+    assertedReviewedGates:gates.length-pending.length,totalGates:gates.length,
+    unresolved:Object.freeze(pending),
+    blocker:'INDEPENDENT EXACT-CANDIDATE PAYMENT REVIEW AND OWNER AUTHORIZATION REQUIRED'});
+}
+
 // Rates are explicit scenario inputs, NOT trusted production price configuration.
 // Gross is frozen USD list price translated at illustrative FX; fees are assumed
 // to be paid by merchant. Gateway public prices include VAT: no second VAT add.
