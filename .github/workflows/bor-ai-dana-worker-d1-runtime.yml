@@ -18,6 +18,8 @@ on:
       - 'tests/dana-hosted-qa-preflight.test.mjs'
       - 'scripts/dana-hosted-qa-version-adapter.mjs'
       - 'tests/dana-hosted-qa-version-adapter.test.mjs'
+      - 'scripts/run-dana-hosted-qa.mjs'
+      - 'tests/dana-hosted-qa-operator.test.mjs'
 permissions:
   contents: read
 jobs:
@@ -37,7 +39,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --check src/dana-sandbox-worker.js
-      - run: node --test tests/dana-worker-d1-hosted-verifier.test.mjs tests/dana-hosted-qa-lifecycle.test.mjs tests/dana-hosted-qa-preflight.test.mjs tests/dana-hosted-qa-version-adapter.test.mjs
+      - run: node --test tests/dana-worker-d1-hosted-verifier.test.mjs tests/dana-hosted-qa-lifecycle.test.mjs tests/dana-hosted-qa-preflight.test.mjs tests/dana-hosted-qa-version-adapter.test.mjs tests/dana-hosted-qa-operator.test.mjs
       - run: node --test tests/dana-worker-d1-readiness.test.js tests/dana-sandbox-configuration.test.js tests/dana-sandbox-notify-reconciliation.test.mjs tests/dana-sandbox-checkout-coordinator.test.mjs tests/dana-sandbox-order-journal.test.mjs tests/dana-sandbox-transport.test.js tests/dana-synthetic-settlement.test.mjs tests/dana-payment-contracts.test.js tests/dana-snap-signature.test.js tests/dana-sandbox-worker.test.js
       - name: Install isolated dev-only runtime tooling
         shell: bash
