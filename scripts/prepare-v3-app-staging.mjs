@@ -11,6 +11,9 @@ const PROD_DB = 'd71231a9-9a04-471c-b904-d1bc843940aa';
 const STAGE_WORKER = 'bor-ai-v3-app-staging';
 const SHARED_STAGING_DB = '9a95595b-4e69-422f-89f5-58fed3a4e07f';
 const STAGE_DB = 'b3df3d18-d572-428d-bce5-c1442a71f90f';
+// Explicitly reviewed routing and runtime behavior; future drift requires review.
+const REVIEWED_FLAGS = ['enable_request_signal'];
+const REVIEWED_ASSET_ROUTES = ['/', '/index.html'];
 
 export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
   if (!source || source.name !== PROD_WORKER || source.main !== 'src/index.js' ||
@@ -19,7 +22,10 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
       source.d1_databases[0].binding !== 'DB' ||
       !source.assets || source.assets.binding !== 'ASSETS' ||
       source.assets.directory !== './public' ||
-      !source.ai || source.ai.binding !== 'AI') {
+      !source.ai || source.ai.binding !== 'AI' ||
+      !Array.isArray(source.compatibility_flags) || JSON.stringify(source.compatibility_flags) !== JSON.stringify(REVIEWED_FLAGS) ||
+      !Array.isArray(source.assets.run_worker_first) || JSON.stringify(source.assets.run_worker_first) !== JSON.stringify(REVIEWED_ASSET_ROUTES) ||
+      Object.keys(source.assets).some(key => !['directory', 'binding', 'run_worker_first'].includes(key))) {
     throw new Error('unexpected_source_config: review source config before generating staging');
   }
   if (stageDatabaseId !== STAGE_DB || stageDatabaseId === PROD_DB || stageDatabaseId === SHARED_STAGING_DB) {
@@ -30,13 +36,13 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
     name: STAGE_WORKER,
     main: 'src/index.js',
     compatibility_date: source.compatibility_date,
-    compatibility_flags: [...(source.compatibility_flags || [])],
+    compatibility_flags: [...REVIEWED_FLAGS],
     workers_dev: false,
     preview_urls: false,
     // No real Workers AI binding: zero text caps alone do not guard all
     // conversion/inference entrypoints. Synthetic browser tests inject their own fake AI.
     ratelimits: [{name: 'CHAT_LIMITER', namespace_id: '947231030', simple: {limit: 12, period: 60}}],
-    assets: structuredClone(source.assets),
+    assets: { directory: './public', binding: 'ASSETS', run_worker_first: [...REVIEWED_ASSET_ROUTES] },
     d1_databases: [{binding: 'DB', database_name: 'bor-ai-v3-isolated-staging-20261130', database_id: STAGE_DB, migrations_dir: 'migrations'}],
     vars: {
       // F7 review pilot requires separate approval for HTTP, ticks and retention.
