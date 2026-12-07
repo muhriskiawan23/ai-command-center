@@ -48,6 +48,7 @@ export async function handleD1AutomationList(request,env,{getSession,now=()=>Mat
   const rate=await env.CHAT_LIMITER.limit({key:'core-automations:'+owner});
   if(typeof rate?.success!=='boolean')throw Error('automation_list_unavailable');
   if(!rate.success)return json(429,{error:'Terlalu banyak permintaan.'},{'Retry-After':'60'});
+  if((await getSession(request,env))?.id!==owner)return json(401,{error:'Masuk untuk melihat jadwal.'});
   const data=await readD1AutomationList(env.DB,owner,now());
   if((await getSession(request,env))?.id!==owner)return json(401,{error:'Masuk untuk melihat jadwal.'});
   return json(200,data);
