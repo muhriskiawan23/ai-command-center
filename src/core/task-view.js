@@ -35,7 +35,8 @@ export async function listSavedResearchTasks(db, ownerId, includeDetail = false)
 // number of per-task replays. Saved Research uses its own projection; only
 // untouched chat Studio placeholders are hidden, not recorded inspections.
 const JOURNAL_LIST_LIMIT = 8;
-export async function listJournalTasks(db, ownerId) {
+const sessionRevoked=Symbol('core_tasks_session_revoked');
+export async function listJournalTasks(db, ownerId, checkpoint=async()=>{}) {
   if (!id(ownerId)) throw new TypeError('invalid_task_read_scope');
   const result = await db.prepare(`SELECT t.id,t.workspace_id,t.created_at FROM core_tasks t
     JOIN core_task_journals j ON j.user_id=t.user_id AND j.workspace_id=t.workspace_id AND j.task_id=t.id
@@ -45,7 +46,9 @@ export async function listJournalTasks(db, ownerId) {
     ORDER BY t.created_at DESC,t.id DESC LIMIT 9`).bind(ownerId).all();
   if (result?.success!==true || !Array.isArray(result.results) || result.results.length>JOURNAL_LIST_LIMIT+1) throw Error('invalid_task_rows');
   const tasks=[];
-  for (const row of result.results.slice(0,JOURNAL_LIST_LIMIT)) {
+  // Bound work after a revoked session without adding a DB auth lookup for every replay.
+  for (const [i,row] of result.results.slice(0,JOURNAL_LIST_LIMIT).entries()) {
+    if(i%4===0)await checkpoint();
     if (!id(row?.id)||!id(row.workspace_id)||!seconds(row.created_at)) throw Error('invalid_task_row');
     const summary=await readTaskJournalSummary(db,{userId:ownerId,workspaceId:row.workspace_id,taskId:row.id});
     if (!summary) continue; // deleted between index and scoped read
@@ -75,12 +78,25 @@ export async function handleCoreTasksRequest(request, env, {getSession, now=()=>
     if(!limit||typeof limit.success!=='boolean') throw Error('task_read_unavailable');
     if(!limit.success) return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
     if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
-    const projected=journals?await listJournalTasks(env.DB,ownerId):null;
-    const tasks=[...(studio?await listStudioTasks(env.DB,ownerId,now()):[]),...(research?await listSavedResearchTasks(env.DB,ownerId,env.BOR_CORE_JOURNAL_READ_ENABLED==='true'):[]),...(projected?.tasks??[])];
+    const checkpoint=async()=>{if((await getSession(request,env))?.id!==ownerId)throw sessionRevoked;};
+    const projected=journals?await listJournalTasks(env.DB,ownerId,checkpoint):null;
+    let studioTasks=[],researchTasks=[];
+    if(studio){
+      if(journals)await checkpoint();
+      studioTasks=await listStudioTasks(env.DB,ownerId,now());
+    }
+    if(research){
+      if(journals||studio)await checkpoint();
+      researchTasks=await listSavedResearchTasks(env.DB,ownerId,env.BOR_CORE_JOURNAL_READ_ENABLED==='true');
+    }
+    const tasks=[...studioTasks,...researchTasks,...(projected?.tasks??[])];
     // Match the detail endpoint: never return owner metadata after the session
     // is revoked or replaced during asynchronous reads. Pin the original ID.
     if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
     tasks.sort((a,b)=>b.createdAt-a.createdAt||(a.id<b.id?1:a.id>b.id?-1:0)||(a.capability<b.capability?-1:a.capability>b.capability?1:0));
     return json({version:1,tasks:tasks.slice(0,50),sources,...(projected?{journalCoverage:{limit:JOURNAL_LIST_LIMIT,truncated:projected.truncated||tasks.length>50}}:{})});
-  } catch { return json({error:'Riwayat tugas belum tersedia.',code:'core_tasks_unavailable'},503); }
+  } catch(error) {
+    if(error===sessionRevoked)return json({error:'Masuk untuk melihat tugas.'},401);
+    return json({error:'Riwayat tugas belum tersedia.',code:'core_tasks_unavailable'},503);
+  }
 }
