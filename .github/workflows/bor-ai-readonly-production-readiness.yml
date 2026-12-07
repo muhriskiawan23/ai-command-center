@@ -5,7 +5,7 @@ on:
       reader_policy:
         description: 'Read-only expected state; does not authorize feature changes'
         required: true
-        default: safe-off
+        default: preserve-existing-tavily
         type: choice
         options:
           - safe-off
@@ -33,7 +33,7 @@ jobs:
     name: Read-only runtime, URL Reader and image gates
     if: github.ref == 'refs/heads/main'
     env:
-      READER_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.reader_policy || 'safe-off' }}
+      READER_POLICY: ${{ github.event_name == 'push' && 'preserve-existing-tavily' || inputs.reader_policy }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: production

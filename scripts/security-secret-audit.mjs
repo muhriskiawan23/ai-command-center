@@ -6,6 +6,8 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const rules = [
+  ['bor-developer', /borai_live_[A-Za-z0-9_-]{30,128}/],
+  ['tavily', /tvly-[A-Za-z0-9_-]{24,}/],
   ['openai', /sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/],
   ['github', /(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{50,})/],
   ['aws-access-id', /(?:AKIA|ASIA)[A-Z0-9]{16}/],

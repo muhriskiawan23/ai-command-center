@@ -83,11 +83,12 @@ test('public capability schema mismatch is classified without exposing response 
 });
 
 
-test('active Reader audit is an explicit main-only manual choice, never a release mutation', () => {
-  assert.match(triggers, /default: safe-off/);
+test('active Reader audit preserves approved state on main push; manual safe-off remains explicit', () => {
+  assert.match(triggers, /default: preserve-existing-tavily/);
+  assert.match(triggers, /- safe-off/);
   assert.match(triggers, /- preserve-existing-tavily/);
   assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
-  assert.ok(workflow.includes("github.event_name == 'workflow_dispatch' && inputs.reader_policy || 'safe-off'"));
+  assert.ok(workflow.includes("github.event_name == 'push' && 'preserve-existing-tavily' || inputs.reader_policy"));
   assert.doesNotMatch(triggers, /pull_request/);
   assert.match(workflow, /redirect: "error"/);
 });
