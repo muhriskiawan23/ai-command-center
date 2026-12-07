@@ -70,3 +70,24 @@ jobs:
           if [[ -n "${DANA_QA_DIR:-}" && "$DANA_QA_DIR" == "$RUNNER_TEMP"/dana-qa.* ]]; then
             rm -rf -- "$DANA_QA_DIR"
           fi
+
+  hosted-public:
+    # Same-repository DANA branch only; public GET requests, no real credentials.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'integration/dana-worker-d1-runtime-20261207'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      DANA_QA_EPHEMERAL_TOKEN: ''
+      DANA_QA_LOGGING_VERIFIED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify hosted public health and QA denial
+        run: node scripts/prove-dana-worker-d1-hosted.mjs
