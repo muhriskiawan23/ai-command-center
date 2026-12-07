@@ -26,8 +26,8 @@ function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
  for(const schema of ['core-workspace-schema','core-task-journal','core-task-outbox','core-task-inbox','core-artifact-handoff','core-approval'])db.exec(readFileSync(new URL('../evaluation/'+schema+'.sql',import.meta.url),'utf8'));
- db.exec("INSERT INTO core_workspaces VALUES('w1','u1','Owner',1),('w2','u2','Other',1); INSERT INTO core_tasks VALUES('workflow','u1','w1','r1',1),('workflow','u2','w2','r2',1);");
- const scope={userId:'u1',workspaceId:'w1',taskId:'workflow'},other={userId:'u2',workspaceId:'w2',taskId:'workflow'};
+ db.exec("INSERT INTO core_workspaces VALUES('w1','u1','Owner',1),('w2','u2','Other',1); INSERT INTO core_tasks VALUES('workflow','u1','w1','r1',1),('other-workflow','u2','w2','r2',1);");
+ const scope={userId:'u1',workspaceId:'w1',taskId:'workflow'},other={userId:'u2',workspaceId:'w2',taskId:'other-workflow'};
  const journal=createTaskJournal(db),outbox=createTaskOutbox(db),inbox=createTaskInbox(db);
  journal.create(scope,{steps:plan});journal.create(other,{steps:plan});
  const context=createCoreContext({principal:{kind:'user',subjectId:'u1'},channel:'chat',workspaceId:'w1',taskId:'workflow',requestId:'r1',deadlineAt:200,maxSteps:7,maxCostMicroUsd:0},100);
