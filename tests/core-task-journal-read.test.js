@@ -85,7 +85,7 @@ test('task detail suppresses private journal after session change during request
   const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1'),env,{getSession:async()=>{if(actor instanceof Error)throw actor;return actor;}});
   assert.equal(response.status,status);assert.equal(response.headers.get('cache-control'),'no-store');
   const body=await response.json();assert.equal(body.task,undefined);assert.doesNotMatch(JSON.stringify(body),/private session failure|secret-run/);
-  assert.equal(f.reads(),1);
+  assert.equal(f.reads(),0);
  }
 });
 
@@ -94,7 +94,7 @@ test('detail cannot switch owner after rate limiting even if session object muta
  const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
  const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB:f.adapter,CHAT_LIMITER:{limit:async({key})=>{keys.push(key);actor.id='u2';return {success:true};}}};
  const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w2&taskId=t2'),env,{getSession:async()=>actor});
- assert.equal(response.status,401);assert.equal(response.headers.get('cache-control'),'no-store');assert.equal((await response.json()).task,undefined);assert.deepEqual(keys,['core-tasks:u1']);assert.equal(f.reads(),1);
+ assert.equal(response.status,401);assert.equal(response.headers.get('cache-control'),'no-store');assert.equal((await response.json()).task,undefined);assert.deepEqual(keys,['core-tasks:u1']);assert.equal(f.reads(),0);
 });
 test('detail cannot return original task after in-place session mutation during query',async t=>{
  const f=fixture(t),actor={id:'u1'};const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
