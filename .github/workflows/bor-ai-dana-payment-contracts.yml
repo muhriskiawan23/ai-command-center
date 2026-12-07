@@ -1,0 +1,29 @@
+name: BOR AI DANA payment contracts (NO DEPLOY)
+on:
+  push:
+    branches: ['integration/dana-payment-contracts-20261207']
+  pull_request:
+    branches: ['integration/dana-snap-signature-proof-20261207']
+    paths:
+      - 'src/dana-payment-contracts.js'
+      - 'src/dana-snap-signature.js'
+      - 'tests/dana-payment-contracts.test.js'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check src/dana-payment-contracts.js
+      - run: node --test tests/dana-payment-contracts.test.js tests/dana-snap-signature.test.js tests/dana-sandbox-worker.test.js
