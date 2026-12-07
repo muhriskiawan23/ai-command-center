@@ -16,12 +16,17 @@ const rules = [
   ['payment-live', /(?:sk_live_|Mid-server-)[A-Za-z0-9_-]{20,}/],
   ['private-key', /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s*\r?\n[A-Za-z0-9+/=]{32,}/],
 ];
-// Diagnostic classification only. Both known test fixtures and unknown keys block the gate.
+// Exact reviewed synthetic fixture digests. Current tracked/build matches always block.
+// Historical-only classification is limited to these values, not prefixes or paths.
 // Digests pin the two historical literals independently identified in mocked widget tests.
 const knownWidgetFixtureDigests = new Set([
   '5d5e698cc94b68dcf5bad0b54523588dbaa1aa283f76718e35a97e35cba442f3',
   '05781aaad772b56a303a08c27718f021c4fe2165fa9596067f55301e7d675c65',
 ]);
+// Stage 3 sandbox fixture: four reviewed blobs, no corresponding Worker or D1 remains.
+// Review evidence: issue #606 and draft #624. Never use as a live credential.
+const knownStage3FixtureDigest = 'c69bf93e48a07d2b34d888a9dea623417feac9d57baec2d9a53540b57585be5f';
+const reviewedHistoryCategories = new Set(['bor-developer-known-widget-fixture','bor-developer-known-stage3-fixture']);
 export function classify(text) {
   const out = [];
   for (const [name, re] of rules) {
@@ -29,7 +34,7 @@ export function classify(text) {
     const kinds = new Set();
     for (const match of text.matchAll(new RegExp(re.source, 'g'))) {
       const digest = createHash('sha256').update(match[0]).digest('hex');
-      kinds.add(knownWidgetFixtureDigests.has(digest) ? 'bor-developer-known-widget-fixture' : name);
+      kinds.add(knownWidgetFixtureDigests.has(digest) ? 'bor-developer-known-widget-fixture' : digest === knownStage3FixtureDigest ? 'bor-developer-known-stage3-fixture' : name);
     }
     out.push(...kinds);
   }
@@ -159,8 +164,14 @@ export async function audit({history=false, build=false, historyLocations=false}
   const stats = {textFiles:0,binary:0,binaryScanned:0,binaryDiffs:0,historyLines:0,historyBlobs:0,historyBinaryBlobs:0,historyBlobBytes:0,unscanned:0};
   for (const path of git(['ls-files','-z']).split('\0').filter(Boolean)) scanFile(path,counts,stats);
   if (build) scanDirectory('.wrangler/deploy',counts,stats);
-  if (history) { await scanHistory(counts,stats); scanHistoryBlobs(counts,stats,diagnostic); }
-  return {counts,stats,history,build,...(diagnostic?{diagnostic}:{}),pass:Object.keys(counts).length===0 && stats.unscanned===0};
+  const historicalCounts=Object.create(null);
+  if (history) { await scanHistory(historicalCounts,stats); scanHistoryBlobs(historicalCounts,stats,diagnostic); }
+  const reviewedHistoricalFixtures=Object.create(null);
+  for (const [type,count] of Object.entries(historicalCounts)) {
+    if (reviewedHistoryCategories.has(type)) reviewedHistoricalFixtures[type]=count;
+    else counts[type]=(counts[type]||0)+count;
+  }
+  return {counts,stats,history,build,reviewedHistoricalFixtures,...(diagnostic?{diagnostic}:{}),pass:Object.keys(counts).length===0 && stats.unscanned===0};
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {

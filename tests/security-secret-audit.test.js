@@ -91,3 +91,18 @@ test('opt-in historical diagnostics return only bounded Git blob IDs, never matc
   assert.deepEqual(report.diagnostic,{unknownBorBlobIds:[blob],truncated:false});
   assert.equal(report.pass,false);assert.ok(!result.stdout.includes(key));assert.ok(!result.stdout.includes('private-diagnostic.bin'));
 }));
+
+test('reviewed Stage 3 fixture is historical-only; current files and unknown values still fail',()=>fixture(({cwd,git,run})=>{
+  const reviewed="borai_" + "live_" + "stage3_syntheti" + "c_fixture_only_00001";
+  const path=join(cwd,'sandbox-fixture.txt');
+  assert.deepEqual(classify(reviewed),['bor-developer-known-stage3-fixture']);
+  writeFileSync(path,reviewed);git('add','.');git('commit','-qm','fixture');
+  const active=run();assert.equal(active.status,1);assert.equal(JSON.parse(active.stdout).counts['bor-developer-known-stage3-fixture'],1);
+  unlinkSync(path);git('add','.');git('commit','-qm','removed');
+  const historical=run();assert.equal(historical.status,0);const report=JSON.parse(historical.stdout);
+  assert.ok(report.reviewedHistoricalFixtures['bor-developer-known-stage3-fixture']>0);assert.deepEqual(report.counts,{});
+  const unknown='borai_'+'live_'+'u'.repeat(43);
+  writeFileSync(path,unknown);git('add','.');git('commit','-qm','unknown');
+  unlinkSync(path);git('add','.');git('commit','-qm','removed unknown');
+  const rejected=run();assert.equal(rejected.status,1);assert.ok(JSON.parse(rejected.stdout).counts['bor-developer']>0);
+}));
