@@ -350,7 +350,7 @@ function resetCoreTasks(){
   closeStudioEvidence();
   coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;coreAutomationsEnabled=false;clearCoreAutomationSchedules();
   $("sidebarTasks").disabled=true;$("sidebarTasks").title="Coming soon";$("sidebarTasksState").textContent="Coming soon";
-  $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";
+  $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";$("coreTasksCoverage").textContent="";$("coreTasksCoverage").hidden=true;
   $("coreTasksRefresh").disabled=false;
   if($("coreTasksDialog").open)$("coreTasksDialog").close();
 }
@@ -374,12 +374,13 @@ const coreJournalLabels=Object.freeze({...coreTaskLabels,awaiting_approval:"Menu
 const coreJournalCapabilities=new Set(["chat","research","memory","automations","agent","forge","studio"]);
 const coreCapabilityLabels=Object.freeze({chat:"Chat",research:"Research",memory:"Memory",automations:"Automations",agent:"Agentic AI",forge:"BOR Forge",studio:"Studio"});
 function addCoreJournalDetail(item,task,active){
-  const button=document.createElement("button"),output=document.createElement("span");
+  const button=document.createElement("button"),output=document.createElement("span"),stepsView=document.createElement("div");
+  stepsView.setAttribute("role","group");stepsView.setAttribute("aria-label","Status tiap langkah tercatat");
   button.type="button";button.textContent="Detail tugas";output.setAttribute("role","status");
   button.addEventListener("click",async()=>{
     const visible=()=>active()&&item.isConnected;
     if(!visible()||button.disabled)return;
-    button.disabled=true;output.textContent="Memuat detail…";
+    button.disabled=true;output.textContent="Memuat detail…";stepsView.replaceChildren();
     try{
       const query=new URLSearchParams({workspaceId:task.workspaceId,taskId:task.id});
       const response=await fetch(API+"/api/core/tasks/detail?"+query,{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
@@ -398,12 +399,19 @@ function addCoreJournalDetail(item,task,active){
            ids.has(step.id)||!coreJournalCapabilities.has(step.capability)||!Object.hasOwn(coreJournalLabels,step.status))throw Error("invalid task step");
         ids.add(step.id);
       }
+      const fragment=document.createDocumentFragment();
+      detail.steps.forEach((step,index)=>{
+        const line=document.createElement("span");line.style.display="block";
+        line.textContent=(index+1)+". "+coreCapabilityLabels[step.capability]+" — "+coreJournalLabels[step.status];
+        fragment.append(line);
+      });
+      stepsView.replaceChildren(fragment);
       output.textContent="Status tercatat: "+coreJournalLabels[detail.status]+" · "+detail.steps.length+" langkah";
       button.textContent="Muat ulang detail";
     }catch{if(visible())output.textContent="Detail tugas tidak dapat dimuat.";}
     finally{if(visible())button.disabled=false;}
   });
-  item.append(button,output);
+  item.append(button,output,stepsView);
 }
 async function loadCoreAutomationSchedules(active){
   clearCoreAutomationSchedules();
@@ -498,6 +506,7 @@ async function loadCoreTasks(){
   const active=()=>epoch===coreTasksEpoch&&seq===coreTasksLoadSeq&&state===AppState.AUTH&&currentUser?.id===owner&&$("coreTasksDialog").open;
   void loadCoreAutomationSchedules(active);
   const list=$("coreTasksList"),status=$("coreTasksStatus"),refresh=$("coreTasksRefresh");
+  const coverage=$("coreTasksCoverage");coverage.textContent="";coverage.hidden=true;
   list.replaceChildren();status.textContent="Memuat riwayat pekerjaan…";refresh.disabled=true;
   try{
     // Check the session/sequence before interpreting a late 401; the shared
@@ -516,8 +525,10 @@ async function loadCoreTasks(){
     const journalCoverage=data.journalCoverage;
     const journals=Object.hasOwn(data,"journalCoverage");
     if(journals&&(!journalCoverage||journalCoverage.limit!==8||typeof journalCoverage.truncated!=="boolean"))throw Error("invalid journal coverage");
+    const coverageText="Sumber riwayat: "+[...data.sources.map(source=>coreCapabilityLabels[source.capability]+" "+(source.status==="available"?"tercatat":"belum tersedia")), "Jurnal BOR Core "+(journals?"tercatat":"belum tersedia")].join(" · ")+". Bukan status izin eksekusi.";
     if(!available.size&&!journals){
       if(data.tasks.length)throw Error("invalid disabled source");
+      coverage.textContent=coverageText;coverage.hidden=false;
       status.textContent="Riwayat pekerjaan Studio belum tersedia.";return;
     }
     const seen=new Set(),fragment=document.createDocumentFragment();
@@ -545,11 +556,11 @@ async function loadCoreTasks(){
       }
       fragment.append(item);
     }
-    list.replaceChildren(fragment);
+    list.replaceChildren(fragment);coverage.textContent=coverageText;coverage.hidden=false;
     status.textContent=data.tasks.length?"Menampilkan "+data.tasks.length+" pekerjaan terbaru (maksimum 50).":journals||available.has("research")?"Belum ada pekerjaan tersimpan.":"Belum ada pekerjaan Studio.";
     if(journals&&journalCoverage.truncated)status.textContent+=" Sebagian riwayat jurnal belum ditampilkan.";
   }catch{
-    if(active()){list.replaceChildren();status.textContent="Riwayat tugas tidak dapat dimuat. Coba lagi.";}
+    if(active()){list.replaceChildren();coverage.textContent="";coverage.hidden=true;status.textContent="Riwayat tugas tidak dapat dimuat. Coba lagi.";}
   }finally{if(active())refresh.disabled=false;}
 }
 function openCoreTasks(){
@@ -559,7 +570,7 @@ function openCoreTasks(){
 }
 function closeCoreTasks(){
   clearCoreAutomationSchedules();
-  coreTasksLoadSeq++;$("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";
+  coreTasksLoadSeq++;$("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";$("coreTasksCoverage").textContent="";$("coreTasksCoverage").hidden=true;
   $("coreTasksRefresh").disabled=false;
   if($("coreTasksDialog").open)$("coreTasksDialog").close();
 }

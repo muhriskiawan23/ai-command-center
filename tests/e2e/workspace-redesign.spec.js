@@ -213,6 +213,13 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
   await expect(page.locator('#coreTasksStatus')).toContainText('Sebagian riwayat jurnal belum ditampilkan.');
   await list.getByRole('button',{name:'Detail tugas'}).click();
   await expect(list).toContainText('Status tercatat: Menunggu persetujuan · 2 langkah');
+  await expect(list.getByRole('group',{name:'Status tiap langkah tercatat'})).toContainText('1. Research — Berhasil');
+  await expect(list.getByRole('group',{name:'Status tiap langkah tercatat'})).toContainText('2. BOR Forge — Menunggu persetujuan');
+  await expect(page.locator('#coreTasksCoverage')).toContainText('Studio belum tersedia');
+  await expect(page.locator('#coreTasksCoverage')).toContainText('Bukan status izin eksekusi');
+  await page.locator('#coreTasksClose').click();
+  await expect(page.locator('#coreTasksCoverage')).toBeHidden();
+  await expect(page.locator('#coreTasksCoverage')).toHaveText('');
   expect(app.aiCalls).toHaveLength(0);
  });
  test('invalid journal metadata fails closed and refresh accepts a corrected response',async({page,app,context})=>{
