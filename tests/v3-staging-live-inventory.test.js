@@ -4,7 +4,8 @@ import { prepareV3AppStagingConfig } from '../scripts/prepare-v3-app-staging.mjs
 import { validateV3StagingInventory } from '../scripts/validate-v3-staging-inventory.mjs';
 const source = {name:'ai-command-center',main:'src/index.js',
   d1_databases:[{binding:'DB',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa'}],
-  assets:{binding:'ASSETS',directory:'./public'},ai:{binding:'AI'}};
+  compatibility_flags:['enable_request_signal'],
+  assets:{binding:'ASSETS',directory:'./public',run_worker_first:['/','/index.html']},ai:{binding:'AI'}};
 const cfg = prepareV3AppStagingConfig(source);
 const fixture = () => ({worker:cfg.name,ingressEnabled:false,previewsEnabled:false,routeCount:0,customDomainCount:0,scheduledTriggerCount:0,
   stagingDbId:cfg.d1_databases[0].database_id,productionDbId:source.d1_databases[0].database_id,bindings:[

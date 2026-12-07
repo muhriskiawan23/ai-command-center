@@ -87,3 +87,23 @@ test('recovery pilot is explicitly off and no provider identity or credential is
   assert.equal(s.vars.BOR_CORE_OPENAI_RECOVERY_READ_ENABLED,'false');
   for(const key of ['BOR_CORE_RECOVERY_PILOT_OWNER_ID','BOR_CORE_OPENAI_RECOVERY_PROJECT_ID','BOR_CORE_OPENAI_RECOVERY_READ_KEY'])assert.equal(s.vars[key],undefined);
 });
+
+
+test('staging generator rejects unreviewed asset routing and options',()=>{
+  for(const route of [false,true,[],['/'],['/','/index.html','/api/*'],undefined]){
+    assert.throws(()=>prepareV3AppStagingConfig({...production,assets:{...production.assets,run_worker_first:route}}),/unexpected_source_config/);
+  }
+  assert.throws(()=>prepareV3AppStagingConfig({...production,assets:{...production.assets,not_found_handling:'single-page-application'}}),/unexpected_source_config/);
+});
+test('staging generator rejects unreviewed compatibility flags and returns independent arrays',()=>{
+  for(const flags of [[],['synthetic_unknown_flag'],['enable_request_signal','synthetic_unknown_flag'],undefined]){
+    assert.throws(()=>prepareV3AppStagingConfig({...production,compatibility_flags:flags}),/unexpected_source_config/);
+  }
+  const s=stage();
+  assert.deepEqual(s.assets,production.assets);
+  assert.deepEqual(s.compatibility_flags,production.compatibility_flags);
+  s.assets.run_worker_first.push('/api/*');
+  s.compatibility_flags.push('synthetic');
+  assert.deepEqual(stage().assets.run_worker_first,['/','/index.html']);
+  assert.deepEqual(stage().compatibility_flags,['enable_request_signal']);
+});

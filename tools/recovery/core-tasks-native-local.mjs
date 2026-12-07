@@ -90,6 +90,23 @@ try{
  await check('foreign list',list,tokens.other,200,b=>{assert.deepEqual(b.tasks.map(t=>t.id),['other-0']);});
  await check('owner detail',detail,tokens.owner,200,b=>{assert.equal(b.task.revision,256);assert.equal(b.task.steps.length,64);assert.equal(b.task.status,'succeeded');});
  await check('foreign guessed task',detail,tokens.other,404,denied);
+ // Small warm sample within the shared 20/minute per-owner rate limit.
+ // Validate every response, not only timings; no hosted SLO or CPU claims.
+ const warm={list:[],detail:[]};
+ for(let i=0;i<6;i++){
+  for(const [kind,path] of [['list',list],['detail',detail]]){
+   const r=await request(path,tokens.owner);
+   assert.equal(r.status,200,kind+' warm sample');assert.equal(r.cache,'no-store');
+   assert.doesNotMatch(JSON.stringify(r.body),/private-(?:run|approval|admission|receipt)|synthetic-owner-token|synthetic-other-token/);
+   if(kind==='list'){
+    assert.equal(r.body.tasks.length,8);assert.deepEqual(r.body.journalCoverage,{limit:8,truncated:true});
+    for(const task of r.body.tasks){assert.match(task.id,/^owner-/);assert.equal(task.revision,256);assert.equal(task.status,'succeeded');}
+   }else{assert.equal(r.body.task.revision,256);assert.equal(r.body.task.steps.length,64);assert.equal(r.body.task.status,'succeeded');}
+   assert.ok(Number.isFinite(r.ms)&&r.ms>=0);warm[kind].push(r.ms);
+  }
+ }
+ const describe=values=>{const sorted=[...values].sort((a,b)=>a-b);const round=x=>Math.round(x*10)/10;return {samples:sorted.length,minMs:round(sorted[0]),medianMs:round((sorted[2]+sorted[3])/2),maxMs:round(sorted.at(-1))};};
+ const warmWallMs={list:describe(warm.list),detail:describe(warm.detail)};
  await check('mutation denied',list,tokens.owner,405,denied,'POST');
  await check('cross-origin logout denied','/api/auth/logout',tokens.owner,403,denied,'POST','https://foreign.invalid');
  await check('owner session still active',detail,tokens.owner,200,b=>assert.equal(b.task.revision,256));
@@ -97,7 +114,7 @@ try{
  await check('revoked cookie cannot read list',list,tokens.owner,401,denied);
  await check('revoked cookie cannot read detail',detail,tokens.owner,401,denied);
  await check('other session remains active',list,tokens.other,200,b=>assert.deepEqual(b.tasks.map(t=>t.id),['other-0']));
- console.log(JSON.stringify({runtime:'local native Workerd + local D1',cases,pass:cases.length,providerBindings:0,remoteDatabase:false,fixtureEvents:2048},null,2));
+ console.log(JSON.stringify({runtime:'local native Workerd + local D1',cases,pass:cases.length,providerBindings:0,remoteDatabase:false,fixtureEvents:2048,warmWallMs,warmSampleScope:'local HTTP end-to-end wall time; no hosted CPU or SLO'},null,2));
 }catch(error){console.error(logs.slice(-6000));throw error}
 finally{
  if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch{}await Promise.race([new Promise(resolve=>child.once('exit',resolve)),sleep(2000)]);try{process.kill(-child.pid,'SIGKILL')}catch{}}
