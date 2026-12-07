@@ -32,22 +32,22 @@ function fixture({mode='maximum'}={}){
   }};}};}}
  };
  if(mode==='disabled')Object.assign(env,{BOR_IMAGE_CHAT_HISTORY_ENABLED:'false',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'false',BOR_CORE_JOURNAL_LIST_ENABLED:'false'});
- const getSession=async()=>{auth++;if(mode==='switched'&&auth>=2)return {id:'u2'};if(mode==='revoked'&&auth>=3)return null;return {id:'u1'};};
+ const getSession=async()=>{auth++;if(mode==='switched'&&auth>=2)return {id:'u2'};if(mode==='revoked'&&auth>=3)return null;if(mode==='mid-batch-revoked'&&reads.some(a=>a.includes('journal-2')))return null;return {id:'u1'};};
  const run=()=>handleCoreTasksRequest(new Request('https://fixture.invalid/api/core/tasks'),env,{now:()=>3000,getSession});
  return {run,reads,auth:()=>auth};
 }
 test('max bounded projection: eight full 64-step journals, 2,048 events and two 50-row sources',async()=>{
  const f=fixture(),r=await f.run();assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');
  const data=await r.json();assert.equal(data.tasks.length,50);assert.deepEqual(data.journalCoverage,{limit:8,truncated:true});
- assert.equal(f.reads.length,11);assert.equal(f.auth(),3);assert.ok(!f.reads.some(a=>a.includes('journal-8')));
+ assert.equal(f.reads.length,11);assert.equal(f.auth(),7);assert.ok(!f.reads.some(a=>a.includes('journal-8')));
  assert.deepEqual(data.tasks.slice(0,8).map(x=>x.id),index.slice(0,8).map(x=>x.id));
  for(const x of data.tasks.slice(0,8)){assert.equal(x.status,'succeeded');assert.equal(x.revision,256);assert.deepEqual(new Set(x.capabilities),new Set(capabilities));}
  assert.doesNotMatch(JSON.stringify(data),/private-|approvalRef|admissionRef|receiptRef|runId/);
 });
-for(const [mode,status] of [['revoked',401],['switched',401],['corrupt',503]])test('full projection fails closed: '+mode,async()=>{
+for(const [mode,status] of [['revoked',401],['mid-batch-revoked',401],['switched',401],['corrupt',503]])test('full projection fails closed: '+mode,async()=>{
  const f=fixture({mode}),r=await f.run();assert.equal(r.status,status);assert.equal(r.headers.get('cache-control'),'no-store');
  const body=await r.json();assert.equal(body.tasks,undefined);assert.doesNotMatch(JSON.stringify(body),/private-|journal-7|research-0|image-0/);
- assert.ok(f.reads.length<=11);if(mode==='switched')assert.equal(f.reads.length,0);
+ assert.ok(f.reads.length<=11);if(mode==='switched')assert.equal(f.reads.length,0);if(mode==='revoked')assert.equal(f.reads.length,1);if(mode==='mid-batch-revoked'){assert.equal(f.reads.length,5);assert.equal(f.auth(),4);assert.ok(!f.reads.some(a=>a.includes('journal-4')));}
 });
 test('disabled sources do no storage work even with full fixture',async()=>{
  const f=fixture({mode:'disabled'}),r=await f.run();assert.equal(r.status,200);assert.deepEqual((await r.json()).tasks,[]);assert.equal(f.reads.length,0);assert.equal(f.auth(),1);
