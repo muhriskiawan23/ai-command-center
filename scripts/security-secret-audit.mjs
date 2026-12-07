@@ -62,10 +62,10 @@ function scanDirectory(dir, counts, stats) {
   }
 }
 // History scan covers added and removed textual lines, including adjacent PEM body lines.
-// Binary diffs and credentials without recognized formats require a separate audit.
+// Full reachable blob scanning below additionally covers historical binary snapshots.
 async function scanHistory(counts, stats) {
   if (git(['rev-parse','--is-shallow-repository']).trim() !== 'false') throw Error('shallow_history');
-  const p = spawn('git',['log','--all','--full-history','-m','-p','--no-renames','--no-color','--no-ext-diff','--no-textconv','--format='],{stdio:['ignore','pipe','ignore']});
+  const p = spawn('git',['log','--all','HEAD','--full-history','-m','-p','--no-renames','--no-color','--no-ext-diff','--no-textconv','--format='],{stdio:['ignore','pipe','ignore']});
   const done = new Promise(resolve => {p.on('error',()=>resolve(-1));p.on('close',resolve);});
   let previous = '', previousSign = '';
   for await (const line of createInterface({input:p.stdout,crlfDelay:Infinity})) {
@@ -82,12 +82,61 @@ async function scanHistory(counts, stats) {
   }
   if (await done !== 0) throw Error('git_history_incomplete');
 }
+// Read each reachable Git blob once, including detached HEAD and deleted files.
+// Bounded batches prevent a malformed or enormous history from passing silently.
+function batchGit(args, input, maxBuffer=MAX) {
+  const p = spawnSync('git', ['--no-replace-objects', ...args], {input,maxBuffer,stdio:['pipe','pipe','pipe'],timeout:60000});
+  if (p.status !== 0 || p.error) throw Error('git_blob_scan_incomplete');
+  return p.stdout;
+}
+function scanHistoryBlobs(counts, stats) {
+  const ids = batchGit(['rev-list','--objects','--no-object-names','--all','HEAD'], '').toString('ascii').trim().split('\n');
+  if (!ids.length || ids.length > 100000 || ids.some(id=>! /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))) throw Error('git_blob_inventory_incomplete');
+  const unique = [...new Set(ids)];
+  const meta = batchGit(['cat-file','--batch-check'],unique.join('\n')+'\n').toString('ascii').trim().split('\n');
+  if (meta.length !== unique.length) throw Error('git_blob_inventory_incomplete');
+  const blobs = [];
+  let total = 0;
+  for (let i=0;i<meta.length;i++) {
+    const m = /^(\S+) (blob|tree|commit|tag) (0|[1-9][0-9]*)$/.exec(meta[i]);
+    if (!m || m[1] !== unique[i] || !Number.isSafeInteger(Number(m[3]))) throw Error('git_blob_inventory_incomplete');
+    if (m[2] !== 'blob') continue;
+    const size = Number(m[3]);
+    if (size > MAX) {stats.unscanned++; continue;}
+    total += size;
+    if (total > 512 * 1024 * 1024) throw Error('git_blob_budget_exceeded');
+    blobs.push({id:m[1],size});
+  }
+  for (let i=0;i<blobs.length;) {
+    const group = [];
+    let size = 0;
+    while (i<blobs.length && group.length<256 && size+blobs[i].size+128<=32*1024*1024) {
+      size += blobs[i].size+128;
+      group.push(blobs[i++]);
+    }
+    const output = batchGit(['cat-file','--batch'],group.map(b=>b.id).join('\n')+'\n',32*1024*1024);
+    let offset=0;
+    for (const b of group) {
+      const end=output.indexOf(10,offset);
+      if (end<0 || output.toString('ascii',offset,end)!==`${b.id} blob ${b.size}` || output[end+1+b.size]!==10) throw Error('git_blob_frame_invalid');
+      const bytes=output.subarray(end+1,end+1+b.size);
+      if (bytes.includes(0)) {
+        stats.historyBinaryBlobs++;
+        for (const type of classifyBytes(bytes)) counts[type]=(counts[type]||0)+1;
+      } else collect(counts,bytes.toString('utf8'));
+      stats.historyBlobs++;
+      stats.historyBlobBytes+=b.size;
+      offset=end+2+b.size;
+    }
+    if (offset!==output.length) throw Error('git_blob_frame_invalid');
+  }
+}
 export async function audit({history=false, build=false}={}) {
   const counts = Object.create(null);
-  const stats = {textFiles:0,binary:0,binaryScanned:0,binaryDiffs:0,historyLines:0,unscanned:0};
+  const stats = {textFiles:0,binary:0,binaryScanned:0,binaryDiffs:0,historyLines:0,historyBlobs:0,historyBinaryBlobs:0,historyBlobBytes:0,unscanned:0};
   for (const path of git(['ls-files','-z']).split('\0').filter(Boolean)) scanFile(path,counts,stats);
   if (build) scanDirectory('.wrangler/deploy',counts,stats);
-  if (history) await scanHistory(counts,stats);
+  if (history) { await scanHistory(counts,stats); scanHistoryBlobs(counts,stats); }
   return {counts,stats,history,build,pass:Object.keys(counts).length===0 && stats.unscanned===0};
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {

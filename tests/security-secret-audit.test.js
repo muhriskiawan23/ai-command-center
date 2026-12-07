@@ -35,3 +35,41 @@ test('binary scanner recognizes embedded synthetic ASCII and UTF-16 credentials 
   assert.deepEqual(classifyBytes(Buffer.from([0])),[]);
   assert.deepEqual(classifyBytes(Buffer.from('borai_'+'live_'+'placeholder','utf16le')),[]);
 });
+
+import { mkdtempSync, writeFileSync, unlinkSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+const scanner = fileURLToPath(new URL('../scripts/security-secret-audit.mjs', import.meta.url));
+function fixture(fn) {
+  const cwd=mkdtempSync(join(tmpdir(),'bor-audit-'));
+  const git=(...args)=>{
+    const p=spawnSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+    assert.equal(p.status,0);
+    return p.stdout.trim();
+  };
+  const run=()=>spawnSync(process.execPath,[scanner,'--history'],{cwd,encoding:'utf8'});
+  try {
+    git('init','-q');git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture');
+    writeFileSync(join(cwd,'clean.txt'),'clean');git('add','.');git('commit','-qm','initial');
+    fn({cwd,git,run});
+  } finally {rmSync(cwd,{recursive:true,force:true});}
+}
+test('history scans clean and removed binary blobs without printing synthetic key or filename',()=>fixture(({cwd,git,run})=>{
+  const clean=run();assert.equal(clean.status,0);assert.ok(JSON.parse(clean.stdout).stats.historyBlobs>=1);
+  const key='borai_'+'live_'+'z'.repeat(43);
+  const path=join(cwd,'private-fixture.bin');
+  writeFileSync(path,Buffer.from(key,'utf16le'));git('add','.');git('commit','-qm','fixture');
+  unlinkSync(path);git('add','.');git('commit','-qm','remove fixture');
+  const rejected=run();assert.equal(rejected.status,1);
+  const report=JSON.parse(rejected.stdout);assert.equal(report.pass,false);assert.ok(report.counts['bor-developer']>=1);assert.ok(report.stats.historyBinaryBlobs>=1);
+  assert.ok(!rejected.stdout.includes(key));assert.ok(!rejected.stdout.includes('private-fixture.bin'));
+}));
+test('history includes unreferenced detached HEAD and rejects oversized blobs',()=>fixture(({cwd,git,run})=>{
+  git('checkout','--detach');
+  const path=join(cwd,'large.bin');writeFileSync(path,Buffer.alloc(16*1024*1024+1));git('add','.');git('commit','-qm','large fixture');
+  unlinkSync(path);git('add','.');git('commit','-qm','remove fixture');
+  const rejected=run();assert.equal(rejected.status,1);
+  const report=JSON.parse(rejected.stdout);assert.equal(report.pass,false);assert.ok(report.stats.unscanned>=1);
+}));
