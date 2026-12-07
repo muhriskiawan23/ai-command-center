@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
-import {resolveArtifactHandoff} from '../evaluation/core-artifact-handoff.js';
+import {createHash} from 'node:crypto';
+import {resolveArtifactHandoff,verifyArtifactHandoffContent} from '../evaluation/core-artifact-handoff.js';
 const digest='a'.repeat(64),scope={userId:'u1',workspaceId:'w1',targetTaskId:'studio1'},ref={artifactId:'a1',version:1,digest};
 function fixture(t,outcome='succeeded'){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('u1'),('u2');");
@@ -50,4 +51,46 @@ test('foreign keys bind artifact to its exact scoped producer and deletion inval
  assert.throws(()=>insert.run('u2','w3','a1',2,'other2',2,digest),/FOREIGN KEY/);
  db.exec("DELETE FROM core_tasks WHERE id='research1'");assert.equal(resolveArtifactHandoff(db,scope,ref),null);
  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+});
+
+function contentFixture(t){
+ const db=fixture(t),bytes=Buffer.from('synthetic research evidence for studio and forge');
+ const actual={...ref,version:2,digest:createHash('sha256').update(bytes).digest('hex')};
+ db.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)').run('u1','w1','a1',2,'research1',2,actual.digest);
+ return {db,bytes,actual};
+}
+test('content handoff verifies exact bytes and returns only non-authorizing metadata',async t=>{
+ const f=contentFixture(t);let calls=0;
+ const proof=await verifyArtifactHandoffContent(f.db,scope,f.actual,{readBytes:async input=>{
+   calls++;assert.deepEqual(input,{userId:'u1',workspaceId:'w1',artifactId:'a1',version:2,digest:f.actual.digest,maxBytes:1024*1024});
+   assert.ok(Object.isFrozen(input));return f.bytes;
+ }});
+ assert.equal(calls,1);assert.equal(proof.contentVerified,true);assert.equal(proof.byteLength,f.bytes.length);
+ assert.equal(proof.authorization,'not_granted');assert.equal(proof.producerReceiptRef,'receipt1');
+ assert.ok(Object.isFrozen(proof));assert.doesNotMatch(JSON.stringify(proof),/synthetic research evidence/);
+});
+test('wrong owner or workspace never invokes artifact storage adapter',async t=>{
+ const f=contentFixture(t);let reads=0;
+ for(const target of [{...scope,userId:'u2',workspaceId:'w3',targetTaskId:'other2'},{...scope,workspaceId:'w2',targetTaskId:'other1'}])
+  assert.equal(await verifyArtifactHandoffContent(f.db,target,f.actual,{readBytes:async()=>{reads++;return f.bytes;}}),null);
+ assert.equal(reads,0);
+});
+test('content tampering, oversized payload, invalid type and read failure fail closed',async t=>{
+ const f=contentFixture(t);
+ for(const readBytes of [async()=>Buffer.from('tampered'),async()=>f.bytes.toString(),async()=>new Uint8Array(0),async()=>{throw Error('private storage error');}])
+  assert.equal(await verifyArtifactHandoffContent(f.db,scope,f.actual,{readBytes}),null);
+ assert.equal(await verifyArtifactHandoffContent(f.db,scope,f.actual,{readBytes:async()=>f.bytes,maxBytes:1}),null);
+});
+test('deletion during storage read invalidates the handoff even if original bytes match',async t=>{
+ const f=contentFixture(t);
+ assert.equal(await verifyArtifactHandoffContent(f.db,scope,f.actual,{readBytes:async()=>{
+  f.db.exec("DELETE FROM core_tasks WHERE id='research1'");return f.bytes;
+ }}),null);
+});
+test('caller mutation during read cannot change pinned workspace or artifact version',async t=>{
+ const f=contentFixture(t),target={...scope},artifact={...f.actual};
+ const proof=await verifyArtifactHandoffContent(f.db,target,artifact,{readBytes:async()=>{
+  target.workspaceId='w2';artifact.version=99;return f.bytes;
+ }});
+ assert.equal(proof.artifactVersion,2);assert.equal(proof.targetTaskId,'studio1');
 });
