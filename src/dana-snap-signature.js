@@ -39,7 +39,7 @@ function strictMinify(raw) {
     else if(ch==='"'){quoted=true;min+=ch;}
     else if(ch!==' '&&ch!=='\t'&&ch!=='\r'&&ch!=='\n')min+=ch;
   }
-  const parsed=JSON.parse(min);
+  const parsed=JSON.parse(raw);
   requireValue(record(parsed)&&JSON.stringify(parsed)===min);
   return {min,parsed};
 }
@@ -54,7 +54,7 @@ async function signedText(path, min, timestamp) {
   const hex=Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
   return enc.encode('POST:'+path+':'+hex+':'+timestamp);
 }
-const outboundPaths=new Set(['/v1.0/debit/payment-host-to-host.htm','/v1.0/debit/status.htm','/v1.0/qr/qr-mpm-generate.htm','/v1.0/qr/qr-mpm-query.htm']);
+const outboundPaths=new Set(['/payment-gateway/v1.0/debit/payment-host-to-host.htm','/payment-gateway/v1.0/debit/status.htm','/v1.0/qr/qr-mpm-generate.htm','/rest/v1.1/debit/status']);
 export async function signDanaSnap({key,path,rawBody,timestamp}) {
   requireValue(outboundPaths.has(path));
   checkKey(key,'private');
