@@ -16,7 +16,7 @@ function fixture(onRead=()=>{}){
 test('stable session returns only read-only account status',async()=>{
  const f=fixture();let checks=0;
  const r=await handleBillingShadowAccountRequest(req(),f.env,{getSession:async()=>{checks++;return {id:a};}});
- assert.equal(r.status,200);assert.equal(checks,2);
+ assert.equal(r.status,200);assert.equal(checks,3);
  const body=await r.json();assert.equal(body.accountStatus,'blocked');assert.equal(body.credits,null);assert.equal(body.commercialEntitlement,false);
  assert.equal(f.subjects[0],await deriveShadowSubject(a,pepper));
 });
@@ -31,10 +31,20 @@ test('revoked or replaced session after query suppresses account status',async()
 test('in-place subject mutation cannot switch scope or expose original status',async()=>{
  const actor={id:a};const f=fixture();f.env.CHAT_LIMITER={async limit(){actor.id=b;return {success:true};}};
  const r=await handleBillingShadowAccountRequest(req(),f.env,{getSession:async()=>actor});
- assert.equal(r.status,401);assert.equal((await r.json()).accountStatus,undefined);assert.equal(f.subjects[0],await deriveShadowSubject(a,pepper));
+ assert.equal(r.status,401);assert.equal((await r.json()).accountStatus,undefined);assert.equal(f.subjects.length,0);
 });
 test('second session lookup failure suppresses status and private error details',async()=>{
  let calls=0;const f=fixture();
  const r=await handleBillingShadowAccountRequest(req(),f.env,{getSession:async()=>{if(++calls===1)return {id:a};throw Error('fixture private session failure');}});
  assert.equal(r.status,503);const body=await r.json();assert.equal(body.accountStatus,undefined);assert.equal(body.error,'billing_shadow_unavailable');assert.equal(r.headers.get('Cache-Control').includes('no-store'),true);
+});
+
+test('session revoked during limiter cannot reach shadow attestation or tenant lookup',async()=>{
+ let current={id:a},reads=0;
+ const f=fixture();const original=f.env.BILLING_SHADOW_DB;
+ f.env.BILLING_SHADOW_DB={prepare(sql){reads++;return original.prepare(sql);}};
+ f.env.CHAT_LIMITER={async limit(){current=null;return {success:true};}};
+ const r=await handleBillingShadowAccountRequest(req(),f.env,{getSession:async()=>current});
+ assert.equal(r.status,401);assert.equal(reads,0);
+ assert.equal((await r.json()).accountStatus,undefined);
 });

@@ -70,6 +70,9 @@ export async function handleBillingShadowAccountRequest(request,env,{getSession}
     if(quota?.success===false)
       return unavailable(429,'billing_shadow_rate_limited',{'Retry-After':'60'});
     if(quota?.success!==true)return unavailable();
+    // Reauthorize before any shadow D1 access; an awaited limiter may outlive the session.
+    if((await getSession(request,env))?.id!==ownerId)
+      return unavailable(401,'authentication_required');
     // Attestation prevents accidental use of the real chat D1 or the existing
     // Duitku sandbox D1 even if an operator misconfigures a binding name.
     const attestation=await env.BILLING_SHADOW_DB.prepare(
