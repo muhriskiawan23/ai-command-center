@@ -50,3 +50,37 @@ test('atomic claim permits only one concurrent admission and retains no session 
  assert.deepEqual(Object.keys(f.DB.sqlite.prepare('SELECT * FROM core_chat_attempt_claims').get()).sort(),['claimed_at','request_id','user_id']);
  assert.equal((await claimCoreChatAttempt(f.DB,{...scope,userId:'fixture-other'})).status,'held');
 });
+
+test('actual status route distinguishes absent, held and saved local evidence without new inference',async t=>{
+ const f=fixture(t);
+ const path='https://bor.example/api/core/chat/attempt-status?requestId=';
+ const status=(id=rid,token=f.token)=>worker.fetch(new Request(path+id,{headers:token?{Cookie:'__Host-borai_session='+token}:{}}),f.env);
+ const before=await status();
+ assert.equal(before.status,200);assert.equal(before.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await before.json(),{version:1,status:'not_found',providerOutcomeVerified:false,executionAuthorized:false});
+ assert.equal(f.calls(),0);
+ assert.equal((await f.post()).status,502);
+ const count=f.calls();
+ assert.equal((await (await status()).json()).status,'held');
+ assert.equal((await (await status(rid,f.other)).json()).status,'not_found');
+ assert.equal((await status(rid,null)).status,401);
+ assert.equal((await status(rid+'&requestId='+rid)).status,400);
+ assert.equal(f.calls(),count);
+ f.success();
+ const newId='e72b341b-ffc1-4228-b098-d74e2142978d';
+ assert.equal((await f.post(newId)).status,200);
+ const after=f.calls();
+ const saved=await (await status(newId)).json();
+ assert.deepEqual(saved,{version:1,status:'saved',providerOutcomeVerified:false,executionAuthorized:false});
+ assert.equal(f.calls(),after);
+ f.env.BOR_CORE_DURABLE_CHAT_ADMISSION='false';
+ assert.equal((await status()).status,404);
+});
+test('status route rejects denied admission and unavailable schema without dispatch',async t=>{
+ const f=fixture(t,false);
+ const req=()=>new Request('https://bor.example/api/core/chat/attempt-status?requestId='+rid,{headers:{Cookie:'__Host-borai_session='+f.token}});
+ assert.equal((await worker.fetch(req(),f.env)).status,503);
+ f.env.CHAT_LIMITER={limit:async()=>({success:false})};
+ assert.equal((await worker.fetch(req(),f.env)).status,429);
+ assert.equal(f.calls(),0);
+});
