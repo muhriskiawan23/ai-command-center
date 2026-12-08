@@ -2149,7 +2149,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Opt-in candidate: hold signed-in request IDs before any downstream
       // provider, Reader or memory work. Saved responses replay above. A claim
       // without a saved response is intentionally not automatically retried.
-      if (env.BOR_CORE_DURABLE_CHAT_ADMISSION === "true" && user) {
+      const durableChatClaimed = env.BOR_CORE_DURABLE_CHAT_ADMISSION === "true" && Boolean(user);
+      if (durableChatClaimed) {
         if (!body.requestId) {
           await refundUsage(env, usage.day, usage.charges);
           return json({error:"ID permintaan diperlukan.",code:"chat_request_id_required",retryable:false},400);
@@ -2222,6 +2223,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       let links = [];
       const toolActivity = [];
       let sharedResearchEvidence = null;
+      try {
       const pdfContext = document ? buildPdfContext(document) : "";
       const spreadsheetContext = spreadsheet ? buildSpreadsheetContext(spreadsheet) : "";
       const presentationContext = presentation ? buildPresentationContext(presentation) : "";
@@ -2290,7 +2292,6 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         links.push(...research.sources);
       }
       if (pdfContext || spreadsheetContext || presentationContext || wordDocumentContext || imageOcrContext) pages = [pages, pdfContext, spreadsheetContext, presentationContext, wordDocumentContext, imageOcrContext].filter(Boolean).join("\n\n");
-      try {
         let grounded;
         let searchRequired = false;
         let tieredEvidence = false;
@@ -2569,6 +2570,19 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         if (error instanceof AiCancelledError || request.signal.aborted) {
           await refundUsage(env, usage.day, usage.charges);
           return json({ error: "Generasi dihentikan.", code: "generation_cancelled" }, 499);
+        }
+        // An admitted durable request has no automatic release path. Report
+        // that local hold on the first failed response, not only on a repeat.
+        // Neither the claim nor this classification proves provider billing.
+        if (durableChatClaimed) {
+          console.error("Claimed chat attempt failed:", safeError(error));
+          await refundUsage(env, usage.day, usage.charges);
+          return json({
+            error: language === "id"
+              ? "Permintaan belum memiliki jawaban tersimpan yang dapat dipastikan. Periksa status permintaan; jangan kirim ulang secara otomatis."
+              : "The request has no confirmed saved answer. Check its status; do not retry automatically.",
+            code: "ai_provider_reconciliation_required", retryable: false, stage: "ai_generation", links
+          }, 503);
         }
         if (error instanceof VisionInferenceError) {
           console.error("BOR_AI_VISION_PROVIDER_FAILURE", {

@@ -22,7 +22,9 @@ function fixture(t,migrate=true){
 }
 test('persisted claim prevents same request dispatch after unsuccessful chat across Worker invocations',async t=>{
  const f=fixture(t);
- const first=await f.post();assert.equal(first.status,502);
+ const first=await f.post();assert.equal(first.status,503);
+ const failure=await first.json();assert.equal(failure.code,'ai_provider_reconciliation_required');assert.equal(failure.retryable,false);
+ assert.equal(first.headers.get('retry-after'),null);
  const count=f.calls();assert.ok(count>0);
  const held=await f.post(rid.toUpperCase());assert.equal(held.status,503);
  assert.equal((await held.json()).code,'ai_provider_reconciliation_required');
@@ -59,7 +61,7 @@ test('actual status route distinguishes absent, held and saved local evidence wi
  assert.equal(before.status,200);assert.equal(before.headers.get('cache-control'),'no-store');
  assert.deepEqual(await before.json(),{version:1,status:'not_found',providerOutcomeVerified:false,executionAuthorized:false});
  assert.equal(f.calls(),0);
- assert.equal((await f.post()).status,502);
+ assert.equal((await f.post()).status,503);
  const count=f.calls();
  assert.equal((await (await status()).json()).status,'held');
  assert.equal((await (await status(rid,f.other)).json()).status,'not_found');
@@ -83,4 +85,18 @@ test('status route rejects denied admission and unavailable schema without dispa
  f.env.CHAT_LIMITER={limit:async()=>({success:false})};
  assert.equal((await worker.fetch(req(),f.env)).status,429);
  assert.equal(f.calls(),0);
+});
+
+test('claimed failure explicitly suppresses retry in streaming and preserves legacy failure when disabled',async t=>{
+ const f=fixture(t);
+ const response=await worker.fetch(new Request('https://bor.example/api/chat',{
+ method:'POST',headers:{Origin:'https://bor.example','Content-Type':'application/json',Cookie:'__Host-borai_session='+f.token,'X-BOR-Activity-Progress':'1'},
+ body:JSON.stringify({message:'Tuliskan puisi tentang hujan.',language:'id',requestId:rid})}),f.env);
+ assert.equal(response.status,200);
+ const events=(await response.text()).trim().split('\n').map(line=>JSON.parse(line));
+ const result=events.find(event=>event.type==='result');
+ assert.equal(result.status,503);assert.equal(result.data.code,'ai_provider_reconciliation_required');assert.equal(result.data.retryable,false);
+ f.env.BOR_CORE_DURABLE_CHAT_ADMISSION='false';
+ const legacy=await f.post('d42b341b-ffc1-4228-b098-d74e2142978d');
+ assert.equal(legacy.status,502);assert.equal((await legacy.json()).code,'ai_error');
 });
