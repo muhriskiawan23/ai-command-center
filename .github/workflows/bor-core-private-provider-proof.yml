@@ -1,0 +1,120 @@
+name: BOR Core one-shot private actual provider proof
+on:
+  push:
+    branches: [validation/core-hosted-qa-20261208]
+    paths: [.github/workflows/bor-core-private-provider-proof.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Monitor operator-armed single provider proof
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,re,time
+          account=os.environ['CF_ACCOUNT'];token=os.environ['CF_TOKEN']
+          assert token and re.fullmatch('[a-fA-F0-9]{32}',account)
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          name='bor-ai-core-hosted-qa-20261208'
+          db='/d1/database/ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0'
+          script='/workers/scripts/'+name
+          version='9fee9665-1a1b-41d3-9b02-121264eb0f6e'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def api(path,method='GET',body=None):
+              req=urllib.request.Request(base+path,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              try:
+                  with opener.open(req,timeout=20) as response: data=json.load(response)
+              except urllib.error.HTTPError as e:
+                  try: codes=[x.get('code') for x in json.loads(e.read()).get('errors',[])]
+                  except Exception: codes=[]
+                  raise RuntimeError('Management HTTP '+str(e.code)+' codes '+str(codes)) from None
+              assert data['success'] is True
+              return data['result']
+          def query(sql):
+              result=api(db+'/query','POST',{'sql':sql})
+              assert len(result)==1 and result[0]['success'] is True
+              return result[0]['results']
+          assert api(db)['name']==name
+          b=api(script+'/settings')['bindings']
+          assert len(b)==2 and {(x['name'],x['type']) for x in b}=={('DB','d1'),('AI','ai')}
+          assert any(x['name']=='DB' and (x.get('id') or x.get('database_id'))==db.split('/')[-1] for x in b)
+          assert api(script+'/subdomain')=={'enabled':False,'previews_enabled':False}
+          d=api(script+'/deployments?page=1&per_page=1')
+          assert (d if isinstance(d,list) else d['deployments'])[0]['versions']==[{'version_id':version,'percentage':100}]
+          assert api(script+'/schedules')['schedules']==[]
+          assert query('SELECT mode,expires_at FROM hosted_qa_private_control WHERE id=1')==[{'mode':'off','expires_at':0}]
+          phases=['phase-one','phase-two','phase-core','phase-typed','phase-mixed','phase-gateway','phase-outbox','phase-outbox-recovery']
+          counts=[7,7,4,3,3,2,1,2]
+          rows=query('SELECT phase,state,evidence_json FROM hosted_qa_runs')
+          assert len(rows)==8 and all(x['state']=='passed' for x in rows)
+          observed={x['phase']:json.loads(x['evidence_json']) for x in rows}
+          for phase,n in zip(phases,counts):
+              e=observed[phase]
+              assert e['candidate']=='060a2ba6439ec6e6e92d228cb0b4396696b75f28' and e['providerInvoked'] is False and len(e['cases'])==n
+          deadline=None
+          for _ in range(24):
+              gate=query('SELECT mode,expires_at,budget_micro_usd FROM hosted_qa_provider_control WHERE id=1')
+              assert len(gate)==1 and gate[0]['budget_micro_usd']==100000
+              if gate[0]['mode']=='armed':
+                  deadline=gate[0]['expires_at'];break
+              assert gate[0]['mode']=='off' and gate[0]['expires_at']==0
+              time.sleep(5)
+          assert isinstance(deadline,int) and 20*60000<=deadline-int(time.time()*1000)<=26*60000
+          attempted=False
+          try:
+              attempted=True
+              api(script+'/schedules','PUT',[{'cron':'* * * * *'}])
+              print('Single provider proof armed; maximum reserved exposure 64000 microUSD.',flush=True)
+              previous=None
+              while int(time.time()*1000)<deadline:
+                  records=query("SELECT phase,state,evidence_json FROM hosted_qa_runs WHERE phase='provider'")
+                  state=records[0]['state'] if records else 'not started'
+                  if state!=previous:
+                      print(json.dumps({'providerState':state}),flush=True);previous=state
+                  if records and state!='started':
+                      e=json.loads(records[0]['evidence_json'])
+                      assert e['attempts']==1 and e['conservativeMaxMicroUsd']==64000 and e['invoiceVerified'] is False and e['commercialDebit'] is False
+                      print(json.dumps(e),flush=True)
+                      assert state=='passed' and e['measured'] is True and e['estimatedCostMicroUsd']<=64000
+                      print('Actual provider receipt proof PASS; invoice not independently verified.',flush=True)
+                      break
+                  time.sleep(20)
+              else: raise RuntimeError('Deadline reached; no retry permitted if claimed')
+          finally:
+              if attempted:
+                  api(script+'/schedules','PUT',[])
+                  assert api(script+'/schedules')['schedules']==[]
+                  print('Temporary trigger removed.',flush=True)
+          PY
+      - name: Confirm private cleanup
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,re,urllib.request
+          account=os.environ['CF_ACCOUNT'];token=os.environ['CF_TOKEN'];assert token and re.fullmatch('[a-fA-F0-9]{32}',account)
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          script='/workers/scripts/bor-ai-core-hosted-qa-20261208'
+          def api(path,method='GET',body=None):
+              r=urllib.request.Request(base+path,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(r,timeout=20) as response: data=json.load(response)
+              assert data['success'] is True
+              return data['result']
+          d=api(script+'/deployments?page=1&per_page=1')
+          assert (d if isinstance(d,list) else d['deployments'])[0]['versions']==[{'version_id':'9fee9665-1a1b-41d3-9b02-121264eb0f6e','percentage':100}]
+          if api(script+'/schedules')['schedules']: api(script+'/schedules','PUT',[])
+          assert api(script+'/schedules')['schedules']==[]
+          assert api(script+'/subdomain')=={'enabled':False,'previews_enabled':False}
+          print('Verified no schedule or ingress. Provider claim cannot be repeated.')
+          PY
