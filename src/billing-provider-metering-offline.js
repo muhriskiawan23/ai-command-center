@@ -5,7 +5,7 @@ import {
   estimateSyntheticCreditHold,reserveSyntheticCredits,settleSyntheticCredits
 } from './billing-synthetic-usage-reservations.js';
 
-import {validateTextUsageUnits} from './provider-text-usage-units.js';
+import {inspectTextUsageUnits} from './provider-text-usage-units.js';
 const sources=Object.freeze(['openai-chat-completions','cloudflare-workers-ai']);
 const smallText=(v,name)=>{
   if(typeof v!=='string'||!v.trim()||v.length>128)
@@ -35,8 +35,8 @@ export function parseProviderTextTokenReceipt({
        providerResponse.model!==expectedModelId)
       throw new Error('provider_response_identity_mismatch');
   }
-  const amount=validateTextUsageUnits(providerResponse.usage);
-  if(!amount)throw new Error('invalid_provider_text_usage');
+  const {units:amount,reason}=inspectTextUsageUnits(providerResponse.usage);
+  if(!amount)throw new Error(reason);
   return Object.freeze({
     providerKind,modelId:expectedModelId,
     inputTokens:amount.inputTokens,outputTokens:amount.outputTokens,
