@@ -1,4 +1,4 @@
-import {createLocalCoreGateway} from '../../src/billing-core-gateway-offline.js';
+import {createLocalCoreGateway,recoverGatewayArtifact} from '../../src/billing-core-gateway-offline.js';
 import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectSharedSyntheticWallet} from '../../src/billing-typed-settlement-offline.js';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../../src/billing-core-integration-offline.js';
@@ -237,10 +237,35 @@ async function phaseGateway(db){
  cases.push('native gateway replay and owner isolation');
  return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
 }
+async function phaseOutbox(db){
+ const now=NOW+7*86400000+5000,day=Math.floor(now/86400000);
+ for(const k of ['global','openai-chat-completions'])await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(day,k,50000).run();
+ const scope={userId:OWNER,workspaceId:'native-outbox',taskId:'outbox-task'};
+ const ctx={principal:{kind:'user',subjectId:OWNER},channel:'chat',requestId:'native-outbox-root',
+ workspaceId:scope.workspaceId,taskId:scope.taskId,deadlineAt:now+60000,maxCostMicroUsd:3000,maxSteps:1};
+ let calls=0;
+ const g=createLocalCoreGateway([{key:'chat',action:'chat.text',modality:'text',provider:'openai-chat-completions',tariff,
+ invoke:async()=>{calls++;return {receipt:response,artifact:{kind:'fixture',content:'persisted output'}};}}]);
+ await g.provision(db,{context:ctx,steps:[{id:'c',capability:'chat',action:'chat.text',dependsOn:[]}],nowMs:now});
+ await db.prepare("CREATE TRIGGER native_outbox_fail BEFORE INSERT ON billing_core_gateway_artifacts BEGIN SELECT RAISE(ABORT,'native outbox injection'); END").run();
+ const r=await g.execute(db,{...scope,stepId:'c',nowMs:now+10});
+ check(r.status==='artifact_publication_required'&&calls===1,'native staged publication failure');
+ await db.prepare('DROP TRIGGER native_outbox_fail').run();
+ return {cases:['native artifact staged despite publication failure'],syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
+async function phaseOutboxRecovery(db){
+ const scope={userId:OWNER,workspaceId:'native-outbox',taskId:'outbox-task',stepId:'c',nowMs:NOW+7*86400000+7000};
+ const pair=await Promise.all([recoverGatewayArtifact(db,scope),recoverGatewayArtifact(db,scope)]);
+ check(pair.every(r=>['published','already_published'].includes(r.status)&&!r.providerInvoked),'native restart outbox recovery');
+ const audit=await inspectMixedCoreTask(db,scope);
+ check(audit.billedCredits==='14'&&audit.settledSteps===1,'native restart outbox single debit');
+ check((await recoverGatewayArtifact(db,{...scope,userId:OTHER})).status==='not_found','native outbox owner fence');
+ return {cases:['native outbox recovery after Worker restart','native artifact recovery single debit and owner fence'],syntheticInvocations:0,providerBindings:0,remoteDatabase:false};
+}
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(request.method==='GET'&&path==='/health')return Response.json({localFixture:true});
- if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed','/phase-mixed','/phase-gateway'].includes(path))return new Response(null,{status:404});
- try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:path==='/phase-typed'?phaseTyped:path==='/phase-mixed'?phaseMixed:phaseGateway)(env.DB));}
+ if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed','/phase-mixed','/phase-gateway','/phase-outbox','/phase-outbox-recovery'].includes(path))return new Response(null,{status:404});
+ try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:path==='/phase-typed'?phaseTyped:path==='/phase-mixed'?phaseMixed:path==='/phase-gateway'?phaseGateway:path==='/phase-outbox'?phaseOutbox:phaseOutboxRecovery)(env.DB));}
  catch(e){return Response.json({error:String(e?.message??e).slice(0,500)},{status:500});}
 }};

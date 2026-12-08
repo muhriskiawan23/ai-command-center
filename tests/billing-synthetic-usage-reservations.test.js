@@ -1,4 +1,4 @@
-import {createLocalCoreGateway} from '../src/billing-core-gateway-offline.js';
+import {createLocalCoreGateway,recoverGatewayArtifact} from '../src/billing-core-gateway-offline.js';
 import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectTypedSettlement,inspectSharedSyntheticWallet} from '../src/billing-typed-settlement-offline.js';
 import {createSyntheticUsageMeter} from '../src/core/usage-cost-contract.js';
@@ -1184,7 +1184,9 @@ test('mixed modality cannot be substituted through legacy text adapter or wrong 
 });
 
 async function gatewayHarness(){
- const h=await mixedHarness();h.s.exec(readFileSync(new URL('../staging/billing/migrations/0015_synthetic_gateway_handoff.sql',import.meta.url),'utf8'));return h;
+ const h=await mixedHarness();
+ for(const name of ['0015_synthetic_gateway_handoff.sql','0016_synthetic_artifact_outbox.sql'])h.s.exec(readFileSync(new URL('../staging/billing/migrations/'+name,import.meta.url),'utf8'));
+ return h;
 }
 function gatewayAdapters(calls=[]){
  return mixedActions.map((action,i)=>{
@@ -1235,7 +1237,7 @@ test('settlement without artifact never unlocks consumer or reruns provider',asy
 test('artifact insertion failure retains debit and blocks downstream; unsettled publication rejected',async()=>{
  const h=await gatewayHarness();try{
   const calls=[],g=createLocalCoreGateway(gatewayAdapters(calls));await gatewayProvision(h,g,mixedPlan().slice(0,2),{maxCostMicroUsd:6000});
-  assert.throws(()=>h.s.prepare('INSERT INTO billing_core_gateway_artifacts VALUES(?,?,?,?,1,?,?)').run(OWNER,mixedScope.workspaceId,mixedScope.taskId,'m0','a'.repeat(64),'{}'),/unsettled_artifact/);
+  assert.throws(()=>h.s.prepare('INSERT INTO billing_core_gateway_artifacts VALUES(?,?,?,?,1,?,?)').run(OWNER,mixedScope.workspaceId,mixedScope.taskId,'m0','a'.repeat(64),'{}'),/unsettled_artifact|outbox_evidence_required/);
   h.s.exec("CREATE TRIGGER injected_gateway_publish BEFORE INSERT ON billing_core_gateway_artifacts BEGIN SELECT RAISE(ABORT,'injected'); END");
   assert.equal((await gatewayRun(h,g,0)).status,'artifact_publication_required');
   h.s.exec('DROP TRIGGER injected_gateway_publish');
@@ -1252,5 +1254,59 @@ test('gateway denies underbudget plan, wrong rate through old adapter, artifact 
   assert.equal((await mixedStep(h,0,{tariff:{...METER_TARIFF,rateVersion:'wrong'}})).providerInvoked,false);
   assert.equal((await gatewayRun(h,g,0)).status,'published');
   assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_core_gateway_artifacts SELECT * FROM billing_core_gateway_artifacts'),/append_only/);
+ }finally{h.close()}
+});
+
+const recoverGateway=(h,i,extra={})=>recoverGatewayArtifact(h.db,{...mixedScope,stepId:'m'+i,nowMs:NOW+6000,...extra});
+test('durable outbox restores failed publication without second provider call and unlocks consumer',async()=>{
+ const h=await gatewayHarness();try{
+  const calls=[],g=createLocalCoreGateway(gatewayAdapters(calls));await gatewayProvision(h,g,mixedPlan().slice(0,2),{maxCostMicroUsd:6000});
+  h.s.exec("CREATE TRIGGER fail_outbox_publication BEFORE INSERT ON billing_core_gateway_artifacts BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await gatewayRun(h,g,0)).status,'artifact_publication_required');
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_core_gateway_outbox').get().n,1);
+  assert.equal((await gatewayRun(h,g,1)).providerInvoked,false);
+  h.s.exec('DROP TRIGGER fail_outbox_publication');
+  const pair=await Promise.all([recoverGateway(h,0),recoverGateway(h,0)]);
+  assert.ok(pair.every(r=>['published','already_published'].includes(r.status)&&!r.providerInvoked));
+  assert.equal(calls.length,1);assert.equal((await mixedAudit(h)).billedCredits,'14');
+  assert.equal((await gatewayRun(h,g,1,{nowMs:NOW+6010})).status,'published');assert.equal(calls.length,2);
+  assert.equal(calls[1].inputs[0].payload.content,'start|chat.text');
+ }finally{h.close()}
+});
+test('measured debit failure retains staged artifact; recovery settles and publishes once',async()=>{
+ const h=await gatewayHarness();try{
+  const calls=[],g=createLocalCoreGateway(gatewayAdapters(calls));await gatewayProvision(h,g,[mixedPlan()[0]],{maxCostMicroUsd:3000});
+  h.s.exec("CREATE TRIGGER fail_gateway_debit BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await gatewayRun(h,g,0)).status,'reconciliation_required');
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_core_gateway_outbox').get().n,1);
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_core_gateway_artifacts').get().n,0);
+  assert.equal((await recoverGateway(h,0)).status,'reconciliation_required');
+  h.s.exec('DROP TRIGGER fail_gateway_debit');
+  assert.equal((await recoverGateway(h,0)).status,'published');assert.equal(calls.length,1);
+  assert.equal((await mixedAudit(h)).billedCredits,'14');
+  assert.equal((await recoverGateway(h,0)).status,'already_published');
+ }finally{h.close()}
+});
+test('unknown receipt cannot publish staged output; outbox is immutable and owner scoped',async()=>{
+ const h=await gatewayHarness();try{
+  const a=gatewayAdapters();a[0].invoke=async()=>({receipt:null,artifact:{kind:'fixture',content:'unverified'}});
+  const g=createLocalCoreGateway(a);await gatewayProvision(h,g,[mixedPlan()[0]],{maxCostMicroUsd:3000});
+  assert.equal((await gatewayRun(h,g,0)).status,'reconciliation_required');
+  assert.equal((await recoverGateway(h,0)).status,'reconciliation_required');
+  assert.equal((await recoverGateway(h,0,{userId:OTHER})).status,'not_found');
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_core_gateway_artifacts').get().n,0);
+  assert.throws(()=>h.s.exec('UPDATE billing_core_gateway_outbox SET payload_json=\'{}\''),/append_only/);
+  assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_core_gateway_outbox SELECT * FROM billing_core_gateway_outbox'),/append_only/);
+ }finally{h.close()}
+});
+test('outbox failure keeps measured debit but does not invent lost artifact or rerun provider',async()=>{
+ const h=await gatewayHarness();try{
+  const calls=[],g=createLocalCoreGateway(gatewayAdapters(calls));await gatewayProvision(h,g,[mixedPlan()[0]],{maxCostMicroUsd:3000});
+  h.s.exec("CREATE TRIGGER fail_gateway_stage BEFORE INSERT ON billing_core_gateway_outbox BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await gatewayRun(h,g,0)).status,'artifact_publication_required');
+  h.s.exec('DROP TRIGGER fail_gateway_stage');
+  assert.equal((await recoverGateway(h,0)).reason,'missing_or_invalid_outbox');
+  assert.equal((await gatewayRun(h,g,0)).providerInvoked,false);assert.equal(calls.length,1);
+  assert.equal((await mixedAudit(h)).billedCredits,'14');
  }finally{h.close()}
 });
