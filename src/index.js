@@ -1561,17 +1561,21 @@ async function handleMemoryRoute(request, env, url) {
   if (!env.DB) return json({ error: "Memori belum tersedia." }, 503);
   const state = await getMemoryState(env, user.id);
   // Do not disclose a memory snapshot after the exact authenticated session changes.
-  if (!(await activeChatSessionHash(request, env, user.id))) return authRequiredResponse();
+  const memorySessionHash = await activeChatSessionHash(request, env, user.id);
+  if (!memorySessionHash) return authRequiredResponse();
   if (!state.available) return json({ error: "Memori belum tersedia (migrasi database belum diterapkan).", code: "memory_unavailable" }, 503);
   const limits = { maxItems: MEMORY_MAX_ITEMS, maxChars: MEMORY_MAX_CHARS };
 
   if (url.pathname === "/api/memory" && request.method === "GET") return json({ enabled: state.enabled, memories: state.items, limits });
-  if (url.pathname === "/api/memory" && request.method === "DELETE") { await deleteAllMemories(env, user.id); return json({ deleted: true }); }
+  if (url.pathname === "/api/memory" && request.method === "DELETE") {
+    if (!(await deleteAllMemories(env, user.id, { sessionHash: memorySessionHash }))) return authRequiredResponse();
+    return json({ deleted: true });
+  }
 
   if (url.pathname === "/api/memory/settings" && request.method === "PUT") {
     const body = await readJsonBody(request);
     if (typeof body?.enabled !== "boolean") return json({ error: "Field 'enabled' harus true atau false." }, 400);
-    await setMemoryEnabled(env, user.id, body.enabled);
+    if (!(await setMemoryEnabled(env, user.id, body.enabled, { sessionHash: memorySessionHash }))) return authRequiredResponse();
     return json({ enabled: body.enabled });
   }
   if (url.pathname === "/api/memory" && request.method === "POST") {
@@ -1586,7 +1590,9 @@ async function handleMemoryRoute(request, env, url) {
   const id = url.pathname.startsWith("/api/memory/") ? url.pathname.slice("/api/memory/".length) : "";
   if (id && id !== "settings" && request.method === "DELETE") {
     if (!/^[a-zA-Z0-9-]{8,80}$/.test(id)) return json({ error: "Memori tidak ditemukan." }, 404);
-    return (await deleteMemory(env, user.id, id)) ? json({ deleted: true, id }) : json({ error: "Memori tidak ditemukan." }, 404);
+    const deleted = await deleteMemory(env, user.id, id, { sessionHash: memorySessionHash });
+    if (deleted === null) return authRequiredResponse();
+    return deleted ? json({ deleted: true, id }) : json({ error: "Memori tidak ditemukan." }, 404);
   }
   return json({ error: "Metode HTTP tidak didukung untuk endpoint ini." }, 405, { Allow: "GET, POST, PUT, DELETE" });
 }
