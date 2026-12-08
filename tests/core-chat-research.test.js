@@ -394,3 +394,12 @@ test('Studio inspection requires HTTPS and the exact normal session cookie',asyn
  }
  assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get('chat-studio:'+saved.responseId).revision,0);
 });
+
+test('actual Studio chat evidence route does not access workspace after session revocation during rate admission',async()=>{
+ const request=new Request('https://bor.example/api/core/studio/chat-evidence?conversationId=fixture-chat&responseId=1');
+ let dbReads=0,sessions=0;
+ const r=await handleStudioChatEvidence(request,{BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',
+  CHAT_LIMITER:{limit:async()=>({success:true})},DB:{prepare(){dbReads++;throw Error('unexpected read');}}},
+  async()=>++sessions===1?{id:'owner'}:null);
+ assert.equal(r.status,401);assert.equal(dbReads,0);
+});
