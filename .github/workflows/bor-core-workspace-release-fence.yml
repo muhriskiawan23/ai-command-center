@@ -1,0 +1,17 @@
+name: BOR Core workspace release fence (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-workspace-release-fence-20261208]
+    paths: [.github/workflows/bor-core-workspace-release-fence.yml, tests/core-release-isolation.test.js]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: node --test tests/core-release-isolation.test.js tests/hosted-qa-workspace-worker.test.js
