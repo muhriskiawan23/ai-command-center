@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import {parseProviderTextTokenReceipt,simulateOfflineMeteredModelCall}
   from '../src/billing-provider-metering-offline.js';
 import {DatabaseSync} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {
   estimateSyntheticCreditHold,readSyntheticSpendableCredits,
   reserveSyntheticCredits,settleSyntheticCredits,releaseSyntheticCredits
@@ -29,15 +31,7 @@ const RATES=Object.freeze({
   toolRateMicroUsdPerCredit:8000n,
   creditValueMicroUsd:100n
 });
-async function harness(){
-  const s=new DatabaseSync(':memory:');
-  s.exec('PRAGMA foreign_keys=ON');
-  for(const file of [
-    '0001_staging_identity.sql','0002_billing_core.sql',
-    '0003_invoice_reference_guard.sql','0004_invoice_recovery.sql',
-    '0005_daily_invoice_quota.sql','0006_callback_diagnostic_buckets.sql',
-    '0007_synthetic_usage_reservations.sql'
-  ])s.exec(readFileSync(new URL('../staging/billing/migrations/'+file,import.meta.url),'utf8'));
+function sqliteAdapter(s){
   const stmt=(query,args=[])=>({
     query,args,
     bind:(...vs)=>stmt(query,vs),
@@ -45,7 +39,7 @@ async function harness(){
     all:async()=>({results:s.prepare(query).all(...args)}),
     run:async()=>({meta:{changes:Number(s.prepare(query).run(...args).changes)}})
   });
-  const db={
+  return {
     prepare:q=>stmt(q),
     async batch(items){
       s.exec('BEGIN IMMEDIATE');
@@ -55,6 +49,17 @@ async function harness(){
       }catch(e){s.exec('ROLLBACK');throw e}
     }
   };
+}
+async function harness(dbPath=':memory:'){
+  const s=new DatabaseSync(dbPath);
+  s.exec('PRAGMA foreign_keys=ON');
+  for(const file of [
+    '0001_staging_identity.sql','0002_billing_core.sql',
+    '0003_invoice_reference_guard.sql','0004_invoice_recovery.sql',
+    '0005_daily_invoice_quota.sql','0006_callback_diagnostic_buckets.sql',
+    '0007_synthetic_usage_reservations.sql'
+  ])s.exec(readFileSync(new URL('../staging/billing/migrations/'+file,import.meta.url),'utf8'));
+  const db=sqliteAdapter(s);
   for(const id of [OWNER,OTHER])
     s.prepare('INSERT INTO users(id,email,name,picture,created_at,updated_at) VALUES(?,?,?,?,?,?)')
       .run(id,id+'@example.invalid','Synthetic','','1800000000000','1800000000000');
@@ -473,8 +478,8 @@ test('metering dispatch and receipt use the original immutable tariff after rese
  }finally{h.close()}
 });
 
-async function journalHarness({globalCap=100000,openaiCap=100000,cloudflareCap=100000}={}){
-  const h=await harness();
+async function journalHarness({globalCap=100000,openaiCap=100000,cloudflareCap=100000,dbPath=':memory:'}={}){
+  const h=await harness(dbPath);
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0008_synthetic_provider_journal.sql',import.meta.url),'utf8'));
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0009_synthetic_provider_budget.sql',import.meta.url),'utf8'));
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0010_synthetic_atomic_settlement.sql',import.meta.url),'utf8'));
@@ -685,5 +690,40 @@ test('over-cap receipt and forged settlement are rejected, preserving evidence a
     assert.throws(()=>h.s.exec("INSERT OR REPLACE INTO billing_provider_outcomes SELECT * FROM billing_provider_outcomes"),/append_only/);
     assert.equal(exposure(h),3000);
     assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,3000);
+  }finally{h.close()}
+});
+
+test('file-backed restart recovers measured pending debit without a second provider invocation',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'bor-billing-restart-'));
+  const dbPath=join(dir,'synthetic.sqlite');
+  let h,reopened;
+  try{
+    h=await journalHarness({dbPath});
+    const id='SYNTH-FINAL-00012';let calls=0;
+    h.s.exec("CREATE TRIGGER injected_restart_debit BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+    assert.equal((await journalCall(h,id,async()=>{calls++;return RAW_OPENAI;})).reason,'settlement_unconfirmed');
+    assert.equal((await inspect(h,id)).state,'measured_pending');
+    h.close();h=null;
+    reopened=new DatabaseSync(dbPath);reopened.exec('PRAGMA foreign_keys=ON');
+    reopened.exec('DROP TRIGGER injected_restart_debit');
+    const db=sqliteAdapter(reopened);
+    const opts={userId:OWNER,requestId:id,nowMs:NOW+6000};
+    assert.equal((await recoverJournaledSettlement(db,opts)).state,'settled');
+    assert.equal((await recoverJournaledSettlement(db,opts)).consistent,true);
+    assert.equal(calls,1);
+    assert.equal((await getBillingWalletAudit(db,OWNER)).availableCredits,2986);
+    assert.equal(reopened.prepare("SELECT COUNT(*) AS n FROM billing_credit_ledger WHERE event_type='usage'").get().n,1);
+  }finally{if(h)h.close();if(reopened)reopened.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('managed terminal evidence rejects replacement without changing wallet or budget',async()=>{
+  const h=await journalHarness();try{
+    const id='SYNTH-FINAL-00013';
+    assert.equal((await journalCall(h,id,async()=>RAW_OPENAI)).status,'settled');
+    assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_usage_reservations SELECT * FROM billing_usage_reservations'),/append_only/);
+    assert.throws(()=>h.s.exec("INSERT OR REPLACE INTO billing_credit_ledger SELECT * FROM billing_credit_ledger WHERE event_type='usage'"),/append_only/);
+    assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_provider_finalizations SELECT * FROM billing_provider_finalizations'),/conflict/);
+    assert.equal((await inspect(h,id)).consistent,true);
+    assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,2986);
+    assert.equal(exposure(h),1350);
   }finally{h.close()}
 });
