@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {inspectSyntheticBillingWindow} from '../src/billing-synthetic-reconciliation.js';
+import {inspectSyntheticBillingWindow,inspectUnreservedSyntheticDebits} from '../src/billing-synthetic-reconciliation.js';
 
 function fixture(){
   const s=new DatabaseSync(':memory:');
@@ -83,4 +83,28 @@ test('invalid scope or database failure rejects instead of returning zero cost',
   await assert.rejects(()=>inspectSyntheticBillingWindow({}, {userId:'owner',startMs:0,endMs:32*86400000}),/invalid/);
   const db={prepare(){throw new Error('unavailable')}};
   await assert.rejects(()=>inspectSyntheticBillingWindow(db,{userId:'owner',startMs:0,endMs:1}),/unavailable/);
+});
+
+test('unreserved debit inventory matches both account and request, excludes reserved and out-of-window rows',async()=>{
+  const f=fixture();try{
+    f.hold('other','request-001');
+    f.debit('owner','request-001',12);
+    f.hold('owner','request-002');
+    f.settle('owner','request-002');f.debit('owner','request-002');
+    f.debit('other','request-003',7);
+    const scope={userId:'owner',startMs:0,endMs:201};
+    const r=await inspectUnreservedSyntheticDebits(f.db,scope);
+    assert.equal(r.unreservedDebits,1);assert.equal(r.unreservedCredits,'12');
+    assert.equal(r.reviewRequired,true);assert.equal(r.financialActionAuthorized,false);
+    assert.equal((await inspectUnreservedSyntheticDebits(f.db,{...scope,endMs:200})).unreservedDebits,0);
+    assert.equal((await inspectUnreservedSyntheticDebits(f.db,{...scope,userId:'other'})).unreservedCredits,'7');
+  }finally{f.s.close()}
+});
+test('unreserved debit inventory is bounded and never releases or modifies credits',async()=>{
+  const f=fixture();try{
+    for(let i=0;i<501;i++)f.debit('owner','request-'+String(i).padStart(4,'0'),1);
+    const r=await inspectUnreservedSyntheticDebits(f.db,{userId:'owner',startMs:0,endMs:201});
+    assert.equal(r.complete,false);assert.equal(r.unreservedDebits,500);assert.equal(r.reviewRequired,true);
+    assert.equal(f.s.prepare('SELECT COUNT(*) AS n FROM billing_credit_ledger').get().n,501);
+  }finally{f.s.close()}
 });

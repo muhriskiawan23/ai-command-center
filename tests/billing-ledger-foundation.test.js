@@ -202,3 +202,25 @@ test('failed credit ledger insert rolls back whole payment event/order status at
     assert.equal((await getBillingWalletAudit(h.db,ownerA)).availableCredits,3000);
   }finally{h.close()}
 });
+
+test('wallet audit reads projection and ledger once and flags mismatched projection',async()=>{
+  const h=setup();try{
+    const quote=await h.q(), order=await h.order(quote);
+    await h.pay(order.orderId,quote);
+    let reads=0;
+    const db={prepare(sql){reads++;return h.db.prepare(sql);}};
+    const good=await getBillingWalletAudit(db,ownerA);
+    assert.equal(reads,1);assert.equal(good.reconciled,true);
+    h.sqlite.prepare('UPDATE billing_wallets SET available_credits=2999 WHERE user_id=?').run(ownerA);
+    const bad=await getBillingWalletAudit(db,ownerA);
+    assert.equal(reads,2);assert.equal(bad.reconciled,false);
+    assert.equal(bad.spendingBlocked,true);
+    assert.equal((await getBillingWalletAudit(db,ownerB)).availableCredits,0);
+  }finally{h.close()}
+});
+test('wallet audit rejects absent or unsafe snapshot values',async()=>{
+  for(const row of [null,{available_credits:1,debt_credits:0,net:Number.MAX_SAFE_INTEGER+1}]){
+    const db={prepare:()=>({bind:()=>({first:async()=>row})})};
+    await assert.rejects(()=>getBillingWalletAudit(db,ownerA),/billing_wallet_snapshot_unavailable/);
+  }
+});
