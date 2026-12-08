@@ -65,7 +65,8 @@ jobs:
           deadline=int(time.time()*1000)+25*60*1000
           armed=False
           try:
-              r=query("UPDATE hosted_qa_private_control SET mode='synthetic',expires_at=? WHERE id=1 AND mode='off'",[deadline])
+              assert isinstance(deadline,int) and 1700000000000<deadline<2000000000000
+              r=query("UPDATE hosted_qa_private_control SET mode='synthetic',expires_at="+str(deadline)+" WHERE id=1 AND mode='off' AND expires_at=0")
               assert r['meta']['changes']==1
               armed=True
               api(script+'/schedules','PUT',[{'cron':'* * * * *'}])
