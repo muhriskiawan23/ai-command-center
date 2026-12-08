@@ -1,3 +1,4 @@
+import {simulateJournaledModelCall} from '../src/billing-provider-journal-offline.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseProviderTextTokenReceipt,simulateOfflineMeteredModelCall}
@@ -469,4 +470,64 @@ test('metering dispatch and receipt use the original immutable tariff after rese
   const row=h.s.prepare('SELECT model_id,max_input_tokens,max_output_tokens,max_tool_credits FROM billing_usage_reservations WHERE user_id=? AND request_id=?').get(OWNER,id);
   assert.deepEqual({...row},{model_id:METER_TARIFF.modelId,max_input_tokens:1000,max_output_tokens:500,max_tool_credits:0});
  }finally{h.close()}
+});
+
+async function journalHarness(){
+  const h=await harness();
+  h.s.exec(readFileSync(new URL('../staging/billing/migrations/0008_synthetic_provider_journal.sql',import.meta.url),'utf8'));
+  return h;
+}
+const journalCall=(h,id,invoke)=>simulateJournaledModelCall({
+  db:h.db,userId:OWNER,requestId:id,nowMs:NOW+5000,
+  providerKind:'openai-chat-completions',tariff:METER_TARIFF,invoke
+});
+test('journal dispatch precedes invocation, measured outcome precedes settlement, and replay cannot invoke again',async()=>{
+  const h=await journalHarness();try{
+    const id='SYNTH-JOURNAL-00001';let calls=0;
+    h.s.exec(`CREATE TRIGGER journal_test_before_settle BEFORE UPDATE ON billing_usage_reservations
+      WHEN NEW.status='settled' BEGIN SELECT CASE WHEN NOT EXISTS(
+        SELECT 1 FROM billing_provider_outcomes o WHERE o.user_id=NEW.user_id
+        AND o.request_id=NEW.request_id AND o.outcome='measured')
+        THEN RAISE(ABORT,'missing measured journal') END; END;`);
+    const invoke=async()=>{calls++;assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_provider_dispatches').get().n,1);return RAW_OPENAI;};
+    const r=await journalCall(h,id,invoke);
+    assert.equal(r.status,'settled');assert.equal(r.billedCredits,14);
+    const o=h.s.prepare('SELECT outcome,estimated_cost_micro_usd FROM billing_provider_outcomes').get();
+    assert.deepEqual({...o},{outcome:'measured',estimated_cost_micro_usd:'1350'});
+    assert.equal((await journalCall(h,id,invoke)).providerInvoked,false);assert.equal(calls,1);
+    assert.throws(()=>h.s.exec("UPDATE billing_provider_outcomes SET outcome='unknown'"),/append_only/);
+    assert.throws(()=>h.s.exec('DELETE FROM billing_provider_dispatches'),/append_only/);
+  }finally{h.close()}
+});
+test('unknown or invalid provider outcome is immutable and leaves holds intact',async()=>{
+  const h=await journalHarness();try{
+    for(const [id,invoke] of [
+      ['SYNTH-JOURNAL-00002',async()=>{throw Error('synthetic failure')}],
+      ['SYNTH-JOURNAL-00003',async()=>({})]
+    ])assert.equal((await journalCall(h,id,invoke)).status,'reconciliation_required');
+    const rows=h.s.prepare('SELECT outcome,estimated_cost_micro_usd FROM billing_provider_outcomes ORDER BY request_id').all();
+    assert.deepEqual(rows.map(x=>({...x})),[{outcome:'unknown',estimated_cost_micro_usd:null},{outcome:'invalid_receipt',estimated_cost_micro_usd:null}]);
+    assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,60);
+  }finally{h.close()}
+});
+test('failed dispatch journal blocks invocation and duplicate replay',async()=>{
+  const h=await journalHarness();try{
+    h.s.exec("CREATE TRIGGER injected_dispatch_failure BEFORE INSERT ON billing_provider_dispatches BEGIN SELECT RAISE(ABORT,'injected'); END");
+    let calls=0;const invoke=async()=>{calls++;return RAW_OPENAI;};
+    const id='SYNTH-JOURNAL-00004';
+    assert.equal((await journalCall(h,id,invoke)).reason,'dispatch_journal_unconfirmed');
+    assert.equal((await journalCall(h,id,invoke)).providerInvoked,false);
+    assert.equal(calls,0);assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,30);
+  }finally{h.close()}
+});
+test('failed measured journal cannot settle or invoke again',async()=>{
+  const h=await journalHarness();try{
+    h.s.exec("CREATE TRIGGER injected_outcome_failure BEFORE INSERT ON billing_provider_outcomes BEGIN SELECT RAISE(ABORT,'injected'); END");
+    let calls=0;const invoke=async()=>{calls++;return RAW_OPENAI;};
+    const id='SYNTH-JOURNAL-00005';
+    assert.equal((await journalCall(h,id,invoke)).reason,'outcome_journal_unconfirmed');
+    assert.equal((await journalCall(h,id,invoke)).providerInvoked,false);
+    assert.equal(calls,1);assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,30);
+    assert.equal(h.s.prepare("SELECT COUNT(*) AS n FROM billing_credit_ledger WHERE event_type='usage'").get().n,0);
+  }finally{h.close()}
 });
