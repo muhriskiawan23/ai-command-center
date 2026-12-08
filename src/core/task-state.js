@@ -19,6 +19,26 @@ export function createTaskState(taskId, plan) {
   const checked=buildTaskPlan(plan?.steps);
   return snapshot(taskId,0,false,checked.steps.map(s=>({...s,status:'pending',approvalRef:null,runId:null,admissionRef:null,receiptRef:null})));
 }
+// Scheduling hints only: a ready dependency does NOT authorize dispatch.
+// Use the same dependency predicate as the state transition, and never
+// treat awaiting approval, in-flight work or a stopped task as dispatchable.
+const dependenciesSucceeded=(step,steps)=>step.dependsOn.every(dep=>steps.some(s=>s.id===dep&&s.status==='succeeded'));
+export function describeTaskReadiness(state){
+  if(!knownStates.has(state))throw new TypeError('invalid_task_state');
+  const readyStepIds=[],awaitingApprovalStepIds=[],runningStepIds=[],waitingDependencyStepIds=[];
+  for(const step of state.steps){
+    if(step.status==='running')runningStepIds.push(step.id);
+    if(state.stopping)continue;
+    if(step.status==='awaiting_approval')awaitingApprovalStepIds.push(step.id);
+    if(step.status==='pending'){
+      (dependenciesSucceeded(step,state.steps)?readyStepIds:waitingDependencyStepIds).push(step.id);
+    }
+  }
+  return Object.freeze({taskId:state.taskId,revision:state.revision,status:state.status,
+    readyStepIds:Object.freeze(readyStepIds),awaitingApprovalStepIds:Object.freeze(awaitingApprovalStepIds),
+    runningStepIds:Object.freeze(runningStepIds),waitingDependencyStepIds:Object.freeze(waitingDependencyStepIds),
+    executionAuthorized:false});
+}
 export function applyTaskEvent(state,event) {
   if(!knownStates.has(state)||!event||event.taskId!==state.taskId||event.expectedRevision!==state.revision||state.revision===Number.MAX_SAFE_INTEGER)
     throw new TypeError('invalid_task_revision');
@@ -38,7 +58,7 @@ export function applyTaskEvent(state,event) {
       s.status=event.outcome;s.receiptRef=event.receiptRef;
       if(s.status!=='succeeded'){stopping=true;stopPending();}
     }else{
-      if(stopping||!s.dependsOn.every(dep=>steps.some(x=>x.id===dep&&x.status==='succeeded')))throw new TypeError('step_not_ready');
+      if(stopping||!dependenciesSucceeded(s,steps))throw new TypeError('step_not_ready');
       if(event.type==='wait_for_approval'&&s.status==='pending'&&s.approvalRef===null){s.status='awaiting_approval';}
       else if(event.type==='approval_observed'&&s.status==='awaiting_approval'&&id(event.approvalRef)){
         s.status='pending';s.approvalRef=event.approvalRef;
