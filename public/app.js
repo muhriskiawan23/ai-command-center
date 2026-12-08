@@ -2009,7 +2009,7 @@ function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentDa
   const row=messagesEl.lastElementChild;const body=row&&row.querySelector(".message-body");if(!body)return;
   row.classList.add("failed");
   if(partial){const preview=document.createElement("div");preview.className="interrupted-preview";preview.textContent=partial;const label=document.createElement("p");label.className="interrupted-label";label.textContent="Pratinjau belum selesai · belum dikonfirmasi tersimpan";body.prepend(label,preview);}
-  if(noRetry)return; /* batas harian: mencoba lagi sekarang percuma */
+  if(noRetry)return; /* server menyatakan permintaan tidak boleh dicoba ulang */
   const btn=document.createElement("button");btn.type="button";btn.className="retry-btn";btn.textContent="↻ Coba lagi";
   btn.addEventListener("click",()=>{
     if(busy||loadingChat)return;
@@ -2087,23 +2087,25 @@ async function submit(options={}){
       toast("Generasi dihentikan.");
       return;
     }
-    const message="Maaf, permintaan gagal diproses. "+(e.message||"Periksa koneksi lalu coba lagi.");
+    const noRetry=e.data?.retryable===false||["daily_limit","ai_provider_reconciliation_required","ai_provider_in_flight"].includes(e.code);
+    if(noRetry&&pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
+    const message="Maaf, permintaan gagal diproses. "+(e.message||(noRetry?"Permintaan ini tidak boleh dikirim ulang.":"Periksa koneksi lalu coba lagi."));
     // Only already-rendered guarded text, never queued or raw provider data.
     // A reset (including security rejection) always removes the preview.
     const partial=stillActive()&&e.streamInterrupted&&!replacing?$("typing")?.querySelector(".live-answer-draft")?.textContent||"":"";
     clearDraftQueue();
     const at=chat.messages.indexOf(userEntry);if(at>=0)chat.messages.splice(at,1); /* giliran gagal tidak disimpan */
     if(replacing&&previousTurn){
-      pendingRetryRequest={text,requestId,conversationId:startId};
+      pendingRetryRequest=noRetry?null:{text,requestId,conversationId:startId};
       chat.messages.push(previousTurn.user,previousTurn.assistant);
       if(stillActive()){
         $("typing")?.remove();messagesEl.lastElementChild?.remove();
         appendMessage("user",previousTurn.user.content,true,{edit:true});
         appendMessage("assistant",previousTurn.assistant.content,true,{regenerate:true});
       }
-      promptEl.value=text;resizePrompt();toast(message);
+      if(stillActive()&&!noRetry){promptEl.value=text;resizePrompt();}toast(message);
     }else{
-      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,e.code==="daily_limit",requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent,partial);if(e.data?.links?.length)appendSources(e.data.links)}
+      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent,partial);if(e.data?.links?.length)appendSources(e.data.links)}
       toast("Permintaan gagal");
     }
   }finally{clearDraftQueue();busy=false;activeChatController=null;lockComposer();renderHistory();updateJumpButton();if(!isDrawerMode())promptEl.focus({preventScroll:true})}
