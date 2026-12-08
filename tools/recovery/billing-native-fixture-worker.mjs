@@ -1,3 +1,4 @@
+import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../../src/billing-core-integration-offline.js';
 // LOCAL TEST WORKER ONLY. Never import this module from a deployed entrypoint.
 // No provider bindings or outbound fetches; only fixed synthetic fixtures.
 import {simulateJournaledModelCall} from '../../src/billing-provider-journal-offline.js';
@@ -87,10 +88,43 @@ async function phaseTwo(db){
  cases.push('final wallet reconciliation');
  return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
 }
+async function phaseCore(db){
+ const cases=[],now=NOW+2*86400000+5000;
+ for(const kind of ['global','openai-chat-completions'])
+  await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(Math.floor(now/86400000),kind,50000).run();
+ const caps=['chat','research','memory','automations','agent','forge','studio'];
+ const scope={userId:OWNER,workspaceId:'native-workspace',taskId:'native-core-task'};
+ const ctx={principal:{kind:'user',subjectId:OWNER},channel:'chat',requestId:'native-core-root',
+  workspaceId:scope.workspaceId,taskId:scope.taskId,deadlineAt:now+60000,maxCostMicroUsd:21000,maxSteps:7};
+ const plan=caps.map((capability,i)=>({id:'s'+i,capability,action:capability+'.text',dependsOn:i?['s'+(i-1)]:[]}));
+ await provisionSyntheticCoreBillingTask(db,{context:ctx,steps:plan,nowMs:now});
+ let calls=0;const invoke=async()=>{calls++;return response};
+ const step=(stepId,extra={})=>simulateCoreMeteredStep(db,{...scope,stepId,nowMs:now,providerKind:'openai-chat-completions',tariff,invoke,...extra});
+ const before=(await getBillingWalletAudit(db,OWNER)).availableCredits;
+ check(!(await step('s1')).providerInvoked,'Core dependency must settle');
+ cases.push('native Core dependency fence');
+ for(let i=0;i<7;i++){
+  const r=await step('s'+i);check(r.status==='settled'&&r.capability===caps[i],'Core metering '+caps[i]);
+ }
+ const totals=await inspectSyntheticCoreBillingTask(db,scope);
+ check(calls===7&&totals.billedCredits==='98'&&totals.settledCostMicroUsd==='9450'&&totals.remainingTaskBudgetMicroUsd==='0','Core shared totals');
+ check((await getBillingWalletAudit(db,OWNER)).availableCredits===before-98,'Core shared wallet');
+ cases.push('native seven capability shared ledger');
+ check(!(await step('s0')).providerInvoked&&!(await step('s0',{userId:OTHER})).providerInvoked&&calls===7,'Core replay or foreign scope');
+ cases.push('native Core replay and owner fence');
+ const second={taskId:'native-cap-task',requestId:'native-cap-root'};
+ await provisionSyntheticCoreBillingTask(db,{context:{...ctx,...second,maxCostMicroUsd:3000},
+  steps:plan.slice(0,2).map(s=>({...s,dependsOn:[]})),nowMs:now});
+ const competing=await Promise.all([step('s0',{taskId:second.taskId}),step('s1',{taskId:second.taskId})]);
+ const capped=await inspectSyntheticCoreBillingTask(db,{...scope,taskId:second.taskId});
+ check(calls===8&&competing.filter(r=>r.status==='settled').length===1&&capped.reservedSteps===1&&capped.remainingTaskBudgetMicroUsd==='0','Core native atomic shared task cap');
+ cases.push('native Core concurrent task cap');
+ return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(request.method==='GET'&&path==='/health')return Response.json({localFixture:true});
- if(request.method!=='POST'||!['/phase-one','/phase-two'].includes(path))return new Response(null,{status:404});
- try{return Response.json(await (path==='/phase-one'?phaseOne:phaseTwo)(env.DB));}
+ if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core'].includes(path))return new Response(null,{status:404});
+ try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:phaseCore)(env.DB));}
  catch(e){return Response.json({error:String(e?.message??e).slice(0,500)},{status:500});}
 }};

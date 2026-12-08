@@ -5,7 +5,7 @@ import {parseProviderTextTokenReceipt} from './billing-provider-metering-offline
 import {calculateProviderCostMicroUsd} from './credit-metering.js';
 
 export async function simulateJournaledModelCall({
-  db,userId,requestId,nowMs,providerKind,tariff,invoke
+  db,userId,requestId,nowMs,providerKind,tariff,invoke,coreScope=null
 }={}){
   if(!['openai-chat-completions','cloudflare-workers-ai'].includes(providerKind)||
      typeof invoke!=='function'||!tariff||typeof tariff!=='object'||Array.isArray(tariff)||
@@ -19,7 +19,7 @@ export async function simulateJournaledModelCall({
   const report=(status,reason,providerInvoked,extra={})=>Object.freeze({
     status,reason,providerInvoked,requestId,synthetic:true,
     providerInvoiceVerified:false,realCreditsGranted:false,...extra});
-  const held=await reserveJournalManaged(db,{quote,userId,requestId,nowMs});
+  const held=await reserveJournalManaged(db,{quote,userId,requestId,nowMs,coreScope});
   if(held.duplicate)return report(held.status==='held'?'reconciliation_required':'already_finalized',
     'existing_reservation',false,{duplicate:true});
   try{

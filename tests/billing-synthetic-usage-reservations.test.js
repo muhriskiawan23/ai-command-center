@@ -1,3 +1,4 @@
+import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../src/billing-core-integration-offline.js';
 import {inspectSignedSyntheticStatement,syntheticStatementBytes} from '../src/billing-provider-attestation-offline.js';
 import {inspectJournaledSettlement,recoverJournaledSettlement,inspectJournaledSettlementWindow} from '../src/billing-provider-settlement-offline.js';
 import {simulateJournaledModelCall} from '../src/billing-provider-journal-offline.js';
@@ -853,4 +854,84 @@ test('statement validation rejects wrong currency, extra fields and noncanonical
   for(const extra of [{currency:'IDR'},{extra:true},{billedMicroUsd:'01350'},{dispatches:501},
     {timeBasis:'invoice'},{periodEndMs:NOW+32*86400000}])
     assert.throws(()=>syntheticStatementBytes(syntheticStatement(extra)),/invalid synthetic aggregate/);
+});
+
+const CORE_CAPS=['chat','research','memory','automations','agent','forge','studio'];
+async function coreHarness(){
+ const h=await journalHarness();
+ h.s.exec(readFileSync(new URL('../staging/billing/migrations/0012_synthetic_core_billing_scope.sql',import.meta.url),'utf8'));
+ return h;
+}
+const coreContext=(extra={})=>({principal:{kind:'user',subjectId:OWNER},channel:'chat',requestId:'root-request-001',
+ workspaceId:'workspace-001',taskId:'task-001',deadlineAt:NOW+60000,maxCostMicroUsd:21000,maxSteps:7,...extra});
+const coreSteps=(chain=true)=>CORE_CAPS.map((capability,i)=>({id:'s'+i,capability,action:capability+'.text',
+ dependsOn:chain&&i?['s'+(i-1)]:[]}));
+const provision=(h,extra={},chain=true)=>provisionSyntheticCoreBillingTask(h.db,{context:coreContext(extra),steps:coreSteps(chain),nowMs:NOW});
+const coreStep=(h,stepId,extra={})=>simulateCoreMeteredStep(h.db,{userId:OWNER,workspaceId:'workspace-001',taskId:'task-001',
+ stepId,nowMs:NOW+5000,providerKind:'openai-chat-completions',tariff:METER_TARIFF,invoke:async()=>RAW_OPENAI,...extra});
+const coreAudit=(h,extra={})=>inspectSyntheticCoreBillingTask(h.db,{userId:OWNER,workspaceId:'workspace-001',taskId:'task-001',...extra});
+test('seven Core capabilities share one wallet, journal and task cost ceiling',async()=>{
+ const h=await coreHarness();try{
+  await provision(h);let calls=0;
+  for(let i=0;i<7;i++){
+   const r=await coreStep(h,'s'+i,{invoke:async()=>{calls++;return RAW_OPENAI;}});
+   assert.equal(r.status,'settled');assert.equal(r.capability,CORE_CAPS[i]);assert.equal(r.financialActionAuthorized,false);
+  }
+  assert.equal(calls,7);
+  const r=await coreAudit(h);
+  assert.equal(r.reservedMaximumMicroUsd,'21000');assert.equal(r.settledCostMicroUsd,'9450');assert.equal(r.billedCredits,'98');
+  assert.equal(r.remainingTaskBudgetMicroUsd,'0');assert.equal(r.unresolvedSteps,0);assert.equal(r.reservedSteps,7);
+  assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,2902);
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_provider_dispatches').get().n,7);
+ }finally{h.close()}
+});
+test('Core dependencies must settle before next step and unknown cost blocks dependent step',async()=>{
+ const h=await coreHarness();try{
+  await provision(h);
+  assert.equal((await coreStep(h,'s1')).providerInvoked,false);
+  assert.equal((await coreStep(h,'s0',{invoke:async()=>{throw Error('unknown')}})).status,'reconciliation_required');
+  assert.equal((await coreStep(h,'s1')).providerInvoked,false);
+  assert.equal((await coreAudit(h)).reservedSteps,1);
+  assert.equal((await coreAudit(h)).unresolvedSteps,1);
+  assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,30);
+ }finally{h.close()}
+});
+test('parallel Core steps compete for one conservative task cap and failed admission rolls back wallet hold',async()=>{
+ const h=await coreHarness();try{
+  await provision(h,{maxCostMicroUsd:3000},false);let calls=0;
+  const invoke=async()=>{calls++;return RAW_OPENAI;};
+  const r=await Promise.all([coreStep(h,'s0',{invoke}),coreStep(h,'s1',{invoke})]);
+  assert.equal(calls,1);assert.equal(r.filter(x=>x.status==='settled').length,1);
+  assert.equal((await coreAudit(h)).reservedSteps,1);
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_usage_reservations').get().n,1);
+  assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,0);
+  assert.equal((await coreStep(h,'s2',{invoke})).providerInvoked,false);
+ }finally{h.close()}
+});
+test('Core step replay is stable and cross-owner or workspace lookups cannot dispatch',async()=>{
+ const h=await coreHarness();try{
+  await provision(h);let calls=0;const invoke=async()=>{calls++;return RAW_OPENAI;};
+  const pair=await Promise.all([coreStep(h,'s0',{invoke}),coreStep(h,'s0',{invoke})]);
+  assert.equal(calls,1);assert.equal(pair.filter(x=>x.providerInvoked).length,1);
+  for(const extra of [{userId:OTHER},{workspaceId:'wrong'},{taskId:'wrong'},{stepId:'unknown'},{nowMs:NOW+60000}]){
+   assert.equal((await coreStep(h,'s0',{invoke,...extra})).providerInvoked,false);
+  }
+  assert.equal((await coreAudit(h,{userId:OTHER})).status,'not_found');
+  assert.equal(calls,1);
+ }finally{h.close()}
+});
+test('Core policy rejects guest, unpriced modality/tools and immutable scope manipulation',async()=>{
+ const h=await coreHarness();try{
+  await assert.rejects(()=>provision(h,{principal:{kind:'guest',subjectId:OWNER}}));
+  await provision(h);
+  for(const modality of ['image','voice','embedding','tool']){
+   assert.equal((await coreStep(h,'s0',{modality})).reason,'unpriced_modality');
+  }
+  assert.equal((await coreStep(h,'s0',{tariff:RATES})).reason,'unpriced_tool');
+  await assert.rejects(()=>provision(h,{maxCostMicroUsd:999999}),/append_only/);
+  assert.equal((await coreStep(h,'s0')).status,'settled');
+  assert.throws(()=>h.s.exec('UPDATE billing_core_step_scopes SET capability=\'forge\''),/append_only/);
+  assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_core_task_policies SELECT * FROM billing_core_task_policies'),/append_only/);
+  assert.equal((await coreAudit(h)).reservedSteps,1);
+ }finally{h.close()}
 });
