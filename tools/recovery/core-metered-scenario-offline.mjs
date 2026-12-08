@@ -51,13 +51,14 @@ export async function runLocalMeteredCoreScenario(db,{context,steps,tariff,nowMs
   if(state.stopping)break;
   const n=++attempts,runId='local-run-'+n,admissionRef='local-admission-'+n;
   state=applyTaskEvent(state,{type:'start',taskId:c.taskId,expectedRevision:state.revision,stepId:step.id,runId,admissionRef});
+  let dispatched=false;
   const r=await simulateCoreMeteredStep(db,{...scope,stepId:step.id,nowMs:nowMs+n*3,
-   providerKind:'openai-chat-completions',tariff:quote,invoke:bounds=>invoke(Object.freeze({stepId:step.id,capability:step.capability,
-    action:step.action,bounds,metadata}))});
-  const outcome=r.status==='settled'?'succeeded':r.providerInvoked?'uncertain':'failed';
+   providerKind:'openai-chat-completions',tariff:quote,invoke:bounds=>{dispatched=true;return invoke(Object.freeze({stepId:step.id,capability:step.capability,
+    action:step.action,bounds,metadata}));}});
+  const outcome=r.status==='settled'?'succeeded':(dispatched||r.providerInvoked)?'uncertain':'failed';
   state=applyTaskEvent(state,{type:'finish',taskId:c.taskId,expectedRevision:state.revision,stepId:step.id,runId,
    receiptRef:'local-receipt-'+n,outcome});
-  trace.push(Object.freeze({capability:step.capability,action:step.action,status:r.status,providerInvoked:r.providerInvoked}));
+  trace.push(Object.freeze({capability:step.capability,action:step.action,status:r.status,providerInvoked:dispatched||r.providerInvoked}));
  }
  return safe({status:state.status,trace:Object.freeze(trace),metadata,accounting:await inspectSyntheticCoreBillingTask(db,scope)});
 }
