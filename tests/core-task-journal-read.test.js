@@ -145,3 +145,18 @@ test('opt-in detail keeps ownership, noncacheability and parameter validation',a
  const old=await read(base,'u1');
  assert.equal((await old.json()).task.dependencyReadiness,undefined);
 });
+
+test('persisted readiness separates generic journal candidates from dedicated actions',async t=>{
+ const f=fixture(t);
+ const read=()=>readTaskJournalSummary(f.adapter,scope,{includeReadiness:true});
+ const initial=(await read()).dependencyReadiness;
+ assert.deepEqual(initial.genericStartCandidateStepIds,['research']);
+ f.append('start','research',{runId:'run-r',admissionRef:'admit-r'});
+ assert.equal((await read()).dependencyReadiness.genericStartBlock,'run_in_progress');
+ f.append('finish','research',{runId:'run-r',receiptRef:'receipt-r',outcome:'succeeded'});
+ const ready=(await read()).dependencyReadiness;
+ assert.deepEqual(ready.readyStepIds,['forge']);
+ assert.deepEqual(ready.dedicatedAdapterStepIds,['forge']);
+ assert.deepEqual(ready.genericStartCandidateStepIds,[]);
+ assert.equal(ready.executionAuthorized,false);
+});

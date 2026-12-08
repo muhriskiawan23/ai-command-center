@@ -94,3 +94,44 @@ test('readiness stops offering new work after cancellation or uncertain result',
  assert.deepEqual(r.runningStepIds,['a']);
  assert.throws(()=>describeTaskReadiness({...x}),/invalid_task_state/);
 });
+
+test('dependency readiness never implies concurrent generic journal admission',()=>{
+ let x=start(initial(),'a');
+ let r=describeTaskReadiness(x);
+ assert.deepEqual(r.readyStepIds,['c']);
+ assert.equal(r.genericStartBlock,'run_in_progress');
+ assert.deepEqual(r.genericStartCandidateStepIds,[]);
+ x=finish(x,'a');
+ r=describeTaskReadiness(x);
+ assert.equal(r.genericStartBlock,null);
+ assert.deepEqual(r.genericStartCandidateStepIds,['c','b']);
+ assert.equal(r.executionAuthorized,false);
+});
+test('dedicated Forge and observed approval steps cannot use generic admission hints',()=>{
+ let x=createTaskState('mixed',buildTaskPlan([
+  {id:'forge',capability:'forge',action:'forge.commit',dependsOn:[]},
+  {id:'agent',capability:'agent',action:'agent.example',dependsOn:[]},
+  {id:'chat',capability:'chat',action:'chat.example',dependsOn:[]}
+ ]));
+ x=event(x,'wait_for_approval',{stepId:'agent'});
+ x=event(x,'approval_observed',{stepId:'agent',approvalRef:'approval-agent'});
+ const r=describeTaskReadiness(x);
+ assert.deepEqual(r.readyStepIds,['agent','chat','forge']);
+ assert.deepEqual(r.dedicatedAdapterStepIds,['agent','forge']);
+ assert.deepEqual(r.genericStartCandidateStepIds,['chat']);
+ assert.equal(r.executionAuthorized,false);
+});
+test('reserved automation and historical mismatched plans expose no generic start candidates',()=>{
+ for(const [taskId,capability,action] of [
+  ['automation:review','automations','automations.review_due'],
+  ['ordinary','automations','automations.review_due'],
+  ['historical','chat','forge.commit']
+ ]){
+  const x=createTaskState(taskId,buildTaskPlan([{id:'step',capability,action,dependsOn:[]}]));
+  const r=describeTaskReadiness(x);
+  assert.deepEqual(r.readyStepIds,['step']);
+  assert.equal(r.genericStartBlock,'dedicated_or_invalid_plan');
+  assert.deepEqual(r.genericStartCandidateStepIds,[]);
+  assert.equal(r.executionAuthorized,false);
+ }
+});
