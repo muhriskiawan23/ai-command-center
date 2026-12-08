@@ -1,6 +1,6 @@
 // Read-only D1-shaped journal snapshot. Caller must authenticate the owner
 // and check workspace access. No route, dispatch, receipt verification or writes.
-import {createTaskState,applyTaskEvent} from './task-state.js';
+import {createTaskState,applyTaskEvent,describeTaskReadiness} from './task-state.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const revision=x=>Number.isSafeInteger(x)&&x>=0&&x<=512;
 const fields=new Map([
@@ -15,7 +15,7 @@ function eventFrom(text,taskId,expectedRevision){
     Object.keys(e).length!==3+keys.length||!keys.every(k=>Object.hasOwn(e,k)&&id(e[k])))throw Error('invalid_journal_event');
  return e;
 }
-export async function readTaskJournalSummary(db,scope){
+export async function readTaskJournalSummary(db,scope,{includeReadiness=false}={}){
  if(!scope||![scope.userId,scope.workspaceId,scope.taskId].every(id)||typeof db?.prepare!=='function')throw Error('invalid_journal_scope');
  const {userId,workspaceId,taskId}=scope;
  // One SQL snapshot avoids a plan/events race. Transfer the bounded plan once.
@@ -40,5 +40,6 @@ export async function readTaskJournalSummary(db,scope){
  // Do not return stored event content, approval/admission/receipt references,
  // policy, model names or payloads. This reflects recorded state only.
  return Object.freeze({taskId,revision:state.revision,status:state.status,
-   steps:Object.freeze(state.steps.map(s=>Object.freeze({id:s.id,capability:s.capability,status:s.status})))});
+   steps:Object.freeze(state.steps.map(s=>Object.freeze({id:s.id,capability:s.capability,status:s.status}))),
+   ...(includeReadiness===true?{dependencyReadiness:describeTaskReadiness(state)}:{})});
 }
