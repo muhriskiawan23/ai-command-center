@@ -1,0 +1,30 @@
+name: BOR Core final external DNS evidence (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-final-dns-evidence-20261209]
+    paths: [.github/workflows/bor-core-final-dns-evidence.yml]
+permissions:
+  contents: read
+jobs:
+  dns-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD: 9ad123d41a9ade3686d78efec625b0c91d4a4461
+      BOR_AI_LIVE_DNS_REBINDING: '1'
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9ad123d41a9ade3686d78efec625b0c91d4a4461
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Existing DNS-only regression with synthetic transport
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          node --test tests/egress-proxy-live-dns.test.js
