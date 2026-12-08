@@ -4,6 +4,7 @@ import { loadCoreStudioReportStagingMigration } from '../scripts/prepare-core-st
 import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
 import test from 'node:test';
 import worker from '../src/index.js';
+import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import { recordSavedChatResearch, handleStudioChatEvidence } from '../src/core/chat-research.js';
 import { createD1, seedSession } from './e2e/harness.js';
 
@@ -11,7 +12,7 @@ const origin = 'https://bor.example';
 const question = 'Cari berita terbaru tentang penelitian AI';
 const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
 
-function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false } = {}) {
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false, journalList = false } = {}) {
   const DB = createD1();
   t.after(() => DB.sqlite.close());
   if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
@@ -29,7 +30,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   const other = seed({ id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;
   const env = {
-    DB, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    DB, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_JOURNAL_LIST_ENABLED: journalList?'true':undefined, BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
     BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
     BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
     SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
@@ -402,4 +403,57 @@ test('actual Studio chat evidence route does not access workspace after session 
   CHAT_LIMITER:{limit:async()=>({success:true})},DB:{prepare(){dbReads++;throw Error('unexpected read');}}},
   async()=>++sessions===1?{id:'owner'}:null);
  assert.equal(r.status,401);assert.equal(dbReads,0);
+});
+
+
+// Actual Worker router + isolated SQLite + deterministic AI/search fixtures.
+// The chat/research/Studio routes really execute. The seven-step lifecycle is
+// seeded trusted test evidence, NOT execution of seven live adapters.
+test('one saved chat workspace projects all seven capabilities and blocks downstream uncertain work',async t=>{
+ const {chat,fetch,DB,other,searchCalls}=fixture(t,{inspect:true,reportStore:true,journalList:true});
+ const sent=await chat();assert.equal(sent.status,200);
+ const saved=await sent.json();assert.equal(saved.researchEvidenceAvailable,true);
+ const workspaceId='chat:'+saved.conversationId;
+ const inspected=await fetch(studio(saved),undefined,{method:'POST'});assert.equal(inspected.status,200);
+ const reportPath='/api/core/studio/saved-report?'+new URLSearchParams({conversationId:saved.conversationId,responseId:saved.responseId});
+ const written=await fetch(reportPath,undefined,{method:'POST'});assert.equal(written.status,200);
+ const report=await (await fetch(reportPath)).text();
+ const capabilities=['chat','research','memory','automations','agent','forge','studio'];
+ const steps=capabilities.map((capability,i)=>({id:'s'+i,capability,action:capability+'.fixture',dependsOn:i?['s'+(i-1)]:[]}));
+ const taskId='seven-capability-fixture';
+ let state=createTaskState(taskId,{steps});
+ DB.sqlite.prepare('INSERT INTO core_tasks(id,user_id,workspace_id,request_id,created_at) VALUES(?,?,?,?,?)').run(taskId,'owner',workspaceId,'fixture-request',Math.floor(Date.now()/1000));
+ DB.sqlite.prepare('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json,revision) VALUES(?,?,?,?,0)').run('owner',workspaceId,taskId,JSON.stringify(steps));
+ function append(event){
+  const e={taskId,expectedRevision:state.revision,...event},next=applyTaskEvent(state,e);
+  DB.sqlite.exec('BEGIN');
+  try{
+   DB.sqlite.prepare('INSERT INTO core_task_events(user_id,workspace_id,task_id,revision,event_id,event_json) VALUES(?,?,?,?,?,?)').run('owner',workspaceId,taskId,next.revision,'fixture-event-'+next.revision,JSON.stringify(e));
+   DB.sqlite.prepare('UPDATE core_task_journals SET revision=? WHERE user_id=? AND workspace_id=? AND task_id=?').run(next.revision,'owner',workspaceId,taskId);
+   DB.sqlite.exec('COMMIT');state=next;
+  }catch(e){DB.sqlite.exec('ROLLBACK');throw e;}
+ }
+ const detailPath='/api/core/tasks/detail?'+new URLSearchParams({workspaceId,taskId});
+ const detail=async()=>{const r=await fetch(detailPath);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');return (await r.json()).task;};
+ const initial=await detail();assert.deepEqual(initial.steps.map(s=>s.capability),capabilities);assert.equal(initial.status,'pending');
+ assert.throws(()=>append({type:'start',stepId:'s5',runId:'fixture-early',admissionRef:'fixture-early'}),/step_not_ready/);
+ for(let i=0;i<5;i++){
+  append({type:'start',stepId:'s'+i,runId:'fixture-run-'+i,admissionRef:'fixture-admission-'+i});
+  append({type:'finish',stepId:'s'+i,runId:'fixture-run-'+i,receiptRef:'fixture-receipt-'+i,outcome:i===4?'uncertain':'succeeded'});
+ }
+ const observed=await detail();assert.equal(observed.status,'reconciliation_required');assert.equal(observed.revision,10);
+ assert.deepEqual(observed.steps.map(s=>s.status),['succeeded','succeeded','succeeded','succeeded','uncertain','blocked','blocked']);
+ assert.throws(()=>append({type:'start',stepId:'s5',runId:'fixture-late',admissionRef:'fixture-late'}));
+ const list=await fetch('/api/core/tasks');assert.equal(list.status,200);
+ const data=await list.json();const mixed=data.tasks.find(x=>x.id===taskId);
+ assert.ok(mixed);assert.deepEqual(mixed.capabilities,capabilities);assert.equal(mixed.workspaceId,workspaceId);assert.equal(mixed.status,observed.status);
+ assert.ok(data.tasks.some(x=>x.id==='chat-research:'+saved.responseId));
+ assert.ok(data.tasks.some(x=>x.id==='chat-report:'+saved.responseId));
+ assert.doesNotMatch(JSON.stringify([data,observed]),/fixture-admission|fixture-receipt|fixture-run|publisher\\.example/);
+ assert.equal((await fetch(detailPath,other)).status,404);
+ assert.equal((await fetch(detailPath,null)).status,401);
+ const foreign=await fetch('/api/core/tasks',other);assert.equal(foreign.status,200);assert.deepEqual((await foreign.json()).tasks,[]);
+ assert.equal(await (await fetch(reportPath)).text(),report);
+ assert.equal(searchCalls(),1);
+ assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
 });
