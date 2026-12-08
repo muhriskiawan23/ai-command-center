@@ -1,3 +1,4 @@
+import {simulateTypedSettlement,recoverTypedSettlement,inspectSharedSyntheticWallet} from '../../src/billing-typed-settlement-offline.js';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../../src/billing-core-integration-offline.js';
 // LOCAL TEST WORKER ONLY. Never import this module from a deployed entrypoint.
 // No provider bindings or outbound fetches; only fixed synthetic fixtures.
@@ -121,10 +122,48 @@ async function phaseCore(db){
  cases.push('native Core concurrent task cap');
  return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
 }
+async function phaseTyped(db){
+ const cases=[],now=NOW+3*86400000+5000,day=Math.floor(now/86400000);
+ for(const k of ['global','openai-chat-completions'])
+  await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(day,k,50000).run();
+ await db.prepare('INSERT INTO billing_typed_external_limits VALUES(?,?)').bind(day,50000).run();
+ const specs=[['image','images',1000n,1],['voice','audio_milliseconds',1000n,60000],
+ ['embedding','input_tokens',1000000n,100],['tool','tool_calls',200n,1],['external','requests',100n,1]];
+ const card=(m,u,rate)=>({key:m,provider:['tool','external'].includes(m)?'external-fixture':'openai-chat-completions',
+  model:'fixture-'+m,version:'NATIVE-TYPED-001',modality:m,rates:{[u]:rate},creditValueMicroUsd:100n});
+ const receipt=(q,units)=>({provider:q.provider,model:q.model,version:q.version,modality:q.modality,measured:true,units});
+ let calls=0;
+ const invoke=q=>{calls++;return receipt(q,q.maxUnits)};
+ const run=(requestId,m,u,rate,n,extra={})=>simulateTypedSettlement(db,{userId:OTHER,requestId,nowMs:now,
+ card:card(m,u,rate),maxUnits:{[u]:n},invoke,...extra});
+ const before=(await inspectSharedSyntheticWallet(db,{userId:OTHER})).availableCredits;
+ for(const [m,u,rate,n] of specs)check((await run('NATIVE-TYPED-'+m,m,u,rate,n)).status==='settled','native typed '+m);
+ check(calls===5&&(await inspectSharedSyntheticWallet(db,{userId:OTHER})).availableCredits===before-24,'typed wallet totals');
+ cases.push('native five typed modalities share credit ledger');
+ const id='NATIVE-TYPED-RECOVERY';
+ await db.prepare("CREATE TRIGGER native_typed_fail BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'native typed injection'); END").run();
+ const pending=await run(id,'image','images',1000n,2);
+ check(pending.reason==='settlement_unconfirmed'&&(await inspectSharedSyntheticWallet(db,{userId:OTHER})).heldCredits===20,'typed rollback');
+ await db.prepare('DROP TRIGGER native_typed_fail').run();
+ const opts={userId:OTHER,requestId:id,nowMs:now+6000};
+ const pair=await Promise.all([recoverTypedSettlement(db,opts),recoverTypedSettlement(db,opts)]);
+ check(pair.every(r=>r.status==='settled'&&r.consistent)&&calls===6,'typed recovery');
+ check(!(await run(id,'image','images',1000n,2)).providerInvoked&&calls===6,'typed replay');
+ cases.push('native typed rollback concurrent recovery and replay');
+ const unknown=await run('NATIVE-TYPED-UNKNOWN','image','images',1000n,2,{invoke:async()=>{calls++;throw Error('unknown')}});
+ check(unknown.reason==='unknown'&&(await inspectSharedSyntheticWallet(db,{userId:OTHER})).heldCredits===20,'typed unknown hold');
+ const next=now+86400000;
+ for(const k of ['global','openai-chat-completions'])
+  await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(day+1,k,7000).run();
+ const denied=await call(db,'NATIVE-TYPED-CROSSDAY',async()=>{calls++;return response},next,OTHER);
+ check(!denied.providerInvoked&&calls===7,'typed cross-day global exposure blocks text');
+ cases.push('native typed unknown carry blocks next-day text');
+ return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(request.method==='GET'&&path==='/health')return Response.json({localFixture:true});
- if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core'].includes(path))return new Response(null,{status:404});
- try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:phaseCore)(env.DB));}
+ if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed'].includes(path))return new Response(null,{status:404});
+ try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:phaseTyped)(env.DB));}
  catch(e){return Response.json({error:String(e?.message??e).slice(0,500)},{status:500});}
 }};
