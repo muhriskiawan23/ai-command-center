@@ -26,7 +26,7 @@ async function priorPassed(db,key){
 }
 export default {async fetch(request,env){
  if(typeof env.QA_SECRET!=='string'||env.QA_SECRET.length<64||request.headers.get('Authorization')!=='Bearer '+env.QA_SECRET)return json({error:'not found'},404);
- if(!env.DB||request.method!=='POST'||request.body!==null)return json({error:'invalid QA request'},400);
+ if(!env.DB||request.method!=='POST'||(request.headers.has('Content-Length')&&request.headers.get('Content-Length')!=='0'))return json({error:'invalid QA request'},400);
  const path=new URL(request.url).pathname;
  if(path==='/qa/status'){
   const result=await env.DB.prepare('SELECT phase,state,evidence_json FROM hosted_qa_runs ORDER BY phase').all();
