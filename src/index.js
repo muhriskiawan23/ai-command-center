@@ -37,6 +37,7 @@ import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildRe
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
 import { readCoreMemory } from "./core/memory-bridge.js";
 import { prepareChatSessionWriteFence } from "./core/chat-session-write.js";
+import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
 import { handleTelegramWebhook } from "./telegram.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -2142,6 +2143,27 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             "Kapasitas chat untuk giliran ini tidak tersedia. Kuota akun tidak dipotong.",
           code: fairAdmission.unavailable ? "fair_capacity_unavailable" : "fair_capacity_limit"
         }, fairAdmission.unavailable ? 503 : 429);
+      }
+      // Opt-in candidate: hold signed-in request IDs before any downstream
+      // provider, Reader or memory work. Saved responses replay above. A claim
+      // without a saved response is intentionally not automatically retried.
+      if (env.BOR_CORE_DURABLE_CHAT_ADMISSION === "true" && user) {
+        if (!body.requestId) {
+          await refundUsage(env, usage.day, usage.charges);
+          return json({error:"ID permintaan diperlukan.",code:"chat_request_id_required",retryable:false},400);
+        }
+        let claim={status:"unavailable"};
+        try {
+          const sessionHash=await activeChatSessionHash(request,env,user.id);
+          if(sessionHash)claim=await claimCoreChatAttempt(env.DB,{userId:user.id,requestId:body.requestId,sessionHash});
+        } catch {}
+        if(claim.status!=="claimed"){
+          await refundUsage(env,usage.day,usage.charges);
+          return json({
+            error: language==="id"?"Status permintaan belum dapat dipastikan. Jangan kirim ulang secara otomatis.":"The request status is uncertain. Do not retry automatically.",
+            code:"ai_provider_reconciliation_required",retryable:false,stage:"ai_generation"
+          },503);
+        }
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
       const streamPilot = env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
