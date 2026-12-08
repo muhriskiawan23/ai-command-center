@@ -1,3 +1,4 @@
+import {createLocalCoreGateway} from '../../src/billing-core-gateway-offline.js';
 import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectSharedSyntheticWallet} from '../../src/billing-typed-settlement-offline.js';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../../src/billing-core-integration-offline.js';
@@ -206,10 +207,40 @@ async function phaseMixed(db){
  cases.push('native mixed recovery unlocks text without redispatch');
  return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
 }
+async function phaseGateway(db){
+ const now=NOW+6*86400000+5000,day=Math.floor(now/86400000),cases=[];
+ for(const k of ['global','openai-chat-completions'])await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(day,k,50000).run();
+ await db.prepare('INSERT INTO billing_typed_external_limits VALUES(?,?)').bind(day,50000).run();
+ const scope={userId:OWNER,workspaceId:'native-gateway',taskId:'gateway-task'};
+ const ctx={principal:{kind:'user',subjectId:OWNER},channel:'chat',requestId:'native-gateway-root',
+ workspaceId:scope.workspaceId,taskId:scope.taskId,deadlineAt:now+60000,maxCostMicroUsd:4100,maxSteps:3};
+ const plan=[{id:'r',capability:'research',action:'research.external',dependsOn:[]},
+ {id:'s',capability:'studio',action:'studio.image',dependsOn:['r']},
+ {id:'c',capability:'chat',action:'chat.text',dependsOn:['s']}];
+ let calls=0;
+ const typed=(key,action,modality,provider,unit,rate)=>({key,action,modality,provider,
+ card:{key,provider,model:'fixture-'+key,version:'NATIVE-GATEWAY-001',modality,rates:{[unit]:rate},creditValueMicroUsd:100n},maxUnits:{[unit]:1},
+ invoke:async({bounds,inputs})=>{calls++;return {receipt:{provider:bounds.provider,model:bounds.model,version:bounds.version,modality:bounds.modality,measured:true,units:bounds.maxUnits},
+ artifact:{kind:'fixture',content:(inputs[0]?.payload.content??'start')+'|'+key}};}});
+ const adapters=[typed('research','research.external','external','external-fixture','requests',100n),
+ typed('studio','studio.image','image','openai-chat-completions','images',1000n),
+ {key:'chat',action:'chat.text',modality:'text',provider:'openai-chat-completions',tariff,invoke:async({inputs})=>{
+ calls++;check(inputs[0]?.payload.content==='start|research|studio','gateway artifact content handoff');return {receipt:response,artifact:{kind:'fixture',content:'complete'}};}}];
+ const g=createLocalCoreGateway(adapters);
+ await g.provision(db,{context:ctx,steps:plan,nowMs:now});
+ const run=(stepId,extra={})=>g.execute(db,{...scope,stepId,nowMs:now+10,...extra});
+ check(!(await run('s')).providerInvoked,'gateway dependency before publish');
+ for(const s of plan)check((await run(s.id)).status==='published','gateway publish '+s.id);
+ check((await inspectMixedCoreTask(db,scope)).billedCredits==='25'&&calls===3,'gateway shared ledger');
+ cases.push('native gateway content handoff across three modalities');
+ check((await run('c')).status==='already_published'&&!(await run('r',{userId:OTHER})).providerInvoked&&calls===3,'gateway replay owner fence');
+ cases.push('native gateway replay and owner isolation');
+ return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(request.method==='GET'&&path==='/health')return Response.json({localFixture:true});
- if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed','/phase-mixed'].includes(path))return new Response(null,{status:404});
- try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:path==='/phase-typed'?phaseTyped:phaseMixed)(env.DB));}
+ if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed','/phase-mixed','/phase-gateway'].includes(path))return new Response(null,{status:404});
+ try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:path==='/phase-typed'?phaseTyped:path==='/phase-mixed'?phaseMixed:phaseGateway)(env.DB));}
  catch(e){return Response.json({error:String(e?.message??e).slice(0,500)},{status:500});}
 }};
