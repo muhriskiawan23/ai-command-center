@@ -1,3 +1,5 @@
+import {createSyntheticUsageMeter} from '../src/core/usage-cost-contract.js';
+import {validateLocalMeteredPlan,runLocalMeteredCoreScenario} from '../tools/recovery/core-metered-scenario-offline.mjs';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../src/billing-core-integration-offline.js';
 import {inspectSignedSyntheticStatement,syntheticStatementBytes} from '../src/billing-provider-attestation-offline.js';
 import {inspectJournaledSettlement,recoverJournaledSettlement,inspectJournaledSettlementWindow} from '../src/billing-provider-settlement-offline.js';
@@ -933,5 +935,81 @@ test('Core policy rejects guest, unpriced modality/tools and immutable scope man
   assert.throws(()=>h.s.exec('UPDATE billing_core_step_scopes SET capability=\'forge\''),/append_only/);
   assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_core_task_policies SELECT * FROM billing_core_task_policies'),/append_only/);
   assert.equal((await coreAudit(h)).reservedSteps,1);
+ }finally{h.close()}
+});
+
+const fixtureCards=[
+ {modality:'text',rates:{input_tokens:750000n,output_tokens:4500000n},max:{input_tokens:1000,output_tokens:500},actual:{input_tokens:600,output_tokens:200},cost:1350n},
+ {modality:'image',rates:{images:40000n},max:{images:2},actual:{images:1},cost:40000n},
+ {modality:'voice',rates:{audio_milliseconds:1000n},max:{audio_milliseconds:120000},actual:{audio_milliseconds:15001},cost:251n},
+ {modality:'embedding',rates:{input_tokens:20000n},max:{input_tokens:5000},actual:{input_tokens:1001},cost:21n},
+ {modality:'tool',rates:{tool_calls:100n},max:{tool_calls:4},actual:{tool_calls:2},cost:200n},
+ {modality:'external',rates:{requests:1000n},max:{requests:3},actual:{requests:1},cost:1000n}
+].map(x=>({...x,card:{key:x.modality,provider:'synthetic-provider',model:'fixture-'+x.modality,version:'FIXTURE-001',
+ modality:x.modality,rates:x.rates,creditValueMicroUsd:100n}}));
+const receipt=(q,units,extra={})=>({provider:q.provider,model:q.model,version:q.version,modality:q.modality,measured:true,units,...extra});
+test('typed synthetic meter prices text, images, audio duration, embeddings, tools and external requests independently',()=>{
+ const m=createSyntheticUsageMeter(fixtureCards.map(x=>x.card));
+ for(const x of fixtureCards){
+  const q=m.quote({key:x.modality,maxUnits:x.max}),r=m.measure(q,receipt(q,x.actual));
+  assert.equal(r.status,'measured');assert.equal(r.costMicroUsd,x.cost);assert.equal(r.billedCredits,(x.cost+99n)/100n);
+  assert.equal(r.financialActionAuthorized,false);assert.equal(r.providerInvoiceVerified,false);
+ }
+});
+test('typed meter holds unknown, zero, over-ceiling and mismatched units; no inferred zero cost',()=>{
+ const m=createSyntheticUsageMeter(fixtureCards.map(x=>x.card)),q=m.quote({key:'image',maxUnits:{images:2}});
+ for(const r of [null,receipt(q,{images:0}),receipt(q,{images:3}),receipt(q,{input_tokens:1}),receipt(q,{images:1},{version:'wrong'}),
+  receipt(q,{images:1},{measured:false}),receipt(q,{images:1},{extra:'unexpected'})]){
+  const v=m.measure(q,r);assert.equal(v.status,'reconciliation_required');assert.equal(v.costMicroUsd,null);
+  assert.equal(v.reservedMicroUsd,80000n);
+ }
+ assert.throws(()=>m.quote({key:'video',maxUnits:{seconds:1}}),/unpriced_usage/);
+ assert.throws(()=>m.measure({...q},receipt(q,{images:1})),/unknown_fixture_quote/);
+});
+test('typed meter snapshots trusted rate card and quote; rejects duplicate and invalid rates',()=>{
+ const original={...fixtureCards[1].card,rates:{images:40000n}};
+ const m=createSyntheticUsageMeter([original]);original.rates.images=1n;
+ const maxUnits={images:2},q=m.quote({key:'image',maxUnits});maxUnits.images=9;
+ assert.equal(q.maxCostMicroUsd,80000n);assert.equal(m.measure(q,receipt(q,{images:1})).costMicroUsd,40000n);
+ assert.throws(()=>createSyntheticUsageMeter([original,original]),/invalid_fixture_card/);
+ assert.throws(()=>createSyntheticUsageMeter([{...original,rates:{images:0n}}]),/invalid_fixture_rate/);
+});
+const e2eFixtures=()=>({search:{configured:true,provider:'tavily'},rendered:{sources:[{sourceId:1,ok:true,providerExcerpt:true}]},
+ readState:async()=>({available:true,enabled:true,items:[{content:'private fixture'}]}),
+ renderContext:()=> 'private fixture',reauthorize:async()=>true,
+ document:{content:'# Page 1\nprivate fixture\n# Page 2\nprivate fixture'}});
+const e2ePlan=()=>{const p=coreSteps();p.splice(5,0,{id:'retry',capability:'agent',action:'agent.retry',dependsOn:['s4']});p[6].dependsOn=['retry'];return p;};
+const e2eContext=(extra={})=>coreContext({maxCostMicroUsd:24000,maxSteps:8,...extra});
+test('cross-capability E2E composes actual read-only bridges, task state and shared text ledger including explicit agent retry',async()=>{
+ const h=await coreHarness();try{
+  const calls=[];
+  const r=await runLocalMeteredCoreScenario(h.db,{context:e2eContext(),steps:e2ePlan(),tariff:METER_TARIFF,nowMs:NOW,
+   fixtures:e2eFixtures(),invoke:async x=>{calls.push(x);return RAW_OPENAI;}});
+  assert.equal(r.status,'succeeded');assert.equal(calls.length,8);
+  assert.deepEqual(r.metadata,{researchSources:1,memoryAvailable:true,studioPages:2});
+  assert.equal(r.accounting.billedCredits,'112');assert.equal(r.accounting.settledCostMicroUsd,'10800');
+  assert.equal(r.accounting.remainingTaskBudgetMicroUsd,'0');assert.equal(r.trace.filter(x=>x.action==='agent.retry').length,1);
+  assert.equal(JSON.stringify(calls).includes('private fixture'),false);
+  assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,2888);
+ }finally{h.close()}
+});
+test('multi-agent preflight includes retry maximum, denies chained or duplicate retries and unpriced action',()=>{
+ const p=e2ePlan();
+ assert.throws(()=>validateLocalMeteredPlan(e2eContext({maxCostMicroUsd:23999}),p,METER_TARIFF,NOW),/task_cost_ceiling/);
+ for(const parent of ['s4','retry']){
+  const dup=[...p,{id:'retry2',capability:'agent',action:'agent.retry',dependsOn:[parent]}];
+  assert.throws(()=>validateLocalMeteredPlan(e2eContext({maxSteps:9,maxCostMicroUsd:27000}),dup,METER_TARIFF,NOW),/retry_policy_denied/);
+ }
+ const wrong=p.map(s=>s.id==='s6'?{...s,action:'studio.image'}:s);
+ assert.throws(()=>validateLocalMeteredPlan(e2eContext(),wrong,METER_TARIFF,NOW),/unpriced_or_unsupported_action/);
+});
+test('ambiguous agent receipt stops task before retry or downstream calls',async()=>{
+ const h=await coreHarness();try{
+  const calls=[];
+  const r=await runLocalMeteredCoreScenario(h.db,{context:e2eContext(),steps:e2ePlan(),tariff:METER_TARIFF,nowMs:NOW,
+   fixtures:e2eFixtures(),invoke:async x=>{calls.push(x.action);if(x.action==='agent.text')throw Error('unknown');return RAW_OPENAI;}});
+  assert.equal(r.status,'reconciliation_required');assert.equal(calls.length,5);assert.equal(calls.includes('agent.retry'),false);
+  assert.equal(r.accounting.unresolvedSteps,1);assert.equal(r.accounting.billedCredits,'56');
+  assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,30);
  }finally{h.close()}
 });
