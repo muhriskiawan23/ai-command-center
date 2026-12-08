@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildTaskPlan} from '../src/core/task-plan.js';
-import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
+import {createTaskState,applyTaskEvent,describeTaskReadiness} from '../src/core/task-state.js';
 const step=(id,dependsOn=[])=>({id,capability:'agent',action:'agent.example',dependsOn});
 const initial=()=>createTaskState('t1',buildTaskPlan([step('a'),step('b',['a']),step('c')]));
 const event=(s,type,patch={})=>applyTaskEvent(s,{taskId:s.taskId,expectedRevision:s.revision,type,...patch});
@@ -43,4 +43,54 @@ test('revision, task identity, run identity and admission references fail closed
 test('failed step stops pending work and waits for other running steps',()=>{
  let x=start(initial(),'a');x=start(x,'c');x=finish(x,'a','failed');assert.equal(x.status,'stopping');
  x=finish(x,'c');assert.equal(x.status,'failed');assert.equal(x.steps.find(s=>s.id==='b').status,'blocked');
+});
+
+test('readiness identifies dependency layers for a seven capability workflow without authorizing execution',()=>{
+ const caps=['chat','research','memory','automations','agent','forge','studio'];
+ const deps=[[],['chat'],['chat'],['memory'],['research','automations'],['agent'],['forge']];
+ let x=createTaskState('workflow',buildTaskPlan(caps.map((capability,i)=>({id:capability,capability,action:capability+'.example',dependsOn:deps[i]}))));
+ let r=describeTaskReadiness(x);
+ assert.deepEqual(r.readyStepIds,['chat']);
+ assert.equal(r.executionAuthorized,false);
+ assert.equal(r.revision,0);
+ assert.ok(Object.isFrozen(r.readyStepIds));
+ x=start(x,'chat');
+ assert.deepEqual(describeTaskReadiness(x).runningStepIds,['chat']);
+ x=finish(x,'chat');
+ assert.deepEqual(describeTaskReadiness(x).readyStepIds,['memory','research']);
+ x=start(x,'research');x=start(x,'memory');x=finish(x,'memory');
+ assert.deepEqual(describeTaskReadiness(x).readyStepIds,['automations']);
+ x=start(x,'automations');x=finish(x,'research');x=finish(x,'automations');
+ assert.deepEqual(describeTaskReadiness(x).readyStepIds,['agent']);
+ for(const id of ['agent','forge','studio']){
+  assert.deepEqual(describeTaskReadiness(x).readyStepIds,[id]);
+  x=finish(start(x,id),id);
+ }
+ assert.equal(x.status,'succeeded');
+ assert.deepEqual(describeTaskReadiness(x).readyStepIds,[]);
+});
+test('readiness separates waiting approval and in-flight steps',()=>{
+ let x=event(initial(),'wait_for_approval',{stepId:'a'});
+ let r=describeTaskReadiness(x);
+ assert.deepEqual(r.awaitingApprovalStepIds,['a']);
+ assert.deepEqual(r.readyStepIds,['c']);
+ assert.deepEqual(r.waitingDependencyStepIds,['b']);
+ x=event(x,'approval_observed',{stepId:'a',approvalRef:'approval-a'});
+ assert.deepEqual(describeTaskReadiness(x).readyStepIds,['a','c']);
+ x=start(x,'a');
+ assert.deepEqual(describeTaskReadiness(x).runningStepIds,['a']);
+ assert.deepEqual(describeTaskReadiness(x).readyStepIds,['c']);
+});
+test('readiness stops offering new work after cancellation or uncertain result',()=>{
+ let x=start(initial(),'a');x=start(x,'c');x=finish(x,'a','uncertain');
+ let r=describeTaskReadiness(x);
+ assert.equal(r.status,'reconciliation_required');
+ assert.deepEqual(r.readyStepIds,[]);
+ assert.deepEqual(r.runningStepIds,['c']);
+ x=event(start(initial(),'a'),'cancel_requested');
+ r=describeTaskReadiness(x);
+ assert.equal(r.status,'stopping');
+ assert.deepEqual(r.readyStepIds,[]);
+ assert.deepEqual(r.runningStepIds,['a']);
+ assert.throws(()=>describeTaskReadiness({...x}),/invalid_task_state/);
 });
