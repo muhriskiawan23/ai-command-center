@@ -1,8 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import worker from "../src/index.js";
 
 const SESSION_COOKIE = "__Host-borai_session=test-session-secret";
+
+function assertSessionFence(statement) {
+  assert.match(statement.sql, /SELECT json\(CASE WHEN EXISTS/);
+  assert.match(statement.sql, /FROM sessions WHERE token_hash=\? AND user_id=\?/);
+  assert.match(statement.sql, /expires_at>unixepoch\(\)/);
+  assert.deepEqual(statement.values, [createHash("sha256").update(SESSION_COOKIE.split("=")[1]).digest("hex"), "google-sub-123"]);
+}
 
 function request(path, init = {}) {
   return new Request("https://example.test" + path, init);
@@ -52,9 +60,10 @@ function mockDB({ user = { id: "google-sub-123", email: "owner@example.com", nam
       if (legacySchema && statements.some((statement) => statement.sql.startsWith("INSERT INTO messages") && statement.sql.includes("idempotency_key"))) {
         throw new Error("table messages has no column named idempotency_key");
       }
-      return statements.map((statement, index) => ({
+      let nextMessageId = 122;
+      return statements.map(statement => ({
         success: true,
-        meta: { last_row_id: statement.sql.startsWith("INSERT INTO messages") ? 121 + index : 0 }
+        meta: { last_row_id: statement.sql.startsWith("INSERT INTO messages") ? nextMessageId++ : 0 }
       }));
     }
   };
@@ -123,10 +132,11 @@ test("a signed-in chat is stored as one user/assistant pair and returns its conv
   assert.match(data.conversationId, /^[a-f0-9-]{36}$/i);
   const batch = db.calls.find((call) => call.type === "batch");
   assert.ok(batch);
-  assert.equal(batch.statements.length, 3);
-  assert.match(batch.statements[0].sql, /INSERT INTO conversations/);
-  assert.match(batch.statements[1].sql, /'user'/);
-  assert.match(batch.statements[2].sql, /'assistant'/);
+  assert.equal(batch.statements.length, 4);
+  assertSessionFence(batch.statements[0]);
+  assert.match(batch.statements[1].sql, /INSERT INTO conversations/);
+  assert.match(batch.statements[2].sql, /'user'/);
+  assert.match(batch.statements[3].sql, /'assistant'/);
 });
 
 test("signed-in chat uses the successful batch receipt on a legacy schema", async () => {
@@ -145,8 +155,14 @@ test("signed-in chat uses the successful batch receipt on a legacy schema", asyn
   assert.equal(data.responseId, 123);
   const batches = db.calls.filter((call) => call.type === "batch");
   assert.equal(batches.length, 2);
-  assert.match(batches[0].statements[1].sql, /idempotency_key/);
-  assert.doesNotMatch(batches[1].statements[1].sql, /idempotency_key/);
+  for (const batch of batches) {
+    assert.equal(batch.statements.length, 4);
+    assertSessionFence(batch.statements[0]);
+    assert.match(batch.statements[2].sql, /'user'/);
+    assert.match(batch.statements[3].sql, /'assistant'/);
+  }
+  assert.match(batches[0].statements[2].sql, /idempotency_key/);
+  assert.doesNotMatch(batches[1].statements[2].sql, /idempotency_key/);
 });
 
 test("Google sign-in rejects a missing double-submit nonce before token verification", async () => {
