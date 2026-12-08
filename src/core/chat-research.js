@@ -1,4 +1,5 @@
 import { json } from '../http.js';
+import { prepareChatSessionWriteFence } from './chat-session-write.js';
 import { createAutomationSessionWriteBoundary } from './automation-session.js';
 import { studioResearchReportResponse } from './studio-research-report.js';
 import { applyTaskEvent, createTaskState } from './task-state.js';
@@ -7,7 +8,7 @@ import { prepareResearchPublication, readStudioResearchEvidence, prepareStudioEv
 const validConversation = id => typeof id === 'string' && /^[a-zA-Z0-9-]{8,80}$/.test(id);
 const validResponse = id => Number.isSafeInteger(id) && id > 0;
 
-export async function recordSavedChatResearch(db, userId, { conversationId, responseId }, evidence) {
+export async function recordSavedChatResearch(db, userId, { conversationId, responseId }, evidence, {sessionHash} = {}) {
   if (!validConversation(conversationId) || !validResponse(responseId)) throw new TypeError('invalid_saved_research');
   const workspaceId = 'chat:' + conversationId;
   const taskId = 'chat-research:' + responseId;
@@ -75,7 +76,9 @@ export async function recordSavedChatResearch(db, userId, { conversationId, resp
   const sourceFence = db.prepare(`SELECT json(CASE WHEN EXISTS (${savedSourceScope})
     THEN 'null' ELSE 'research source changed' END) AS source_fence`).bind(...sourceArgs);
   const publicationResultIndex = journalStatements.length + publication.statements.length;
-  const results = await db.batch([
+  const sessionFence = sessionHash === undefined ? [] : [prepareChatSessionWriteFence(db,userId,sessionHash)];
+  const results = (await db.batch([
+    ...sessionFence,
     sourceFence,
     ...journalStatements,
     ...publication.statements,
@@ -87,7 +90,7 @@ export async function recordSavedChatResearch(db, userId, { conversationId, resp
     db.prepare(`SELECT artifact_id FROM core_chat_research
       WHERE response_id=? AND user_id=? AND conversation_id=? AND artifact_id=? AND digest=?`)
       .bind(responseId, userId, conversationId, artifactId, digest)
-  ]);
+  ])).slice(sessionFence.length);
   return results.every(result => result.success === true) &&
     publication.verified(results[publicationResultIndex]) && results.at(-1).results?.[0]?.artifact_id === artifactId;
 }

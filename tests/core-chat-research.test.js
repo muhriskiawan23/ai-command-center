@@ -457,3 +457,33 @@ test('one saved chat workspace projects all seven capabilities and blocks downst
  assert.equal(searchCalls(),1);
  assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+
+// Inject session loss just before the atomic persistence boundary, not merely
+// before the earlier session lookup. Existing chat response remains usable,
+// but no revoked-session persistence can be reported as successful.
+test('actual chat and research batches reject revoked expired or reassigned session',async t=>{
+ for(const phase of ['chat','research']){
+  for(const mutation of ["DELETE FROM sessions WHERE user_id='owner'","UPDATE sessions SET expires_at=0 WHERE user_id='owner'","UPDATE sessions SET user_id='other' WHERE user_id='owner'"]){
+   const {chat,DB,searchCalls}=fixture(t);
+   let pending=false,guardedBatches=0,mutated=0;
+   const prepare=DB.prepare,batch=DB.batch;
+   DB.prepare=sql=>{if(sql.includes('AS session_fence'))pending=true;return prepare(sql);};
+   DB.batch=async statements=>{
+    if(pending){pending=false;guardedBatches++;
+     if(guardedBatches===(phase==='chat'?1:2)){DB.sqlite.exec(mutation);mutated++;}
+    }
+    return batch(statements);
+   };
+   const res=await chat(),body=await res.json();
+   assert.equal(res.status,200);assert.equal(mutated,1);assert.equal(searchCalls(),1);
+   assert.equal(body.saved,phase==='research');
+   assert.equal(body.researchEvidenceAvailable,undefined);
+   assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM messages').get().n,phase==='chat'?0:2);
+   for(const table of ['core_workspaces','core_tasks','core_task_events','core_artifacts','core_chat_research','core_research_evidence']){
+    assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM '+table).get().n,0,table);
+   }
+   assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+  }
+ }
+});
