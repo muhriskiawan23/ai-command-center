@@ -1,7 +1,7 @@
 name: BOR Core memory and automation fence (NO DEPLOY)
 on:
   push:
-    branches: [integration/core-memory-automation-fence-20261207, validation/core-memory-final-consent-fence-20261208]
+    branches: [integration/core-memory-automation-fence-20261207, validation/core-memory-final-consent-fence-20261208, validation/billing-metering-tariff-fence-20261208]
   pull_request:
     branches: [integration/core-umi-context-consent-20261207, security/core-billing-session-fence-20261207]
     paths:

@@ -439,3 +439,34 @@ test('non-text audio, image, video and speech usage cannot settle against text-o
   });
   assert.equal(safe.inputTokens,600);
 });
+
+
+test('metering tariff cannot override trusted reservation scope or timestamp',async()=>{
+ const h=await harness();try{
+  let calls=0;
+  for(const override of [{userId:OTHER},{requestId:'SYNTH-OTHER-REQUEST-01'},{nowMs:0}]){
+   await assert.rejects(()=>invokeCase(h,'SYNTH-SCOPE-FENCE-00001','openai-chat-completions',async()=>{calls++;return RAW_OPENAI;},{...METER_TARIFF,...override}),/metering_tariff_scope_override/);
+  }
+  assert.equal(calls,0);
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_usage_reservations').get().n,0);
+  assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).spendableCredits,3000);
+ }finally{h.close()}
+});
+test('metering dispatch and receipt use the original immutable tariff after reservation begins',async()=>{
+ const h=await harness();try{
+  const tariff={...METER_TARIFF};
+  const id='SYNTH-TARIFF-FENCE-00001';
+  let calls=0;
+  const pending=invokeCase(h,id,'openai-chat-completions',async bounds=>{
+   calls++;
+   assert.deepEqual(bounds,{modelId:METER_TARIFF.modelId,maxInputTokens:1000,maxOutputTokens:500});
+   tariff.modelId='changed-during-invocation';
+   return RAW_OPENAI;
+  },tariff);
+  Object.assign(tariff,{modelId:'changed-before-dispatch',maxInputTokens:9999,maxOutputTokens:9999,maxToolCredits:5});
+  const result=await pending;
+  assert.equal(result.status,'settled');assert.equal(result.billedCredits,14);assert.equal(calls,1);
+  const row=h.s.prepare('SELECT model_id,max_input_tokens,max_output_tokens,max_tool_credits FROM billing_usage_reservations WHERE user_id=? AND request_id=?').get(OWNER,id);
+  assert.deepEqual({...row},{model_id:METER_TARIFF.modelId,max_input_tokens:1000,max_output_tokens:500,max_tool_credits:0});
+ }finally{h.close()}
+});
