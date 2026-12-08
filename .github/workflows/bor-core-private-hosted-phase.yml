@@ -38,11 +38,14 @@ jobs:
               request=urllib.request.Request(base+path,data=data,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method=method)
               try:
                   with opener.open(request,timeout=20) as response: result=json.load(response)
-              except urllib.error.HTTPError as e: raise RuntimeError('Management HTTP '+str(e.code)) from None
+              except urllib.error.HTTPError as e:
+                  try: codes=[x.get('code') for x in json.loads(e.read()).get('errors',[])]
+                  except Exception: codes=[]
+                  raise RuntimeError('Management HTTP '+str(e.code)+' codes '+str(codes)) from None
               if result.get('success') is not True: raise RuntimeError('Unconfirmed management result')
               return result['result']
           def query(sql,params=[]):
-              r=api(db+'/query','POST',{'sql':sql,'params':params})
+              r=api(db+'/query','POST',{'sql':sql,'params':[str(x) for x in params]})
               if len(r)!=1 or r[0].get('success') is not True: raise RuntimeError('D1 query not confirmed')
               return r[0]
           identity=api(db)
@@ -115,8 +118,11 @@ jobs:
           d=api('/workers/scripts/'+name+'/deployments?page=1&per_page=1')
           rows=d if isinstance(d,list) else d['deployments']
           assert rows[0]['versions']==[{'version_id':'03cdbb58-5014-4d2a-8dc3-f2307354cf14','percentage':100}]
-          api('/d1/database/'+db+'/query','POST',{'sql':"UPDATE hosted_qa_private_control SET mode='off',expires_at=0 WHERE id=1"})
-          api('/workers/scripts/'+name+'/schedules','PUT',[])
+          state=api('/d1/database/'+db+'/query','POST',{'sql':'SELECT mode,expires_at FROM hosted_qa_private_control WHERE id=1'})[0]['results']
+          if state!=[{'mode':'off','expires_at':0}]:
+              api('/d1/database/'+db+'/query','POST',{'sql':"UPDATE hosted_qa_private_control SET mode='off',expires_at=0 WHERE id=1",'params':[]})
+          if api('/workers/scripts/'+name+'/schedules')['schedules']:
+              api('/workers/scripts/'+name+'/schedules','PUT',[])
           assert api('/workers/scripts/'+name+'/schedules')['schedules']==[]
           ingress=api('/workers/scripts/'+name+'/subdomain')
           assert ingress['enabled'] is False and ingress['previews_enabled'] is False
