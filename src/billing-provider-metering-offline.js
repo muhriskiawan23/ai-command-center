@@ -2,7 +2,7 @@
 // or real credits. This module accepts only the result of a *server-injected*
 // provider invocation; NEVER accept browser-supplied usage, IDs or rate cards.
 import {
-  reserveSyntheticCredits,settleSyntheticCredits
+  estimateSyntheticCreditHold,reserveSyntheticCredits,settleSyntheticCredits
 } from './billing-synthetic-usage-reservations.js';
 
 const MAX_TOKENS=1_000_000_000;
@@ -90,14 +90,20 @@ export async function simulateOfflineMeteredModelCall({
   db,userId,requestId,nowMs,providerKind,tariff,invoke
 }){
   if(!sources.includes(providerKind))throw new TypeError('unapproved_metering_provider');
-  if(!tariff||typeof tariff!=='object'||Array.isArray(tariff)||
-     tariff.maxToolCredits!==0)
+  if(!tariff||typeof tariff!=='object'||Array.isArray(tariff))
+    throw new TypeError('invalid_metering_tariff');
+  if(['userId','requestId','nowMs'].some(key=>key in tariff))
+    throw new TypeError('metering_tariff_scope_override');
+  // Pin validated primitive values before the first await. The same immutable
+  // quote controls both reservation and invocation; tariff never supplies scope.
+  const quote=estimateSyntheticCreditHold(tariff);
+  if(quote.maxToolCredits!==0)
     throw new TypeError('tool credits must be separately verified and metered');
   if(typeof invoke!=='function')
     throw new TypeError('a server-injected nonstream provider invocation is required');
-  smallText(tariff.modelId,'modelId');
+  smallText(quote.modelId,'modelId');
   const held=await reserveSyntheticCredits(db,{
-    userId,requestId,nowMs,...tariff
+    ...quote,userId,requestId,nowMs
   });
   if(held.duplicate){
     // A repeated HTTP request MUST NOT re-invoke a billable provider.
@@ -113,9 +119,9 @@ export async function simulateOfflineMeteredModelCall({
   try{
     // In tests this is a synthetic adapter. Real wiring needs audited caller
     // auth and provider identity, request correlation, rates and egress limits.
-    response=await invoke({modelId:tariff.modelId,
-      maxInputTokens:tariff.maxInputTokens,
-      maxOutputTokens:tariff.maxOutputTokens});
+    response=await invoke({modelId:quote.modelId,
+      maxInputTokens:quote.maxInputTokens,
+      maxOutputTokens:quote.maxOutputTokens});
   }catch{
     return Object.freeze({
       status:'reconciliation_required',reason:'provider_failure_or_ambiguous_bill',
@@ -125,7 +131,7 @@ export async function simulateOfflineMeteredModelCall({
   let measured;
   try{
     measured=parseProviderTextTokenReceipt({
-      providerKind,expectedModelId:tariff.modelId,providerResponse:response
+      providerKind,expectedModelId:quote.modelId,providerResponse:response
     });
   }catch{
     return Object.freeze({
