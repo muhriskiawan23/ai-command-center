@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {resolve,relative,join} from 'node:path';
 import {audit} from '../scripts/security-secret-audit.mjs';
 const root = new URL('../',import.meta.url);
 const production = JSON.parse(readFileSync(new URL('wrangler.jsonc',root),'utf8'));
@@ -26,4 +27,32 @@ test('release tracked-text credential scan emits only redacted category counts',
  const result=await audit();
  assert.ok(result.stats.textFiles>0,'empty tracked-text audit');
  assert.ok(result.pass,JSON.stringify({counts:result.counts,stats:result.stats}));
+});
+
+const isolatedBillingPaths=new Set(['billing-provider-journal-offline.js','billing-provider-settlement-offline.js','billing-provider-attestation-offline.js']);
+const billingReference=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker/;
+function isIsolatedBillingSource(src,path){
+ return isolatedBillingPaths.has(relative(resolve(src),resolve(path)));
+}
+test('offline billing allowlist is root-relative and excludes nested lookalikes',()=>{
+ const src=resolve(fileURLToPath(new URL('src/',root)));
+ for(const name of isolatedBillingPaths){
+   assert.equal(isIsolatedBillingSource(src,join(src,name)),true);
+   assert.equal(isIsolatedBillingSource(src,join(src,'nested',name)),false);
+   assert.equal(isIsolatedBillingSource(src,join(src,'..',name)),false);
+ }
+ assert.equal(isIsolatedBillingSource(src,join(src,'index.js')),false);
+});
+test('synthetic billing journal and native fixture are isolated from ordinary application source',()=>{
+ const src=resolve(fileURLToPath(new URL('src/',root)));
+ for(const dir of [src,fileURLToPath(new URL('public/',root))]){
+   for(const entry of readdirSync(dir,{recursive:true,withFileTypes:true})){
+     if(!entry.isFile()||!/[.](?:js|mjs|cjs|ts|tsx|jsx|html|json)$/.test(entry.name))continue;
+     const path=join(entry.parentPath,entry.name);
+     if(isIsolatedBillingSource(src,path))continue;
+     assert.doesNotMatch(readFileSync(path,'utf8'),billingReference,'synthetic financial module reference in '+relative(dir,path));
+   }
+ }
+ assert.equal(production.main,'src/index.js');
+ assert.doesNotMatch(JSON.stringify(production),billingReference,'synthetic fixture in production config');
 });
