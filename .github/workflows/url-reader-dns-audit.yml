@@ -2,7 +2,7 @@ name: BOR AI DNS-only rebinding audit
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, validation/core-egress-dns-proof-20261208]
     paths: [.github/workflows/url-reader-dns-audit.yml]
 permissions:
   contents: read
@@ -20,4 +20,7 @@ jobs:
       - name: Require both real public and private DNS fixture answers
         env:
           BOR_AI_LIVE_DNS_REBINDING: '1'
-        run: node --test tests/egress-proxy-live-dns.test.js
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          node --test tests/egress-proxy-live-dns.test.js
