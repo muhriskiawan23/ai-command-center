@@ -107,3 +107,18 @@ test('staging generator rejects unreviewed compatibility flags and returns indep
   assert.deepEqual(stage().assets.run_worker_first,['/','/index.html']);
   assert.deepEqual(stage().compatibility_flags,['enable_request_signal']);
 });
+
+
+test('staging rejects unreviewed compatibility dates and pins the reviewed runtime',()=>{
+  assert.equal(stage().compatibility_date,'2026-10-28');
+  for(const date of [undefined,null,'2026-10-27','2026-10-29','invalid',20261028]){
+    assert.throws(()=>prepareV3AppStagingConfig({...production,compatibility_date:date}),/unexpected_source_config/);
+  }
+});
+test('staging refuses production limiter namespace collision or ambiguous inventory',()=>{
+  const limiter=production.ratelimits[0];
+  for(const ratelimits of [undefined,[],[null],[{...limiter,namespace_id:'947231030'}],[{...limiter,namespace_id:947231030}],[{...limiter,namespace_id:'0947231030'}],[{...limiter,namespace_id:''}],[{...limiter,name:'OTHER'}],[limiter,{...limiter,namespace_id:'947231030'}]]){
+    assert.throws(()=>prepareV3AppStagingConfig({...production,ratelimits}),/unexpected_source_config/);
+  }
+  assert.equal(stage().ratelimits[0].namespace_id,'947231030');
+});

@@ -12,6 +12,8 @@ const STAGE_WORKER = 'bor-ai-v3-app-staging';
 const SHARED_STAGING_DB = '9a95595b-4e69-422f-89f5-58fed3a4e07f';
 const STAGE_DB = 'b3df3d18-d572-428d-bce5-c1442a71f90f';
 // Explicitly reviewed routing and runtime behavior; future drift requires review.
+const REVIEWED_DATE = '2026-10-28';
+const STAGE_LIMITER_NAMESPACE = '947231030';
 const REVIEWED_FLAGS = ['enable_request_signal'];
 const REVIEWED_ASSET_ROUTES = ['/', '/index.html'];
 
@@ -23,6 +25,12 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
       !source.assets || source.assets.binding !== 'ASSETS' ||
       source.assets.directory !== './public' ||
       !source.ai || source.ai.binding !== 'AI' ||
+      source.compatibility_date !== REVIEWED_DATE ||
+      !Array.isArray(source.ratelimits) || source.ratelimits.length !== 1 ||
+      source.ratelimits[0]?.name !== 'CHAT_LIMITER' ||
+      typeof source.ratelimits[0]?.namespace_id !== 'string' ||
+      !/^[1-9][0-9]*$/.test(source.ratelimits[0].namespace_id) ||
+      source.ratelimits[0].namespace_id === STAGE_LIMITER_NAMESPACE ||
       !Array.isArray(source.compatibility_flags) || JSON.stringify(source.compatibility_flags) !== JSON.stringify(REVIEWED_FLAGS) ||
       !Array.isArray(source.assets.run_worker_first) || JSON.stringify(source.assets.run_worker_first) !== JSON.stringify(REVIEWED_ASSET_ROUTES) ||
       Object.keys(source.assets).some(key => !['directory', 'binding', 'run_worker_first'].includes(key))) {
@@ -35,13 +43,13 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
     $schema: source.$schema,
     name: STAGE_WORKER,
     main: 'src/index.js',
-    compatibility_date: source.compatibility_date,
+    compatibility_date: REVIEWED_DATE,
     compatibility_flags: [...REVIEWED_FLAGS],
     workers_dev: false,
     preview_urls: false,
     // No real Workers AI binding: zero text caps alone do not guard all
     // conversion/inference entrypoints. Synthetic browser tests inject their own fake AI.
-    ratelimits: [{name: 'CHAT_LIMITER', namespace_id: '947231030', simple: {limit: 12, period: 60}}],
+    ratelimits: [{name: 'CHAT_LIMITER', namespace_id: STAGE_LIMITER_NAMESPACE, simple: {limit: 12, period: 60}}],
     assets: { directory: './public', binding: 'ASSETS', run_worker_first: [...REVIEWED_ASSET_ROUTES] },
     d1_databases: [{binding: 'DB', database_name: 'bor-ai-v3-isolated-staging-20261130', database_id: STAGE_DB, migrations_dir: 'migrations'}],
     vars: {
