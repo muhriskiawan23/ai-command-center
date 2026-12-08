@@ -1,0 +1,105 @@
+name: BOR Core isolated hosted QA (ONE SHOT)
+on:
+  push:
+    branches: [validation/core-hosted-qa-20261208]
+    paths: [.github/workflows/bor-core-hosted-qa.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  hosted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Validate one dedicated Worker and D1, execute hosted QA, disable ingress
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, json, secrets, urllib.request, urllib.error, sys, re, time
+          token=os.getenv('CF_TOKEN','')
+          account=os.getenv('CF_ACCOUNT','')
+          if not token or not re.fullmatch('[a-fA-F0-9]{32}',account):
+              sys.exit('Scoped runner credentials unavailable; no mutations performed.')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def req(url,method,body=None,bearer=None,timeout=60):
+              headers={'Accept':'application/json'}
+              if bearer: headers['Authorization']='Bearer '+bearer
+              data=None
+              if body is not None:
+                  headers['Content-Type']='application/json';data=json.dumps(body).encode()
+              elif method=='POST': data=b''
+              r=urllib.request.Request(url,data=data,headers=headers,method=method)
+              try:
+                  with opener.open(r,timeout=timeout) as response:
+                      return response.status,response.read(65536)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read(65536)
+          name='bor-ai-core-hosted-qa-20261208'
+          db='ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0'
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          script='/workers/scripts/'+name
+          def api(path,method='GET',body=None):
+              status,raw=req(base+path,method,body,token)
+              if not 200<=status<300: raise RuntimeError('management operation failed HTTP '+str(status))
+              result=json.loads(raw)
+              if result.get('success') is not True: raise RuntimeError('management operation unconfirmed')
+              return result['result']
+          identity=api('/d1/database/'+db)
+          assert identity['name']==name and identity['uuid']==db
+          bindings=api(script+'/settings')['bindings']
+          assert len(bindings)==3 and any(x['type']=='d1' and x['name']=='DB' and (x.get('id') or x.get('database_id'))==db for x in bindings)
+          assert {(x['name'],x['type']) for x in bindings}=={('DB','d1'),('AI','ai'),('QA_SECRET','secret_text')}
+          sub=api('/workers/subdomain')['subdomain']
+          assert sub=='muhriskiawan23'
+          rows=api('/d1/database/'+db+'/query','POST',{'sql':'SELECT phase,state FROM hosted_qa_runs'})[0]['results']
+          assert not rows, 'Existing attempts, refuse replay'
+          key=secrets.token_hex(32)
+          print('::add-mask::'+key,flush=True)
+          url='https://'+name+'.'+sub+'.workers.dev'
+          try:
+              api(script+'/secrets','PUT',{'name':'QA_SECRET','type':'secret_text','text':key})
+              api(script+'/subdomain','POST',{'enabled':True,'previews_enabled':False})
+              # Workers.dev and rotated secret propagation can lag. Only status
+              # probes are repeated, never a state-changing phase or AI call.
+              ready=False
+              for i in range(20):
+                  status,raw=req(url+'/qa/status','POST',timeout=10)
+                  astatus,araw=req(url+'/qa/status','POST',bearer=key,timeout=10)
+                  print('Read-only probe '+str(i+1)+': unauth='+str(status)+' auth='+str(astatus),flush=True)
+                  try:
+                      observed=json.loads(araw)
+                      if status==404 and astatus==200 and observed.get('candidate')=='060a2ba6439ec6e6e92d228cb0b4396696b75f28' and observed.get('rows')==[]:
+                          ready=True;break
+                  except ValueError: pass
+                  time.sleep(3)
+              assert ready, 'Authenticated staging route not proven after propagation window'
+              print('Unauthorized status: 404',flush=True)
+              def post(phase):
+                  status,raw=req(url+'/qa/'+phase,'POST',bearer=key,timeout=90)
+                  body=json.loads(raw)
+                  print(json.dumps({'phase':phase,'status':status,'result':body},separators=(',',':')),flush=True)
+                  return status,body
+              status,body=post('status')
+              assert status==200 and body.get('candidate')=='060a2ba6439ec6e6e92d228cb0b4396696b75f28' and body.get('rows')==[]
+              for phase,n in zip(['phase-one','phase-two','phase-core','phase-typed','phase-mixed','phase-gateway','phase-outbox','phase-outbox-recovery'],[7,7,4,3,3,2,1,2]):
+                  status,body=post(phase)
+                  assert status==200 and len(body.get('cases',[]))==n and body.get('fixtureProviderBindings')==0
+              # Only once after all hosted synthetic cases pass. No retry,
+              # even on a transport error. D1 independently refuses replay.
+              status,body=post('provider')
+              assert body.get('attempts')==1 and body.get('conservativeMaxMicroUsd')==64000
+              assert status==200 and body.get('measured') is True
+              print('Hosted fixture and bounded actual provider QA passed; independent invoice not verified.',flush=True)
+          finally:
+              api(script+'/subdomain','POST',{'enabled':False,'previews_enabled':False})
+              end=api(script+'/subdomain')
+              assert end['enabled'] is False and end['previews_enabled'] is False
+              print('QA public and preview ingress disabled.',flush=True)
+          PY

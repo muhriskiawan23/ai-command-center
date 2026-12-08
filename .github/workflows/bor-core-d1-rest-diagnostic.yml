@@ -1,0 +1,69 @@
+name: BOR Core QA D1 REST diagnostic
+on:
+  push:
+    branches: [validation/core-hosted-qa-20261208]
+    paths: [.github/workflows/bor-core-d1-rest-diagnostic.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Compare QA read and no-op writes; never arm or dispatch
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,os,re,urllib.request,urllib.error
+          account=os.environ['CF_ACCOUNT']; token=os.environ['CF_TOKEN']
+          assert re.fullmatch('[a-fA-F0-9]{32}',account) and token
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          name='bor-ai-core-hosted-qa-20261208'
+          db='/d1/database/ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0'
+          script='/workers/scripts/'+name
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def api(path,method='GET',body=None):
+              req=urllib.request.Request(base+path,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              try:
+                  with opener.open(req,timeout=20) as response: return response.status,json.load(response)
+              except urllib.error.HTTPError as e: return e.code,json.loads(e.read())
+          def get(path):
+              status,data=api(path)
+              assert status==200 and data['success'] is True
+              return data['result']
+          def query(sql):
+              status,data=api(db+'/query','POST',{'sql':sql})
+              assert status==200 and data['success'] is True
+              return data['result'][0]['results']
+          assert get(db)['name']==name
+          b=get(script+'/settings')['bindings']
+          assert len(b)==1 and b[0]['name']=='DB' and (b[0].get('id') or b[0].get('database_id'))==db.split('/')[-1]
+          assert get(script+'/subdomain')=={'enabled':False,'previews_enabled':False}
+          assert get(script+'/schedules')['schedules']==[]
+          assert query('SELECT phase,state FROM hosted_qa_runs')==[]
+          assert query('SELECT mode,expires_at FROM hosted_qa_private_control WHERE id=1')==[{'mode':'off','expires_at':0}]
+          def report(label,status,data):
+              errors=[]
+              for e in data.get('errors',[]):
+                  msg=str(e.get('message','')).replace(token,'[redacted]').replace(account,'[redacted]')
+                  msg=re.sub(r'[A-Za-z0-9_-]{32,}','[redacted]',msg)
+                  errors.append({'code':e.get('code'),'message':msg[:350]})
+              result=data.get('result')
+              changes=result[0].get('meta',{}).get('changes') if isinstance(result,list) and result and isinstance(result[0],dict) else None
+              print(json.dumps({'probe':label,'http':status,'success':data.get('success'),'errors':errors,'changes':changes}),flush=True)
+          sql="UPDATE hosted_qa_private_control SET mode='off',expires_at=0 WHERE id=1 AND mode='off'"
+          for label,body in [('no-params-field',{'sql':sql}),('empty-params',{'sql':sql,'params':[]})]:
+              status,data=api(db+'/query','POST',body);report(label,status,data)
+          status,data=api(script+'/schedules','PUT',[]);report('empty-schedule-cleanup',status,data)
+          assert get(script+'/schedules')['schedules']==[]
+          assert query('SELECT mode,expires_at FROM hosted_qa_private_control WHERE id=1')==[{'mode':'off','expires_at':0}]
+          print('QA remains disarmed, zero schedule, no AI.',flush=True)
+          PY
