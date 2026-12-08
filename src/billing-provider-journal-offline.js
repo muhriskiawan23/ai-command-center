@@ -1,6 +1,6 @@
 // Offline prototype only. No production route or real provider binding.
-import {estimateSyntheticCreditHold,reserveSyntheticCredits,settleSyntheticCredits}
-  from './billing-synthetic-usage-reservations.js';
+import {estimateSyntheticCreditHold} from './billing-synthetic-usage-reservations.js';
+import {reserveJournalManaged,recoverJournaledSettlement} from './billing-provider-settlement-offline.js';
 import {parseProviderTextTokenReceipt} from './billing-provider-metering-offline.js';
 import {calculateProviderCostMicroUsd} from './credit-metering.js';
 
@@ -19,7 +19,7 @@ export async function simulateJournaledModelCall({
   const report=(status,reason,providerInvoked,extra={})=>Object.freeze({
     status,reason,providerInvoked,requestId,synthetic:true,
     providerInvoiceVerified:false,realCreditsGranted:false,...extra});
-  const held=await reserveSyntheticCredits(db,{...quote,userId,requestId,nowMs});
+  const held=await reserveJournalManaged(db,{quote,userId,requestId,nowMs});
   if(held.duplicate)return report(held.status==='held'?'reconciliation_required':'already_finalized',
     'existing_reservation',false,{duplicate:true});
   try{
@@ -61,9 +61,10 @@ export async function simulateJournaledModelCall({
   try{await outcome('measured',measured);}
   catch{return report('reconciliation_required','outcome_journal_unconfirmed',true);}
   try{
-    const settled=await settleSyntheticCredits(db,{userId,requestId,nowMs:nowMs+2,
-      measured:true,inputTokens:measured.inputTokens,outputTokens:measured.outputTokens,toolCreditsUsed:0});
+    const settled=await recoverJournaledSettlement(db,{userId,requestId,nowMs:nowMs+2});
+    if(settled.state!=='settled'||!settled.consistent)
+      return report('reconciliation_required','settlement_unconfirmed',true);
     return report('settled',null,true,{billedCredits:settled.billedCredits,
-      releasedUnusedCredits:settled.releasedUnusedCredits});
+      releasedUnusedCredits:quote.maxCredits-settled.billedCredits});
   }catch{return report('reconciliation_required','settlement_unconfirmed',true);}
 }
