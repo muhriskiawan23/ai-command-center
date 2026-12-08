@@ -1,0 +1,33 @@
+name: BOR Core memory mutation fence (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-memory-mutation-fence-20261209]
+    paths: [.github/workflows/bor-core-memory-mutation-fence.yml, src/memory.js, src/index.js, tests/core-memory-session-race.test.js]
+permissions:
+  contents: read
+jobs:
+  memory-fence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_BASE: a29b13dd895e1c5a81237aab3c1190b3a7967e5c
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Check scope and run memory race regressions
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$EXPECTED_BASE" HEAD
+          git diff --exit-code "$EXPECTED_BASE" HEAD -- public migrations tools package.json wrangler.jsonc tests/e2e/harness.js tests/memory.test.js
+          node --check src/index.js
+          node --check src/memory.js
+          node --test tests/core-memory-session-race.test.js tests/memory.test.js
