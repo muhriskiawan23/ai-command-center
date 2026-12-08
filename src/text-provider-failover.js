@@ -47,6 +47,14 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
   // provider attempt. Leave existing routing unchanged until explicitly enabled.
   const strict = env.BOR_CORE_STRICT_PROVIDER_DISPATCH === "true";
   let attempted = false;
+  // Request-local hold: an uncertain dispatch must not be mistaken for a
+  // pre-dispatch budget denial or permit another routed inference.
+  let reconciliationRequired = false;
+  const reconciliationError = () => {
+    reconciliationRequired = true;
+    return new TextInferenceBudgetError("provider_reconciliation_required");
+  };
+  const localDenial = reason => ["budget_limit", "unsupported_input", "unsupported_tools", "input_limit"].includes(reason);
   // A confirmed access denial is terminal for this request; do not retry with the same credentials.
   let accessDenied = false;
 
@@ -177,6 +185,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
     AI: {
       async run(model, payload, options) {
         const signal = options?.signal;
+        if (strict && reconciliationRequired) throw reconciliationError();
         if (model !== DEFAULT_MODEL_ID) return env.AI.run(model, payload, options);
         if (preferLuna) {
           signal?.throwIfAborted();
@@ -184,8 +193,8 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           const answer = await tryLuna(payload, signal, value => { reason = value; },options);
           if (answer) return answer;
           signal?.throwIfAborted();
-          if (strict && !["budget_limit", "unsupported_input", "unsupported_tools", "input_limit"].includes(reason)) {
-            throw new TextInferenceBudgetError("provider_reconciliation_required");
+          if (strict && !localDenial(reason)) {
+            throw reconciliationError();
           }
           const fallbackPayload=options?.lunaLongOutput===true?{...payload,max_tokens:Math.min(payload.max_tokens,2200)}:payload;
           // The server-issued preview callback is required: no public or tool
@@ -218,11 +227,13 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         } catch (primaryError) {
           if (attempted || signal?.aborted || !mayFailOver(primaryError)) throw primaryError;
           if (strict && !(primaryError instanceof TextInferenceBudgetError && primaryError.reason === "exhausted")) {
-            throw new TextInferenceBudgetError("provider_reconciliation_required");
+            throw reconciliationError();
           }
           attempted = true;
-          const answer = await tryLuna(payload, signal);
+          let reason = "unknown";
+          const answer = await tryLuna(payload, signal, value => { reason = value; });
           if (answer) return answer;
+          if (strict && !localDenial(reason)) throw reconciliationError();
           throw primaryError;
         }
       }
