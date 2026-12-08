@@ -436,6 +436,11 @@ test('one saved chat workspace projects all seven capabilities and blocks downst
  const detailPath='/api/core/tasks/detail?'+new URLSearchParams({workspaceId,taskId});
  const detail=async()=>{const r=await fetch(detailPath);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');return (await r.json()).task;};
  const initial=await detail();assert.deepEqual(initial.steps.map(s=>s.capability),capabilities);assert.equal(initial.status,'pending');
+ const readinessPath=detailPath+'&include=readiness';
+ assert.equal(initial.dependencyReadiness,undefined);
+ const pendingReadiness=await (await fetch(readinessPath)).json();
+ assert.deepEqual(pendingReadiness.task.dependencyReadiness.readyStepIds,['s0']);
+ assert.equal(pendingReadiness.task.dependencyReadiness.executionAuthorized,false);
  assert.throws(()=>append({type:'start',stepId:'s5',runId:'fixture-early',admissionRef:'fixture-early'}),/step_not_ready/);
  for(let i=0;i<5;i++){
   append({type:'start',stepId:'s'+i,runId:'fixture-run-'+i,admissionRef:'fixture-admission-'+i});
@@ -443,6 +448,12 @@ test('one saved chat workspace projects all seven capabilities and blocks downst
  }
  const observed=await detail();assert.equal(observed.status,'reconciliation_required');assert.equal(observed.revision,10);
  assert.deepEqual(observed.steps.map(s=>s.status),['succeeded','succeeded','succeeded','succeeded','uncertain','blocked','blocked']);
+ const stopped=await (await fetch(readinessPath)).json();
+ assert.equal(stopped.task.dependencyReadiness.revision,observed.revision);
+ assert.deepEqual(stopped.task.dependencyReadiness.readyStepIds,[]);
+ assert.equal(stopped.task.dependencyReadiness.executionAuthorized,false);
+ assert.equal((await fetch(readinessPath,other)).status,404);
+ assert.equal((await fetch(readinessPath,null)).status,401);
  assert.throws(()=>append({type:'start',stepId:'s5',runId:'fixture-late',admissionRef:'fixture-late'}));
  const list=await fetch('/api/core/tasks');assert.equal(list.status,200);
  const data=await list.json();const mixed=data.tasks.find(x=>x.id===taskId);

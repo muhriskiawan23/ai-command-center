@@ -8,7 +8,8 @@ export async function handleCoreTaskDetail(request,env,{getSession}={}){
  if(request.method!=='GET')return json({error:'Metode tidak didukung.'},405,{Allow:'GET'});
  const params=new URL(request.url).searchParams;
  const workspaceId=params.get('workspaceId'),taskId=params.get('taskId');
- if(params.size!==2||!id(workspaceId)||!id(taskId))return json({error:'Referensi tugas tidak valid.'},400);
+ const includeReadiness=params.get('include')==='readiness';
+ if(params.size!==(includeReadiness?3:2)||params.getAll('workspaceId').length!==1||params.getAll('taskId').length!==1||!id(workspaceId)||!id(taskId))return json({error:'Referensi tugas tidak valid.'},400);
  try{
   const user=await getSession(request,env);
   if(!user)return json({error:'Masuk untuk melihat tugas.'},401);
@@ -18,7 +19,7 @@ export async function handleCoreTaskDetail(request,env,{getSession}={}){
   if(typeof limit?.success!=='boolean')throw Error('task_detail_unavailable');
   if(!limit.success)return json({error:'Terlalu banyak permintaan.'},429,{'Retry-After':'60'});
   if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
-  const summary=await readTaskJournalSummary(env.DB,{userId:ownerId,workspaceId,taskId});
+  const summary=await readTaskJournalSummary(env.DB,{userId:ownerId,workspaceId,taskId},{includeReadiness});
   if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat tugas.'},401);
   return summary?json({version:1,task:summary}):json({error:'Tugas tidak ditemukan.'},404);
  }catch{return json({error:'Detail tugas belum tersedia.',code:'core_task_detail_unavailable'},503);}
