@@ -19,7 +19,7 @@ async function setup(t) {
       .run(hash(original), USER.id);
     assert.equal(Number(result.changes), 1);
   };
-  const call = (token, method = "GET", body) => fetch(app.url + "/api/memory", {
+  const call = (token, method = "GET", body, suffix = "") => fetch(app.url + "/api/memory" + suffix, {
     method,
     headers: { Cookie: "__Host-borai_session=" + token, Origin: app.url,
       ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -87,3 +87,41 @@ test("revocation at conditional memory insert cannot write using another active 
   assert.deepEqual((await allowed.json()).memories.map(row => row.content), [marker]);
   assert.equal(app.aiCalls.length, 0);
 });
+
+for (const action of ["settings", "delete-one", "delete-all"]) {
+  test("revoked exact session cannot mutate memory: " + action, async (t) => {
+    const { app, original, replacement, revoke, call } = await setup(t);
+    const marker = "I prefer yellow notebooks";
+    const created = await call(original, "POST", { content: marker });
+    assert.equal(created.status, 201);
+    const id = (await created.json()).memory.id;
+    const prepare = app.db.prepare;
+    let intercepted = 0;
+    app.db.prepare = (sql) => {
+      const statement = prepare(sql);
+      const matched = action === "settings" ? sql.startsWith("INSERT INTO user_settings") :
+        action === "delete-one" ? sql.startsWith("DELETE FROM user_memories WHERE id = ?") :
+        sql.startsWith("DELETE FROM user_memories WHERE user_id = ?");
+      if (!matched) return statement;
+      return { ...statement, bind: (...args) => {
+        const bound = statement.bind(...args);
+        return { ...bound, run: async () => {
+          if (intercepted === 0) { intercepted++; revoke(); }
+          return bound.run();
+        }};
+      }};
+    };
+    const invoke = (token) => action === "settings" ? call(token, "PUT", { enabled: true }, "/settings") :
+      call(token, "DELETE", undefined, action === "delete-one" ? "/" + id : "");
+    assert.equal((await invoke(original)).status, 401);
+    assert.equal(intercepted, 1);
+    const retained = await (await call(replacement)).json();
+    assert.equal(retained.enabled, false);
+    assert.deepEqual(retained.memories.map(row => row.content), [marker]);
+    assert.equal((await invoke(replacement)).status, 200);
+    const after = await (await call(replacement)).json();
+    assert.equal(after.enabled, action === "settings");
+    assert.deepEqual(after.memories.map(row => row.content), action === "settings" ? [marker] : []);
+    assert.equal(app.aiCalls.length, 0);
+  });
+}
