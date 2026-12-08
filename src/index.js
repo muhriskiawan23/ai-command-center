@@ -38,6 +38,7 @@ import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, a
 import { readCoreMemory } from "./core/memory-bridge.js";
 import { prepareChatSessionWriteFence } from "./core/chat-session-write.js";
 import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
+import { handleCoreChatAttemptStatus } from "./core/chat-attempt-status-route.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
 import { handleTelegramWebhook } from "./telegram.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -1859,6 +1860,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
       } });
     }
+    if (url.pathname === "/api/core/chat/attempt-status") return handleCoreChatAttemptStatus(request, env, { getSession });
     if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
     if (url.pathname === "/api/core/tasks/detail") return handleCoreTaskDetail(request, env, { getSession });
     if (url.pathname === "/api/core/tasks/recovery-pilot") {
