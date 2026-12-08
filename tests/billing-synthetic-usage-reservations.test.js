@@ -1,3 +1,4 @@
+import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectTypedSettlement,inspectSharedSyntheticWallet} from '../src/billing-typed-settlement-offline.js';
 import {createSyntheticUsageMeter} from '../src/core/usage-cost-contract.js';
 import {validateLocalMeteredPlan,runLocalMeteredCoreScenario} from '../tools/recovery/core-metered-scenario-offline.mjs';
@@ -1096,5 +1097,87 @@ test('over-ceiling typed receipt freezes text and typed admissions while preserv
   assert.equal(r.reason,'over_ceiling');assert.equal((await shared(h)).heldCredits,800);
   assert.equal((await typedCall(h,'TYPED-OVER-0002','voice')).providerInvoked,false);
   assert.equal((await journalCall(h,'TYPED-OVER-0003',async()=>RAW_OPENAI)).providerInvoked,false);
+ }finally{h.close()}
+});
+
+async function mixedHarness(){
+ const h=await typedHarness({globalCap:300000,openaiCap:300000});
+ for(const name of ['0012_synthetic_core_billing_scope.sql','0014_synthetic_mixed_core_scope.sql'])
+  h.s.exec(readFileSync(new URL('../staging/billing/migrations/'+name,import.meta.url),'utf8'));
+ return h;
+}
+const mixedActions=['chat.text','research.external','memory.embedding','automations.tool','agent.text','forge.text','studio.image','studio.voice'];
+const mixedPlan=()=>mixedActions.map((action,i)=>({id:'m'+i,capability:action.split('.')[0],action,dependsOn:i?['m'+(i-1)]:[]}));
+const mixedScope={userId:OWNER,workspaceId:'mixed-workspace',taskId:'mixed-task'};
+const mixedContext=(extra={})=>({principal:{kind:'user',subjectId:OWNER},channel:'chat',requestId:'mixed-root-request',
+ workspaceId:mixedScope.workspaceId,taskId:mixedScope.taskId,deadlineAt:NOW+60000,maxCostMicroUsd:94500,maxSteps:8,...extra});
+const mixedProvision=(h,steps=mixedPlan(),extra={})=>provisionMixedCoreTask(h.db,{context:mixedContext(extra),steps,nowMs:NOW});
+const mixedStep=(h,i,extra={})=>{
+ const modality=mixedActions[i].split('.')[1],x=fixtureCards.find(x=>x.modality===modality);
+ return simulateMixedCoreStep(h.db,{...mixedScope,stepId:'m'+i,nowMs:NOW+5000+i*10,
+ ...(modality==='text'?{providerKind:'openai-chat-completions',tariff:METER_TARIFF,invoke:async()=>RAW_OPENAI}:
+ {card:typedCard(modality),maxUnits:x.max,invoke:async q=>receipt(q,x.actual)}),...extra});
+};
+const mixedAudit=h=>inspectMixedCoreTask(h.db,mixedScope);
+test('mixed Core task settles six modalities across seven capability labels in one durable budget',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h);
+  for(let i=0;i<mixedActions.length;i++){
+   const r=await mixedStep(h,i);assert.equal(r.status,'settled',JSON.stringify(r));assert.equal(r.modality,mixedActions[i].split('.')[1]);
+  }
+  const r=await mixedAudit(h);assert.equal(r.settledSteps,8);assert.equal(r.reservedMaximumMicroUsd,'94500');
+  assert.equal(r.settledCostMicroUsd,'45522');assert.equal(r.billedCredits,'458');assert.equal(r.remainingTaskBudgetMicroUsd,'0');
+  assert.equal(r.unresolvedSteps,0);assert.equal(r.inconsistentSteps,0);assert.equal((await shared(h)).availableCredits,2542);
+  assert.equal((await mixedStep(h,6)).providerInvoked,false);
+  assert.equal((await inspectMixedCoreTask(h.db,{...mixedScope,userId:OTHER})).status,'not_found');
+ }finally{h.close()}
+});
+test('mixed dependency failure rolls back typed admission and unresolved typed usage blocks text successor',async()=>{
+ const h=await mixedHarness();try{
+  const p=[{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]},
+   {id:'m0',capability:'chat',action:'chat.text',dependsOn:['m6']}];
+  await mixedProvision(h,p,{maxCostMicroUsd:83000});
+  assert.equal((await mixedStep(h,0)).providerInvoked,false);
+  assert.equal((await mixedStep(h,6,{invoke:async()=>{throw Error('timeout')}})).status,'reconciliation_required');
+  assert.equal((await mixedStep(h,0)).providerInvoked,false);
+  const r=await mixedAudit(h);assert.equal(r.reservedSteps,1);assert.equal(r.unresolvedSteps,1);
+  assert.equal((await shared(h)).heldCredits,800);
+  assert.equal((await recoverMixedCoreStep(h.db,{...mixedScope,stepId:'m6',nowMs:NOW+6000,cancelUndispatched:true})).status,'unknown_pending');
+ }finally{h.close()}
+});
+test('mixed task budget arbitrates concurrent text and image admissions atomically',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h,[{id:'m0',capability:'chat',action:'chat.text',dependsOn:[]},{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]}],{maxCostMicroUsd:3000});
+  const pair=await Promise.all([mixedStep(h,0),mixedStep(h,6,{card:typedCard('image',{rates:{images:3000n}}),maxUnits:{images:1}})]);
+  assert.equal(pair.filter(r=>r.providerInvoked).length,1);
+  assert.equal((await mixedAudit(h)).reservedSteps,1);
+  assert.equal(h.s.prepare('SELECT (SELECT COUNT(*) FROM billing_typed_attempts)+(SELECT COUNT(*) FROM billing_usage_reservations) AS n').get().n,1);
+ }finally{h.close()}
+});
+test('mixed measured typed recovery settles once and unlocks dependent text without redispatch',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h,[{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]},{id:'m0',capability:'chat',action:'chat.text',dependsOn:['m6']}],{maxCostMicroUsd:83000});
+  let calls=0;
+  h.s.exec("CREATE TRIGGER injected_mixed_debit BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+  const pending=await mixedStep(h,6,{invoke:async q=>{calls++;return receipt(q,{images:1});}});
+  assert.equal(pending.reason,'settlement_unconfirmed');
+  h.s.exec('DROP TRIGGER injected_mixed_debit');
+  const opts={...mixedScope,stepId:'m6',nowMs:NOW+6000};
+  assert.equal((await recoverMixedCoreStep(h.db,{...opts,userId:OTHER})).status,'not_found');
+  const pair=await Promise.all([recoverMixedCoreStep(h.db,opts),recoverMixedCoreStep(h.db,opts)]);
+  assert.ok(pair.every(r=>r.status==='settled'&&r.consistent));assert.equal(calls,1);
+  assert.equal((await mixedStep(h,0,{nowMs:NOW+6010})).status,'settled');
+  assert.equal((await mixedAudit(h)).billedCredits,'414');
+ }finally{h.close()}
+});
+test('mixed modality cannot be substituted through legacy text adapter or wrong typed card',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h,[{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]}],{maxCostMicroUsd:83000});
+  const r=await simulateCoreMeteredStep(h.db,{...mixedScope,stepId:'m6',nowMs:NOW+5000,providerKind:'openai-chat-completions',tariff:METER_TARIFF,invoke:async()=>RAW_OPENAI});
+  assert.equal(r.providerInvoked,false);
+  assert.equal((await mixedStep(h,6,{card:typedCard('voice'),maxUnits:{audio_milliseconds:1}})).reason,'mixed_modality_mismatch');
+  assert.equal((await mixedAudit(h)).reservedSteps,0);
+  assert.equal((await mixedStep(h,6)).status,'settled');
+  assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_core_typed_step_scopes SELECT * FROM billing_core_typed_step_scopes'),/append_only/);
  }finally{h.close()}
 });

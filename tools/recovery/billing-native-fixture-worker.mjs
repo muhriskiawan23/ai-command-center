@@ -1,3 +1,4 @@
+import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectSharedSyntheticWallet} from '../../src/billing-typed-settlement-offline.js';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../../src/billing-core-integration-offline.js';
 // LOCAL TEST WORKER ONLY. Never import this module from a deployed entrypoint.
@@ -160,10 +161,55 @@ async function phaseTyped(db){
  cases.push('native typed unknown carry blocks next-day text');
  return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
 }
+async function phaseMixed(db){
+ const now=NOW+5*86400000+5000,day=Math.floor(now/86400000),cases=[];
+ for(const k of ['global','openai-chat-completions'])
+  await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(day,k,50000).run();
+ await db.prepare('INSERT INTO billing_typed_external_limits VALUES(?,?)').bind(day,50000).run();
+ const actions=['chat.text','research.external','memory.embedding','automations.tool','agent.text','forge.text','studio.image','studio.voice'];
+ const specs={image:['images',1000n,1],voice:['audio_milliseconds',1000n,60000],
+ embedding:['input_tokens',1000000n,100],tool:['tool_calls',200n,1],external:['requests',100n,1]};
+ const scope={userId:OWNER,workspaceId:'native-mixed-workspace',taskId:'native-mixed-task'};
+ const ctx={principal:{kind:'user',subjectId:OWNER},channel:'chat',requestId:'native-mixed-root',
+ workspaceId:scope.workspaceId,taskId:scope.taskId,deadlineAt:now+60000,maxCostMicroUsd:11400,maxSteps:8};
+ const plan=actions.map((action,i)=>({id:'m'+i,capability:action.split('.')[0],action,dependsOn:i?['m'+(i-1)]:[]}));
+ let calls=0;
+ function step(i,extra={}){
+  const m=actions[i].split('.')[1];
+  const params=m==='text'?{providerKind:'openai-chat-completions',tariff,invoke:async()=>{calls++;return response}}:
+   (()=>{const [u,rate,n]=specs[m];return {card:{key:m,provider:['tool','external'].includes(m)?'external-fixture':'openai-chat-completions',
+   model:'fixture-'+m,version:'NATIVE-MIXED-001',modality:m,rates:{[u]:rate},creditValueMicroUsd:100n},
+   maxUnits:{[u]:n},invoke:async q=>{calls++;return {provider:q.provider,model:q.model,version:q.version,modality:q.modality,measured:true,units:q.maxUnits}}}})();
+  return simulateMixedCoreStep(db,{...scope,stepId:'m'+i,nowMs:now+10+i*10,...params,...extra});
+ }
+ await provisionMixedCoreTask(db,{context:ctx,steps:plan,nowMs:now});
+ check(!(await step(1)).providerInvoked,'mixed dependency before predecessor');
+ const before=(await inspectSharedSyntheticWallet(db,{userId:OWNER})).availableCredits;
+ for(let i=0;i<actions.length;i++)check((await step(i)).status==='settled','native mixed '+actions[i]);
+ const total=await inspectMixedCoreTask(db,scope);
+ check(total.settledSteps===8&&total.billedCredits==='66'&&total.settledCostMicroUsd==='6450'&&total.remainingTaskBudgetMicroUsd==='0','native mixed totals');
+ check((await inspectSharedSyntheticWallet(db,{userId:OWNER})).availableCredits===before-66&&calls===8,'mixed shared wallet');
+ cases.push('native mixed six modalities seven capability labels');
+ check(!(await step(6)).providerInvoked&&!(await step(0,{userId:OTHER})).providerInvoked&&calls===8,'mixed replay or foreign scope');
+ cases.push('native mixed dependency replay and owner fence');
+ const next={taskId:'native-mixed-recovery',requestId:'native-mixed-recovery-root'};
+ await provisionMixedCoreTask(db,{context:{...ctx,...next,maxCostMicroUsd:4000},
+ steps:[{...plan[6],dependsOn:[]},{...plan[0],dependsOn:['m6']}],nowMs:now});
+ await db.prepare("CREATE TRIGGER native_mixed_fail BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'native mixed injection'); END").run();
+ const pending=await step(6,{taskId:next.taskId});
+ check(pending.reason==='settlement_unconfirmed'&&!(await step(0,{taskId:next.taskId})).providerInvoked,'mixed pending fence');
+ await db.prepare('DROP TRIGGER native_mixed_fail').run();
+ const opts={...scope,taskId:next.taskId,stepId:'m6',nowMs:now+6000};
+ const pair=await Promise.all([recoverMixedCoreStep(db,opts),recoverMixedCoreStep(db,opts)]);
+ check(pair.every(r=>r.status==='settled'&&r.consistent)&&calls===9,'mixed recovery');
+ check((await step(0,{taskId:next.taskId,nowMs:now+6010})).status==='settled'&&calls===10,'mixed recovery unlocks dependency');
+ cases.push('native mixed recovery unlocks text without redispatch');
+ return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(request.method==='GET'&&path==='/health')return Response.json({localFixture:true});
- if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed'].includes(path))return new Response(null,{status:404});
- try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:phaseTyped)(env.DB));}
+ if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed','/phase-mixed'].includes(path))return new Response(null,{status:404});
+ try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:path==='/phase-typed'?phaseTyped:phaseMixed)(env.DB));}
  catch(e){return Response.json({error:String(e?.message??e).slice(0,500)},{status:500});}
 }};

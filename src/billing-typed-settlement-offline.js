@@ -47,19 +47,28 @@ export async function recoverTypedSettlement(db,{userId,requestId,nowMs,cancelUn
   .bind(userId,requestId,a?'measured':'undispatched_cancelled',a?.cost??0,a?.credits??0,nowMs).run();}catch{}
  return classify(await read(db,userId,requestId));
 }
-export async function simulateTypedSettlement(db,{userId,requestId,nowMs,card,maxUnits,invoke}={}){
+export async function simulateTypedSettlement(db,{userId,requestId,nowMs,card,maxUnits,invoke,coreScope=null}={}){
  scope(userId,requestId);
  if(!time(nowMs)||typeof invoke!=='function'||!card||!Object.hasOwn(units,card.modality)||!providers.includes(card.provider))throw TypeError('invalid typed invocation');
  const pinned=Object.freeze({...card,rates:Object.freeze({...card.rates})});
  const meter=createSyntheticUsageMeter([pinned]),q=meter.quote({key:pinned.key,maxUnits}),unit=units[q.modality],rate=pinned.rates[unit];
  if(rate>1000000000n||q.maxCredits>1000000000n)throw RangeError('typed arithmetic bound');
+ const attribution=coreScope?Object.freeze({workspaceId:coreScope.workspaceId,taskId:coreScope.taskId,stepId:coreScope.stepId,capability:coreScope.capability}):null;
  const report=(status,reason,providerInvoked,extra={})=>safe({status,reason,providerInvoked,...extra});
  if(await read(db,userId,requestId))return report('blocked','existing_attempt',false);
  try{
-  const w=await db.prepare('INSERT INTO billing_typed_attempts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  const statement=db.prepare('INSERT INTO billing_typed_attempts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
    .bind(userId,requestId,q.provider,q.model,q.version,q.modality,q.maxUnits[unit],Number(rate),divisor[q.modality],
-   Number(pinned.creditValueMicroUsd),Number(q.maxCostMicroUsd),Number(q.maxCredits),nowMs,Math.floor(nowMs/86400000)).run();
-  if(w?.meta?.changes!==1)throw Error('admission unconfirmed');
+   Number(pinned.creditValueMicroUsd),Number(q.maxCostMicroUsd),Number(q.maxCredits),nowMs,Math.floor(nowMs/86400000));
+  if(attribution){
+   await db.batch([statement,db.prepare('INSERT INTO billing_core_typed_step_scopes VALUES(?,?,?,?,?,?,?)')
+    .bind(userId,attribution.workspaceId,attribution.taskId,attribution.stepId,attribution.capability,requestId,Number(q.maxCostMicroUsd))]);
+   const confirmed=await db.prepare('SELECT request_id FROM billing_core_typed_step_scopes WHERE user_id=? AND workspace_id=? AND task_id=? AND step_id=?')
+    .bind(userId,attribution.workspaceId,attribution.taskId,attribution.stepId).first();
+   if(confirmed?.request_id!==requestId)throw Error('mixed attribution unconfirmed');
+  }else{
+   const w=await statement.run();if(w?.meta?.changes!==1)throw Error('admission unconfirmed');
+  }
  }catch{return report('blocked','admission_unconfirmed',false);}
  try{
   const w=await db.prepare('INSERT INTO billing_typed_dispatches VALUES(?,?,?)').bind(userId,requestId,nowMs).run();
