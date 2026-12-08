@@ -2472,7 +2472,15 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         // cannot silently mutate memory while the UI reports that the request failed.
         if (pendingRememberText !== null) {
           try {
-            const saved = await addMemory(env, user.id, pendingRememberText, { requireEnabled: true });
+            // The model call may outlive the session. Reauthorize before
+            // storage, then bind the exact server-derived token hash to the
+            // conditional INSERT so a concurrent revocation cannot write.
+            const owner = (await getSession(request, env))?.id;
+            const token = readCookie(request, SESSION_COOKIE);
+            const sessionHash = owner === user.id && token ? await sessionTokenHash(env, token) : null;
+            const saved = sessionHash
+              ? await addMemory(env, user.id, pendingRememberText, { requireEnabled: true, sessionHash })
+              : { ok: false, code: "memory_session_revoked" };
             memoryNote = saved.ok ? localizedChatNotice(language, "memorySaved", saved.item.content) : localizedChatNotice(language, saved.code === "memory_disabled" ? "memoryDisabled" : saved.code === "memory_rejected" ? "memoryRejected" : "memorySaveFailed");
           } catch (error) {
             console.error("Memory save failed:", safeError(error));
