@@ -129,15 +129,20 @@ export async function bindSyntheticInvoiceReference(db,{orderId,userId,providerR
 }
 export async function getBillingWalletAudit(db,userId){
   owner(userId);
-  const row=await db.prepare('SELECT available_credits,debt_credits FROM billing_wallets WHERE user_id=?')
-    .bind(userId).first();
-  const total=await db.prepare("SELECT COALESCE(SUM(delta),0) AS net FROM billing_credit_ledger WHERE user_id=?")
-    .bind(userId).first();
-  const available=row?.available_credits??0, debt=row?.debt_credits??0, net=total?.net??0;
+  // One SQL statement: projection and ledger must share a read snapshot.
+  const row=await db.prepare(`SELECT
+    COALESCE((SELECT available_credits FROM billing_wallets WHERE user_id=?),0) AS available_credits,
+    COALESCE((SELECT debt_credits FROM billing_wallets WHERE user_id=?),0) AS debt_credits,
+    COALESCE((SELECT SUM(delta) FROM billing_credit_ledger WHERE user_id=?),0) AS net`)
+    .bind(userId,userId,userId).first();
+  if(!row||![row.available_credits,row.debt_credits,row.net].every(Number.isSafeInteger)||
+     row.available_credits<0||row.debt_credits<0)
+    throw new Error('billing_wallet_snapshot_unavailable');
+  const available=row.available_credits, debt=row.debt_credits, net=row.net;
   return Object.freeze({
     userId,availableCredits:available,debtCredits:debt,netCredits:net,
     reconciled:available-debt===net,
-    spendingBlocked:debt>0 || available===0,
+    spendingBlocked:debt>0 || available===0 || available-debt!==net,
     billingStatus:BILLING_DISABLED,
     // Not equivalent to currently enabled chat quota or image-wallet credits.
     realCustomerBillingEnabled:false
