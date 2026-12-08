@@ -146,6 +146,7 @@ export async function handleStudioChatEvidence(request, env, getSession, { downl
   try {
     const user = await getSession(request, env);
     if (!user) return json({ error: 'Masuk untuk melihat bukti riset.' }, 401);
+    const ownerId = user.id;
     const params = new URL(request.url).searchParams;
     const conversationId = params.get('conversationId');
     const rawResponseId = params.get('responseId');
@@ -153,14 +154,15 @@ export async function handleStudioChatEvidence(request, env, getSession, { downl
     if (params.size !== 2 || !validConversation(conversationId) || !validResponse(responseId) || String(responseId) !== rawResponseId) {
       return json({ error: 'Referensi respons tidak valid.' }, 400);
     }
-    const limit = await env.CHAT_LIMITER?.limit({ key: 'core-research-artifact:' + user.id });
+    const limit = await env.CHAT_LIMITER?.limit({ key: 'core-research-artifact:' + ownerId });
     if (typeof limit?.success !== 'boolean') throw new Error('research_evidence_rate_limit_unavailable');
     if (!limit.success) return json({ error: 'Terlalu banyak permintaan.' }, 429, { 'Retry-After': '60' });
+    if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat bukti riset.'},401);
     const row = await env.DB.prepare(`SELECT h.workspace_id, h.studio_task_id, h.artifact_id, h.digest
       FROM core_chat_research h JOIN messages m ON m.id=h.response_id AND m.user_id=h.user_id AND m.conversation_id=h.conversation_id
       WHERE h.user_id=? AND h.conversation_id=? AND h.response_id=? AND m.role='assistant'`)
-      .bind(user.id, conversationId, responseId).first();
-    const scope = row && { userId: user.id, workspaceId: row.workspace_id, targetTaskId: row.studio_task_id };
+      .bind(ownerId, conversationId, responseId).first();
+    const scope = row && { userId: ownerId, workspaceId: row.workspace_id, targetTaskId: row.studio_task_id };
     const artifact = row && await readStudioResearchEvidence(env.DB, scope,
       { artifactId: row.artifact_id, version: 1, digest: row.digest });
     if(!artifact)return json({ error: 'Bukti riset tidak ditemukan.' }, 404);
@@ -170,21 +172,21 @@ export async function handleStudioChatEvidence(request, env, getSession, { downl
         ON m.id=h.response_id AND m.user_id=h.user_id AND m.conversation_id=h.conversation_id
         WHERE h.user_id=? AND h.conversation_id=? AND h.response_id=? AND m.role='assistant'
           AND h.workspace_id=? AND h.producer_task_id=? AND h.studio_task_id=? AND h.artifact_id=? AND h.digest=?`)
-        .bind(user.id,conversationId,responseId,scope.workspaceId,artifact.producerTaskId,scope.targetTaskId,artifact.artifactId,artifact.digest).first();
+        .bind(ownerId,conversationId,responseId,scope.workspaceId,artifact.producerTaskId,scope.targetTaskId,artifact.artifactId,artifact.digest).first();
       if(mapped?.ok!==1)return json({error:'Bukti riset tidak ditemukan.'},404);
       await prepareStudioEvidenceFence(env.DB,scope,artifact).first();
-      if((await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
+      if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat bukti riset.'},401);
       return studioResearchReportResponse(artifact.evidence);
     }
     // Match the saved-report read boundary: recheck the owner after asynchronous reads.
     // An inspection must also recheck before mutation and after completion.
-    if((await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
+    if((await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat bukti riset.'},401);
     const task=inspect?await createAutomationSessionWriteBoundary(env.DB)(request,async(principal,fenced)=>{
-      if(principal.subjectId!==user.id)return null;
+      if(principal.subjectId!==ownerId)return null;
       return recordStudioInspection(fenced,scope,artifact,conversationId,responseId);
     }):null;
     if(inspect&&!task)return json({error:'Masuk untuk melihat bukti riset.'},401);
-    if(inspect&&(await getSession(request,env))?.id!==user.id)return json({error:'Masuk untuk melihat bukti riset.'},401);
+    if(inspect&&(await getSession(request,env))?.id!==ownerId)return json({error:'Masuk untuk melihat bukti riset.'},401);
     return json({version:1,evidence:artifact.evidence,...(task?{task}:env.BOR_CORE_STUDIO_INSPECT_ENABLED==='true'?{inspectionAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_ENABLED==='true'?{reportAvailable:true}:{}),...(env.BOR_CORE_STUDIO_REPORT_STORE_ENABLED==='true'?{reportStoreAvailable:true}:{})});
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
