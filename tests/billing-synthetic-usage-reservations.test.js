@@ -1,3 +1,4 @@
+import {createTextProtocolFixtureAdapter} from '../tools/recovery/core-provider-protocol-offline.mjs';
 import {createLocalCoreGateway,recoverGatewayArtifact} from '../src/billing-core-gateway-offline.js';
 import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectTypedSettlement,inspectSharedSyntheticWallet} from '../src/billing-typed-settlement-offline.js';
@@ -1308,5 +1309,48 @@ test('outbox failure keeps measured debit but does not invent lost artifact or r
   assert.equal((await recoverGateway(h,0)).reason,'missing_or_invalid_outbox');
   assert.equal((await gatewayRun(h,g,0)).providerInvoked,false);assert.equal(calls.length,1);
   assert.equal((await mixedAudit(h)).billedCredits,'14');
+ }finally{h.close()}
+});
+
+test('protocol-shaped OpenAI and Workers AI adapters integrate through shared gateway and handoff without network',async()=>{
+ const h=await gatewayHarness();try{
+  const requests=[];
+  const a=createTextProtocolFixtureAdapter({key:'openai-fixture',action:'chat.text',provider:'openai-chat-completions',
+   tariff:METER_TARIFF,prompt:'local fixture',tokenUpperBound:()=>100,transport:async(url,init)=>{
+    requests.push(url);assert.equal(url,'https://api.openai.com/v1/chat/completions');assert.equal(init.redirect,'error');
+    const body=JSON.parse(init.body);assert.equal(body.model,METER_TARIFF.modelId);assert.equal(body.store,false);
+    assert.equal(body.stream,false);assert.equal(body.max_completion_tokens,METER_TARIFF.maxOutputTokens);
+    assert.equal(body.tools,undefined);
+    return Response.json({...RAW_OPENAI,choices:[{message:{content:'first output'}}]});
+   }});
+  const b=createTextProtocolFixtureAdapter({key:'workers-fixture',action:'agent.text',provider:'cloudflare-workers-ai',
+   tariff:METER_TARIFF,prompt:'local successor',tokenUpperBound:()=>100,transport:async(model,payload)=>{
+    requests.push(model);assert.equal(model,METER_TARIFF.modelId);assert.equal(payload.stream,false);
+    assert.equal(payload.max_tokens,METER_TARIFF.maxOutputTokens);assert.match(payload.messages[0].content,/first output/);
+    return {model,response:'second output',usage:{prompt_tokens:600,completion_tokens:200,total_tokens:800}};
+   }});
+  const g=createLocalCoreGateway([a,b]);
+  await gatewayProvision(h,g,[{id:'m0',capability:'chat',action:'chat.text',dependsOn:[]},{id:'m1',capability:'agent',action:'agent.text',dependsOn:['m0']}],{maxCostMicroUsd:6000});
+  assert.equal((await gatewayRun(h,g,0)).status,'published');
+  assert.equal((await gatewayRun(h,g,1)).status,'published');
+  assert.equal(requests.length,2);assert.equal((await mixedAudit(h)).billedCredits,'28');
+  assert.equal((await gatewayRun(h,g,0)).providerInvoked,false);
+ }finally{h.close()}
+});
+test('protocol adapter rejects over-ceiling input before transport and requires explicit injected transport',async()=>{
+ const options={key:'fixture',action:'chat.text',provider:'openai-chat-completions',tariff:METER_TARIFF,prompt:'fixture',tokenUpperBound:()=>METER_TARIFF.maxInputTokens+1};
+ assert.throws(()=>createTextProtocolFixtureAdapter(options),/invalid protocol fixture adapter/);
+ let calls=0;const a=createTextProtocolFixtureAdapter({...options,transport:async()=>{calls++;throw Error('unexpected')}});
+ await assert.rejects(()=>a.invoke({bounds:{modelId:METER_TARIFF.modelId,maxInputTokens:METER_TARIFF.maxInputTokens,maxOutputTokens:METER_TARIFF.maxOutputTokens},inputs:[]}),/protocol input ceiling/);
+ assert.equal(calls,0);
+});
+test('protocol response failures retain uncertain hold; missing artifact never creates synthetic usage refund',async()=>{
+ const h=await gatewayHarness();try{
+  const a=createTextProtocolFixtureAdapter({key:'fixture',action:'chat.text',provider:'openai-chat-completions',
+   tariff:METER_TARIFF,prompt:'fixture',tokenUpperBound:()=>100,transport:async()=>new Response('unavailable',{status:503})});
+  const g=createLocalCoreGateway([a]);await gatewayProvision(h,g,[mixedPlan()[0]],{maxCostMicroUsd:3000});
+  const r=await gatewayRun(h,g,0);assert.equal(r.status,'reconciliation_required');
+  assert.equal((await mixedAudit(h)).unresolvedSteps,1);
+  assert.equal((await gatewayRun(h,g,0)).providerInvoked,false);
  }finally{h.close()}
 });

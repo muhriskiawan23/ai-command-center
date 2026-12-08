@@ -1,7 +1,7 @@
 name: BOR AI native billing D1 proof (NO DEPLOY)
 on:
   push:
-    branches: [validation/billing-native-d1-proof-20261208, validation/billing-release-evidence-20261208, validation/core-unified-billing-20261208, validation/core-metering-adapters-20261208, validation/core-typed-settlement-20261208, validation/core-mixed-modality-20261208, validation/core-gateway-handoff-20261208, validation/core-artifact-recovery-20261208]
+    branches: [validation/billing-native-d1-proof-20261208, validation/billing-release-evidence-20261208, validation/core-unified-billing-20261208, validation/core-metering-adapters-20261208, validation/core-typed-settlement-20261208, validation/core-mixed-modality-20261208, validation/core-gateway-handoff-20261208, validation/core-artifact-recovery-20261208, validation/core-actual-adapter-20261208]
 permissions:
   contents: read
 jobs:
@@ -25,7 +25,7 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           node --test tests/core-release-isolation.test.js
       - name: Offline billing regression
-        run: node --test tests/billing-synthetic-reconciliation.test.js tests/billing-synthetic-usage-reservations.test.js tests/billing-ledger-foundation.test.js tests/billing-staging-worker.test.js
+        run: node --test tests/billing-synthetic-reconciliation.test.js tests/billing-synthetic-usage-reservations.test.js tests/billing-ledger-foundation.test.js tests/billing-staging-worker.test.js tests/core-research-artifact.test.js tests/research.test.js
       - name: Install pinned local Wrangler
         run: npm install --prefix "$RUNNER_TEMP/bor-native" --no-save --no-package-lock wrangler@4.165.0
       - name: Native local billing D1 and restart proof
