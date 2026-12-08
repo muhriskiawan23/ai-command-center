@@ -1,0 +1,19 @@
+name: BOR Core memory commit fence (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-memory-commit-fence-20261208]
+    paths: [.github/workflows/bor-core-memory-commit-fence.yml, src/memory.js, src/index.js, tests/memory.test.js]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: node --test tests/memory.test.js tests/core-memory-bridge.test.js tests/core-chat-research.test.js tests/core-task-view.test.js tests/core-automation-list.test.js tests/core-connector-status.test.js tests/core-research-artifact.test.js tests/core-release-isolation.test.js tests/hosted-qa-workspace-worker.test.js
