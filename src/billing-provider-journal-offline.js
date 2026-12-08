@@ -14,12 +14,21 @@ export async function simulateJournaledModelCall({
     throw new TypeError('invalid synthetic journal invocation');
   const quote=estimateSyntheticCreditHold(tariff);
   if(quote.maxToolCredits!==0)throw new TypeError('synthetic text journal only');
+  if(quote.maxCostMicroUsd>1000000000000n||quote.inputRateMicroUsdPerMillion>1000000000n||quote.outputRateMicroUsdPerMillion>1000000000n)
+    throw new RangeError('synthetic budget arithmetic bounds');
   const report=(status,reason,providerInvoked,extra={})=>Object.freeze({
     status,reason,providerInvoked,requestId,synthetic:true,
     providerInvoiceVerified:false,realCreditsGranted:false,...extra});
   const held=await reserveSyntheticCredits(db,{...quote,userId,requestId,nowMs});
   if(held.duplicate)return report(held.status==='held'?'reconciliation_required':'already_finalized',
     'existing_reservation',false,{duplicate:true});
+  try{
+    const write=await db.prepare(`INSERT INTO billing_provider_budget_admissions
+      (user_id,request_id,provider_kind,admitted_at,utc_day,max_cost_micro_usd)
+      VALUES(?,?,?,?,?,?)`).bind(userId,requestId,providerKind,nowMs,
+      Math.floor(nowMs/86400000),Number(quote.maxCostMicroUsd)).run();
+    if(write?.meta?.changes!==1)throw new Error('budget admission not confirmed');
+  }catch{return report('reconciliation_required','budget_admission_unconfirmed',false);}
   try{
     const write=await db.prepare(`INSERT INTO billing_provider_dispatches
       (user_id,request_id,provider_kind,model_id,rate_version,dispatched_at)
