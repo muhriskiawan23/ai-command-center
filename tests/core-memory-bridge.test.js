@@ -53,5 +53,20 @@ test('runtime fence rechecks principal after second snapshot and permits unchang
 test('runtime fence pins owner despite mutable principal object',async()=>{
  const actor={...principal};let reads=0;
  const result=await readCoreMemory({principal:actor,readState:async id=>{assert.equal(id,'user-a');reads++;return {available:true,enabled:true,items:[]};},reauthorize:async()=>{actor.subjectId='other';return true;},renderContext:()=>{throw Error('unexpected render');}});
- assert.deepEqual(result,empty);assert.equal(reads,2);
+ assert.deepEqual(result,empty);assert.equal(reads,1);
+});
+
+
+test('final runtime fence rejects a changed opt-in or unavailable snapshot after reauthorization',async()=>{
+ for(const patch of [{enabled:false},{available:false},{items:null}]){
+  let checks=0,reads=0,renders=0;
+  const current={available:true,enabled:true,items:[{content:'private synthetic memory'}]};
+  const result=await readCoreMemory({principal,readState:async()=>{reads++;return current;},reauthorize:async()=>{if(++checks===2)Object.assign(current,patch);return true;},renderContext:()=>{renders++;return 'unexpected';}});
+  assert.equal(result.context,'');assert.equal(result.enabled,false);assert.equal(reads,2);assert.equal(checks,2);assert.equal(renders,0);
+ }
+});
+test('runtime fence stops before second storage read when principal kind changes',async()=>{
+ const actor={...principal};let reads=0;
+ const result=await readCoreMemory({principal:actor,readState:async()=>{reads++;return {available:true,enabled:true,items:[]};},reauthorize:async()=>{actor.kind='guest';return true;},renderContext:()=>{throw Error('unexpected render');}});
+ assert.deepEqual(result,empty);assert.equal(reads,1);
 });

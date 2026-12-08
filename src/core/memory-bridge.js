@@ -18,14 +18,16 @@ export async function readCoreMemory({principal, readState, renderContext, reaut
   // subsequent provider dispatch atomic with consent.
   if(reauthorize){
     const snapshot=JSON.stringify(state.items);
-    if(await reauthorize(ownerId)!==true)return empty;
+    if(await reauthorize(ownerId)!==true||principal.kind!=='user'||principal.subjectId!==ownerId)return empty;
     const current=await readState(ownerId);
     if(current?.available!==true)return empty;
     if(current.enabled!==true)return Object.freeze({available:true,enabled:false,context:''});
     if(!Array.isArray(current.items))throw new TypeError('invalid_memory_state');
     if(JSON.stringify(current.items)!==snapshot)return empty;
     if(await reauthorize(ownerId)!==true||principal.kind!=='user'||principal.subjectId!==ownerId)return empty;
-    if(JSON.stringify(current.items)!==snapshot)return empty;
+    if(current?.available!==true)return empty;
+    if(current.enabled!==true)return Object.freeze({available:true,enabled:false,context:''});
+    if(!Array.isArray(current.items)||JSON.stringify(current.items)!==snapshot)return empty;
     state=current;
   }
   const context = renderContext(state.items);
