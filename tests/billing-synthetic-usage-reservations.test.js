@@ -1,3 +1,4 @@
+import {inspectJournaledSettlement,recoverJournaledSettlement,inspectJournaledSettlementWindow} from '../src/billing-provider-settlement-offline.js';
 import {simulateJournaledModelCall} from '../src/billing-provider-journal-offline.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -476,6 +477,7 @@ async function journalHarness({globalCap=100000,openaiCap=100000,cloudflareCap=1
   const h=await harness();
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0008_synthetic_provider_journal.sql',import.meta.url),'utf8'));
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0009_synthetic_provider_budget.sql',import.meta.url),'utf8'));
+  h.s.exec(readFileSync(new URL('../staging/billing/migrations/0010_synthetic_atomic_settlement.sql',import.meta.url),'utf8'));
   const day=Math.floor((NOW+5000)/86400000);
   for(const [scope,cap] of [['global',globalCap],['openai-chat-completions',openaiCap],['cloudflare-workers-ai',cloudflareCap]])
     if(cap!==null)h.s.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').run(day,scope,cap);
@@ -580,5 +582,108 @@ test('dispatch requires exact budget identity and reservation maximum cannot be 
     assert.throws(()=>dispatch.run(OWNER,id,'openai-chat-completions',METER_TARIFF.modelId,METER_TARIFF.rateVersion,now),/budget_missing/);
     insert.run(OWNER,id,'openai-chat-completions',now,Math.floor(now/86400000),3000);
     assert.throws(()=>dispatch.run(OWNER,id,'cloudflare-workers-ai',METER_TARIFF.modelId,METER_TARIFF.rateVersion,now),/budget_missing/);
+  }finally{h.close()}
+});
+
+const recover=(h,requestId,extra={})=>recoverJournaledSettlement(h.db,{userId:OWNER,requestId,nowMs:NOW+6000,...extra});
+const inspect=(h,requestId)=>inspectJournaledSettlement(h.db,{userId:OWNER,requestId});
+const exposure=h=>h.s.prepare('SELECT COALESCE(SUM(encumbered_micro_usd),0) AS n FROM billing_provider_budget_exposure').get().n;
+test('atomic measured settlement returns unused daily capacity and matches credit debit',async()=>{
+  const h=await journalHarness({globalCap:4350,openaiCap:4350});try{
+    for(const id of ['SYNTH-FINAL-00001','SYNTH-FINAL-00002']){
+      assert.equal((await journalCall(h,id,async()=>RAW_OPENAI)).status,'settled');
+      const r=await inspect(h,id);assert.equal(r.consistent,true);
+      assert.equal(r.estimatedCostMicroUsd,'1350');assert.equal(r.billedCredits,14);
+    }
+    assert.equal(exposure(h),2700);
+    assert.equal((await journalCall(h,'SYNTH-FINAL-00003',async()=>RAW_OPENAI)).providerInvoked,false);
+    assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,2972);
+    const report=await inspectJournaledSettlementWindow(h.db,{userId:OWNER,startMs:NOW,endMs:NOW+10000});
+    assert.equal(report.settled,2);assert.equal(report.undispatched,1);
+    assert.equal(report.syntheticSettledCostMicroUsd,'2700');assert.equal(report.settledCredits,'28');
+    assert.equal(report.providerInvoiceVerified,false);assert.equal(report.reviewRequired,true);
+    const other=await inspectJournaledSettlement(h.db,{userId:OTHER,requestId:'SYNTH-FINAL-00001'});
+    assert.equal(other.state,'not_found');
+  }finally{h.close()}
+});
+test('failure at credit debit rolls back terminal, budget and reservation together; retry settles once',async()=>{
+  const h=await journalHarness();try{
+    const id='SYNTH-FINAL-00004';let calls=0;
+    h.s.exec("CREATE TRIGGER injected_final_debit BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+    assert.equal((await journalCall(h,id,async()=>{calls++;return RAW_OPENAI;})).reason,'settlement_unconfirmed');
+    assert.equal((await inspect(h,id)).state,'measured_pending');
+    assert.equal(exposure(h),3000);assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,3000);
+    assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_provider_finalizations').get().n,0);
+    h.s.exec('DROP TRIGGER injected_final_debit');
+    const results=await Promise.all([recover(h,id),recover(h,id)]);
+    assert.ok(results.every(r=>r.state==='settled'&&r.consistent));
+    assert.equal(exposure(h),1350);assert.equal(calls,1);
+    assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,2986);
+    assert.equal(h.s.prepare("SELECT COUNT(*) AS n FROM billing_credit_ledger WHERE event_type='usage'").get().n,1);
+  }finally{h.close()}
+});
+test('ambiguous terminal write acknowledgement reads committed result without redispatch',async()=>{
+  const h=await journalHarness();try{
+    const original=h.db.prepare;let calls=0;
+    h.db.prepare=q=>{const stmt=original(q);if(!q.startsWith('INSERT INTO billing_provider_finalizations'))return stmt;
+      return {bind(...args){const bound=stmt.bind(...args);return {run:async()=>{await bound.run();throw Error('lost acknowledgement');}};}};
+    };
+    const id='SYNTH-FINAL-00005';
+    assert.equal((await journalCall(h,id,async()=>{calls++;return RAW_OPENAI;})).status,'settled');
+    assert.equal((await recover(h,id)).state,'settled');
+    assert.equal(calls,1);assert.equal(exposure(h),1350);
+    assert.equal(h.s.prepare("SELECT COUNT(*) AS n FROM billing_credit_ledger WHERE event_type='usage'").get().n,1);
+  }finally{h.close()}
+});
+test('explicit cancellation of managed undispatched hold releases budget and wallet, prevents late dispatch',async()=>{
+  const h=await journalHarness({globalCap:3000});try{
+    const id='SYNTH-FINAL-00006';let calls=0;
+    h.s.exec("CREATE TRIGGER injected_no_dispatch BEFORE INSERT ON billing_provider_dispatches BEGIN SELECT RAISE(ABORT,'injected'); END");
+    assert.equal((await journalCall(h,id,async()=>{calls++;return RAW_OPENAI;})).reason,'dispatch_journal_unconfirmed');
+    assert.equal(exposure(h),3000);
+    assert.equal((await recover(h,id)).state,'undispatched');
+    assert.equal((await recover(h,id,{cancelUndispatched:true})).state,'cancelled');
+    assert.equal(exposure(h),0);assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,0);
+    h.s.exec('DROP TRIGGER injected_no_dispatch');
+    assert.throws(()=>h.s.prepare('INSERT INTO billing_provider_dispatches VALUES(?,?,?,?,?,?)')
+      .run(OWNER,id,'openai-chat-completions',METER_TARIFF.modelId,METER_TARIFF.rateVersion,NOW+5000),/binding_mismatch/);
+    assert.equal((await journalCall(h,id,async()=>{calls++;return RAW_OPENAI;})).providerInvoked,false);
+    assert.equal(calls,0);
+    assert.equal((await journalCall(h,'SYNTH-FINAL-00007',async()=>RAW_OPENAI)).status,'settled');
+  }finally{h.close()}
+});
+test('denied admission can be cancelled but a legacy unmanaged reservation cannot be adopted',async()=>{
+  const h=await journalHarness({globalCap:1});try{
+    const id='SYNTH-FINAL-00008',legacy='SYNTH-FINAL-00009';
+    assert.equal((await journalCall(h,id,async()=>RAW_OPENAI)).providerInvoked,false);
+    assert.equal((await recover(h,id,{cancelUndispatched:true})).state,'cancelled');
+    await reserveSyntheticCredits(h.db,{...METER_TARIFF,userId:OWNER,requestId:legacy,nowMs:NOW+5000});
+    assert.equal((await recover(h,legacy,{cancelUndispatched:true})).state,'not_found');
+    assert.equal((await journalCall(h,legacy,async()=>RAW_OPENAI)).providerInvoked,false);
+    assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,30);
+  }finally{h.close()}
+});
+test('unknown dispatch cannot be cancelled, settled by legacy helper, or debited directly',async()=>{
+  const h=await journalHarness();try{
+    const id='SYNTH-FINAL-00010';
+    await journalCall(h,id,async()=>{throw Error('synthetic timeout');});
+    assert.equal((await recover(h,id,{cancelUndispatched:true})).state,'unknown_pending');
+    await assert.rejects(()=>releaseSyntheticCredits(h.db,{userId:OWNER,requestId:id,nowMs:NOW+6000,verifiedNoProviderCharge:true}),/requires_finalization/);
+    await assert.rejects(()=>settleSyntheticCredits(h.db,{userId:OWNER,requestId:id,nowMs:NOW+6000,measured:true,inputTokens:600,outputTokens:200,toolCreditsUsed:0}),/requires_finalization/);
+    await assert.rejects(()=>recordSyntheticUsageDebit(h.db,{userId:OWNER,requestId:id,credits:14,createdAtMs:NOW+6000}),/requires_finalization/);
+    assert.throws(()=>h.s.prepare('INSERT INTO billing_provider_finalizations VALUES(?,?,?,?,?,?)').run(OWNER,id,'undispatched_cancelled',0,0,NOW+6000),/dispatch_exists/);
+    assert.equal(exposure(h),3000);
+  }finally{h.close()}
+});
+test('over-cap receipt and forged settlement are rejected, preserving evidence and maximum hold',async()=>{
+  const h=await journalHarness();try{
+    const id='SYNTH-FINAL-00011';
+    const response={...RAW_OPENAI,usage:{prompt_tokens:1001,completion_tokens:200,total_tokens:1201}};
+    assert.equal((await journalCall(h,id,async()=>response)).reason,'settlement_unconfirmed');
+    assert.equal((await recover(h,id,{cancelUndispatched:true})).state,'unknown_pending');
+    assert.throws(()=>h.s.prepare('INSERT INTO billing_provider_finalizations VALUES(?,?,?,?,?,?)').run(OWNER,id,'measured',1,1,NOW+6000),/evidence_mismatch/);
+    assert.throws(()=>h.s.exec("INSERT OR REPLACE INTO billing_provider_outcomes SELECT * FROM billing_provider_outcomes"),/append_only/);
+    assert.equal(exposure(h),3000);
+    assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,3000);
   }finally{h.close()}
 });
