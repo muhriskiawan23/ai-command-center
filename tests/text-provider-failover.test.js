@@ -280,3 +280,60 @@ test("strict actual routing permits fallback for confirmed local admission denia
  const localDenied=fixture(new (await import('../src/text-inference-budget.js')).TextInferenceBudgetError('exhausted'),{BOR_CORE_STRICT_PROVIDER_DISPATCH:'true'});
  assert.equal((await localDenied.env.AI.run(DEFAULT_MODEL_ID,payload)).response,'Hello');assert.equal(localDenied.sends(),1);
 });
+
+test("strict routed fallback preserves uncertain alternate outcome and blocks subsequent calls",async()=>{
+ const {TextInferenceBudgetError}=await import("../src/text-inference-budget.js");
+ for(const outcome of ["timeout","503","invalid-json","empty"]){
+  let workers=0,alternate=0;
+  const env=withTextProviderFailover({
+   BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_TEXT_BACKUP_ENABLED:"true",
+   BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+   DB:{prepare:()=>({bind:()=>({first:async()=>({units:1000})})})},
+   AI:{async run(){workers++;throw new TextInferenceBudgetError("exhausted");}}
+  },async()=>{
+   alternate++;
+   if(outcome==="timeout")throw new DOMException("fixture","TimeoutError");
+   if(outcome==="503")return new Response(null,{status:503});
+   if(outcome==="invalid-json")return new Response("not json");
+   return Response.json({choices:[]});
+  });
+  await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"provider_reconciliation_required"});
+  await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"provider_reconciliation_required"});
+  assert.equal(workers,1);assert.equal(alternate,1);
+ }
+});
+test("strict primary ambiguity holds subsequent calls in the same wrapper",async()=>{
+ let workers=0,alternate=0;
+ const env=withTextProviderFailover({
+  BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_ENABLED:"true",
+  BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+  DB:{prepare:()=>({bind:()=>({first:async()=>({units:1000})})})},
+  AI:{async run(){workers++;return {response:"fixture"};}}
+ },async()=>{alternate++;return new Response(null,{status:503});});
+ for(let i=0;i<2;i++)await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"provider_reconciliation_required"});
+ assert.equal(alternate,1);assert.equal(workers,0);
+});
+test("strict confirmed alternate budget denial remains local exhaustion",async()=>{
+ const {TextInferenceBudgetError}=await import("../src/text-inference-budget.js");
+ let workers=0,alternate=0;
+ const env=withTextProviderFailover({
+  BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_TEXT_BACKUP_ENABLED:"true",
+  BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+  DB:{prepare:()=>({bind:()=>({first:async()=>null})})},
+  AI:{async run(){workers++;throw new TextInferenceBudgetError("exhausted");}}
+ },async()=>{alternate++;return Response.json({choices:[]});});
+ for(let i=0;i<2;i++)await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"exhausted"});
+ assert.equal(workers,2);assert.equal(alternate,0);
+});
+test("strict flag off preserves legacy alternate failure classification",async()=>{
+ const {TextInferenceBudgetError}=await import("../src/text-inference-budget.js");
+ let workers=0,alternate=0;
+ const env=withTextProviderFailover({
+  BOR_TEXT_BACKUP_ENABLED:"true",BOR_TEXT_BACKUP_API_KEY:"fixture-key",
+  BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+  DB:{prepare:()=>({bind:()=>({first:async()=>({units:1000})})})},
+  AI:{async run(){workers++;throw new TextInferenceBudgetError("exhausted");}}
+ },async()=>{alternate++;return new Response(null,{status:503});});
+ for(let i=0;i<2;i++)await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"exhausted"});
+ assert.equal(workers,2);assert.equal(alternate,1);
+});
