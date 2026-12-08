@@ -9,33 +9,37 @@ export async function claimCoreChatAttempt(db,{userId,requestId,sessionHash}={})
   const row=await db.prepare(`INSERT INTO core_chat_attempt_claims(user_id,request_id,claimed_at)
    SELECT ?,?,unixepoch() WHERE EXISTS (
     SELECT 1 FROM sessions WHERE token_hash=? AND user_id=? AND expires_at>unixepoch()
+   ) AND NOT EXISTS (
+    SELECT 1 FROM messages WHERE user_id=? AND idempotency_key=? COLLATE NOCASE
    )
    ON CONFLICT(user_id,request_id) DO NOTHING RETURNING request_id`)
-   .bind(userId,requestId.toLowerCase(),sessionHash,userId).first();
+   .bind(userId,requestId.toLowerCase(),sessionHash,userId,userId,requestId.toLowerCase()).first();
   return {status:row?.request_id===requestId.toLowerCase()?'claimed':'held'};
  }catch{return {status:'unavailable'};}
 }
 
 // Read only the local evidence classification, never the answer or prompt.
-// Exact legacy keys remain valid; newly normalized keys can also be located.
+// UUID identity is case-insensitive, including historical keys. Multiple
+// historical case variants are ambiguous and must never imply a saved answer.
 // An absent local record is NOT proof that a provider was never contacted.
 export async function readCoreChatAttemptStatus(db,{userId,requestId}={}){
  if(!db?.prepare||typeof userId!=='string'||!userId||typeof requestId!=='string'||!uuid.test(requestId))throw Error('invalid_attempt_scope');
  const row=await db.prepare(`WITH matched AS (
-   SELECT id,conversation_id,user_id FROM messages
-   WHERE user_id=?1 AND role='user' AND idempotency_key IN (?2,?3)
-   ORDER BY CASE WHEN idempotency_key=?2 THEN 0 ELSE 1 END LIMIT 1
+   SELECT id,conversation_id,user_id,role FROM messages
+   WHERE user_id=?1 AND idempotency_key=?2 COLLATE NOCASE
+   ORDER BY id LIMIT 2
  )
  SELECT CASE
+   WHEN (SELECT COUNT(*) FROM matched)>1 THEN 'held'
    WHEN EXISTS (SELECT 1 FROM matched u JOIN messages a
      ON a.id=(SELECT MIN(n.id) FROM messages n WHERE n.user_id=u.user_id
        AND n.conversation_id=u.conversation_id AND n.id>u.id)
-     WHERE a.role='assistant' AND length(a.content)>0) THEN 'saved'
+     WHERE u.role='user' AND a.role='assistant' AND length(a.content)>0) THEN 'saved'
    WHEN EXISTS (SELECT 1 FROM matched) OR EXISTS (
-     SELECT 1 FROM core_chat_attempt_claims WHERE user_id=?1 AND request_id=?3
+     SELECT 1 FROM core_chat_attempt_claims WHERE user_id=?1 AND request_id=?2
    ) THEN 'held'
    ELSE 'not_found' END AS status`)
-   .bind(userId,requestId,requestId.toLowerCase()).first();
+   .bind(userId,requestId.toLowerCase()).first();
  if(!['saved','held','not_found'].includes(row?.status))throw Error('attempt_status_unavailable');
  return Object.freeze({status:row.status,providerOutcomeVerified:false,executionAuthorized:false});
 }
