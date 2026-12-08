@@ -23,6 +23,9 @@ export async function handleCoreConnectorStatus(request,env,{getSession,now=()=>
   const owner=user.id,limit=await env.CHAT_LIMITER.limit({key:'core-connectors:'+owner});
   if(typeof limit?.success!=='boolean')throw Error('connector_status_unavailable');
   if(!limit.success)return result(429,{error:'Terlalu banyak permintaan.'},{'Retry-After':'60'});
+  // Rate admission is asynchronous: do not read connection metadata for a
+  // revoked or replaced session, even when the result would not be disclosed.
+  if((await getSession(request,env))?.id!==owner)return result(401,{error:'Masuk untuk melihat koneksi.'});
   const data=await readCoreConnectorStatus(env,owner,now());
   const current=await getSession(request,env);
   if(current?.id!==owner)return result(401,{error:'Masuk untuk melihat koneksi.'});
