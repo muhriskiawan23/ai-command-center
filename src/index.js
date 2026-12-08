@@ -1553,6 +1553,8 @@ async function handleMemoryRoute(request, env, url) {
   if (!user) return authRequiredResponse();
   if (!env.DB) return json({ error: "Memori belum tersedia." }, 503);
   const state = await getMemoryState(env, user.id);
+  // Do not disclose a memory snapshot after the exact authenticated session changes.
+  if (!(await activeChatSessionHash(request, env, user.id))) return authRequiredResponse();
   if (!state.available) return json({ error: "Memori belum tersedia (migrasi database belum diterapkan).", code: "memory_unavailable" }, 503);
   const limits = { maxItems: MEMORY_MAX_ITEMS, maxChars: MEMORY_MAX_CHARS };
 
@@ -1567,7 +1569,10 @@ async function handleMemoryRoute(request, env, url) {
   }
   if (url.pathname === "/api/memory" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const saved = await addMemory(env, user.id, body?.content);
+    const sessionHash = await activeChatSessionHash(request, env, user.id);
+    if (!sessionHash) return authRequiredResponse();
+    const saved = await addMemory(env, user.id, body?.content, { sessionHash });
+    if (saved.code === "memory_session_revoked") return authRequiredResponse();
     if (!saved.ok) return json({ error: saved.error, code: saved.code }, saved.code === "memory_invalid" ? 400 : saved.code === "memory_rejected" ? 422 : 409);
     return json({ memory: saved.item }, 201);
   }
