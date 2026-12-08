@@ -1,3 +1,4 @@
+import {createLocalCoreGateway} from '../src/billing-core-gateway-offline.js';
 import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectTypedSettlement,inspectSharedSyntheticWallet} from '../src/billing-typed-settlement-offline.js';
 import {createSyntheticUsageMeter} from '../src/core/usage-cost-contract.js';
@@ -1179,5 +1180,77 @@ test('mixed modality cannot be substituted through legacy text adapter or wrong 
   assert.equal((await mixedAudit(h)).reservedSteps,0);
   assert.equal((await mixedStep(h,6)).status,'settled');
   assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_core_typed_step_scopes SELECT * FROM billing_core_typed_step_scopes'),/append_only/);
+ }finally{h.close()}
+});
+
+async function gatewayHarness(){
+ const h=await mixedHarness();h.s.exec(readFileSync(new URL('../staging/billing/migrations/0015_synthetic_gateway_handoff.sql',import.meta.url),'utf8'));return h;
+}
+function gatewayAdapters(calls=[]){
+ return mixedActions.map((action,i)=>{
+  const m=action.split('.')[1],x=fixtureCards.find(v=>v.modality===m),card=typedCard(m);
+  return {key:'adapter-'+i,action,modality:m,provider:m==='text'?'openai-chat-completions':card.provider,
+   ...(m==='text'?{tariff:METER_TARIFF}:{card,maxUnits:x.max}),
+   invoke:async({bounds,inputs})=>{
+    calls.push({action,inputs});
+    return {receipt:m==='text'?RAW_OPENAI:receipt(bounds,x.actual),artifact:{kind:'fixture',content:(inputs[0]?.payload.content??'start')+'|'+action}};
+   }};
+ });
+}
+const gatewayProvision=(h,g,steps=mixedPlan(),extra={})=>g.provision(h.db,{context:mixedContext(extra),steps,nowMs:NOW});
+const gatewayRun=(h,g,i,extra={})=>g.execute(h.db,{...mixedScope,stepId:'m'+i,nowMs:NOW+5000+i*10,...extra});
+test('gateway routes seven capabilities and six modalities with versioned content handoff and shared settlement',async()=>{
+ const h=await gatewayHarness();try{
+  const calls=[],g=createLocalCoreGateway(gatewayAdapters(calls));await gatewayProvision(h,g);
+  assert.equal((await gatewayRun(h,g,1)).reason,'dependency_artifact_unavailable');
+  for(let i=0;i<8;i++)assert.equal((await gatewayRun(h,g,i)).status,'published');
+  assert.equal(calls.length,8);assert.equal(calls[7].inputs[0].payload.content,'start|'+mixedActions.slice(0,7).join('|'));
+  assert.equal((await mixedAudit(h)).billedCredits,'458');
+  assert.equal((await gatewayRun(h,g,7)).status,'already_published');assert.equal(calls.length,8);
+  assert.equal((await gatewayRun(h,g,0,{userId:OTHER})).reason,'gateway_scope_missing');
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_core_gateway_artifacts').get().n,8);
+ }finally{h.close()}
+});
+test('gateway chooses OpenAI fixture first, pins adapter quote and denies drift instead of fallback',async()=>{
+ const h=await gatewayHarness();try{
+  const calls=[],a=gatewayAdapters(calls),fallback={...a[0],key:'fallback',provider:'cloudflare-workers-ai',invoke:async()=>{throw Error('must not call')}};
+  const g=createLocalCoreGateway([...a,fallback]);await gatewayProvision(h,g,[mixedPlan()[0]],{maxCostMicroUsd:3000});
+  const drift=createLocalCoreGateway([{...a[0],tariff:{...METER_TARIFF,rateVersion:'drift'}},fallback]);
+  assert.equal((await gatewayRun(h,drift,0)).reason,'pinned_adapter_unavailable');
+  assert.equal((await gatewayRun(h,g,0)).status,'published');assert.equal(calls.length,1);
+  assert.equal(h.s.prepare('SELECT provider_kind FROM billing_core_gateway_bindings').get().provider_kind,'openai-chat-completions');
+ }finally{h.close()}
+});
+test('settlement without artifact never unlocks consumer or reruns provider',async()=>{
+ const h=await gatewayHarness();try{
+  let calls=0;const a=gatewayAdapters();a[0].invoke=async()=>{calls++;return {receipt:RAW_OPENAI,artifact:null}};
+  const g=createLocalCoreGateway(a);await gatewayProvision(h,g,mixedPlan().slice(0,2),{maxCostMicroUsd:6000});
+  assert.equal((await gatewayRun(h,g,0)).status,'artifact_publication_required');
+  assert.equal((await gatewayRun(h,g,1)).reason,'dependency_artifact_unavailable');
+  assert.equal((await mixedStep(h,1)).providerInvoked,false);
+  assert.equal((await gatewayRun(h,g,0)).providerInvoked,false);assert.equal(calls,1);
+  assert.equal((await mixedAudit(h)).billedCredits,'14');
+ }finally{h.close()}
+});
+test('artifact insertion failure retains debit and blocks downstream; unsettled publication rejected',async()=>{
+ const h=await gatewayHarness();try{
+  const calls=[],g=createLocalCoreGateway(gatewayAdapters(calls));await gatewayProvision(h,g,mixedPlan().slice(0,2),{maxCostMicroUsd:6000});
+  assert.throws(()=>h.s.prepare('INSERT INTO billing_core_gateway_artifacts VALUES(?,?,?,?,1,?,?)').run(OWNER,mixedScope.workspaceId,mixedScope.taskId,'m0','a'.repeat(64),'{}'),/unsettled_artifact/);
+  h.s.exec("CREATE TRIGGER injected_gateway_publish BEFORE INSERT ON billing_core_gateway_artifacts BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await gatewayRun(h,g,0)).status,'artifact_publication_required');
+  h.s.exec('DROP TRIGGER injected_gateway_publish');
+  assert.equal((await gatewayRun(h,g,0)).providerInvoked,false);
+  assert.equal((await gatewayRun(h,g,1)).providerInvoked,false);assert.equal(calls.length,1);
+  assert.equal((await mixedAudit(h)).settledSteps,1);
+ }finally{h.close()}
+});
+test('gateway denies underbudget plan, wrong rate through old adapter, artifact replacement',async()=>{
+ const h=await gatewayHarness();try{
+  const g=createLocalCoreGateway(gatewayAdapters());
+  await assert.rejects(()=>gatewayProvision(h,g,[mixedPlan()[0]],{maxCostMicroUsd:2999}),/planned cost ceiling/);
+  await gatewayProvision(h,g,[mixedPlan()[0]],{maxCostMicroUsd:3000});
+  assert.equal((await mixedStep(h,0,{tariff:{...METER_TARIFF,rateVersion:'wrong'}})).providerInvoked,false);
+  assert.equal((await gatewayRun(h,g,0)).status,'published');
+  assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_core_gateway_artifacts SELECT * FROM billing_core_gateway_artifacts'),/append_only/);
  }finally{h.close()}
 });
