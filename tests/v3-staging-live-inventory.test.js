@@ -4,6 +4,8 @@ import { prepareV3AppStagingConfig } from '../scripts/prepare-v3-app-staging.mjs
 import { validateV3StagingInventory } from '../scripts/validate-v3-staging-inventory.mjs';
 const source = {name:'ai-command-center',main:'src/index.js',
   d1_databases:[{binding:'DB',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa'}],
+  compatibility_date:'2026-10-28',
+  ratelimits:[{name:'CHAT_LIMITER',namespace_id:'947231001',simple:{limit:20,period:60}}],
   compatibility_flags:['enable_request_signal'],
   assets:{binding:'ASSETS',directory:'./public',run_worker_first:['/','/index.html']},ai:{binding:'AI'}};
 const cfg = prepareV3AppStagingConfig(source);
