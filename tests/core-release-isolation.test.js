@@ -27,3 +27,17 @@ test('release tracked-text credential scan emits only redacted category counts',
  assert.ok(result.stats.textFiles>0,'empty tracked-text audit');
  assert.ok(result.pass,JSON.stringify({counts:result.counts,stats:result.stats}));
 });
+
+test('synthetic billing journal and native fixture are isolated from ordinary application source',()=>{
+ const offline=new Set(['billing-provider-journal-offline.js','billing-provider-settlement-offline.js','billing-provider-attestation-offline.js']);
+ const forbidden=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker/;
+ const src=new URL('src/',root);
+ for(const entry of readdirSync(fileURLToPath(src),{recursive:true,withFileTypes:true})){
+   if(!entry.isFile()||!/[.](?:js|mjs|cjs|ts|tsx|jsx)$/.test(entry.name))continue;
+   const path=entry.parentPath+'/'+entry.name;
+   if(offline.has(entry.name)&&entry.parentPath.replaceAll('\\','/').endsWith('/src'))continue;
+   assert.doesNotMatch(readFileSync(path,'utf8'),forbidden,'synthetic financial module reference in '+entry.name);
+ }
+ assert.equal(production.main,'src/index.js');
+ assert.doesNotMatch(JSON.stringify(production),forbidden,'synthetic fixture in production config');
+});
