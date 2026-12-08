@@ -29,8 +29,8 @@ test('release tracked-text credential scan emits only redacted category counts',
  assert.ok(result.pass,JSON.stringify({counts:result.counts,stats:result.stats}));
 });
 
-const isolatedBillingPaths=new Set(['billing-provider-journal-offline.js','billing-provider-settlement-offline.js','billing-provider-attestation-offline.js','billing-core-integration-offline.js','billing-typed-settlement-offline.js',join('core','usage-cost-contract.js')]);
-const billingReference=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker|billing-core-integration-offline|billing-typed-settlement-offline|core-metered-scenario-offline|usage-cost-contract/;
+const isolatedBillingPaths=new Set(['billing-provider-journal-offline.js','billing-provider-settlement-offline.js','billing-provider-attestation-offline.js','billing-core-integration-offline.js','billing-core-mixed-offline.js','billing-typed-settlement-offline.js',join('core','usage-cost-contract.js')]);
+const billingReference=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker|billing-core-integration-offline|billing-core-mixed-offline|billing-typed-settlement-offline|core-metered-scenario-offline|usage-cost-contract/;
 function isIsolatedBillingSource(src,path){
  return isolatedBillingPaths.has(relative(resolve(src),resolve(path)));
 }
