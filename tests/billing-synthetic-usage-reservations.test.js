@@ -472,9 +472,13 @@ test('metering dispatch and receipt use the original immutable tariff after rese
  }finally{h.close()}
 });
 
-async function journalHarness(){
+async function journalHarness({globalCap=100000,openaiCap=100000,cloudflareCap=100000}={}){
   const h=await harness();
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0008_synthetic_provider_journal.sql',import.meta.url),'utf8'));
+  h.s.exec(readFileSync(new URL('../staging/billing/migrations/0009_synthetic_provider_budget.sql',import.meta.url),'utf8'));
+  const day=Math.floor((NOW+5000)/86400000);
+  for(const [scope,cap] of [['global',globalCap],['openai-chat-completions',openaiCap],['cloudflare-workers-ai',cloudflareCap]])
+    if(cap!==null)h.s.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').run(day,scope,cap);
   return h;
 }
 const journalCall=(h,id,invoke)=>simulateJournaledModelCall({
@@ -529,5 +533,52 @@ test('failed measured journal cannot settle or invoke again',async()=>{
     assert.equal((await journalCall(h,id,invoke)).providerInvoked,false);
     assert.equal(calls,1);assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,30);
     assert.equal(h.s.prepare("SELECT COUNT(*) AS n FROM billing_credit_ledger WHERE event_type='usage'").get().n,0);
+  }finally{h.close()}
+});
+
+test('global budget admits only one competing request at an exact cap',async()=>{
+  const h=await journalHarness({globalCap:3000});try{
+    let calls=0;const invoke=async()=>{calls++;return RAW_OPENAI;};
+    const results=await Promise.all([
+      journalCall(h,'SYNTH-BUDGET-00001',invoke),journalCall(h,'SYNTH-BUDGET-00002',invoke)
+    ]);
+    assert.equal(calls,1);
+    assert.equal(results.filter(x=>x.status==='settled').length,1);
+    assert.equal(results.filter(x=>x.reason==='budget_admission_unconfirmed').length,1);
+    assert.equal(h.s.prepare('SELECT SUM(max_cost_micro_usd) AS n FROM billing_provider_budget_admissions').get().n,3000);
+  }finally{h.close()}
+});
+test('provider cap and missing policy fail closed even with global capacity',async()=>{
+  for(const openaiCap of [2999,null]){
+    const h=await journalHarness({openaiCap});try{
+      let calls=0;
+      const r=await journalCall(h,'SYNTH-BUDGET-00003',async()=>{calls++;return RAW_OPENAI;});
+      assert.equal(r.reason,'budget_admission_unconfirmed');assert.equal(calls,0);
+      assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_provider_dispatches').get().n,0);
+    }finally{h.close()}
+  }
+});
+test('unknown outcome keeps full admitted budget and cannot be replayed',async()=>{
+  const h=await journalHarness({globalCap:3000});try{
+    let calls=0;const invoke=async()=>{calls++;throw Error('synthetic timeout');};
+    const id='SYNTH-BUDGET-00004';
+    assert.equal((await journalCall(h,id,invoke)).reason,'provider_outcome_unknown');
+    assert.equal((await journalCall(h,id,invoke)).providerInvoked,false);
+    assert.equal((await journalCall(h,'SYNTH-BUDGET-00005',invoke)).providerInvoked,false);
+    assert.equal(calls,1);
+    assert.throws(()=>h.s.exec('DELETE FROM billing_provider_budget_admissions'),/append_only/);
+    assert.throws(()=>h.s.exec('UPDATE billing_provider_daily_limits SET cap_micro_usd=999999'),/append_only/);
+  }finally{h.close()}
+});
+test('dispatch requires exact budget identity and reservation maximum cannot be forged',async()=>{
+  const h=await journalHarness();try{
+    const id='SYNTH-BUDGET-00006',now=NOW+5000;
+    await reserveSyntheticCredits(h.db,{...METER_TARIFF,userId:OWNER,requestId:id,nowMs:now});
+    const insert=h.s.prepare('INSERT INTO billing_provider_budget_admissions VALUES(?,?,?,?,?,?)');
+    assert.throws(()=>insert.run(OWNER,id,'openai-chat-completions',now,Math.floor(now/86400000),1),/binding_mismatch/);
+    const dispatch=h.s.prepare('INSERT INTO billing_provider_dispatches VALUES(?,?,?,?,?,?)');
+    assert.throws(()=>dispatch.run(OWNER,id,'openai-chat-completions',METER_TARIFF.modelId,METER_TARIFF.rateVersion,now),/budget_missing/);
+    insert.run(OWNER,id,'openai-chat-completions',now,Math.floor(now/86400000),3000);
+    assert.throws(()=>dispatch.run(OWNER,id,'cloudflare-workers-ai',METER_TARIFF.modelId,METER_TARIFF.rateVersion,now),/budget_missing/);
   }finally{h.close()}
 });
