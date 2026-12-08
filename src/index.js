@@ -691,6 +691,11 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       primaryError instanceof AiTimeoutError){
       throw primaryError || new Error("Model returned an empty final answer");
     }
+    // In strict mode an attempted GPT-OSS response with unknown outcome or
+    // missing final text cannot trigger a second provider dispatch.
+    if(env.BOR_CORE_STRICT_PROVIDER_DISPATCH==='true'&&!(primaryError instanceof TextInferenceBudgetError&&primaryError.reason==='exhausted')){
+      throw new TextInferenceBudgetError('provider_reconciliation_required');
+    }
     if(Array.isArray(env.MODEL_TRACE))env.MODEL_TRACE.gptOssDegraded=true;
     // Exactly one baseline fallback (not another paid GPT-OSS attempt).
     // Use Llama's original output allowance, not the reasoning model's 1600+.
@@ -2557,6 +2562,16 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         console.error("AI request failed:", safeError(error));
         await refundUsage(env, usage.day, usage.charges); // a failed request does not consume the user's daily allowance
         if (error instanceof TextInferenceBudgetError) {
+          if (error.reason === "provider_reconciliation_required" || error.reason === "provider_in_flight") {
+            const pending = error.reason === "provider_in_flight";
+            return json({
+              error: language === "id"
+                ? (pending ? "Permintaan AI masih diproses. Jangan kirim ulang permintaan ini." : "Hasil permintaan AI belum dapat dipastikan. Jangan kirim ulang secara otomatis.")
+                : (pending ? "An AI request is still in progress. Do not resend this request." : "The AI request outcome is uncertain. Do not retry automatically."),
+              code: pending ? "ai_provider_in_flight" : "ai_provider_reconciliation_required",
+              stage: "ai_generation", retryable: false, links
+            }, 503);
+          }
           const exhausted = error.reason === "exhausted";
           return json({
             error: exhausted ? "Kapasitas AI bersama saat ini tidak mencukupi, meskipun kuota akun Anda mungkin masih tersedia. Kuota akun tidak berkurang untuk permintaan yang gagal. Reset kapasitas harian pukul 07.00 WIB."
