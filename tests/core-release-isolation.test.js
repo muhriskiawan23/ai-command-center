@@ -56,3 +56,7 @@ test('synthetic billing journal and native fixture are isolated from ordinary ap
  assert.equal(production.main,'src/index.js');
  assert.doesNotMatch(JSON.stringify(production),billingReference,'synthetic fixture in production config');
 });
+
+test('strict provider dispatch remains opt-in until release authorization',()=>{
+ assert.ok(production.vars?.BOR_CORE_STRICT_PROVIDER_DISPATCH===undefined||production.vars.BOR_CORE_STRICT_PROVIDER_DISPATCH==='false');
+});

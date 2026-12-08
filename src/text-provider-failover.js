@@ -43,6 +43,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
   }
 
   const preferLuna = env.BOR_TEXT_LUNA_PRIMARY === "true";
+  // Candidate-only opt-in: an ambiguous paid dispatch must not start another
+  // provider attempt. Leave existing routing unchanged until explicitly enabled.
+  const strict = env.BOR_CORE_STRICT_PROVIDER_DISPATCH === "true";
   let attempted = false;
   // A confirmed access denial is terminal for this request; do not retry with the same credentials.
   let accessDenied = false;
@@ -181,6 +184,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           const answer = await tryLuna(payload, signal, value => { reason = value; },options);
           if (answer) return answer;
           signal?.throwIfAborted();
+          if (strict && !["budget_limit", "unsupported_input", "unsupported_tools", "input_limit"].includes(reason)) {
+            throw new TextInferenceBudgetError("provider_reconciliation_required");
+          }
           const fallbackPayload=options?.lunaLongOutput===true?{...payload,max_tokens:Math.min(payload.max_tokens,2200)}:payload;
           // The server-issued preview callback is required: no public or tool
           // request gains streaming access through the fallback route.
@@ -211,6 +217,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           return await env.AI.run(model, payload, options);
         } catch (primaryError) {
           if (attempted || signal?.aborted || !mayFailOver(primaryError)) throw primaryError;
+          if (strict && !(primaryError instanceof TextInferenceBudgetError && primaryError.reason === "exhausted")) {
+            throw new TextInferenceBudgetError("provider_reconciliation_required");
+          }
           attempted = true;
           const answer = await tryLuna(payload, signal);
           if (answer) return answer;
