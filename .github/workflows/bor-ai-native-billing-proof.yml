@@ -1,7 +1,7 @@
 name: BOR AI native billing D1 proof (NO DEPLOY)
 on:
   push:
-    branches: [validation/billing-native-d1-proof-20261208, validation/billing-release-evidence-20261208, validation/core-unified-billing-20261208, validation/core-metering-adapters-20261208]
+    branches: [validation/billing-native-d1-proof-20261208, validation/billing-release-evidence-20261208, validation/core-unified-billing-20261208, validation/core-metering-adapters-20261208, validation/core-typed-settlement-20261208]
 permissions:
   contents: read
 jobs:
