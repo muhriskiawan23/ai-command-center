@@ -27,3 +27,20 @@ test('session revoked during limiter stops all schedule and workspace reads',asy
  const f=fixture(t);f.add('a');f.env.CHAT_LIMITER.limit=async()=>{f.user(null);return {success:true};};
  const r=await f.call();assert.equal(r.status,401);assert.deepEqual(f.reads,[]);assert.equal(r.headers.get('cache-control'),'no-store');
 });
+
+// The first scoped query may complete after revocation. Do not fetch the
+// next workspace projection or return any schedule metadata in that case.
+test('revoked or replaced owner during schedule read prevents workspace query',async t=>{
+ for(const actor of [null,'other']){
+  const f=fixture(t);f.add('a');const prepare=f.env.DB.prepare;
+  f.env.DB.prepare=sql=>{const stmt=prepare(sql);return {bind(...args){const bound=stmt.bind(...args);return {all:async()=>{const rows=await bound.all();f.user(actor);return rows;}};}};};
+  const r=await f.call();assert.equal(r.status,401);assert.equal(f.reads.length,1);assert.equal(r.headers.get('cache-control'),'no-store');assert.doesNotMatch(await r.text(),/owner-workspace|schedules/);
+ }
+});
+test('revoked or replaced owner during workspace read prevents disclosure',async t=>{
+ for(const actor of [null,'other']){
+  const f=fixture(t);f.add('a');const prepare=f.env.DB.prepare;
+  f.env.DB.prepare=sql=>{const stmt=prepare(sql);return {bind(...args){const bound=stmt.bind(...args);return {all:async()=>{const rows=await bound.all();if(f.reads.length===2)f.user(actor);return rows;}};}};};
+  const r=await f.call();assert.equal(r.status,401);assert.equal(f.reads.length,2);assert.doesNotMatch(await r.text(),/owner-workspace|schedules/);
+ }
+});
