@@ -2,7 +2,8 @@
 import {automationScheduleListSnapshot,automationTaskKey,automationJournalStatus} from './core-d1-automation-enqueue.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
-export async function readD1AutomationList(db,userId,now){
+const sessionRevoked=Symbol('automation_list_session_revoked');
+export async function readD1AutomationList(db,userId,now,checkpoint=async()=>{}){
  if(!id(userId)||!time(now)||typeof db?.prepare!=='function')throw Error('automation_list_unavailable');
  const result=await db.prepare(automationScheduleListSnapshot).bind(userId).all();
  if(result?.success!==true||!Array.isArray(result.results)||result.results.length>9)throw Error('automation_list_unavailable');
@@ -29,6 +30,9 @@ export async function readD1AutomationList(db,userId,now){
   }catch{/* Show the scoped row, but do not claim consent or task state. */}
   schedules.push(safe);
  }
+ // The schedule lookup and journal verification may await remote storage.
+ // Stop before fetching workspace metadata if the authenticated owner changed.
+ await checkpoint();
  const workspaceResult=await db.prepare('SELECT id,title FROM core_workspaces WHERE user_id=? ORDER BY id LIMIT 9').bind(userId).all();
  if(workspaceResult?.success!==true||!Array.isArray(workspaceResult.results)||workspaceResult.results.length>9)throw Error('automation_list_unavailable');
  const workspaces=workspaceResult.results.slice(0,8).map(w=>{if(!id(w.id)||typeof w.title!=='string'||!w.title.length||w.title.length>180)throw Error('automation_list_unavailable');return {id:w.id,title:w.title};});
@@ -49,8 +53,9 @@ export async function handleD1AutomationList(request,env,{getSession,now=()=>Mat
   if(typeof rate?.success!=='boolean')throw Error('automation_list_unavailable');
   if(!rate.success)return json(429,{error:'Terlalu banyak permintaan.'},{'Retry-After':'60'});
   if((await getSession(request,env))?.id!==owner)return json(401,{error:'Masuk untuk melihat jadwal.'});
-  const data=await readD1AutomationList(env.DB,owner,now());
+  const checkpoint=async()=>{if((await getSession(request,env))?.id!==owner)throw sessionRevoked;};
+  const data=await readD1AutomationList(env.DB,owner,now(),checkpoint);
   if((await getSession(request,env))?.id!==owner)return json(401,{error:'Masuk untuk melihat jadwal.'});
   return json(200,data);
- }catch{return json(503,{error:'Daftar jadwal belum tersedia.'});}
+ }catch(error){if(error===sessionRevoked)return json(401,{error:'Masuk untuk melihat jadwal.'});return json(503,{error:'Daftar jadwal belum tersedia.'});}
 }
