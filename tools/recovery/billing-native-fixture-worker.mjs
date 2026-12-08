@@ -1,0 +1,96 @@
+// LOCAL TEST WORKER ONLY. Never import this module from a deployed entrypoint.
+// No provider bindings or outbound fetches; only fixed synthetic fixtures.
+import {simulateJournaledModelCall} from '../../src/billing-provider-journal-offline.js';
+import {inspectJournaledSettlement,recoverJournaledSettlement} from '../../src/billing-provider-settlement-offline.js';
+import {getBillingWalletAudit,createSyntheticBillingQuote,createSyntheticBillingOrder,
+ bindSyntheticInvoiceReference,recordSyntheticBillingEvent} from '../../src/billing-ledger-foundation.js';
+const NOW=1800000000000,OWNER='native-synthetic-owner',OTHER='native-synthetic-other';
+const tariff=Object.freeze({modelId:'offline-model-001',rateVersion:'NATIVE-SYNTHETIC-001',
+ maxInputTokens:1000,maxOutputTokens:500,maxToolCredits:0,inputRateMicroUsdPerMillion:750000n,
+ outputRateMicroUsdPerMillion:4500000n,toolRateMicroUsdPerCredit:8000n,creditValueMicroUsd:100n});
+const response={id:'chatcmpl-nativefixture',object:'chat.completion',model:tariff.modelId,
+ usage:{prompt_tokens:600,completion_tokens:200,total_tokens:800}};
+const check=(v,msg)=>{if(!v)throw Error(msg);};
+const opts=(requestId,userId=OWNER)=>({requestId,userId,nowMs:NOW+6000});
+const audit=(db,id)=>inspectJournaledSettlement(db,opts(id));
+const call=(db,id,invoke,nowMs=NOW+5000,userId=OWNER)=>simulateJournaledModelCall({
+ db,userId,requestId:id,nowMs,providerKind:'openai-chat-completions',tariff,invoke});
+const count=async(db,table)=>Number((await db.prepare('SELECT COUNT(*) AS n FROM '+table).first()).n);
+const exposure=async(db)=>Number((await db.prepare('SELECT COALESCE(SUM(encumbered_micro_usd),0) AS n FROM billing_provider_budget_exposure').first()).n);
+async function grant(db,userId,suffix){
+ const quoteId='BQSTAGE-NATIVE-'+suffix,orderId='BSTAGE-NATIVE-'+suffix,providerReference='STAGE-REF-NATIVE-'+suffix;
+ await db.prepare('INSERT INTO users(id,email,name,picture,created_at,updated_at) VALUES(?,?,?,?,?,?)')
+  .bind(userId,userId+'@example.invalid','Synthetic','',NOW,NOW).run();
+ const quote=await createSyntheticBillingQuote(db,{quoteId,userId,sku:'basic',proposedCredits:3000,
+  proposedTariffVersion:'UNAPPROVED-OFFLINE-001',fxIdrPerUsd:'18000.25',fxSource:'offline-fx',
+  issuedAtMs:NOW,expiresAtMs:NOW+600000,gatewayMethod:'BT',gatewayFeeIdr:4000,
+  gatewayFeeSource:'offline-fee',gatewayFeeTaxIdr:480,providerBudgetUsd:'0.30',fxReserveIdr:500,
+  refundReserveIdr:700,otherVariableCostsIdr:1000,minimumContributionBps:2000});
+ await createSyntheticBillingOrder(db,{orderId,quoteId,userId,nowMs:NOW});
+ await bindSyntheticInvoiceReference(db,{orderId,userId,providerReference});
+ await recordSyntheticBillingEvent(db,{eventKey:'BPE:paid:'+orderId,orderId,eventType:'payment_verified',
+  providerReference,amountIdr:Number(quote.lockedIdr),checkedAtMs:NOW+1});
+}
+async function phaseOne(db){
+ await grant(db,OWNER,'000001');await grant(db,OTHER,'000002');
+ for(const day of [Math.floor(NOW/86400000),Math.floor(NOW/86400000)+1])
+  for(const scope of ['global','openai-chat-completions'])
+   await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(day,scope,7350).run();
+ const cases=[];let calls=0;
+ const invoke=async()=>{calls++;return response};
+ const first=await call(db,'NATIVE-BILLING-001',invoke);
+ check(first.status==='settled'&&first.billedCredits===14,'initial settlement');
+ check((await audit(db,'NATIVE-BILLING-001')).consistent,'cross ledger');
+ cases.push('native atomic settlement');
+ const replay=await call(db,'NATIVE-BILLING-001',invoke);
+ check(!replay.providerInvoked&&calls===1,'duplicate invocation');
+ cases.push('replay blocked');
+ const competing=await Promise.all([call(db,'NATIVE-BILLING-002',invoke),call(db,'NATIVE-BILLING-002',invoke)]);
+ check(competing.filter(x=>x.providerInvoked).length===1&&calls===2,'concurrent replay');
+ cases.push('concurrent identical request');
+ const foreign=await inspectJournaledSettlement(db,opts('NATIVE-BILLING-001',OTHER));
+ check(foreign.state==='not_found','owner isolation');cases.push('owner isolation');
+ await db.prepare("CREATE TRIGGER native_injected_failure BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'native injected'); END").run();
+ const pending=await call(db,'NATIVE-BILLING-003',invoke);
+ check(pending.reason==='settlement_unconfirmed'&&(await audit(db,'NATIVE-BILLING-003')).state==='measured_pending','failure rollback');
+ check(await count(db,'billing_provider_finalizations')===2&&await exposure(db)===5700,'atomic rollback');
+ check((await getBillingWalletAudit(db,OWNER)).availableCredits===2972,'wallet rollback');cases.push('native transaction rollback');
+ await db.prepare('DROP TRIGGER native_injected_failure').run();
+ const denied=await call(db,'NATIVE-BILLING-004',invoke);
+ check(!denied.providerInvoked&&calls===3,'daily budget cap');cases.push('native budget cap');
+ const cancelled=await recoverJournaledSettlement(db,{...opts('NATIVE-BILLING-004'),cancelUndispatched:true});
+ check(cancelled.state==='cancelled','undispatched cancel');cases.push('undispatched recovery');
+ return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
+async function phaseTwo(db){
+ const cases=[];let calls=0;
+ const pending=await audit(db,'NATIVE-BILLING-003');
+ check(pending.state==='measured_pending','persisted measured pending');cases.push('restart persisted evidence');
+ const recovered=await Promise.all([recoverJournaledSettlement(db,opts('NATIVE-BILLING-003')),recoverJournaledSettlement(db,opts('NATIVE-BILLING-003'))]);
+ check(recovered.every(x=>x.state==='settled'&&x.consistent),'restart recovery');cases.push('restart concurrent settlement');
+ check(await exposure(db)===4050&&(await getBillingWalletAudit(db,OWNER)).availableCredits===2958,'settled balances');cases.push('native reconciled balances');
+ const unknown=await call(db,'NATIVE-BILLING-005',async()=>{calls++;throw Error('synthetic timeout');});
+ check(unknown.reason==='provider_outcome_unknown','unknown hold');
+ const held=await recoverJournaledSettlement(db,{...opts('NATIVE-BILLING-005'),cancelUndispatched:true});
+ check(held.state==='unknown_pending'&&await exposure(db)===7050,'unknown remains held');cases.push('unknown outcome retained');
+ const next=NOW+86400000+5000;
+ // Prior unresolved 3000 plus two admitted 3000s; use a 7350 limit.
+ const nextCall=await call(db,'NATIVE-BILLING-006',async()=>{calls++;return response;},next);
+ check(nextCall.status==='settled','next day allowed within cap');
+ const nextUnknown=await call(db,'NATIVE-BILLING-007',async()=>{calls++;throw Error('synthetic timeout');},next);
+ check(nextUnknown.status==='reconciliation_required'&&nextUnknown.providerInvoked,'next day unknown');
+ const blocked=await call(db,'NATIVE-BILLING-008',async()=>{calls++;return response;},next);
+ check(!blocked.providerInvoked&&calls===3,'cross-day carry');cases.push('cross-day global/provider carry');
+ const oldReplay=await call(db,'NATIVE-BILLING-003',async()=>{calls++;return response;});
+ check(!oldReplay.providerInvoked&&calls===3,'recovered replay blocked');cases.push('recovered replay');
+ check((await getBillingWalletAudit(db,OWNER)).reconciled&& (await getBillingWalletAudit(db,OTHER)).availableCredits===3000,'final wallets');
+ cases.push('final wallet reconciliation');
+ return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
+export default {async fetch(request,env){
+ const path=new URL(request.url).pathname;
+ if(request.method==='GET'&&path==='/health')return Response.json({localFixture:true});
+ if(request.method!=='POST'||!['/phase-one','/phase-two'].includes(path))return new Response(null,{status:404});
+ try{return Response.json(await (path==='/phase-one'?phaseOne:phaseTwo)(env.DB));}
+ catch(e){return Response.json({error:String(e?.message??e).slice(0,500)},{status:500});}
+}};
