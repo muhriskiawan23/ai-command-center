@@ -67,8 +67,8 @@ export async function runPrivateProviderTick(controller,env,now=Date.now()){
   // Record only shape flags and the fixed expected synthetic answer, never raw
   // reasoning, raw provider response or arbitrary generated text.
   evidence.shape={legacy:typeof r.response==='string',choices:Array.isArray(r.choices),responses:Array.isArray(r.output),outputText:typeof r.output_text==='string',status:['completed','incomplete','failed'].includes(r.status)?r.status:null};
-  let artifact=result.artifact;
-  if(!artifact&&r.status==='completed'&&Array.isArray(r.output)&&r.output.length<=8){
+  let artifact=r.status===undefined||r.status==='completed'?result.artifact:null;
+  if(!artifact&&r.status==='completed'&&r.choices===undefined&&r.response===undefined&&(r.tool_calls===undefined||(Array.isArray(r.tool_calls)&&r.tool_calls.length===0))&&Array.isArray(r.output)&&r.output.length<=8){
    const messages=r.output.filter(x=>x?.type==='message');
    const safe=r.output.every(x=>x?.type==='reasoning'||x?.type==='message');
    if(safe&&messages.length===1&&messages[0].role==='assistant'&&messages[0].status==='completed'&&Array.isArray(messages[0].content)&&messages[0].content.length===1&&messages[0].content[0]?.type==='output_text'){
