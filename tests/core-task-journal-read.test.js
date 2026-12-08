@@ -103,3 +103,45 @@ test('detail cannot return original task after in-place session mutation during 
  const response=await handleCoreTaskDetail(new Request('https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1'),env,{getSession:async()=>actor});
  assert.equal(response.status,401);assert.equal((await response.json()).task,undefined);assert.equal(f.reads(),1);
 });
+
+test('opt-in journal readiness is derived from a single snapshot without changing legacy shape',async t=>{
+ const f=fixture(t);
+ const read=()=>readTaskJournalSummary(f.adapter,scope,{includeReadiness:true});
+ const pending=await read();
+ assert.deepEqual(pending.dependencyReadiness.readyStepIds,['research']);
+ assert.deepEqual(pending.dependencyReadiness.waitingDependencyStepIds,['forge']);
+ assert.equal(pending.dependencyReadiness.executionAuthorized,false);
+ assert.equal(pending.dependencyReadiness.revision,pending.revision);
+ assert.equal(f.reads(),1);
+ assert.equal((await f.read()).dependencyReadiness,undefined);
+ f.append('start','research',{runId:'fixture-run',admissionRef:'fixture-admission'});
+ const running=await read();
+ assert.deepEqual(running.dependencyReadiness.runningStepIds,['research']);
+ assert.deepEqual(running.dependencyReadiness.readyStepIds,[]);
+ f.append('finish','research',{runId:'fixture-run',receiptRef:'fixture-receipt',outcome:'succeeded'});
+ f.append('wait_for_approval','forge');
+ const waiting=await read();
+ assert.deepEqual(waiting.dependencyReadiness.awaitingApprovalStepIds,['forge']);
+ assert.deepEqual(waiting.dependencyReadiness.readyStepIds,[]);
+ assert.doesNotMatch(JSON.stringify(waiting),/fixture-run|fixture-admission|fixture-receipt|forge\.merge/);
+ assert.equal(f.reads(),4);
+});
+test('opt-in detail keeps ownership, noncacheability and parameter validation',async t=>{
+ const f=fixture(t);
+ const {handleCoreTaskDetail}=await import('../src/core/task-journal-route.js');
+ const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',DB:f.adapter,CHAT_LIMITER:{limit:async()=>({success:true})}};
+ const base='https://example.test/api/core/tasks/detail?workspaceId=w1&taskId=t1';
+ const read=(url,owner)=>handleCoreTaskDetail(new Request(url),env,{getSession:async()=>owner?{id:owner}:null});
+ const r=await read(base+'&include=readiness','u1');
+ assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');
+ assert.deepEqual((await r.json()).task.dependencyReadiness.readyStepIds,['research']);
+ assert.equal((await read(base+'&include=readiness','u2')).status,404);
+ assert.equal((await read(base+'&include=readiness',null)).status,401);
+ const before=f.reads();
+ for(const suffix of ['&include=other','&include=readiness&include=readiness','&include=readiness&userId=u2']){
+  assert.equal((await read(base+suffix,'u1')).status,400);
+ }
+ assert.equal(f.reads(),before);
+ const old=await read(base,'u1');
+ assert.equal((await old.json()).task.dependencyReadiness,undefined);
+});
