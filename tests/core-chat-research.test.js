@@ -359,8 +359,8 @@ test('Studio inspection suppresses response after late session loss without clai
  const env={DB,BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',CHAT_LIMITER:{limit:async()=>({success:true})}};
  let calls=0;
  const request=new Request(origin+studio(saved),{method:'POST',headers:{Origin:origin,Cookie:'__Host-borai_session='+owner}});
- const response=await handleStudioChatEvidence(request,env,async()=>++calls<=2?{id:'owner'}:null);
- assert.equal(response.status,401);assert.equal(calls,3);
+ const response=await handleStudioChatEvidence(request,env,async()=>++calls<=3?{id:'owner'}:null);
+ assert.equal(response.status,401);assert.equal(calls,4);
  assert.equal((await response.json()).task,undefined);
  assert.equal(DB.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get(taskId).revision,2);
  assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM core_task_events WHERE task_id=?').get(taskId).n,2);
