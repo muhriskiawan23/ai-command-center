@@ -1,9 +1,11 @@
 -- ISOLATED SYNTHETIC STAGING ONLY. Never apply remotely without approval.
--- Outstanding admitted maximums survive UTC rollover. Resolved amounts count
--- only on the admission day (not the provider's actual billing day).
+-- Outstanding admitted maximums survive UTC rollover. Resolved costs count on
+-- admission day and resolution day when different (conservative synthetic policy;
+-- neither is evidence of the provider's actual billing day).
 CREATE VIEW billing_provider_carry_exposure AS
  SELECT a.*,COALESCE(f.cost_micro_usd,a.max_cost_micro_usd) AS encumbered_micro_usd,
- CASE WHEN f.request_id IS NULL THEN 1 ELSE 0 END AS is_unresolved
+ CASE WHEN f.request_id IS NULL THEN 1 ELSE 0 END AS is_unresolved,
+ f.finalized_at/86400000 AS resolution_day
  FROM billing_provider_budget_admissions a
  LEFT JOIN billing_provider_finalizations f USING(user_id,request_id);
 DROP TRIGGER billing_budget_binding_guard;
@@ -38,13 +40,13 @@ BEGIN
     WHERE p.utc_day=NEW.utc_day AND p.scope='global'
     AND p.cap_micro_usd>=NEW.max_cost_micro_usd+
       COALESCE((SELECT SUM(a.encumbered_micro_usd) FROM billing_provider_carry_exposure a
-        WHERE a.utc_day=NEW.utc_day OR (a.utc_day<NEW.utc_day AND a.is_unresolved=1)),0))
+        WHERE a.utc_day=NEW.utc_day OR (a.utc_day<NEW.utc_day AND (a.is_unresolved=1 OR a.resolution_day>=NEW.utc_day))),0))
   THEN RAISE(ABORT,'synthetic_global_budget_unavailable') END;
   SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM billing_provider_daily_limits p
     WHERE p.utc_day=NEW.utc_day AND p.scope=NEW.provider_kind
     AND p.cap_micro_usd>=NEW.max_cost_micro_usd+
       COALESCE((SELECT SUM(a.encumbered_micro_usd) FROM billing_provider_carry_exposure a
-        WHERE (a.utc_day=NEW.utc_day OR (a.utc_day<NEW.utc_day AND a.is_unresolved=1)) AND a.provider_kind=NEW.provider_kind),0))
+        WHERE (a.utc_day=NEW.utc_day OR (a.utc_day<NEW.utc_day AND (a.is_unresolved=1 OR a.resolution_day>=NEW.utc_day))) AND a.provider_kind=NEW.provider_kind),0))
   THEN RAISE(ABORT,'synthetic_provider_budget_unavailable') END;
 END;
 
