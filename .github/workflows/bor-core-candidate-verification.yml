@@ -12,6 +12,7 @@ on:
       - validation/billing-cross-day-exposure-20261208
       - validation/core-artifact-recovery-20261208
       - validation/core-actual-adapter-20261208
+      - validation/core-runtime-receipt-fence-20261208
   pull_request:
     branches:
       - integration/bor-core-release-candidate-20261206
@@ -68,7 +69,7 @@ jobs:
           [[ -d .wrangler/deploy ]]
           [[ -n "$(find .wrangler/deploy -type f -name '*.js' -print -quit)" ]]
           [[ -z "$(find .wrangler/deploy ! -type f ! -type d -print -quit)" ]]
-          if [[ "$GITHUB_EVENT_NAME" == push && ( "$GITHUB_REF" == refs/heads/security/core-billing-session-fence-20261207 || "$GITHUB_REF" == refs/heads/validation/core-task-native-local-20261207 || "$GITHUB_REF" == refs/heads/validation/core-session-origin-fence-20261207 || "$GITHUB_REF" == refs/heads/validation/core-staging-config-drift-20261208 || "$GITHUB_REF" == refs/heads/validation/staging-runtime-date-limiter-fence-20261208 || "$GITHUB_REF" == refs/heads/validation/billing-metering-tariff-fence-20261208 || "$GITHUB_REF" == refs/heads/validation/billing-cross-day-exposure-20261208 || "$GITHUB_REF" == refs/heads/validation/core-artifact-recovery-20261208 || "$GITHUB_REF" == refs/heads/validation/core-actual-adapter-20261208 ) ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && ( "$GITHUB_REF" == refs/heads/security/core-billing-session-fence-20261207 || "$GITHUB_REF" == refs/heads/validation/core-task-native-local-20261207 || "$GITHUB_REF" == refs/heads/validation/core-session-origin-fence-20261207 || "$GITHUB_REF" == refs/heads/validation/core-staging-config-drift-20261208 || "$GITHUB_REF" == refs/heads/validation/staging-runtime-date-limiter-fence-20261208 || "$GITHUB_REF" == refs/heads/validation/billing-metering-tariff-fence-20261208 || "$GITHUB_REF" == refs/heads/validation/billing-cross-day-exposure-20261208 || "$GITHUB_REF" == refs/heads/validation/core-artifact-recovery-20261208 || "$GITHUB_REF" == refs/heads/validation/core-actual-adapter-20261208 || "$GITHUB_REF" == refs/heads/validation/core-runtime-receipt-fence-20261208 ) ]]; then
             node scripts/security-secret-audit.mjs --history --build
           else
             node scripts/security-secret-audit.mjs --build
