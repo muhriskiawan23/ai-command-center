@@ -30,7 +30,7 @@ test('release tracked-text credential scan emits only redacted category counts',
 });
 
 const isolatedBillingPaths=new Set(['billing-provider-journal-offline.js','billing-provider-settlement-offline.js','billing-provider-attestation-offline.js','billing-core-integration-offline.js','billing-core-mixed-offline.js','billing-core-gateway-offline.js','billing-typed-settlement-offline.js',join('core','usage-cost-contract.js')]);
-const billingReference=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker|billing-core-integration-offline|billing-core-mixed-offline|billing-core-gateway-offline|billing-typed-settlement-offline|core-metered-scenario-offline|core-provider-protocol-offline|hosted-qa-(?:worker|private-worker|phase-worker|provider-worker)|hosted_qa_(?:runs|private_control|provider_control)|usage-cost-contract/;
+const billingReference=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker|billing-core-integration-offline|billing-core-mixed-offline|billing-core-gateway-offline|billing-typed-settlement-offline|core-metered-scenario-offline|core-provider-protocol-offline|hosted-qa-(?:worker|private-worker|phase-worker|provider-worker|workspace-worker|provider-second-worker)|hosted_qa_(?:runs|private_control|provider_control|provider_second_control)|workspace_hosted_qa_(?:control|runs)|usage-cost-contract/;
 function isIsolatedBillingSource(src,path){
  return isolatedBillingPaths.has(relative(resolve(src),resolve(path)));
 }
@@ -69,4 +69,19 @@ test('hosted QA workflows are isolated to exact validation branches and never tr
   assert.match(triggers,/branches: \[validation\/core-hosted-qa-20261208\]/,name);
   assert.doesNotMatch(triggers,/workflow_dispatch|schedule:|pull_request|\bmain\b/,name);
  }
+});
+
+// The workspace proof has a distinct, exact push branch. Never admit a
+// wildcard, extra branch/event, or unfiltered push to the credentialed runner.
+test('workspace hosted QA is branch and path isolated from release CI',()=>{
+ const expected = new Map([
+  ['bor-core-workspace-hosted-guard.yml','paths: [hosted-qa-workspace-worker.mjs, tests/hosted-qa-workspace-worker.test.js, .github/workflows/bor-core-workspace-hosted-guard.yml]'],
+  ['bor-core-workspace-hosted-proof.yml','paths: [.github/workflows/bor-core-workspace-hosted-proof.yml]'],
+ ]);
+ for(const [name,paths] of expected){
+  const content=readFileSync(new URL('.github/workflows/'+name,root),'utf8');
+  const triggers=content.slice(content.indexOf('\non:'),content.indexOf('\npermissions:')).trim();
+  assert.equal(triggers,['on:','  push:','    branches: [validation/core-workspace-hosted-20261208]','    '+paths].join('\n'),name);
+ }
+ for(const marker of ['hosted-qa-workspace-worker','workspace_hosted_qa_control','workspace_hosted_qa_runs','hosted_qa_provider_second_control']) assert.match(marker,billingReference);
 });
