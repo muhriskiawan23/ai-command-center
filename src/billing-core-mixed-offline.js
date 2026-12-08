@@ -2,7 +2,8 @@
 import {createCoreContext} from './core/contracts.js';
 import {buildTaskPlan} from './core/task-plan.js';
 import {simulateCoreMeteredStep} from './billing-core-integration-offline.js';
-import {simulateTypedSettlement} from './billing-typed-settlement-offline.js';
+import {recoverJournaledSettlement} from './billing-provider-settlement-offline.js';
+import {simulateTypedSettlement,recoverTypedSettlement} from './billing-typed-settlement-offline.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=Number.MAX_SAFE_INTEGER-2;
 const modalities=['text','image','voice','embedding','tool','external'];
@@ -66,7 +67,7 @@ export async function simulateMixedCoreStep(db,{userId,workspaceId,taskId,stepId
   if(m==='text'){
    if(card||maxUnits||!pinnedTariff)return blocked('mixed_modality_mismatch');
    const r=await simulateCoreMeteredStep(db,{userId,workspaceId,taskId,stepId,nowMs,providerKind,tariff:pinnedTariff,invoke:dispatch});
-   return safe({...r,providerInvoked:invoked||r.providerInvoked,modality:m});
+   return safe({...r,status:invoked&&r.status==='blocked'?'reconciliation_required':r.status,providerInvoked:invoked||r.providerInvoked,modality:m});
   }
   if(tariff||providerKind||pinnedCard?.modality!==m||!pinnedMax)return blocked('mixed_modality_mismatch');
   const requestId=await requestFor(userId,workspaceId,taskId,stepId);
@@ -99,4 +100,16 @@ export async function inspectMixedCoreTask(db,{userId,workspaceId,taskId}={}){
  return safe({status:'snapshot',plannedSteps:JSON.parse(rows[0].plan_json).length,reservedSteps:steps.length,settledSteps:settled,cancelledSteps:cancelled,
   unresolvedSteps:unresolved,inconsistentSteps:inconsistent,reservedMaximumMicroUsd:String(reserved),settledCostMicroUsd:String(cost),
   billedCredits:String(credits),remainingTaskBudgetMicroUsd:String(cap-reserved),steps:Object.freeze(steps)});
+}
+
+export async function recoverMixedCoreStep(db,{userId,workspaceId,taskId,stepId,nowMs,cancelUndispatched=false}={}){
+ scope(userId,workspaceId,taskId);
+ if(!id(stepId)||!time(nowMs)||typeof cancelUndispatched!=='boolean')throw TypeError('invalid mixed recovery scope');
+ const row=await db.prepare(`SELECT b.request_id,b.modality FROM billing_core_all_steps b
+ JOIN billing_core_mixed_policies v USING(user_id,workspace_id,task_id)
+ WHERE b.user_id=? AND b.workspace_id=? AND b.task_id=? AND b.step_id=?`).bind(userId,workspaceId,taskId,stepId).first();
+ if(!row)return safe({status:'not_found',providerInvoked:false});
+ const options={userId,requestId:row.request_id,nowMs,cancelUndispatched};
+ const r=row.modality==='text'?await recoverJournaledSettlement(db,options):await recoverTypedSettlement(db,options);
+ return safe({...r,status:r.status??r.state,providerInvoked:false,modality:row.modality});
 }
