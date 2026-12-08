@@ -483,6 +483,7 @@ async function journalHarness({globalCap=100000,openaiCap=100000,cloudflareCap=1
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0008_synthetic_provider_journal.sql',import.meta.url),'utf8'));
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0009_synthetic_provider_budget.sql',import.meta.url),'utf8'));
   h.s.exec(readFileSync(new URL('../staging/billing/migrations/0010_synthetic_atomic_settlement.sql',import.meta.url),'utf8'));
+  h.s.exec(readFileSync(new URL('../staging/billing/migrations/0011_synthetic_cross_day_exposure.sql',import.meta.url),'utf8'));
   const day=Math.floor((NOW+5000)/86400000);
   for(const [scope,cap] of [['global',globalCap],['openai-chat-completions',openaiCap],['cloudflare-workers-ai',cloudflareCap]])
     if(cap!==null)h.s.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').run(day,scope,cap);
@@ -725,5 +726,67 @@ test('managed terminal evidence rejects replacement without changing wallet or b
     assert.equal((await inspect(h,id)).consistent,true);
     assert.equal((await getBillingWalletAudit(h.db,OWNER)).availableCredits,2986);
     assert.equal(exposure(h),1350);
+  }finally{h.close()}
+});
+
+const NEXT_DAY=NOW+5000+86400000;
+function dayCaps(h,now,globalCap,openaiCap=globalCap,cloudflareCap=globalCap){
+  for(const [scope,cap] of [['global',globalCap],['openai-chat-completions',openaiCap],['cloudflare-workers-ai',cloudflareCap]])
+    h.s.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').run(Math.floor(now/86400000),scope,cap);
+}
+const timedJournal=(h,requestId,nowMs,invoke,providerKind='openai-chat-completions')=>
+  simulateJournaledModelCall({db:h.db,userId:OWNER,requestId,nowMs,providerKind,tariff:METER_TARIFF,invoke});
+test('unresolved previous day exposure consumes new global budget even across providers',async()=>{
+  const h=await journalHarness();try{
+    let calls=0;
+    await journalCall(h,'SYNTH-CARRY-00001',async()=>{calls++;throw Error('unknown');});
+    dayCaps(h,NEXT_DAY,3000);
+    const denied=await timedJournal(h,'SYNTH-CARRY-00002',NEXT_DAY,async()=>{calls++;return RAW_CF;},'cloudflare-workers-ai');
+    assert.equal(denied.reason,'budget_admission_unconfirmed');assert.equal(calls,1);
+    assert.equal(exposure(h),3000);
+  }finally{h.close()}
+});
+test('previous day unresolved provider budget blocks that provider but allows another within global cap',async()=>{
+  const h=await journalHarness();try{
+    await journalCall(h,'SYNTH-CARRY-00003',async()=>{throw Error('unknown');});
+    dayCaps(h,NEXT_DAY,6000,3000,3000);
+    const denied=await timedJournal(h,'SYNTH-CARRY-00004',NEXT_DAY,async()=>RAW_OPENAI);
+    assert.equal(denied.providerInvoked,false);
+    const allowed=await timedJournal(h,'SYNTH-CARRY-00005',NEXT_DAY,async()=>RAW_CF,'cloudflare-workers-ai');
+    assert.equal(allowed.status,'settled');assert.equal(exposure(h),4350);
+  }finally{h.close()}
+});
+test('late settlement retains measured cost on resolution day and returns only unused capacity',async()=>{
+  const h=await journalHarness();try{
+    const id='SYNTH-CARRY-00006';
+    h.s.exec("CREATE TRIGGER injected_carry_debit BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+    assert.equal((await journalCall(h,id,async()=>RAW_OPENAI)).reason,'settlement_unconfirmed');
+    dayCaps(h,NEXT_DAY,4350);
+    assert.equal((await timedJournal(h,'SYNTH-CARRY-00007',NEXT_DAY,async()=>RAW_OPENAI)).providerInvoked,false);
+    h.s.exec('DROP TRIGGER injected_carry_debit');
+    assert.equal((await recover(h,id,{nowMs:NEXT_DAY})).state,'settled');
+    assert.equal((await timedJournal(h,'SYNTH-CARRY-00008',NEXT_DAY,async()=>RAW_OPENAI)).status,'settled');
+    assert.equal((await timedJournal(h,'SYNTH-CARRY-00009',NEXT_DAY,async()=>RAW_OPENAI)).providerInvoked,false);
+    assert.equal(exposure(h),2700);
+  }finally{h.close()}
+});
+test('resolved prior day cost does not consume next day budget and old clock cannot reopen budget',async()=>{
+  const h=await journalHarness();try{
+    assert.equal((await journalCall(h,'SYNTH-CARRY-00010',async()=>RAW_OPENAI)).status,'settled');
+    dayCaps(h,NEXT_DAY,3000);
+    assert.equal((await timedJournal(h,'SYNTH-CARRY-00011',NEXT_DAY,async()=>RAW_OPENAI)).status,'settled');
+    assert.equal((await journalCall(h,'SYNTH-CARRY-00012',async()=>RAW_OPENAI)).providerInvoked,false);
+    assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_provider_budget_admissions').get().n,2);
+  }finally{h.close()}
+});
+test('over-ceiling measured usage freezes subsequent admission including next day',async()=>{
+  const h=await journalHarness();try{
+    const response={...RAW_OPENAI,usage:{prompt_tokens:1001,completion_tokens:200,total_tokens:1201}};
+    assert.equal((await journalCall(h,'SYNTH-CARRY-00013',async()=>response)).reason,'settlement_unconfirmed');
+    dayCaps(h,NEXT_DAY,100000);
+    let calls=0;
+    const r=await timedJournal(h,'SYNTH-CARRY-00014',NEXT_DAY,async()=>{calls++;return RAW_OPENAI;});
+    assert.equal(r.reason,'budget_admission_unconfirmed');assert.equal(calls,0);
+    assert.equal(exposure(h),3000);
   }finally{h.close()}
 });
