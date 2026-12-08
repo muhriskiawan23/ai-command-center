@@ -1,7 +1,7 @@
 name: BOR AI synthetic billing reconciliation (NO DEPLOY)
 on:
   push:
-    branches: [validation/billing-reconciliation-snapshot-20261208, validation/billing-wallet-snapshot-20261208]
+    branches: [validation/billing-reconciliation-snapshot-20261208, validation/billing-wallet-snapshot-20261208, validation/billing-usage-journal-20261208]
 permissions:
   contents: read
 jobs:
