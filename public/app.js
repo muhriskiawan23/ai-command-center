@@ -2004,12 +2004,32 @@ function clearSelectedAttachment(){
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;
   renderAttachmentPreview();lockComposer();
 }
-function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentData=null,previewUrl=null,agent="coordinator",partial=""){
+// A status check is a local read, never a resend or a provider recovery permit.
+function appendAttemptStatusControl(body,requestId,owner){
+  if(!body||!requestId||!owner||state!==AppState.AUTH||currentUser?.id!==owner)return;
+  const chatId=activeId;
+  const btn=document.createElement("button");btn.type="button";btn.className="message-action attempt-status-btn";btn.textContent="Periksa status permintaan";
+  const status=document.createElement("p");status.className="attempt-status-result";status.setAttribute("role","status");
+  const active=()=>body.isConnected&&activeId===chatId&&state===AppState.AUTH&&currentUser?.id===owner;
+  btn.addEventListener("click",async()=>{
+    if(btn.disabled||!active())return;
+    btn.disabled=true;status.textContent="Memeriksa catatan lokal…";
+    try{
+      const data=await api("/api/core/chat/attempt-status?"+new URLSearchParams({requestId}),{method:"GET",timeoutMs:10000});
+      if(!active())return;
+      const descriptions={saved:"Jawaban tercatat di riwayat. Muat ulang riwayat untuk melihatnya.",held:"Permintaan masih tertahan. Hasil provider belum terverifikasi; jangan kirim ulang.",not_found:"Catatan lokal tidak ditemukan. Ini bukan bukti bahwa provider belum menerima permintaan."};
+      status.textContent=data.version===1&&data.executionAuthorized===false&&data.providerOutcomeVerified===false&&Object.hasOwn(descriptions,data.status)?descriptions[data.status]:"Status permintaan belum dapat dipastikan.";
+    }catch{if(active())status.textContent="Pemeriksaan status belum tersedia. Jangan kirim ulang secara otomatis.";}
+    finally{if(active())btn.disabled=false;}
+  });
+  body.append(btn,status);
+}
+function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentData=null,previewUrl=null,agent="coordinator",partial="",statusOwner=null){
   appendMessage("assistant",message);
   const row=messagesEl.lastElementChild;const body=row&&row.querySelector(".message-body");if(!body)return;
   row.classList.add("failed");
   if(partial){const preview=document.createElement("div");preview.className="interrupted-preview";preview.textContent=partial;const label=document.createElement("p");label.className="interrupted-label";label.textContent="Pratinjau belum selesai · belum dikonfirmasi tersimpan";body.prepend(label,preview);}
-  if(noRetry)return; /* server menyatakan permintaan tidak boleh dicoba ulang */
+  if(noRetry){if(statusOwner)appendAttemptStatusControl(body,requestId,statusOwner);return;}
   const btn=document.createElement("button");btn.type="button";btn.className="retry-btn";btn.textContent="↻ Coba lagi";
   btn.addEventListener("click",()=>{
     if(busy||loadingChat)return;
@@ -2051,6 +2071,7 @@ async function submit(options={}){
   const userEntry={role:"user",content:savedText,previewUrl:sentPreviewUrl||null};chat.messages.push(userEntry);chat.updated=Date.now();
   welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrl:sentPreviewUrl});promptEl.value="";resizePrompt();clearSelectedAttachment();showTyping();renderHistory();
   if(createdNew)replaceRoute({name:"chat",id:chat.id});
+  const requestOwner=state===AppState.AUTH?currentUser?.id:null;
   const stillActive=()=>activeId===startId;const start=Date.now();let clientDraftChunks=0,clientFirstDraftMs=null;
   try{
     const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en"};const customization=readCustomization();if(customization)payload.customization=customization;if(selectedPdf)payload.document={name:selectedPdf.name,content:selectedPdf.content,truncated:selectedPdf.truncated};if(selectedCsv?.kind==="image-vision")payload.imageVision={name:selectedCsv.name,dataUrl:selectedCsv.dataUrl};else if(selectedCsv?.kind==="image-ocr")payload.imageOcr={name:selectedCsv.name,content:selectedCsv.content,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="word-document")payload.wordDocument={name:selectedCsv.name,content:selectedCsv.content,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="presentation")payload.presentation={name:selectedCsv.name,content:selectedCsv.content,slideCount:selectedCsv.slideCount,truncated:selectedCsv.truncated};else if(selectedCsv)payload.spreadsheet={name:selectedCsv.name,content:selectedCsv.content,rowCount:selectedCsv.rowCount,columnCount:selectedCsv.columnCount,truncated:selectedCsv.truncated};if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
@@ -2087,7 +2108,8 @@ async function submit(options={}){
       toast("Generasi dihentikan.");
       return;
     }
-    const noRetry=e.data?.retryable===false||["daily_limit","ai_provider_reconciliation_required","ai_provider_in_flight"].includes(e.code);
+    const reconciliation=["ai_provider_reconciliation_required","ai_provider_in_flight"].includes(e.code);
+    const noRetry=e.data?.retryable===false||e.code==="daily_limit"||reconciliation;
     if(noRetry&&pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     const message="Maaf, permintaan gagal diproses. "+(e.message||(noRetry?"Permintaan ini tidak boleh dikirim ulang.":"Periksa koneksi lalu coba lagi."));
     // Only already-rendered guarded text, never queued or raw provider data.
@@ -2105,7 +2127,7 @@ async function submit(options={}){
       }
       if(stillActive()&&!noRetry){promptEl.value=text;resizePrompt();}toast(message);
     }else{
-      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent,partial);if(e.data?.links?.length)appendSources(e.data.links)}
+      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent,partial,reconciliation?requestOwner:null);if(e.data?.links?.length)appendSources(e.data.links)}
       toast("Permintaan gagal");
     }
   }finally{clearDraftQueue();busy=false;activeChatController=null;lockComposer();renderHistory();updateJumpButton();if(!isDrawerMode())promptEl.focus({preventScroll:true})}
