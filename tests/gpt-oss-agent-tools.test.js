@@ -73,3 +73,49 @@ test("production model config documents hard USD cap, no remote provider secrets
  assert.equal(cfg.vars.BOR_GPT_OSS_DAILY_USD_LIMIT,"0.25");
  assert.equal(Object.hasOwn(cfg.vars,"CLOUDFLARE_API_TOKEN"),false);
 });
+
+test("strict chat reports reconciliation instead of dispatching a fallback after uncertain GPT-OSS",async t=>{
+ const {default:worker}=await import("../src/index.js");
+ const {createD1,seedSession}=await import("./e2e/harness.js");
+ const DB=createD1();t.after(()=>DB.sqlite.close());
+ const token=seedSession(DB,{id:"fixture-owner",email:"fixture@example.invalid",sessionBytes:32});
+ for(const outcome of ["error","empty"]){
+  const calls=[];
+  const env={DB,BOR_GPT_OSS_ENABLED:"true",BOR_GPT_OSS_DAILY_USD_LIMIT:"0.25",
+   BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_WEB_SEARCH_MODE:"legacy",URL_READER_ENABLED:"false",
+   USAGE_SALT:"synthetic-fixture",CHAT_LIMITER:{limit:async()=>({success:true})},
+   AI:{async run(model){calls.push(model);if(model!==GPT_OSS_MODEL_ID)throw Error("unexpected alternate");
+     if(outcome==="error")throw Error("fixture ambiguous response");
+     return {choices:[]};}}
+  };
+  const response=await worker.fetch(new Request("https://bor.example/api/chat",{
+    method:"POST",headers:{Origin:"https://bor.example","Content-Type":"application/json",Cookie:"__Host-borai_session="+token},
+    body:JSON.stringify({message:"Tuliskan puisi tentang hujan.",language:"id"})
+  }),env);
+  const body=await response.json();
+  assert.equal(response.status,503,JSON.stringify(body));
+  assert.equal(body.code,"ai_provider_reconciliation_required");
+  assert.equal(body.retryable,false);
+  assert.equal(response.headers.get("retry-after"),null);
+  assert.deepEqual(calls,[GPT_OSS_MODEL_ID]);
+ }
+ assert.equal(DB.sqlite.prepare("SELECT count(*) AS n FROM messages").get().n,0);
+});
+test("chat serial-admission refusal is explicitly not retryable",async t=>{
+ const {default:worker}=await import("../src/index.js");
+ const {createD1,seedSession}=await import("./e2e/harness.js");
+ const {TextInferenceBudgetError}=await import("../src/text-inference-budget.js");
+ const DB=createD1();t.after(()=>DB.sqlite.close());
+ const token=seedSession(DB,{id:"fixture-owner",email:"fixture@example.invalid",sessionBytes:32});
+ const env={DB,BOR_WEB_SEARCH_MODE:"legacy",URL_READER_ENABLED:"false",USAGE_SALT:"synthetic-fixture",
+  CHAT_LIMITER:{limit:async()=>({success:true})},AI:{async run(){throw new TextInferenceBudgetError("provider_in_flight");}}};
+ const response=await worker.fetch(new Request("https://bor.example/api/chat",{
+  method:"POST",headers:{Origin:"https://bor.example","Content-Type":"application/json",Cookie:"__Host-borai_session="+token},
+  body:JSON.stringify({message:"Tuliskan puisi tentang hujan.",language:"id"})
+ }),env);
+ const body=await response.json();
+ assert.equal(response.status,503,JSON.stringify(body));
+ assert.equal(body.code,"ai_provider_in_flight");
+ assert.equal(body.retryable,false);
+ assert.equal(response.headers.get("retry-after"),null);
+});
