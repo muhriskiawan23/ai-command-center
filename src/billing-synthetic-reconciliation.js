@@ -68,3 +68,29 @@ export async function inspectSyntheticBillingWindow(db,{userId,startMs,endMs}={}
     providerInvoiceVerified:false,financialActionAuthorized:false,
     holdReleaseAuthorized:false,synthetic:true});
 }
+
+// Account-scoped advisory inventory of usage debits without reservations.
+// Legacy synthetic debits may be legitimate; absence is not proof of fraud.
+export async function inspectUnreservedSyntheticDebits(db,{userId,startMs,endMs}={}){
+  if(typeof userId!=='string'||!userId.trim()||userId.length>255||
+     !count(startMs)||!count(endMs)||endMs<=startMs||
+     endMs-startMs>31*86400000)throw new TypeError('invalid synthetic audit window');
+  const result=await db.prepare(`
+    SELECT l.delta FROM billing_credit_ledger l
+    WHERE l.user_id=? AND l.event_type='usage'
+      AND l.created_at>=? AND l.created_at<?
+      AND NOT EXISTS(SELECT 1 FROM billing_usage_reservations r
+        WHERE r.user_id=l.user_id AND r.request_id=l.source_key)
+    ORDER BY l.created_at,l.source_key LIMIT 501`).bind(userId,startMs,endMs).all();
+  if(!Array.isArray(result?.results))throw new Error('synthetic audit snapshot unavailable');
+  const rows=result.results;
+  let credits=0n;
+  for(const row of rows.slice(0,LIMIT)){
+    if(!Number.isSafeInteger(row.delta)||row.delta>=0)throw new Error('invalid synthetic debit');
+    credits-=BigInt(row.delta);
+  }
+  return Object.freeze({unreservedDebits:Math.min(rows.length,LIMIT),
+    unreservedCredits:String(credits),complete:rows.length<=LIMIT,
+    reviewRequired:rows.length>0,synthetic:true,
+    providerInvoiceVerified:false,financialActionAuthorized:false});
+}
