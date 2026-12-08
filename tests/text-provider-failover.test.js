@@ -337,3 +337,62 @@ test("strict flag off preserves legacy alternate failure classification",async()
  for(let i=0;i<2;i++)await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"exhausted"});
  assert.equal(workers,2);assert.equal(alternate,1);
 });
+
+test("strict default text rejects overlapping calls and releases the guard after success",async()=>{
+ let workers=0,alternate=0,release;
+ const pending=new Promise(resolve=>{release=resolve;});
+ const env=withTextProviderFailover({
+  BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_TEXT_BACKUP_ENABLED:"true",
+  BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+  DB:{prepare:()=>({bind:()=>({first:async()=>({units:1000})})})},
+  AI:{async run(){workers++;if(workers===1)await pending;return {response:"fixture"};}}
+ },async()=>{alternate++;return Response.json({choices:[]});});
+ const first=env.AI.run(DEFAULT_MODEL_ID,payload);
+ try{
+  await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"provider_in_flight"});
+  assert.equal(workers,1);assert.equal(alternate,0);
+ }finally{release();}
+ assert.equal((await first).response,"fixture");
+ assert.equal((await env.AI.run(DEFAULT_MODEL_ID,payload)).response,"fixture");
+ assert.equal(workers,2);
+});
+test("strict Luna routing rejects overlap and holds further calls after uncertainty",async()=>{
+ let workers=0,alternate=0,release;
+ const pending=new Promise(resolve=>{release=resolve;});
+ const env=withTextProviderFailover({
+  BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_ENABLED:"true",
+  BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+  DB:{prepare:()=>({bind:()=>({first:async()=>({units:1000})})})},
+  AI:{async run(){workers++;return {response:"fixture"};}}
+ },async()=>{alternate++;await pending;return new Response(null,{status:503});});
+ const first=env.AI.run(DEFAULT_MODEL_ID,payload);
+ const rejected=assert.rejects(first,{reason:"provider_reconciliation_required"});
+ try{await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"provider_in_flight"});}
+ finally{release();}
+ await rejected;
+ await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"provider_reconciliation_required"});
+ assert.equal(alternate,1);assert.equal(workers,0);
+});
+test("strict Luna local denial followed by ambiguous Workers attempt retains reconciliation hold",async()=>{
+ let workers=0,alternate=0;
+ const env=withTextProviderFailover({
+  BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_ENABLED:"true",
+  BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+  DB:{prepare:()=>({bind:()=>({first:async()=>null})})},
+  AI:{async run(){workers++;throw new Error("fixture transport uncertainty");}}
+ },async()=>{alternate++;return Response.json({choices:[]});});
+ for(let i=0;i<2;i++)await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"provider_reconciliation_required"});
+ assert.equal(workers,1);assert.equal(alternate,0);
+});
+test("strict confirmed local Workers alternate denial releases the in-flight guard",async()=>{
+ const {TextInferenceBudgetError}=await import("../src/text-inference-budget.js");
+ let workers=0,alternate=0;
+ const env=withTextProviderFailover({
+  BOR_CORE_STRICT_PROVIDER_DISPATCH:"true",BOR_TEXT_LUNA_PRIMARY:"true",BOR_TEXT_BACKUP_ENABLED:"true",
+  BOR_TEXT_BACKUP_API_KEY:"fixture-key",BOR_TEXT_BACKUP_DAILY_USD_LIMIT:"1.00",
+  DB:{prepare:()=>({bind:()=>({first:async()=>null})})},
+  AI:{async run(){workers++;throw new TextInferenceBudgetError("exhausted");}}
+ },async()=>{alternate++;return Response.json({choices:[]});});
+ for(let i=0;i<2;i++)await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:"exhausted"});
+ assert.equal(workers,2);assert.equal(alternate,0);
+});
