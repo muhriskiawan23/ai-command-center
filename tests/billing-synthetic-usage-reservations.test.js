@@ -1,3 +1,4 @@
+import {simulateTypedSettlement,recoverTypedSettlement,inspectTypedSettlement,inspectSharedSyntheticWallet} from '../src/billing-typed-settlement-offline.js';
 import {createSyntheticUsageMeter} from '../src/core/usage-cost-contract.js';
 import {validateLocalMeteredPlan,runLocalMeteredCoreScenario} from '../tools/recovery/core-metered-scenario-offline.mjs';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../src/billing-core-integration-offline.js';
@@ -1011,5 +1012,89 @@ test('ambiguous agent receipt stops task before retry or downstream calls',async
   assert.equal(r.status,'reconciliation_required');assert.equal(calls.length,5);assert.equal(calls.includes('agent.retry'),false);
   assert.equal(r.accounting.unresolvedSteps,1);assert.equal(r.accounting.billedCredits,'56');
   assert.equal((await readSyntheticSpendableCredits(h.db,{userId:OWNER})).heldCredits,30);
+ }finally{h.close()}
+});
+
+async function typedHarness(options={}){
+ const h=await journalHarness(options);
+ h.s.exec(readFileSync(new URL('../staging/billing/migrations/0013_synthetic_typed_settlement.sql',import.meta.url),'utf8'));
+ h.s.prepare('INSERT INTO billing_typed_external_limits VALUES(?,?)').run(Math.floor((NOW+5000)/86400000),100000);
+ return h;
+}
+const typedCard=(modality,extra={})=>({...fixtureCards.find(x=>x.modality===modality).card,
+ provider:['tool','external'].includes(modality)?'external-fixture':'openai-chat-completions',...extra});
+const typedCall=(h,id,modality,extra={})=>simulateTypedSettlement(h.db,{userId:OWNER,requestId:id,nowMs:NOW+5000,
+ card:typedCard(modality),maxUnits:fixtureCards.find(x=>x.modality===modality).max,
+ invoke:async q=>receipt(q,fixtureCards.find(x=>x.modality===modality).actual),...extra});
+const shared=h=>inspectSharedSyntheticWallet(h.db,{userId:OWNER});
+test('all five typed modalities settle through the same wallet without fictitious text tokens',async()=>{
+ const h=await typedHarness({globalCap:300000,openaiCap:300000});try{
+  let total=0;
+  for(const m of ['image','voice','embedding','tool','external']){
+   const r=await typedCall(h,'TYPED-SETTLE-'+m,m);assert.equal(r.status,'settled');
+   assert.equal(r.costMicroUsd,String(fixtureCards.find(x=>x.modality===m).cost));total+=r.billedCredits;
+  }
+  assert.equal(total,416);assert.equal((await shared(h)).availableCredits,2584);
+  assert.equal((await shared(h)).heldCredits,0);assert.equal((await shared(h)).reconciled,true);
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_usage_reservations').get().n,0);
+  assert.equal(h.s.prepare("SELECT COUNT(*) AS n FROM billing_credit_ledger WHERE event_type='usage'").get().n,5);
+ }finally{h.close()}
+});
+test('text and typed attempts compete atomically for the same global and provider caps in both directions',async()=>{
+ for(const first of ['text','typed']){
+  const h=await typedHarness({globalCap:5000,openaiCap:5000});try{
+   const image=()=>typedCall(h,'TYPED-CAP-0001','image',{card:typedCard('image',{rates:{images:3000n}}),maxUnits:{images:1},invoke:async()=>{throw Error('unknown')}});
+   const txt=()=>journalCall(h,'TYPED-CAP-0002',async()=>{throw Error('unknown')});
+   const a=first==='text'?await txt():await image(),b=first==='text'?await image():await txt();
+   assert.equal(a.providerInvoked,true);assert.equal(b.providerInvoked,false);
+   assert.equal(h.s.prepare('SELECT SUM(encumbered_micro_usd) AS n FROM billing_shared_cost_exposure').get().n,3000);
+  }finally{h.close()}
+ }
+});
+test('typed holds protect wallet against text reservation and direct debit; cross-owner read denied',async()=>{
+ const h=await typedHarness({globalCap:400000,openaiCap:400000});try{
+  const id='TYPED-WALLET-001';
+  const r=await typedCall(h,id,'image',{card:typedCard('image',{rates:{images:299000n}}),maxUnits:{images:1},invoke:async()=>{throw Error('timeout')}});
+  assert.equal(r.providerInvoked,true);assert.equal((await shared(h)).heldCredits,2990);assert.equal((await shared(h)).spendableCredits,10);
+  await assert.rejects(()=>reserveSyntheticCredits(h.db,{...METER_TARIFF,userId:OWNER,requestId:'TYPED-WALLET-002',nowMs:NOW+5000}),/insufficient/);
+  await assert.rejects(()=>recordSyntheticUsageDebit(h.db,{userId:OWNER,requestId:'TYPED-WALLET-003',credits:11,createdAtMs:NOW+6000}),/insufficient/);
+  assert.equal((await inspectTypedSettlement(h.db,{userId:OTHER,requestId:id})).status,'not_found');
+  assert.equal((await recoverTypedSettlement(h.db,{userId:OWNER,requestId:id,nowMs:NOW+6000,cancelUndispatched:true})).status,'unknown_pending');
+ }finally{h.close()}
+});
+test('typed settlement rolls back on debit failure and concurrent recovery debits once',async()=>{
+ const h=await typedHarness();try{
+  const id='TYPED-RECOVERY-001';let calls=0;
+  h.s.exec("CREATE TRIGGER injected_typed_debit BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+  const r=await typedCall(h,id,'image',{invoke:async q=>{calls++;return receipt(q,{images:1});}});
+  assert.equal(r.reason,'settlement_unconfirmed');assert.equal((await shared(h)).heldCredits,800);
+  assert.equal((await shared(h)).availableCredits,3000);
+  h.s.exec('DROP TRIGGER injected_typed_debit');
+  const opts={userId:OWNER,requestId:id,nowMs:NOW+6000};
+  const pair=await Promise.all([recoverTypedSettlement(h.db,opts),recoverTypedSettlement(h.db,opts)]);
+  assert.ok(pair.every(r=>r.status==='settled'&&r.consistent));assert.equal(calls,1);
+  assert.equal((await shared(h)).availableCredits,2600);assert.equal((await shared(h)).heldCredits,0);
+  assert.equal((await typedCall(h,id,'image')).providerInvoked,false);
+  assert.throws(()=>h.s.exec('INSERT OR REPLACE INTO billing_typed_finalizations SELECT * FROM billing_typed_finalizations'),/append_only/);
+ }finally{h.close()}
+});
+test('typed undispatched cancellation releases shared holds and rejects late dispatch',async()=>{
+ const h=await typedHarness();try{
+  const id='TYPED-CANCEL-001';
+  h.s.exec("CREATE TRIGGER injected_typed_dispatch BEFORE INSERT ON billing_typed_dispatches BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await typedCall(h,id,'image')).reason,'dispatch_unconfirmed');
+  assert.equal((await shared(h)).heldCredits,800);
+  const r=await recoverTypedSettlement(h.db,{userId:OWNER,requestId:id,nowMs:NOW+6000,cancelUndispatched:true});
+  assert.equal(r.status,'cancelled');assert.equal((await shared(h)).heldCredits,0);
+  h.s.exec('DROP TRIGGER injected_typed_dispatch');
+  assert.throws(()=>h.s.prepare('INSERT INTO billing_typed_dispatches VALUES(?,?,?)').run(OWNER,id,NOW+5000),/dispatch_denied/);
+ }finally{h.close()}
+});
+test('over-ceiling typed receipt freezes text and typed admissions while preserving maximum hold',async()=>{
+ const h=await typedHarness();try{
+  const r=await typedCall(h,'TYPED-OVER-0001','image',{invoke:async q=>receipt(q,{images:3})});
+  assert.equal(r.reason,'over_ceiling');assert.equal((await shared(h)).heldCredits,800);
+  assert.equal((await typedCall(h,'TYPED-OVER-0002','voice')).providerInvoked,false);
+  assert.equal((await journalCall(h,'TYPED-OVER-0003',async()=>RAW_OPENAI)).providerInvoked,false);
  }finally{h.close()}
 });
