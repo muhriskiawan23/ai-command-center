@@ -85,3 +85,8 @@ test('workspace hosted QA is branch and path isolated from release CI',()=>{
  }
  for(const marker of ['hosted-qa-workspace-worker','workspace_hosted_qa_control','workspace_hosted_qa_runs','hosted_qa_provider_second_control']) assert.match(marker,billingReference);
 });
+
+test('durable chat admission remains default-off and candidate schema is not a production migration',()=>{
+ assert.notEqual(production.vars?.BOR_CORE_DURABLE_CHAT_ADMISSION,'true');
+ assert.equal(readdirSync(fileURLToPath(new URL('migrations/',root))).some(name=>/chat.attempt.claim/i.test(name)),false);
+});
