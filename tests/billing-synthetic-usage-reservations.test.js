@@ -1,3 +1,4 @@
+import {inspectSignedSyntheticStatement,syntheticStatementBytes} from '../src/billing-provider-attestation-offline.js';
 import {inspectJournaledSettlement,recoverJournaledSettlement,inspectJournaledSettlementWindow} from '../src/billing-provider-settlement-offline.js';
 import {simulateJournaledModelCall} from '../src/billing-provider-journal-offline.js';
 import test from 'node:test';
@@ -789,4 +790,67 @@ test('over-ceiling measured usage freezes subsequent admission including next da
     assert.equal(r.reason,'budget_admission_unconfirmed');assert.equal(calls,0);
     assert.equal(exposure(h),3000);
   }finally{h.close()}
+});
+
+const syntheticStatement=(extra={})=>({kind:'synthetic-provider-aggregate-v1',providerKind:'openai-chat-completions',
+  periodStartMs:NOW,periodEndMs:NOW+10000,dispatches:1,billedMicroUsd:'1350',currency:'USD',
+  timeBasis:'dispatch_utc_ms',statementId:'SYNTH-STMT-00001',...extra});
+const keyPair=()=>crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+const signStatement=async(key,statement)=>new Uint8Array(await crypto.subtle.sign(
+  {name:'ECDSA',hash:'SHA-256'},key,syntheticStatementBytes(statement)));
+async function checkStatement(h,statement,pair){
+  return inspectSignedSyntheticStatement(h.db,{statement,signature:await signStatement(pair.privateKey,statement),trustedPublicKey:pair.publicKey});
+}
+test('signed synthetic statement matches settled aggregate without real invoice authorization',async()=>{
+  const h=await journalHarness();try{
+    await journalCall(h,'SYNTH-ATTEST-00001',async()=>RAW_OPENAI);
+    const r=await checkStatement(h,syntheticStatement(),await keyPair());
+    assert.equal(r.signatureVerified,true);assert.equal(r.aggregateMatches,true);
+    assert.equal(r.estimatedCostMicroUsd,'1350');assert.equal(r.dispatches,1);
+    for(const k of ['providerInvoiceVerified','perAttemptInvoiceReconciled','financialActionAuthorized','holdReleaseAuthorized'])
+      assert.equal(r[k],false);
+    assert.equal(r.reviewRequired,true);
+  }finally{h.close()}
+});
+test('tampered or wrong-key statement never reads internal ledger',async()=>{
+  const pair=await keyPair(),other=await keyPair(),statement=syntheticStatement();
+  const signature=await signStatement(pair.privateKey,statement);
+  const db={prepare(){throw Error('must not read');}};
+  for(const [input,key] of [[{...statement,billedMicroUsd:'0'},pair.publicKey],[statement,other.publicKey]]){
+    const r=await inspectSignedSyntheticStatement(db,{statement:input,signature,trustedPublicKey:key});
+    assert.equal(r.signatureVerified,false);assert.equal(r.aggregateMatches,false);
+  }
+});
+test('signed amount, count and provider scope mismatch cannot pass',async()=>{
+  const h=await journalHarness();try{
+    await journalCall(h,'SYNTH-ATTEST-00002',async()=>RAW_OPENAI);
+    const pair=await keyPair();
+    for(const extra of [{billedMicroUsd:'1351'},{dispatches:2},{providerKind:'cloudflare-workers-ai'},
+      {periodStartMs:NOW+5001}]){
+      const r=await checkStatement(h,syntheticStatement(extra),pair);
+      assert.equal(r.signatureVerified,true);assert.equal(r.aggregateMatches,false);
+    }
+  }finally{h.close()}
+});
+test('matching settled subtotal cannot hide unknown or legacy dispatches',async()=>{
+  const h=await journalHarness();try{
+    await journalCall(h,'SYNTH-ATTEST-00003',async()=>RAW_OPENAI);
+    await journalCall(h,'SYNTH-ATTEST-00004',async()=>{throw Error('unknown');});
+    const pair=await keyPair();
+    const r=await checkStatement(h,syntheticStatement({dispatches:2}),pair);
+    assert.equal(r.aggregateMatches,false);assert.equal(r.unresolved,1);
+    const legacy='SYNTH-ATTEST-00005',now=NOW+5000;
+    await reserveSyntheticCredits(h.db,{...METER_TARIFF,userId:OWNER,requestId:legacy,nowMs:now});
+    h.s.prepare('INSERT INTO billing_provider_budget_admissions VALUES(?,?,?,?,?,?)')
+      .run(OWNER,legacy,'openai-chat-completions',now,Math.floor(now/86400000),3000);
+    h.s.prepare('INSERT INTO billing_provider_dispatches VALUES(?,?,?,?,?,?)')
+      .run(OWNER,legacy,'openai-chat-completions',METER_TARIFF.modelId,METER_TARIFF.rateVersion,now);
+    const r2=await checkStatement(h,syntheticStatement({dispatches:3}),pair);
+    assert.equal(r2.aggregateMatches,false);assert.equal(r2.inconsistent,1);
+  }finally{h.close()}
+});
+test('statement validation rejects wrong currency, extra fields and noncanonical amounts',()=>{
+  for(const extra of [{currency:'IDR'},{extra:true},{billedMicroUsd:'01350'},{dispatches:501},
+    {timeBasis:'invoice'},{periodEndMs:NOW+32*86400000}])
+    assert.throws(()=>syntheticStatementBytes(syntheticStatement(extra)),/invalid synthetic aggregate/);
 });
