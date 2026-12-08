@@ -2,7 +2,7 @@ name: BOR Core private QA guard checks
 on:
   push:
     branches: [validation/core-hosted-qa-20261208]
-    paths: [hosted-qa-private-worker.mjs, tests/hosted-qa-private-worker.test.js, .github/workflows/bor-core-private-qa-guard.yml]
+    paths: [hosted-qa-phase-worker.mjs, tests/hosted-qa-phase-worker.test.js, hosted-qa-private-worker.mjs, tests/hosted-qa-private-worker.test.js, .github/workflows/bor-core-private-qa-guard.yml]
 permissions:
   contents: read
 jobs:
@@ -14,4 +14,4 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '22'
-      - run: node --test tests/hosted-qa-private-worker.test.js
+      - run: node --test tests/hosted-qa-private-worker.test.js tests/hosted-qa-phase-worker.test.js
