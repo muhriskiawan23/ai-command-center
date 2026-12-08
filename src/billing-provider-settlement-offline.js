@@ -125,3 +125,27 @@ export async function inspectJournaledSettlementWindow(db,{userId,startMs,endMs}
   return safe({...counts,complete,syntheticSettledCostMicroUsd:String(cost),settledCredits:String(credits),
     unresolvedBudgetMicroUsd:String(held),reviewRequired:!complete||counts.inconsistent+counts.undispatched+counts.measured_pending+counts.unknown_pending>0});
 }
+
+// Provider-wide internal aggregate over dispatch time, including legacy
+// dispatches without managed ownership. No account identifiers are returned.
+export async function inspectSyntheticProviderDispatchWindow(db,{providerKind,startMs,endMs}={}){
+  if(!['openai-chat-completions','cloudflare-workers-ai'].includes(providerKind)||
+     !validTime(startMs)||!validTime(endMs)||endMs<=startMs||endMs-startMs>31*86400000)
+    throw new TypeError('invalid provider dispatch window');
+  const query=SELECT.replace('SELECT r.*,','SELECT m.request_id AS managed_request,r.*,')
+    .replace('FROM billing_journal_managed_requests m JOIN billing_usage_reservations r USING(user_id,request_id)\n LEFT JOIN billing_provider_budget_admissions a USING(user_id,request_id)\n LEFT JOIN billing_provider_dispatches d USING(user_id,request_id)',
+      'FROM billing_provider_dispatches d JOIN billing_usage_reservations r USING(user_id,request_id)\n LEFT JOIN billing_journal_managed_requests m USING(user_id,request_id)\n LEFT JOIN billing_provider_budget_admissions a USING(user_id,request_id)');
+  const result=await db.prepare(query+' WHERE d.provider_kind=? AND d.dispatched_at>=? AND d.dispatched_at<? ORDER BY d.dispatched_at,d.user_id,d.request_id LIMIT 501')
+    .bind(providerKind,startMs,endMs).all();
+  if(!Array.isArray(result?.results))throw new Error('provider dispatch snapshot unavailable');
+  let settled=0,unresolved=0,inconsistent=0,cost=0n;
+  for(const row of result.results.slice(0,500)){
+    if(row.managed_request===null||typeof row.managed_request!=='string'){inconsistent++;continue;}
+    const r=classify(row);
+    if(r.state==='settled'&&r.consistent){settled++;cost+=BigInt(r.estimatedCostMicroUsd);}
+    else if(r.state==='unknown_pending'||r.state==='measured_pending')unresolved++;
+    else inconsistent++;
+  }
+  return safe({dispatches:Math.min(result.results.length,500),settled,unresolved,inconsistent,
+    complete:result.results.length<=500,estimatedCostMicroUsd:String(cost)});
+}

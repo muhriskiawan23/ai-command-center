@@ -1,7 +1,7 @@
 name: BOR Core parallel build and native proof (NO DEPLOY)
 on:
   push:
-    branches: [validation/core-staging-config-drift-20261208, validation/billing-metering-tariff-fence-20261208]
+    branches: [validation/core-staging-config-drift-20261208, validation/billing-metering-tariff-fence-20261208, validation/billing-statement-attestation-20261208]
 permissions:
   contents: read
 jobs:
