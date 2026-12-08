@@ -30,7 +30,7 @@ test('release tracked-text credential scan emits only redacted category counts',
 });
 
 const isolatedBillingPaths=new Set(['billing-provider-journal-offline.js','billing-provider-settlement-offline.js','billing-provider-attestation-offline.js','billing-core-integration-offline.js','billing-core-mixed-offline.js','billing-core-gateway-offline.js','billing-typed-settlement-offline.js',join('core','usage-cost-contract.js')]);
-const billingReference=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker|billing-core-integration-offline|billing-core-mixed-offline|billing-core-gateway-offline|billing-typed-settlement-offline|core-metered-scenario-offline|core-provider-protocol-offline|usage-cost-contract/;
+const billingReference=/billing-provider-(?:journal|settlement|attestation)-offline|billing-native-fixture-worker|billing-core-integration-offline|billing-core-mixed-offline|billing-core-gateway-offline|billing-typed-settlement-offline|core-metered-scenario-offline|core-provider-protocol-offline|hosted-qa-(?:worker|private-worker|phase-worker|provider-worker)|hosted_qa_(?:runs|private_control|provider_control)|usage-cost-contract/;
 function isIsolatedBillingSource(src,path){
  return isolatedBillingPaths.has(relative(resolve(src),resolve(path)));
 }
@@ -59,4 +59,14 @@ test('synthetic billing journal and native fixture are isolated from ordinary ap
 
 test('strict provider dispatch remains opt-in until release authorization',()=>{
  assert.ok(production.vars?.BOR_CORE_STRICT_PROVIDER_DISPATCH===undefined||production.vars.BOR_CORE_STRICT_PROVIDER_DISPATCH==='false');
+});
+
+test('hosted QA workflows are isolated to exact validation branches and never trigger from main',()=>{
+ const workflows=['bor-core-hosted-qa.yml','bor-core-private-qa-guard.yml','bor-core-private-hosted-phase.yml','bor-core-d1-rest-diagnostic.yml','bor-core-authorized-private-hosted.yml','bor-core-private-provider-proof.yml'];
+ for(const name of workflows){
+  const content=readFileSync(new URL('.github/workflows/'+name,root),'utf8');
+  const triggers=content.slice(content.indexOf('\non:'),content.indexOf('\npermissions:'));
+  assert.match(triggers,/branches: \[validation\/core-hosted-qa-20261208\]/,name);
+  assert.doesNotMatch(triggers,/workflow_dispatch|schedule:|pull_request|\bmain\b/,name);
+ }
 });

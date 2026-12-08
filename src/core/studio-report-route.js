@@ -40,6 +40,9 @@ export async function handleSavedStudioReport(request,env,{getSession,now=()=>Ma
   const rate=await env.CHAT_LIMITER.limit({key:'core-studio-reports:'+owner});
   if(typeof rate?.success!=='boolean')throw Error('report_unavailable');
   if(!rate.success)return json(429,{error:'Terlalu banyak permintaan.'},{'Retry-After':'60'});
+  // Rate admission may await a remote service; do not enter workspace storage
+  // after the owner session has been revoked or replaced during that await.
+  if((await getSession(request,env))?.id!==owner)return json(401,{error:'Masuk untuk membuka laporan.'});
   const input={conversationId,responseId};
   const result=save?await createStudioReportStore(env.DB,{now}).save(request,input,{expectedOwner:owner}):await readSavedStudioReport(env.DB,owner,input);
   if((await getSession(request,env))?.id!==owner)return json(401,{error:'Masuk untuk membuka laporan.'});

@@ -126,3 +126,15 @@ test('all nonempty, broken, misleading and stalled report bodies fail before adm
  assert.equal((await handleSavedStudioReport(req,f.env,{getSession:async()=>{throw Error('unexpected session');}})).status,400);
  assert.equal(f.count(),0);assert.deepEqual(f.keys,[]);
 });
+
+test('saved report route denies changed session after limiter before any workspace read or write',async t=>{
+ const f=routeFixture(t);
+ const saved=await f.call('POST');assert.equal(saved.status,200);
+ const before=f.count();let reads=0;
+ f.env.DB={prepare(){reads++;throw Error('workspace read must not execute');},batch(){reads++;throw Error('workspace write must not execute');}};
+ for(const method of ['GET','POST'])for(const actor of [null,'other']){
+  f.actor('owner');f.env.CHAT_LIMITER.limit=async()=>{f.actor(actor);return {success:true};};
+  assert.equal((await f.call(method)).status,401);
+ }
+ assert.equal(reads,0);assert.equal(f.count(),before);
+});
