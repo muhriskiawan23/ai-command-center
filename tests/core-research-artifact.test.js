@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import worker from '../src/index.js';
-import { publishResearchEvidence } from '../src/core/research-artifact.js';
+import { publishResearchEvidence, readSessionBoundStudioEvidence } from '../src/core/research-artifact.js';
 import { summarizeResearchEvidence } from '../src/core/tiered-research-bridge.js';
 import { buildResearchContext } from '../src/research.js';
 import { createTaskJournal } from '../evaluation/core-task-journal.js';
@@ -158,4 +158,24 @@ test('Worker handoff suppresses artifact when owner session is revoked during re
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual(await response.json(), { error: 'Masuk untuk melihat bukti riset.' });
   assert.equal(DB.sqlite.prepare('SELECT count(*) AS n FROM core_research_evidence').get().n, 1);
+});
+
+test('session-bound workspace adapter stops before artifact read when session revoked', async t => {
+ const { DB } = fixture(t);
+ const ref = await publishResearchEvidence(DB, producer, evidence);
+ const forbiddenDB = { prepare(){ throw Error('artifact read must not run'); } };
+ const scope = {userId:'owner', workspaceId:'workspace', targetTaskId:'studio-task'};
+ assert.deepEqual(await readSessionBoundStudioEvidence(forbiddenDB,scope,ref,async()=>null),{status:'unauthorized'});
+ assert.deepEqual(await readSessionBoundStudioEvidence(forbiddenDB,scope,ref,async()=>({id:'other'})),{status:'unauthorized'});
+});
+test('session-bound workspace adapter denies artifact revoked between evidence reads', async t => {
+ const { DB } = fixture(t);
+ const ref = await publishResearchEvidence(DB, producer, evidence);
+ const scope = {userId:'owner', workspaceId:'workspace', targetTaskId:'studio-task'};
+ let reads=0;
+ const r=await readSessionBoundStudioEvidence(DB,scope,ref,async()=>{
+  if(++reads===2) DB.sqlite.prepare('DELETE FROM core_tasks WHERE id=?').run(producer.taskId);
+  return {id:'owner'};
+ });
+ assert.deepEqual(r,{status:'not_found',artifact:null});
 });
