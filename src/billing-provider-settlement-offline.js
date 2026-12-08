@@ -56,7 +56,7 @@ function classify(r){
 const safe=report=>Object.freeze({...report,synthetic:true,providerInvoiceVerified:false,realCreditsGranted:false});
 // Creates the ownership marker and credit hold in the same D1 batch. A legacy
 // reservation cannot be adopted by replay. Ambiguous writes never authorize dispatch.
-export async function reserveJournalManaged(db,{userId,requestId,nowMs,quote}){
+export async function reserveJournalManaged(db,{userId,requestId,nowMs,quote,coreScope=null}){
   scope(userId,requestId);
   if(!validTime(nowMs))throw new TypeError('invalid synthetic time');
   const prior=await db.prepare('SELECT status FROM billing_usage_reservations WHERE user_id=? AND request_id=?').bind(userId,requestId).first();
@@ -70,7 +70,11 @@ export async function reserveJournalManaged(db,{userId,requestId,nowMs,quote}){
        quote.maxInputTokens,quote.maxOutputTokens,quote.maxToolCredits,Number(quote.inputRateMicroUsdPerMillion),
        Number(quote.outputRateMicroUsdPerMillion),Number(quote.toolRateMicroUsdPerCredit),
        Number(quote.creditValueMicroUsd),quote.maxCredits,nowMs),
-      db.prepare('INSERT INTO billing_journal_managed_requests VALUES(?,?)').bind(userId,requestId)
+      db.prepare('INSERT INTO billing_journal_managed_requests VALUES(?,?)').bind(userId,requestId),
+      ...(coreScope?[db.prepare(`INSERT INTO billing_core_step_scopes
+        (user_id,workspace_id,task_id,step_id,capability,request_id,max_cost_micro_usd)
+        VALUES(?,?,?,?,?,?,?)`).bind(userId,coreScope.workspaceId,coreScope.taskId,
+        coreScope.stepId,coreScope.capability,requestId,Number(quote.maxCostMicroUsd))]:[])
     ]);
   }catch(e){
     const found=await db.prepare('SELECT status FROM billing_usage_reservations WHERE user_id=? AND request_id=?').bind(userId,requestId).first();
