@@ -5,50 +5,13 @@ import {
   estimateSyntheticCreditHold,reserveSyntheticCredits,settleSyntheticCredits
 } from './billing-synthetic-usage-reservations.js';
 
-const MAX_TOKENS=1_000_000_000;
+import {inspectTextUsageUnits} from './provider-text-usage-units.js';
 const sources=Object.freeze(['openai-chat-completions','cloudflare-workers-ai']);
 const smallText=(v,name)=>{
   if(typeof v!=='string'||!v.trim()||v.length>128)
     throw new TypeError(name+' must be a non-empty bounded string');
   return v;
 };
-const tokens=(v,name)=>{
-  if(!Number.isSafeInteger(v)||v<0||v>MAX_TOKENS)
-    throw new TypeError(name+' must be a nonnegative measured integer');
-  return v;
-};
-function usageObject(raw){
-  if(!raw||typeof raw!=='object'||Array.isArray(raw))
-    throw new TypeError('missing_authenticated_provider_usage');
-  return raw;
-}
-function normalTokenPair(usage){
-  const prompt=tokens(usage.prompt_tokens,'prompt_tokens');
-  const completion=tokens(usage.completion_tokens,'completion_tokens');
-  const total=tokens(usage.total_tokens,'total_tokens');
-  if(prompt+completion!==total)
-    throw new TypeError('provider_total_tokens_mismatch');
-  // An all-zero receipt is NOT evidence of zero provider charge. Keep the
-  // reserved hold for authoritative reconciliation instead of releasing it.
-  if(total===0)throw new TypeError('provider_zero_usage_requires_reconciliation');
-  return {inputTokens:prompt,outputTokens:completion};
-}
-function noUnpricedModality(usage){
-  // Cached tokens are conservatively charged at the full input rate.
-  // Explicit audio/image/video/speech modalities cannot be billed using
-  // text-only tariffs, even when the model also reports token totals.
-  const restricted=/(?:audio|image|video|speech)[_-](?:tokens|units)$/i;
-  for(const part of [usage,usage.prompt_tokens_details,usage.completion_tokens_details]){
-    if(part===undefined||part===null)continue;
-    const details=usageObject(part);
-    for(const [field,value] of Object.entries(details)){
-      if(restricted.test(field) && value!==undefined && value!==null){
-        if(tokens(value,field)>0)
-          throw new Error('unpriced_modality_must_reconcile');
-      }
-    }
-  }
-}
 export function parseProviderTextTokenReceipt({
   providerKind,expectedModelId,providerResponse
 }){
@@ -72,12 +35,11 @@ export function parseProviderTextTokenReceipt({
        providerResponse.model!==expectedModelId)
       throw new Error('provider_response_identity_mismatch');
   }
-  const usage=usageObject(providerResponse.usage);
-  noUnpricedModality(usage);
-  const amount=normalTokenPair(usage);
+  const {units:amount,reason}=inspectTextUsageUnits(providerResponse.usage);
+  if(!amount)throw new Error(reason);
   return Object.freeze({
     providerKind,modelId:expectedModelId,
-    ...amount,
+    inputTokens:amount.inputTokens,outputTokens:amount.outputTokens,
     measured:true,verifiedPricing:false,
     // The caller must additionally attach approved provider rate card and
     // reconcile actual cash costs before any production customer settlement.
