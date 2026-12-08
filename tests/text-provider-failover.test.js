@@ -247,3 +247,36 @@ test("budget storage errors do not trigger smaller reservations or provider requ
  assert.equal(result.borLunaFallbackReason,"budget_error");
  assert.equal(attempts,1);assert.equal(calls,0);
 });
+
+test("strict actual routing prevents Workers fallback after ambiguous OpenAI dispatch",async()=>{
+ for(const outcome of ['timeout','503','invalid-json','empty']){
+  let calls=0,workers=0;
+  const env=withTextProviderFailover({
+   BOR_CORE_STRICT_PROVIDER_DISPATCH:'true',BOR_TEXT_LUNA_PRIMARY:'true',BOR_TEXT_BACKUP_ENABLED:'true',
+   BOR_TEXT_BACKUP_API_KEY:'fixture-key',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'1.00',
+   DB:{prepare:()=>({bind:()=>({first:async()=>({units:1000})})})},
+   AI:{async run(){workers++;return {response:'unexpected'}}}
+  },async()=>{calls++;
+   if(outcome==='timeout')throw new DOMException('fixture','TimeoutError');
+   if(outcome==='503')return new Response(null,{status:503});
+   if(outcome==='invalid-json')return new Response('not json');
+   return Response.json({choices:[]});
+  });
+  await assert.rejects(env.AI.run(DEFAULT_MODEL_ID,payload),{reason:'provider_reconciliation_required'});
+  assert.equal(calls,1);assert.equal(workers,0);
+ }
+});
+test("strict actual routing permits fallback for confirmed local admission denial only",async()=>{
+ let calls=0;
+ const env=withTextProviderFailover({
+  BOR_CORE_STRICT_PROVIDER_DISPATCH:'true',BOR_TEXT_LUNA_PRIMARY:'true',BOR_TEXT_BACKUP_ENABLED:'true',
+  BOR_TEXT_BACKUP_API_KEY:'fixture-key',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'1.00',
+  DB:{prepare:()=>({bind:()=>({first:async()=>null})})},AI:{async run(){return {response:'allowed'}}}
+ },async()=>{calls++;throw Error('unexpected')});
+ assert.equal((await env.AI.run(DEFAULT_MODEL_ID,payload)).response,'allowed');assert.equal(calls,0);
+ const workerFirst=fixture(Object.assign(new Error('ambiguous'),{status:503}),{BOR_CORE_STRICT_PROVIDER_DISPATCH:'true'});
+ await assert.rejects(workerFirst.env.AI.run(DEFAULT_MODEL_ID,payload),{reason:'provider_reconciliation_required'});
+ assert.equal(workerFirst.sends(),0);
+ const localDenied=fixture(new (await import('../src/text-inference-budget.js')).TextInferenceBudgetError('exhausted'),{BOR_CORE_STRICT_PROVIDER_DISPATCH:'true'});
+ assert.equal((await localDenied.env.AI.run(DEFAULT_MODEL_ID,payload)).response,'Hello');assert.equal(localDenied.sends(),1);
+});
