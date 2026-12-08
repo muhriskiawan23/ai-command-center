@@ -1,6 +1,7 @@
 // BOR-010: in-memory lifecycle prototype. Only trusted server events may enter.
 // References are bookkeeping, not proof of authorization, settlement or execution.
 import {buildTaskPlan} from './task-plan.js';
+import {assertGenericJournalTask,assertSerialTaskStart} from './task-admission.js';
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const terminal = new Set(['succeeded','failed','uncertain','cancelled','blocked']);
 const knownStates = new WeakSet();
@@ -34,7 +35,25 @@ export function describeTaskReadiness(state){
       (dependenciesSucceeded(step,state.steps)?readyStepIds:waitingDependencyStepIds).push(step.id);
     }
   }
+  // Dependency readiness is not generic journal admission. Use the same
+  // structural checks as the offline writer; budget, trusted approval, adapter
+  // availability, session and external effects are deliberately not evaluated.
+  let genericStartBlock=null;
+  try{assertGenericJournalTask(state);}catch{genericStartBlock='dedicated_or_invalid_plan';}
+  if(!genericStartBlock){
+    try{assertSerialTaskStart(state,{type:'start'});}catch{genericStartBlock='run_in_progress';}
+  }
+  if(!genericStartBlock&&state.stopping)genericStartBlock='stopped';
+  const dedicatedAdapterStepIds=readyStepIds.filter(id=>{
+    const step=state.steps.find(s=>s.id===id);
+    return step.capability==='forge'||step.approvalRef!==null;
+  });
+  const dedicated=new Set(dedicatedAdapterStepIds);
+  const genericStartCandidateStepIds=genericStartBlock?[]:readyStepIds.filter(id=>!dedicated.has(id));
   return Object.freeze({taskId:state.taskId,revision:state.revision,status:state.status,
+    genericStartBlock,
+    genericStartCandidateStepIds:Object.freeze(genericStartCandidateStepIds),
+    dedicatedAdapterStepIds:Object.freeze(dedicatedAdapterStepIds),
     readyStepIds:Object.freeze(readyStepIds),awaitingApprovalStepIds:Object.freeze(awaitingApprovalStepIds),
     runningStepIds:Object.freeze(runningStepIds),waitingDependencyStepIds:Object.freeze(waitingDependencyStepIds),
     executionAuthorized:false});
