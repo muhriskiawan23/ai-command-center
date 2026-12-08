@@ -1,0 +1,31 @@
+name: BOR Core memory existing regression (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-memory-existing-regression-20261209]
+    paths: [.github/workflows/bor-core-memory-existing-regression.yml]
+permissions:
+  contents: read
+jobs:
+  existing-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EXPECTED_HEAD: c78afdf2884385892107f6c56571147d89a12c2c
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c78afdf2884385892107f6c56571147d89a12c2c
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Verify source and run existing memory and authentication tests
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          node --test tests/memory.test.js tests/core-memory-bridge.test.js tests/core-chat-research.test.js tests/auth.test.js tests/core-release-isolation.test.js
+      - name: Existing full repository regression
+        run: npm ci && npm test
