@@ -4,10 +4,26 @@ import qa,{PrivatePhase} from '../hosted-qa-private-worker.mjs';
 const names=['phase-one','phase-two','phase-core','phase-typed','phase-mixed','phase-gateway','phase-outbox','phase-outbox-recovery'],counts=[7,7,4,3,3,2,1,2];
 function fixture({mode='synthetic',expires=Date.now()+60000,failAt=-1}={}){
  const calls=[],records=[];let claimed=false,final=null;
- const DB={prepare(sql){return {first:async()=>({mode,expires_at:expires}),run:async()=>{
-  if(sql.includes('INSERT OR IGNORE')){if(claimed)return {meta:{changes:0}};claimed=true;return {meta:{changes:1}}}
-  throw Error('unexpected SQL');
- },bind(state,evidence){return {run:async()=>{final={state,evidence:JSON.parse(evidence)};records.push(final);return {meta:{changes:1}}}}}}};
+ const DB={
+  prepare(sql){
+   return {
+    first:async()=>({mode,expires_at:expires}),
+    run:async()=>{
+     if(sql.includes('INSERT OR IGNORE')){
+      if(claimed)return {meta:{changes:0}};
+      claimed=true;return {meta:{changes:1}};
+     }
+     throw Error('unexpected SQL');
+    },
+    bind(state,evidence){
+     return {run:async()=>{
+      final={state,evidence:JSON.parse(evidence)};
+      records.push(final);return {meta:{changes:1}};
+     }};
+    }
+   };
+  }
+ };
  const env={DB,QA_SECRET:'a'.repeat(64),AI:{run(){throw Error('provider must not run')}}};
  const ctx={exports:{PrivatePhase:{async fetch(request){
   const key=new URL(request.url).pathname.slice(4),i=names.indexOf(key);calls.push(key);
