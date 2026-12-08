@@ -166,6 +166,26 @@ export function prepareStudioEvidenceFence(db, scope, artifact) {
       encodeEvidence(artifact.evidence), artifact.producerTaskId, artifact.producerRevision, artifact.receiptRef);
 }
 
+// Reusable read-only workspace adapter for a trusted server-supplied session
+// resolver. Never infer authorization from artifact IDs or client owner fields.
+export async function readSessionBoundStudioEvidence(db, scope, ref, resolveSession) {
+  if (!validReference(scope, ref) || typeof resolveSession !== 'function') throw new TypeError('invalid_research_handoff');
+  const pinnedScope = Object.freeze({ userId: scope.userId, workspaceId: scope.workspaceId, targetTaskId: scope.targetTaskId });
+  const pinnedRef = Object.freeze({ artifactId: ref.artifactId, version: ref.version, digest: ref.digest });
+  if ((await resolveSession())?.id !== pinnedScope.userId) return { status: 'unauthorized' };
+  const artifact = await readStudioResearchEvidence(db, pinnedScope, pinnedRef);
+  if ((await resolveSession())?.id !== pinnedScope.userId) return { status: 'unauthorized' };
+  if (!artifact) return { status: 'not_found', artifact: null };
+  // Recheck provenance and exact evidence after the session await. A later
+  // write/dispatch still needs its own transaction-bound authorization fence.
+  const verified = await readStudioResearchEvidence(db, pinnedScope, pinnedRef);
+  if ((await resolveSession())?.id !== pinnedScope.userId) return { status: 'unauthorized' };
+  if (!verified || verified.receiptRef !== artifact.receiptRef ||
+      verified.producerTaskId !== artifact.producerTaskId || verified.producerRevision !== artifact.producerRevision)
+    return { status: 'not_found', artifact: null };
+  return { status: 'available', artifact: verified };
+}
+
 export async function handleStudioResearchArtifact(request, env, getSession) {
   if (env.BOR_CORE_RESEARCH_HANDOFF_ENABLED !== 'true') return json({ error: 'Endpoint belum tersedia.' }, 404);
   if (request.method !== 'GET') return json({ error: 'Metode tidak didukung.' }, 405, { Allow: 'GET' });
@@ -182,8 +202,9 @@ export async function handleStudioResearchArtifact(request, env, getSession) {
     const limit = await env.CHAT_LIMITER?.limit({ key: 'core-research-artifact:' + user.id });
     if (typeof limit?.success !== 'boolean') throw new Error('research_evidence_rate_limit_unavailable');
     if (!limit.success) return json({ error: 'Terlalu banyak permintaan.' }, 429, { 'Retry-After': '60' });
-    const artifact = await readStudioResearchEvidence(env.DB, scope, ref);
-    if ((await getSession(request, env))?.id !== scope.userId) return json({ error: 'Masuk untuk melihat bukti riset.' }, 401);
+    const observed = await readSessionBoundStudioEvidence(env.DB, scope, ref, () => getSession(request, env));
+    if (observed.status === 'unauthorized') return json({ error: 'Masuk untuk melihat bukti riset.' }, 401);
+    const artifact = observed.artifact;
     return artifact ? json({ version: 1, artifact }) : json({ error: 'Bukti riset tidak ditemukan.' }, 404);
   } catch {
     return json({ error: 'Bukti riset belum tersedia.', code: 'core_research_evidence_unavailable' }, 503);
