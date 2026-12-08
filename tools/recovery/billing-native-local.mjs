@@ -18,7 +18,7 @@ const env={PATH:process.env.PATH,HOME:root,TMPDIR:root,CI:'true',WRANGLER_SEND_M
 const migrations=['0001_staging_identity.sql','0002_billing_core.sql','0003_invoice_reference_guard.sql',
  '0004_invoice_recovery.sql','0005_daily_invoice_quota.sql','0006_callback_diagnostic_buckets.sql',
  '0007_synthetic_usage_reservations.sql','0008_synthetic_provider_journal.sql','0009_synthetic_provider_budget.sql',
- '0010_synthetic_atomic_settlement.sql','0011_synthetic_cross_day_exposure.sql','0012_synthetic_core_billing_scope.sql','0013_synthetic_typed_settlement.sql','0014_synthetic_mixed_core_scope.sql'];
+ '0010_synthetic_atomic_settlement.sql','0011_synthetic_cross_day_exposure.sql','0012_synthetic_core_billing_scope.sql','0013_synthetic_typed_settlement.sql','0014_synthetic_mixed_core_scope.sql','0015_synthetic_gateway_handoff.sql'];
 let child,logs='';
 async function stop(){
  if(!child)return;
@@ -57,8 +57,9 @@ try{
  const core=await phase(base,'/phase-core',4);
  const typed=await phase(base,'/phase-typed',3);
  const mixed=await phase(base,'/phase-mixed',3);
- console.log(JSON.stringify({runtime:'native local Workerd + D1',migrations:migrations.length,pass:first.cases.length+second.cases.length+core.cases.length+typed.cases.length+mixed.cases.length,
- cases:[...first.cases,...second.cases,...core.cases,...typed.cases,...mixed.cases],localWorkerRestart:true,syntheticInvocations:first.syntheticInvocations+second.syntheticInvocations+core.syntheticInvocations+typed.syntheticInvocations+mixed.syntheticInvocations,
+ const gateway=await phase(base,'/phase-gateway',2);
+ console.log(JSON.stringify({runtime:'native local Workerd + D1',migrations:migrations.length,pass:first.cases.length+second.cases.length+core.cases.length+typed.cases.length+mixed.cases.length+gateway.cases.length,
+ cases:[...first.cases,...second.cases,...core.cases,...typed.cases,...mixed.cases,...gateway.cases],localWorkerRestart:true,syntheticInvocations:first.syntheticInvocations+second.syntheticInvocations+core.syntheticInvocations+typed.syntheticInvocations+mixed.syntheticInvocations+gateway.syntheticInvocations,
  providerBindings:0,remoteDatabase:false},null,2));
 }catch(e){console.error(logs.slice(-6000));throw e}
 finally{await stop();rmSync(root,{recursive:true,force:true});}

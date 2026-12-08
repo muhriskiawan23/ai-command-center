@@ -28,7 +28,7 @@ function planOf(steps,maxSteps=64){
  }
  return plan;
 }
-export async function provisionMixedCoreTask(db,{context,steps,nowMs}={}){
+export async function provisionMixedCoreTask(db,{context,steps,nowMs,gatewayBindings=null}={}){
  if(!time(nowMs))throw TypeError('invalid mixed clock');
  const c=createCoreContext(context,nowMs),{subjectId:userId}=c.principal,{workspaceId,taskId,requestId,deadlineAt,maxCostMicroUsd}=c;
  scope(userId,workspaceId,taskId);
@@ -37,7 +37,10 @@ export async function provisionMixedCoreTask(db,{context,steps,nowMs}={}){
  await db.batch([
   db.prepare('INSERT INTO billing_core_task_policies VALUES(?,?,?,?,?,?,?,?)')
    .bind(userId,workspaceId,taskId,requestId,JSON.stringify(plan.steps),maxCostMicroUsd,nowMs,deadlineAt),
-  db.prepare('INSERT INTO billing_core_mixed_policies VALUES(?,?,?)').bind(userId,workspaceId,taskId)
+  db.prepare('INSERT INTO billing_core_mixed_policies VALUES(?,?,?)').bind(userId,workspaceId,taskId),
+  ...(gatewayBindings?[db.prepare('INSERT INTO billing_core_gateway_policies VALUES(?,?,?)').bind(userId,workspaceId,taskId),
+   ...gatewayBindings.map(g=>db.prepare('INSERT INTO billing_core_gateway_bindings VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind(userId,workspaceId,taskId,g.stepId,g.key,g.provider,g.model,g.version,g.modality,g.quoteJson))]:[])
  ]);
  const confirmed=await db.prepare('SELECT task_id FROM billing_core_mixed_policies WHERE user_id=? AND workspace_id=? AND task_id=?')
   .bind(userId,workspaceId,taskId).first();
