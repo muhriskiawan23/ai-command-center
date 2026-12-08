@@ -134,3 +134,15 @@ BEGIN SELECT RAISE(ABORT,'synthetic_evidence_append_only'); END;
 CREATE TRIGGER billing_limits_no_replace BEFORE INSERT ON billing_provider_daily_limits
 WHEN EXISTS(SELECT 1 FROM billing_provider_daily_limits x WHERE x.utc_day=NEW.utc_day AND x.scope=NEW.scope)
 BEGIN SELECT RAISE(ABORT,'synthetic_evidence_append_only'); END;
+
+-- SQLite REPLACE may bypass delete triggers when recursive triggers are off.
+-- Protect existing managed reservations and ledger rows from replacement.
+CREATE TRIGGER billing_managed_reservation_no_replace BEFORE INSERT ON billing_usage_reservations
+WHEN EXISTS(SELECT 1 FROM billing_journal_managed_requests m WHERE m.user_id=NEW.user_id AND m.request_id=NEW.request_id)
+BEGIN SELECT RAISE(ABORT,'synthetic_managed_evidence_append_only'); END;
+CREATE TRIGGER billing_managed_ledger_no_replace BEFORE INSERT ON billing_credit_ledger
+WHEN EXISTS(SELECT 1 FROM billing_credit_ledger l JOIN billing_journal_managed_requests m
+ ON m.user_id=l.user_id AND m.request_id=l.source_key
+ WHERE l.event_type='usage' AND (l.id=NEW.id OR
+ (l.user_id=NEW.user_id AND l.event_type=NEW.event_type AND l.source_key=NEW.source_key)))
+BEGIN SELECT RAISE(ABORT,'synthetic_managed_evidence_append_only'); END;
