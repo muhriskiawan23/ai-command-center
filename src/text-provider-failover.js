@@ -50,6 +50,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
   // Request-local hold: an uncertain dispatch must not be mistaken for a
   // pre-dispatch budget denial or permit another routed inference.
   let reconciliationRequired = false;
+  let routedTextInFlight = false;
   const reconciliationError = () => {
     reconciliationRequired = true;
     return new TextInferenceBudgetError("provider_reconciliation_required");
@@ -186,7 +187,12 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       async run(model, payload, options) {
         const signal = options?.signal;
         if (strict && reconciliationRequired) throw reconciliationError();
+        if (strict && routedTextInFlight) throw new TextInferenceBudgetError("provider_in_flight");
         if (model !== DEFAULT_MODEL_ID) return env.AI.run(model, payload, options);
+        // Claim synchronously before any asynchronous budget admission. Reject,
+        // rather than queue, a second routed default-text call on this wrapper.
+        if (strict) routedTextInFlight = true;
+        try {
         if (preferLuna) {
           signal?.throwIfAborted();
           let reason = "unknown";
@@ -201,6 +207,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           // request gains streaming access through the fallback route.
           const previewFallback=env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&options?.lunaLongOutput===true&&typeof options.onDraft==="function"&&!payload.tools?.length&&payload.messages?.every(m=>typeof m.content==="string"&&!m.tool_calls&&m.role!=="tool");
           let fallback;
+          try {
           if(previewFallback){
             const draft=createGuardedDraft(env,payload.messages.filter(m=>m.role==="system").map(m=>m.content),event=>{if(!signal?.aborted)options.onDraft(event);});
             let providerChunks=0;
@@ -219,6 +226,12 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
               }else throw Error("unexpected workers fallback envelope");
             }catch(error){draft.reset();throw error;}
           }else fallback=await env.AI.run(model,fallbackPayload,options?.lunaLongOutput===true?{signal}:options);
+          } catch (error) {
+            // The alternate has now been attempted. Only a recognized local
+            // admission denial can remain a budget error in strict mode.
+            if (strict && !(error instanceof TextInferenceBudgetError && ["exhausted", "unavailable"].includes(error.reason))) throw reconciliationError();
+            throw error;
+          }
           try { console.log({ event: "BOR_AI_LUNA_FALLBACK", reason }); } catch {}
           return fallback && typeof fallback === "object" && !Array.isArray(fallback) && typeof fallback.getReader !== "function" ? { ...fallback, borLunaFallbackReason: reason } : fallback;
         }
@@ -235,6 +248,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           if (answer) return answer;
           if (strict && !localDenial(reason)) throw reconciliationError();
           throw primaryError;
+        }
+        } finally {
+          if (strict) routedTextInFlight = false;
         }
       }
     }
