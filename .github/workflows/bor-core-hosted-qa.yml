@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import os, json, secrets, urllib.request, urllib.error, sys, re
+          import os, json, secrets, urllib.request, urllib.error, sys, re, time
           token=os.getenv('CF_TOKEN','')
           account=os.getenv('CF_ACCOUNT','')
           if not token or not re.fullmatch('[a-fA-F0-9]{32}',account):
@@ -66,8 +66,20 @@ jobs:
           try:
               api(script+'/secrets','PUT',{'name':'QA_SECRET','type':'secret_text','text':key})
               api(script+'/subdomain','POST',{'enabled':True,'previews_enabled':False})
-              status,raw=req(url+'/qa/status','POST')
-              assert status==404, 'Unauthorized route not proven'
+              # Workers.dev and rotated secret propagation can lag. Only status
+              # probes are repeated, never a state-changing phase or AI call.
+              ready=False
+              for i in range(20):
+                  status,raw=req(url+'/qa/status','POST',timeout=10)
+                  astatus,araw=req(url+'/qa/status','POST',bearer=key,timeout=10)
+                  print('Read-only probe '+str(i+1)+': unauth='+str(status)+' auth='+str(astatus),flush=True)
+                  try:
+                      observed=json.loads(araw)
+                      if status==404 and astatus==200 and observed.get('candidate')=='060a2ba6439ec6e6e92d228cb0b4396696b75f28' and observed.get('rows')==[]:
+                          ready=True;break
+                  except ValueError: pass
+                  time.sleep(3)
+              assert ready, 'Authenticated staging route not proven after propagation window'
               print('Unauthorized status: 404',flush=True)
               def post(phase):
                   status,raw=req(url+'/qa/'+phase,'POST',bearer=key,timeout=90)
