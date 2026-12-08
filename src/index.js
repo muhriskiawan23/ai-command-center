@@ -36,6 +36,7 @@ import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
 import { readCoreMemory } from "./core/memory-bridge.js";
+import { prepareChatSessionWriteFence } from "./core/chat-session-write.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
 import { handleTelegramWebhook } from "./telegram.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -1658,11 +1659,17 @@ function redactPersistedLinks(links) {
   });
 }
 
-async function persistConversation(env, user, conversationId, message, response, replaceRows = [], requestId = null, links = []) {
+async function activeChatSessionHash(request, env, ownerId) {
+  if ((await getSession(request, env))?.id !== ownerId) return null;
+  const token = readCookie(request, SESSION_COOKIE);
+  return token ? sessionTokenHash(env, token) : null;
+}
+
+async function persistConversation(env, user, conversationId, message, response, replaceRows = [], requestId = null, links = [], sessionHash) {
   const now = Math.floor(Date.now() / 1000);
   const id = conversationId || crypto.randomUUID();
   const title = message.replace(/\s+/g, " ").slice(0, 72) || "Percakapan baru";
-  const statements = [];
+  const statements = [prepareChatSessionWriteFence(env.DB, user.id, sessionHash)];
   const persistedLinks = redactPersistedLinks(links);
   if (replaceRows.length) {
     const latest = await env.DB.prepare("SELECT id AS rid, role FROM messages WHERE conversation_id = ? AND user_id = ? ORDER BY id DESC LIMIT 2").bind(id, user.id).all();
@@ -2495,15 +2502,17 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
         if (user) {
           try {
-            const persisted = await persistConversation(env, user, body.conversationId || null, message, result.response, replaceRows, body.requestId || null, links);
+            const sessionHash = await activeChatSessionHash(request, env, user.id);
+            if (!sessionHash) throw new Error("chat_session_changed");
+            const persisted = await persistConversation(env, user, body.conversationId || null, message, result.response, replaceRows, body.requestId || null, links, sessionHash);
             result.conversationId = persisted.conversationId;
             result.responseId = persisted.responseId;
             result.saved = true;
           } catch (error) {
             if (body.requestId) {
               try {
-                const saved = await findSavedChatRequest(env, user, body.requestId, message);
-                if (saved && !saved.incomplete && !saved.conflict) {
+                const saved = await activeChatSessionHash(request, env, user.id) ? await findSavedChatRequest(env, user, body.requestId, message) : null;
+                if (saved && !saved.incomplete && !saved.conflict && await activeChatSessionHash(request, env, user.id)) {
                   await refundUsage(env, usage.day, usage.charges);
                   return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
                 }
@@ -2516,7 +2525,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         } else result.saved = false;
         if (result.saved && sharedResearchEvidence && env.BOR_CORE_RESEARCH_HANDOFF_ENABLED === "true" && !request.signal.aborted) {
           try {
-            if (await recordSavedChatResearch(env.DB, user.id, result, sharedResearchEvidence)) result.researchEvidenceAvailable = true;
+            const sessionHash = await activeChatSessionHash(request, env, user.id);
+            if (sessionHash && await recordSavedChatResearch(env.DB, user.id, result, sharedResearchEvidence, {sessionHash})) result.researchEvidenceAvailable = true;
           } catch (error) {
             console.error("Research evidence publication failed:", safeError(error));
           }
