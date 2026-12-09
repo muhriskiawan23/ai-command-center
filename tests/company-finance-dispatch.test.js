@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {runCompanyFinanceDailyCheckpoint} from '../src/company-finance-daily-checkpoint.js';
 import {dispatchCompanyFinance} from '../src/company-finance-dispatch.js';
 import {quoteSubscription} from '../src/company-finance-projection-offline.js';
 const origin='https://finance.example.test';
@@ -20,7 +21,7 @@ test('integrated database, admin CSV and own account boundaries',async()=>{
   }
   db.prepare('INSERT INTO company_expense_receipts VALUES(?,?,?,?,?,?,?,?)').run('test','free1','job1','free','v1',60,1234,0);
   let queries=0;
-  const adapter={prepare(sql){const exec=(args)=>({async first(){queries++;return db.prepare(sql).get(...args)},async all(){queries++;return {results:db.prepare(sql).all(...args)}}});return {...exec([]),bind(...args){return exec(args)}}},async batch(stmts){db.exec('BEGIN');try{const out=[];for(const stmt of stmts)out.push(await stmt.all());db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}}};
+  const adapter={prepare(sql){const exec=(args)=>({async first(){queries++;return db.prepare(sql).get(...args)},async all(){queries++;return {results:db.prepare(sql).all(...args)}},async run(){queries++;return db.prepare(sql).run(...args)}});return {...exec([]),bind(...args){return exec(args)}}},async batch(stmts){db.exec('BEGIN');try{const out=[];for(const stmt of stmts)out.push(await stmt.all());db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}}};
   const env={BOR_COMPANY_FINANCE_RUNTIME_MODE:'isolated_synthetic_v1',BOR_COMPANY_FINANCE_FIXTURE_NAME:'bor-ai-company-finance-fixture',COMPANY_FINANCE_FIXTURE_DB:adapter,BOR_COMPANY_FINANCE_ADMIN_ENABLED:'true',BOR_COMPANY_FINANCE_ADMIN_ORIGIN:origin,BOR_COMPANY_FINANCE_ADMIN_IDS:'999999',BOR_COMPANY_CUSTOMER_OFFLINE_ENABLED:'true',BOR_COMPANY_CUSTOMER_ORIGIN:origin,CHAT_LIMITER:{limit:async()=>({success:true})}};
   const call=(path,id,patch={},headers={})=>dispatchCompanyFinance(new Request(origin+path,{headers}),{...env,...patch},{getSession:async()=>id?{id}:null,clock:()=>100});
   assert.equal((await call('/admin/finance','999999',{BOR_COMPANY_FINANCE_RUNTIME_MODE:'off'})).status,404);
@@ -40,5 +41,17 @@ test('integrated database, admin CSV and own account boundaries',async()=>{
   assert.doesNotMatch(body,/111111|222222|o111111/);
   assert.equal((await call('/admin/finance','999999',{DB:adapter})).status,503);
   assert.equal((await call('/api/account/transactions','111111',{BOR_COMPANY_FINANCE_FIXTURE_NAME:'wrong'})).status,503);
+  const jobEnv={...env,BOR_COMPANY_FINANCE_DAILY_ENABLED:'true'};
+  const scheduled=86400000+12345,cutoff=61200000;
+  assert.deepEqual(await runCompanyFinanceDailyCheckpoint(env,scheduled),{enabled:false});
+  assert.equal((await runCompanyFinanceDailyCheckpoint(jobEnv,scheduled)).cutoffMs,cutoff);
+  await runCompanyFinanceDailyCheckpoint(jobEnv,scheduled+1);
+  assert.equal(db.prepare('SELECT count(*) n FROM company_finance_daily_checkpoint').get().n,1);
+  const checkpoint=JSON.parse(db.prepare('SELECT snapshot_json FROM company_finance_daily_checkpoint').get().snapshot_json);
+  assert.equal(checkpoint.collectedMicroUsd,'13980000');assert.equal(checkpoint.dataThroughMs,cutoff-1);
+  db.prepare('INSERT INTO company_expense_receipts VALUES(?,?,?,?,?,?,?,?)').run('test','late1','latejob','free','v1',61,1,0);
+  await assert.rejects(()=>runCompanyFinanceDailyCheckpoint(jobEnv,scheduled),/reconciliation required/);
+  assert.throws(()=>db.exec('DELETE FROM company_finance_daily_checkpoint'));
+
  }finally{db.close()}
 });
