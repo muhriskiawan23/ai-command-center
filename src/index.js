@@ -1,3 +1,4 @@
+import {formatAgentFindings} from "./core/agent-context-dedup.js";
 import {maybeHandleCompanyFinanceMonthlyScheduled} from './company-finance-monthly-close.js';
 import {runCompanyFinanceDailyCheckpoint} from './company-finance-daily-checkpoint.js';
 import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
@@ -914,6 +915,7 @@ function hasPaidIncentiveRecommendation(response) {
 
 async function runMultiAgent(env, message, history = [], pages = "") {
   const steps = [];
+  const dedup = env.BOR_MULTI_AGENT_CONTEXT_DEDUP_ENABLED === "true";
 
   // Step 1: Researcher identifies the goal and constraints.
   const research = await runAgent(
@@ -961,11 +963,7 @@ async function runMultiAgent(env, message, history = [], pages = "") {
       "fact_checker",
       message,
       [
-        "Research findings:",
-        research,
-        "",
-        "Analysis:",
-        analysis,
+        ...formatAgentFindings([["Research findings:", research], ["Analysis:", analysis]], dedup),
         "",
         "Audit the proposed approach against the original request and all hard constraints.",
         "Actively search for hidden costs, unsupported claims, unrealistic targets, and logical gaps.",
@@ -983,14 +981,7 @@ async function runMultiAgent(env, message, history = [], pages = "") {
 
   // Step 4: Writer produces the final user-facing response.
   const finalContext = [
-    "RESEARCH FINDINGS:",
-    research,
-    "",
-    "ANALYSIS AND RECOMMENDATIONS:",
-    analysis,
-    "",
-    "FACT-CHECK REVIEW:",
-    review,
+    ...formatAgentFindings([["RESEARCH FINDINGS:", research], ["ANALYSIS AND RECOMMENDATIONS:", analysis], ["FACT-CHECK REVIEW:", review]], dedup),
     "",
     "MANDATORY SYNTHESIS AND QUALITY GATE:",
     "1. Use the Analyst's chosen approach as the backbone; do not start over.",
