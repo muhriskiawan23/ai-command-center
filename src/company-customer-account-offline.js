@@ -38,6 +38,6 @@ export async function handleOwnCompanyAccount(request,env,{getSession,openIsolat
   return respond(200,{mode:"synthetic_only",transactions,commercialEntitlement:false});
  }
  const subscription=await readOwnCreditTerms(db,session.id,clock());
- return respond(200,{mode:"synthetic_only",subscription,transactionsAvailable:false,commercialEntitlement:false});
+ return respond(200,{mode:"synthetic_only",subscription,transactionsAvailable:typeof readOwnPaymentRecords==='function',commercialEntitlement:false});
  }catch{return respond(503,{error:"unavailable"})}
 }
