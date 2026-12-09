@@ -15,7 +15,7 @@ function fixture(t){
  const db={prepare(sql){return {bind(...args){return {sql,args}}}}};
  const snap=()=>createAgentTransitionFence(db,keys,raw.prepare('SELECT revision,plan_json FROM core_task_journals').get(),raw.prepare('SELECT revision,event_id,event_json FROM core_task_events ORDER BY revision').all(),raw.prepare('SELECT revision,receipt_ref FROM core_task_outbox ORDER BY revision').all());
  const execute=stmts=>stmts.forEach(s=>raw.prepare(s.sql).all(...s.args));
- const commit=f=>{raw.exec('BEGIN');try{execute(f.before());raw.exec('UPDATE core_task_journals SET revision=3');raw.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(...keys,3,'cancel1',JSON.stringify(event));execute(f.after('cancel1',event));raw.exec('COMMIT')}catch(e){raw.exec('ROLLBACK');throw e}};
+ const commit=(f,entry=event)=>{raw.exec('BEGIN');try{execute(f.before());raw.exec('UPDATE core_task_journals SET revision=3');raw.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(...keys,3,'cancel1',JSON.stringify(entry));execute(f.after('cancel1',entry));raw.exec('COMMIT')}catch(e){raw.exec('ROLLBACK');throw e}};
  return {raw,snap,commit,revision:()=>raw.prepare('SELECT revision FROM core_task_journals').get().revision};
 }
 test('valid snapshot commits event and outbox',t=>{const f=fixture(t);f.commit(f.snap());assert.equal(f.revision(),3);assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_outbox').get().n,3)});
@@ -23,3 +23,7 @@ for(const [name,sql] of [['plan rewrite',"UPDATE core_task_journals SET plan_jso
 test('missing publish trigger rolls back journal and event',t=>{const f=fixture(t);f.raw.exec('DROP TRIGGER publish');assert.throws(()=>f.commit(f.snap()));assert.equal(f.revision(),2);assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_events').get().n,2)});
 test('outbox corruption rejected before writing',t=>{const f=fixture(t);f.raw.exec("UPDATE core_task_outbox SET receipt_ref='ack' WHERE revision=2");assert.throws(f.snap,/snapshot_invalid/)});
 test('scope or revision substitution rejected',t=>{const f=fixture(t),g=f.snap();assert.throws(()=>g.after('cancel1',{...event,taskId:'t2'}));assert.throws(()=>g.after('cancel1',{...event,expectedRevision:1}))});
+const start={taskId:'t1',expectedRevision:2,type:'start',stepId:'s1',runId:'run1',admissionRef:'admit1'};
+test('start requires atomic outbox publication',t=>{const f=fixture(t);f.commit(f.snap(),start);assert.equal(f.revision(),3);assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_outbox').get().n,3)});
+test('start rolls back if outbox publication is absent',t=>{const f=fixture(t);f.raw.exec('DROP TRIGGER publish');assert.throws(()=>f.commit(f.snap(),start));assert.equal(f.revision(),2);assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_events').get().n,2)});
+test('start denies a stale outbox snapshot',t=>{const f=fixture(t),g=f.snap();f.raw.exec("UPDATE core_task_outbox SET receipt_ref='ack' WHERE revision=1");assert.throws(()=>f.commit(g,start));assert.equal(f.revision(),2)});

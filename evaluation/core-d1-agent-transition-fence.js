@@ -29,7 +29,7 @@ export function createAgentTransitionFence(db,keys,head,events,outbox){
    exact('core_task_outbox',['revision','receipt_ref'],projection)];
  }
  return Object.freeze({before:()=>guard(rev,oldEvents,oldOutbox),after(eventId,event){
-  if(!id(eventId)||event?.taskId!==scope[2]||event.expectedRevision!==rev||!['cancel_requested','finish'].includes(event.type))
+  if(!id(eventId)||event?.taskId!==scope[2]||event.expectedRevision!==rev||!['start','cancel_requested','finish'].includes(event.type))
    throw Error('agent_transition_event_invalid');
   const encoded=JSON.stringify(event);
   if(encoded.length>4096)throw Error('agent_transition_event_invalid');

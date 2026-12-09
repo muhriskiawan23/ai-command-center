@@ -54,10 +54,10 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   const allEvents=history.results.map(({revision,event_id,event_json})=>({revision,event_id,event_json}));
   return {state,head:row,allEvents,additional};
  }
- async function transitionSnapshot(keys){
-  const s=await snapshot(keys,[db.prepare('SELECT revision,receipt_ref FROM core_task_outbox WHERE '+where+' ORDER BY revision').bind(...keys)]);
+ async function transitionSnapshot(keys,extra=[]){
+  const s=await snapshot(keys,[db.prepare('SELECT revision,receipt_ref FROM core_task_outbox WHERE '+where+' ORDER BY revision').bind(...keys),...extra]);
   const guard=createAgentTransitionFence(db,keys,s.head,s.allEvents,s.additional[0].results);
-  return {...s,guard};
+  return {...s,additional:s.additional.slice(1),guard};
  }
  const fence=(sql,...args)=>db.prepare(`SELECT json(CASE WHEN EXISTS (${sql}) THEN 'null' ELSE 'agent run changed' END)`).bind(...args);
  async function commit(keys,state,eventId,event,fences=[],writes=[],afterWrites=[]){
@@ -105,7 +105,7 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    throw Error('invalid_agent_effect_target');
   const proposalDigest=agentApprovalProposalDigest(p);
   const sessionFence=()=>prepareChatSessionWriteFence(db,owner,sessionHash);
-  const {state,head,allEvents,additional}=await snapshot(keys,[
+  const {state,head,allEvents,additional,guard}=await transitionSnapshot(keys,[
    db.prepare('SELECT proposal_digest,issued_at,expires_at,consumed_at FROM core_action_approvals WHERE '+where+' AND approval_id=?').bind(...keys,approvalId),
    sessionFence(),
    fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_agent_effect_observations WHERE '+where+' AND run_id=?)',...keys,p.runId)
@@ -123,11 +123,9 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   if(!proof||proof.state!=='running'||!time(started)||started<proof.consumedAt||started-proof.consumedAt>=leaseMs||
      (auth?.session?.id!==owner||auth?.sessionHash!==sessionHash))throw Error('agent_effect_evidence_required');
   // Reuse exact snapshot fences both before and after any write.
-  const guards=()=>[sessionFence(),...activeBudget(),
-   fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,expectedRevision,head.plan_json),
+  const guards=()=>[sessionFence(),...activeBudget(),...guard.before(),
    fence('SELECT 1 FROM core_action_approvals WHERE '+where+' AND approval_id=? AND proposal_digest=? AND issued_at=? AND expires_at=? AND consumed_at=?',
-    ...keys,approvalId,row.proposal_digest,row.issued_at,row.expires_at,row.consumed_at),
-   historyFence(keys,'core_task_events',['revision','event_id','event_json'],allEvents)];
+    ...keys,approvalId,row.proposal_digest,row.issued_at,row.expires_at,row.consumed_at)];
   const binding=Object.freeze({scope:Object.freeze({userId:keys[0],workspaceId:keys[1],taskId:keys[2]}),
    stepId:p.stepId,action:p.action,runId:p.runId,admissionRef:p.admissionRef,approvalId,proposalDigest,targetDigest:p.targetDigest,
    actionDigest:p.actionDigest,receiptRef,expectedRevision,bindingDigest:proof.bindingDigest});
@@ -145,7 +143,7 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const keys=keysOf(session?.id,target);
    const digest=agentApprovalProposalDigest(proposal);
    const sessionFence=prepareChatSessionWriteFence(db,session.id,sessionHash);
-   const {state,head,allEvents}=await snapshot(keys);
+   const {state,guard}=await transitionSnapshot(keys);
    if(state.revision!==proposal.expectedRevision)throw Error('stale_revision');
    const step=state.steps.find(s=>s.id===proposal.stepId);
    if(!id(approvalId)||step?.capability!=='agent'||step.approvalRef!==approvalId||step.action!==proposal.action||
@@ -165,13 +163,11 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const usable='user_id=? AND workspace_id=? AND task_id=? AND approval_id=? AND proposal_digest=? AND consumed_at IS NULL AND issued_at<=? AND expires_at>?';
    const eventId=target.eventId;
    const next=await commit(keys,state,eventId,event,
-    [sessionFence,...activeBudget(),fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,state.revision,head.plan_json),
-     historyFence(keys,'core_task_events',['revision','event_id','event_json'],allEvents),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
+    [sessionFence,...activeBudget(),...guard.before(),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
     [db.prepare('UPDATE core_action_approvals SET consumed_at=? WHERE '+usable).bind(now,...approval)],
     [prepareChatSessionWriteFence(db,keys[0],sessionHash),...activeBudget(),
      fence('SELECT 1 FROM core_action_approvals WHERE '+where+' AND approval_id=? AND proposal_digest=? AND consumed_at=?',...keys,approvalId,digest,now),
-     fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,state.revision+1,head.plan_json),
-     historyFence(keys,'core_task_events',['revision','event_id','event_json'],[...allEvents,{revision:state.revision+1,event_id:eventId,event_json:JSON.stringify(event)}])]);
+     ...guard.after(eventId,event)]);
    return result('start_recorded',next);
   },
 

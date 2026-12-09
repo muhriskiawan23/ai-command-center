@@ -387,3 +387,31 @@ test('Agent cancel or recovery rolls back when outbox publication is missing',as
  await assert.rejects(g.run().recoverInterrupted(scope));
  assert.equal(g.journal.read(scope).revision,3);assert.equal(g.journal.read(scope).status,'running');
 });
+
+test('Agent start cannot consume approval if outbox is missing or publication fails',async t=>{
+ for(const sql of ['DELETE FROM core_task_outbox WHERE revision=1','DROP TRIGGER core_task_event_outbox']){
+  const f=fixture(t);f.db.exec(sql);
+  await assert.rejects(f.run().start(f.auth,f.target));f.untouched();
+ }
+});
+test('Agent dispatch never invokes an adapter with a corrupt outbox',async t=>{
+ const {f,run,target,calls}=await externalRun(t);
+ f.db.exec('DELETE FROM core_task_outbox WHERE revision=1');
+ await assert.rejects(run.executeExternal(f.auth,target));
+ assert.equal(calls(),0);assert.equal(claimCount(f),0);
+});
+test('Agent dispatch cannot claim a run after outbox changes during authorization',async t=>{
+ let changed=false,mutate;
+ const {f,run,target,calls}=await externalRun(t,{authorize:()=>{if(!changed){changed=true;mutate();}return true;}});
+ mutate=()=>f.db.exec("UPDATE core_task_outbox SET receipt_ref='ack' WHERE revision=1");
+ await assert.rejects(run.executeExternal(f.auth,target));
+ assert.equal(calls(),0);assert.equal(claimCount(f),0);
+});
+test('Agent observation rolls back if outbox changes while verifier runs',async t=>{
+ let mutate;
+ const {f,run,target}=await externalRun(t,{verify:async b=>{mutate();return verified(b);}});
+ assert.equal((await run.executeExternal(f.auth,target)).status,'dispatch_acceptance_recorded');
+ mutate=()=>f.db.exec('DELETE FROM core_task_outbox WHERE revision=1');
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ assert.equal(evidenceCount(f),0);
+});
