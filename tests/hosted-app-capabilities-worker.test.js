@@ -20,8 +20,12 @@ test('private actual-app capability runner completes one synthetic scenario and 
  const {DB,row}=fixture(t);
  await runPrivateTick(cron,{DB});
  const r=row(),e=JSON.parse(r.evidence_json);assert.equal(r.mode,'passed',JSON.stringify(e));assert.equal(r.expires_at,0);
- assert.equal(e.candidate,CANDIDATE);assert.equal(e.cases.length,18);assert.equal(e.providerInvocation,false);
- assert.equal(e.syntheticProviders,true);assert.equal(e.searchCalls,1);assert.equal(e.automationTickExecuted,false);
+ assert.equal(e.candidate,CANDIDATE);assert.equal(e.cases.length,25);assert.equal(e.providerInvocation,false);
+ assert.equal(e.syntheticProviders,true);assert.equal(e.searchCalls,1);assert.equal(e.automationTickExecuted,true);
+ assert.equal(e.automationTickScope,'synthetic-due-consent-owner-review');
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_occurrences').get().n,1);
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_schedules WHERE revoked=0').get().n,0);
+ assert.ok(e.cases.includes('actual_tick_owner_review'));
  assert.deepEqual(e.capabilities,['Chat','Memory','Research','Studio','Automations']);assert.deepEqual(e.unproven,['Agent','BOR Forge']);
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM sessions WHERE expires_at>unixepoch()').get().n,0);
  assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
