@@ -18,7 +18,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   t.after(() => DB.sqlite.close());
   if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
   if (reportStore) DB.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
-  if (automation) for (const name of ['core-automation-schedule.sql','core-automation-consent.sql']) DB.sqlite.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+  if (automation || cleanupSchema) for (const name of ['core-automation-schedule.sql','core-automation-consent.sql']) DB.sqlite.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
   if (cleanup) DB.sqlite.exec(readFileSync(new URL('../staging/core-chat-workspace-memory.sql',import.meta.url),'utf8'));
   if (cleanupSchema) DB.sqlite.exec(readFileSync(new URL('../staging/core-studio-cleanup-queue.sql',import.meta.url),'utf8'));
   const seed = user => {

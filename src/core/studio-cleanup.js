@@ -7,6 +7,16 @@ export function prepareStudioCleanup(db,userId,conversationId=null){
  const args=conversationId===null?[userId]:[userId,'chat:'+conversationId];
  return [
   db.prepare(`DELETE FROM core_tasks WHERE ${clause} AND EXISTS (SELECT 1 FROM core_studio_cleanup_pending p WHERE p.user_id=core_tasks.user_id AND p.workspace_id=core_tasks.workspace_id AND p.task_id=core_tasks.id)`).bind(...args),
+  // Drain tasks first, then reclaim only queued workspaces with no remaining
+  // independent artifacts, memory or automation state (including consent history).
+  db.prepare(`DELETE FROM core_workspaces WHERE user_id=? AND ${conversationId===null?"substr(id,1,5)='chat:'":"id=?"}
+    AND EXISTS (SELECT 1 FROM core_studio_cleanup_pending p WHERE p.user_id=core_workspaces.user_id AND p.workspace_id=core_workspaces.id)
+    AND NOT EXISTS (SELECT 1 FROM core_tasks t WHERE t.user_id=core_workspaces.user_id AND t.workspace_id=core_workspaces.id)
+    AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.user_id=core_workspaces.user_id AND a.workspace_id=core_workspaces.id)
+    AND NOT EXISTS (SELECT 1 FROM core_chat_workspace_memory_settings m WHERE m.user_id=core_workspaces.user_id AND m.workspace_id=core_workspaces.id)
+    AND NOT EXISTS (SELECT 1 FROM core_automation_schedules s WHERE s.user_id=core_workspaces.user_id AND s.workspace_id=core_workspaces.id)
+    AND NOT EXISTS (SELECT 1 FROM core_automation_consent_receipts r WHERE r.user_id=core_workspaces.user_id AND r.workspace_id=core_workspaces.id)
+    AND NOT EXISTS (SELECT 1 FROM core_automation_consent_proposals p WHERE p.user_id=core_workspaces.user_id AND p.workspace_id=core_workspaces.id)`).bind(...args),
   db.prepare(`DELETE FROM core_studio_cleanup_pending WHERE ${clause} AND NOT EXISTS (SELECT 1 FROM core_tasks t WHERE t.user_id=core_studio_cleanup_pending.user_id AND t.workspace_id=core_studio_cleanup_pending.workspace_id AND t.id=core_studio_cleanup_pending.task_id)`).bind(...args),
   db.prepare(`SELECT json(CASE WHEN NOT EXISTS (SELECT 1 FROM core_studio_cleanup_pending WHERE ${clause}) THEN 'null' ELSE 'studio cleanup incomplete' END) AS cleanup_fence`).bind(...args)
  ];

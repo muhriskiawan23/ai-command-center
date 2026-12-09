@@ -58,6 +58,51 @@ test('bulk deletion: validate actual row state separately from cascade change co
 test('bulk replay idempotent and cannot delete foreign owner',async t=>{const f=fixture(t),c=f.counts(f.c);await f.del();assert.equal((await f.del()).meta.changes,0);assert.equal((await f.del(f.c.c)).meta.changes,0);f.zero(f.a);f.zero(f.b);assert.deepEqual(f.counts(f.c),c);f.fk()});
 test('wrong, revoked or expired session leaves exact row counts unchanged',async t=>{const f=fixture(t),before=[f.a,f.b,f.c].map(f.counts);await assert.rejects(f.del(null,otherHash),/malformed JSON/);f.run('UPDATE sessions SET expires_at=0 WHERE user_id=?','alice');await assert.rejects(f.del(),/malformed JSON/);f.run('DELETE FROM sessions WHERE user_id=?','alice');await assert.rejects(f.del(),/malformed JSON/);assert.deepEqual([f.a,f.b,f.c].map(f.counts),before);f.fk()});
 test('mid-batch error rolls back conversation, derived data and pending cleanup',async t=>{const f=fixture(t),before=[f.a,f.b,f.c].map(f.counts);f.inject(i=>{if(i===2)throw Error('synthetic fault')});await assert.rejects(f.del(),/synthetic fault/);assert.deepEqual([f.a,f.b,f.c].map(f.counts),before);assert.equal(f.get('SELECT count(*) n FROM conversations').n,3);f.fk()});
-test('final fence rejects session revocation in transaction and rolls back all writes',async t=>{const f=fixture(t),before=[f.a,f.b,f.c].map(f.counts);f.inject(i=>{if(i===5)f.run('UPDATE sessions SET expires_at=0 WHERE user_id=?','alice')});await assert.rejects(f.del(),/malformed JSON/);assert.deepEqual([f.a,f.b,f.c].map(f.counts),before);assert.equal(f.get('SELECT count(*) n FROM conversations').n,3);f.fk()});
+test('final fence rejects session revocation in transaction and rolls back all writes',async t=>{const f=fixture(t),before=[f.a,f.b,f.c].map(f.counts);f.inject(i=>{if(i===6)f.run('UPDATE sessions SET expires_at=0 WHERE user_id=?','alice')});await assert.rejects(f.del(),/malformed JSON/);assert.deepEqual([f.a,f.b,f.c].map(f.counts),before);assert.equal(f.get('SELECT count(*) n FROM conversations').n,3);f.fk()});
 test('message replacement removes Research and Studio but retains memory and automation',async t=>{const f=fixture(t),b=f.counts(f.b),c=f.counts(f.c),fence=()=>prepareChatSessionWriteFence(f.db,'alice',hash);await f.db.batch([fence(),f.db.prepare('DELETE FROM messages WHERE id=? AND user_id=? AND conversation_id=?').bind(f.a.m,'alice',f.a.c),...prepareStudioCleanup(f.db,'alice',f.a.c),fence()]);const a=f.counts(f.a);for(const k of ['core_studio_reports','core_research_evidence','core_artifacts','core_artifact_versions','core_chat_research','core_studio_cleanup_pending'])assert.equal(a[k],0,k);for(const k of ['core_workspaces','core_chat_workspace_memories','core_chat_workspace_memory_settings','core_automation_schedules','core_automation_consents','core_automation_occurrences','core_tasks'])assert.equal(a[k],1,k);assert.deepEqual(f.counts(f.b),b);assert.deepEqual(f.counts(f.c),c);f.fk()});
 test('source evidence deletion and scoped drain retain research task, memory and automation',async t=>{const f=fixture(t),b=f.counts(f.b),c=f.counts(f.c);await f.db.batch([f.db.prepare('DELETE FROM core_research_evidence WHERE user_id=? AND workspace_id=?').bind('alice',f.a.w),...prepareStudioCleanup(f.db,'alice',f.a.c)]);const a=f.counts(f.a);assert.equal(a.core_tasks,3);assert.equal(a.core_studio_reports,0);assert.equal(a.core_artifacts,1);assert.equal(a.core_studio_cleanup_pending,0);assert.equal(a.core_chat_workspace_memories,1);assert.equal(a.core_automation_occurrences,1);assert.deepEqual(f.counts(f.b),b);assert.deepEqual(f.counts(f.c),c);f.fk()});
+
+// A schedule or standalone artifact can exist before its first task. Neither
+// may be lost just because the latest Research response is replaced.
+async function replaceResearchMessage(f){
+ const fence=()=>prepareChatSessionWriteFence(f.db,'alice',hash);
+ await f.db.batch([fence(),f.db.prepare('DELETE FROM messages WHERE id=? AND user_id=? AND conversation_id=?').bind(f.a.m,'alice',f.a.c),...prepareStudioCleanup(f.db,'alice',f.a.c),fence()]);
+}
+function removeMemoryAndOccurrence(f){
+ f.run('DELETE FROM core_chat_workspace_memory_settings WHERE user_id=? AND workspace_id=?','alice',f.a.w);
+ f.run('DELETE FROM core_tasks WHERE id=?','automation-'+f.a.m);
+}
+test('replacement without memory, automation or other dependencies removes empty workspace',async t=>{
+ const f=fixture(t),b=f.counts(f.b),c=f.counts(f.c);removeMemoryAndOccurrence(f);
+ f.run('DELETE FROM core_automation_schedules WHERE user_id=? AND workspace_id=?','alice',f.a.w);
+ await replaceResearchMessage(f);
+ for(const [name,n] of Object.entries(f.counts(f.a)))assert.equal(n,0,name);
+ assert.equal(f.get('SELECT count(*) n FROM conversations WHERE id=?',f.a.c).n,1);
+ assert.deepEqual(f.counts(f.b),b);assert.deepEqual(f.counts(f.c),c);f.fk();
+});
+test('replacement with a not-yet-run schedule and no memory retains schedule and consent',async t=>{
+ const f=fixture(t);removeMemoryAndOccurrence(f);
+ // Remove the report first and drain it, then reproduce the legacy Research
+ // trigger's no-task branch while a scheduled consent still exists.
+ await f.db.batch([f.db.prepare('DELETE FROM core_studio_reports WHERE user_id=? AND workspace_id=?').bind('alice',f.a.w),...prepareStudioCleanup(f.db,'alice',f.a.c)]);
+ await replaceResearchMessage(f);
+ const a=f.counts(f.a);for(const k of ['core_workspaces','core_automation_schedules','core_automation_consents'])assert.equal(a[k],1,k);
+ assert.equal(a.core_tasks,0);assert.equal(a.core_studio_cleanup_pending,0);f.fk();
+});
+test('replacement retains standalone artifact not attached to a task',async t=>{
+ const f=fixture(t);removeMemoryAndOccurrence(f);f.run('DELETE FROM core_automation_schedules WHERE user_id=? AND workspace_id=?','alice',f.a.w);
+ f.run('INSERT INTO core_artifacts VALUES(?,?,?,?,?,?)','standalone','alice',f.a.w,null,'document',1);
+ await replaceResearchMessage(f);
+ const a=f.counts(f.a);assert.equal(a.core_workspaces,1);assert.equal(a.core_artifacts,1);assert.equal(a.core_tasks,0);assert.equal(a.core_studio_cleanup_pending,0);f.fk();
+});
+
+test('replacement retains consent history even before a schedule exists',async t=>{
+ const f=fixture(t);removeMemoryAndOccurrence(f);f.run('DELETE FROM core_automation_schedules WHERE user_id=? AND workspace_id=?','alice',f.a.w);
+ const now=f.get('SELECT unixepoch() n').n;
+ f.run('INSERT INTO core_automation_consent_proposals VALUES(?,?,?,?,?,?,?)','proposal-preserved','alice',f.a.w,digest,now,now+60,now);
+ f.run('INSERT INTO core_automation_consent_receipts VALUES(?,?,?,?,?,?,?)','receipt-preserved','alice',f.a.w,digest,now,now+60,now);
+ await replaceResearchMessage(f);
+ assert.equal(f.counts(f.a).core_workspaces,1);assert.equal(f.counts(f.a).core_tasks,0);
+ assert.equal(f.get('SELECT count(*) n FROM core_automation_consent_proposals WHERE workspace_id=?',f.a.w).n,1);
+ assert.equal(f.get('SELECT count(*) n FROM core_automation_consent_receipts WHERE workspace_id=?',f.a.w).n,1);f.fk();
+});

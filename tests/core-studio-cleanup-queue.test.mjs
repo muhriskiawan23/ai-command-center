@@ -10,6 +10,12 @@ function fixture(t){
  CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,expires_at INTEGER);
  CREATE TABLE conversations(id TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id));
  CREATE TABLE messages(id INTEGER PRIMARY KEY,conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,user_id TEXT);
+ CREATE TABLE core_workspaces(id TEXT,user_id TEXT);
+ CREATE TABLE core_artifacts(user_id TEXT,workspace_id TEXT);
+ CREATE TABLE core_chat_workspace_memory_settings(user_id TEXT,workspace_id TEXT);
+ CREATE TABLE core_automation_schedules(user_id TEXT,workspace_id TEXT);
+ CREATE TABLE core_automation_consent_receipts(user_id TEXT,workspace_id TEXT);
+ CREATE TABLE core_automation_consent_proposals(user_id TEXT,workspace_id TEXT);
  CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,PRIMARY KEY(user_id,workspace_id,id));
  CREATE TABLE core_studio_reports(user_id TEXT,workspace_id TEXT,report_task_id TEXT,response_id INTEGER REFERENCES messages(id) ON DELETE CASCADE);
  CREATE TABLE core_studio_cleanup_pending(user_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(user_id,workspace_id,task_id));
