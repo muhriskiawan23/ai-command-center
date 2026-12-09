@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { loadCoreStudioReportStagingMigration } from '../scripts/prepare-core-studio-report-staging.mjs';
 import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
 import test from 'node:test';
@@ -12,14 +13,15 @@ const origin = 'https://bor.example';
 const question = 'Cari berita terbaru tentang penelitian AI';
 const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
 
-function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false, journalList = false } = {}) {
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false, journalList = false, automation = false } = {}) {
   const DB = createD1();
   t.after(() => DB.sqlite.close());
   if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
   if (reportStore) DB.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
+  if (automation) for (const name of ['core-automation-schedule.sql','core-automation-consent.sql']) DB.sqlite.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
   const seed = user => {
     const token = seedSession(DB,user);
-    if(!reportStore&&!inspect)return token;
+    if(!reportStore&&!inspect&&!automation)return token;
     // Match the normal 32-byte production session format in this fixture.
     const replacement=randomBytes(32).toString('base64url');
     const hash=x=>createHash('sha256').update(x).digest('hex');
@@ -30,7 +32,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   const other = seed({ id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;
   const env = {
-    DB, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_JOURNAL_LIST_ENABLED: journalList?'true':undefined, BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    DB, BOR_CORE_AUTOMATIONS_ENABLED: automation?'true':undefined, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_JOURNAL_LIST_ENABLED: journalList?'true':undefined, BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
     BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
     BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
     SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
@@ -55,7 +57,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
     body: body && JSON.stringify(body)
   }), env);
   const chat = (body = {}, token = owner) => fetch('/api/chat', token, { method: 'POST', body: { message: question, language: 'id', requestId, ...body } });
-  return { DB, fetch, chat, owner, other, searchCalls: () => searchCalls };
+  return { DB, fetch, chat, owner, other, env, searchCalls: () => searchCalls };
 }
 
 function studio({ conversationId, responseId }) {
@@ -497,4 +499,49 @@ test('actual chat and research batches reject revoked expired or reassigned sess
    assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
   }
  }
+});
+
+test('actual chat, memory, research, Studio and Automation routes share owner context and workspace without additional dispatch',async t=>{
+ const {chat,fetch,DB,other,env,searchCalls}=fixture(t,{inspect:true,reportStore:true,journalList:true,automation:true});
+ const marker='I prefer concise research reports';
+ assert.equal((await fetch('/api/memory/settings',undefined,{method:'PUT',body:{enabled:true}})).status,200);
+ assert.equal((await fetch('/api/memory',undefined,{method:'POST',body:{content:marker}})).status,201);
+ let memorySeen=false,aiCalls=0;
+ const run=env.AI.run;
+ env.AI.run=async (model,payload)=>{
+  aiCalls++;
+  if(payload.messages?.some(m=>m.role==='user'&&m.content.includes(marker)))memorySeen=true;
+  return run(model,payload);
+ };
+ const sent=await chat();assert.equal(sent.status,200);const saved=await sent.json();
+ assert.equal(saved.saved,true);assert.equal(saved.researchEvidenceAvailable,true);assert.equal(memorySeen,true);
+ const workspaceId='chat:'+saved.conversationId;
+ const evidence=await fetch(studio(saved),undefined,{method:'POST'});assert.equal(evidence.status,200);
+ const reportPath='/api/core/studio/saved-report?'+new URLSearchParams({conversationId:saved.conversationId,responseId:saved.responseId});
+ const report=await fetch(reportPath,undefined,{method:'POST'});assert.equal(report.status,200);
+ const priorCalls=aiCalls;
+ const at=Math.floor(Date.now()/1000);
+ const schedule={workspaceId,scheduleId:'fixture-review',expectedVersion:0,intervalSeconds:60,firstDue:at+120,expiresAt:at+600};
+ const call=(action,body,token)=>fetch('/api/core/automations/'+action,token,{method:'POST',body});
+ assert.equal((await call('prepare',schedule,other)).status,409);
+ const prepared=await call('prepare',schedule);assert.equal(prepared.status,200);
+ const proposal=(await prepared.json()).result;
+ assert.equal(proposal.maxCostMicroUsd,0);
+ const confirm={...schedule,consentRef:proposal.consentRef,confirmed:true};
+ assert.equal((await call('confirm',confirm,other)).status,409);
+ assert.equal((await call('confirm',confirm)).status,200);
+ assert.equal((await call('confirm',confirm)).status,409);
+ const ownList=await fetch('/api/core/automations/list');assert.equal(ownList.status,200);
+ const own=await ownList.json();assert.ok(own.schedules.some(s=>s.workspaceId===workspaceId&&s.scheduleId===schedule.scheduleId&&s.status==='active'));
+ const otherList=await fetch('/api/core/automations/list',other);assert.equal(otherList.status,200);
+ assert.deepEqual((await otherList.json()).schedules,[]);
+ const otherMemory=await fetch('/api/memory',other);assert.equal(otherMemory.status,200);
+ assert.deepEqual((await otherMemory.json()).memories,[]);
+ assert.equal((await fetch(reportPath,other)).status,404);
+ assert.equal((await call('revoke',{workspaceId,scheduleId:schedule.scheduleId,expectedVersion:1})).status,200);
+ const after=await (await fetch('/api/core/automations/list')).json();
+ assert.ok(after.schedules.some(s=>s.scheduleId===schedule.scheduleId&&s.status==='revoked'));
+ assert.equal(aiCalls,priorCalls);assert.equal(searchCalls(),1);
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_schedules').get().n,1);
+ assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
 });
