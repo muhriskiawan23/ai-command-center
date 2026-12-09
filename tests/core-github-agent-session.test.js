@@ -42,7 +42,7 @@ async function fixture(t,phase){
     if(phase==='expiry')assert.doesNotMatch(JSON.stringify(payload.messages),/Synthetic private repository documentation/);
     else assert.ok(JSON.stringify(payload.messages).includes(marker));
     if(phase==='followup')revoke();
-    return {response:phase==='expiry'?'The connection requires reconnection before reading the file.':marker+' This is a bounded synthetic test response.'};
+    return {response:phase==='expiry'?'The connection requires reconnection before reading the file. No repository content was retrieved from the provider.\nReconnect the existing account and repeat the request only after authentication has been restored.':'README.md contains the following bounded source information: '+marker+'\nThe available file was retrieved using read-only repository permissions, without modifying any repository content or creating a pull request.'};
    }
    if(payload.tools?.length){
     toolRequests++;
