@@ -51,16 +51,48 @@ CREATE TABLE company_credit_holds (
   held_ms INTEGER NOT NULL, max_units INTEGER NOT NULL CHECK(max_units BETWEEN 1 AND 2000000),
   provider TEXT NOT NULL, rate_version TEXT NOT NULL
 ) STRICT;
+
+-- Top-ups are test-only and provisionally expire with the purchased term.
+-- No commercial grants, cash reservation, refunds or top-up revenue posting.
+CREATE TABLE company_topup_grant_fixture (
+ order_id TEXT PRIMARY KEY NOT NULL CHECK(length(order_id) BETWEEN 1 AND 128),
+ receipt_ref TEXT NOT NULL UNIQUE CHECK(length(receipt_ref) BETWEEN 1 AND 128),
+ term_id TEXT NOT NULL,user_id TEXT NOT NULL,
+ paid_ms INTEGER NOT NULL CHECK(paid_ms>=0),
+ units INTEGER NOT NULL CHECK(units BETWEEN 1000 AND 2000000 AND units%1000=0),
+ price_micro_usd INTEGER NOT NULL CHECK(price_micro_usd>units*2 AND price_micro_usd<=1000000000),
+ amount_idr INTEGER NOT NULL CHECK(amount_idr BETWEEN 1 AND 1000000000),
+ version TEXT NOT NULL CHECK(length(version) BETWEEN 1 AND 128)
+) STRICT;
+CREATE TRIGGER company_topup_guard BEFORE INSERT ON company_topup_grant_fixture BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_topup_grant_fixture WHERE order_id=NEW.order_id OR receipt_ref=NEW.receipt_ref)
+ OR EXISTS(SELECT 1 FROM company_credit_terms WHERE order_id=NEW.order_id)
+ OR EXISTS(SELECT 1 FROM company_subscription_receipt_fixture WHERE order_id=NEW.order_id OR receipt_ref=NEW.receipt_ref)
+ THEN RAISE(ABORT,'duplicate topup') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_credit_terms WHERE term_id=NEW.term_id AND user_id=NEW.user_id AND starts_ms<=NEW.paid_ms AND ends_ms>NEW.paid_ms)
+ THEN RAISE(ABORT,'topup term unavailable') END;
+ SELECT CASE WHEN NEW.units+COALESCE((SELECT sum(units) FROM company_topup_grant_fixture WHERE term_id=NEW.term_id),0)>10000000
+ THEN RAISE(ABORT,'topup term cap') END;
+END;
+CREATE TRIGGER company_topup_no_update BEFORE UPDATE ON company_topup_grant_fixture BEGIN SELECT RAISE(ABORT,'immutable topup'); END;
+CREATE TRIGGER company_topup_no_delete BEFORE DELETE ON company_topup_grant_fixture BEGIN SELECT RAISE(ABORT,'immutable topup'); END;
+CREATE TRIGGER company_term_topup_order_guard BEFORE INSERT ON company_credit_terms
+WHEN EXISTS(SELECT 1 FROM company_topup_grant_fixture WHERE order_id=NEW.order_id)
+BEGIN SELECT RAISE(ABORT,'topup order already used'); END;
+CREATE TRIGGER company_subscription_topup_guard BEFORE INSERT ON company_subscription_receipt_fixture
+WHEN EXISTS(SELECT 1 FROM company_topup_grant_fixture WHERE order_id=NEW.order_id OR receipt_ref=NEW.receipt_ref)
+BEGIN SELECT RAISE(ABORT,'topup reference already used'); END;
+
 CREATE VIEW company_credit_balance AS
-SELECT t.term_id,t.user_id,t.sku,t.starts_ms,t.ends_ms,t.grant_units,
+SELECT t.term_id,t.user_id,t.sku,t.starts_ms,t.ends_ms,t.grant_units+COALESCE((SELECT sum(g.units) FROM company_topup_grant_fixture g WHERE g.term_id=t.term_id),0) AS grant_units,
  COALESCE(SUM(CASE WHEN r.job_id IS NULL THEN h.max_units ELSE 0 END),0) AS held_units,
  COALESCE(SUM(r.debit_microcredits),0) AS spent_units,
- t.grant_units-COALESCE(SUM(CASE WHEN r.job_id IS NULL THEN h.max_units ELSE r.debit_microcredits END),0) AS remaining_units
+ t.grant_units+COALESCE((SELECT sum(g.units) FROM company_topup_grant_fixture g WHERE g.term_id=t.term_id),0)-COALESCE(SUM(CASE WHEN r.job_id IS NULL THEN h.max_units ELSE r.debit_microcredits END),0) AS remaining_units
 FROM company_credit_terms t LEFT JOIN company_credit_holds h ON h.term_id=t.term_id
  LEFT JOIN company_expense_receipts r ON r.job_id=h.job_id GROUP BY t.term_id;
 CREATE TRIGGER company_hold_guard BEFORE INSERT ON company_credit_holds BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=NEW.job_id) OR EXISTS(SELECT 1 FROM company_expense_receipts WHERE job_id=NEW.job_id) THEN RAISE(ABORT,'duplicate job') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_credit_balance b WHERE b.term_id=NEW.term_id AND b.user_id=NEW.user_id AND NEW.held_ms>=b.starts_ms AND NEW.held_ms<b.ends_ms AND b.remaining_units>=NEW.max_units) THEN RAISE(ABORT,'term or credit unavailable') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_credit_balance b WHERE b.term_id=NEW.term_id AND b.user_id=NEW.user_id AND NEW.held_ms>=b.starts_ms AND NEW.held_ms<b.ends_ms AND b.remaining_units-COALESCE((SELECT sum(g.units) FROM company_topup_grant_fixture g WHERE g.term_id=b.term_id AND g.paid_ms>NEW.held_ms),0)>=NEW.max_units) THEN RAISE(ABORT,'term or credit unavailable') END;
 END;
 CREATE TRIGGER company_hold_no_update BEFORE UPDATE ON company_credit_holds BEGIN SELECT RAISE(ABORT,'immutable hold'); END;
 CREATE TRIGGER company_hold_no_delete BEFORE DELETE ON company_credit_holds BEGIN SELECT RAISE(ABORT,'immutable hold'); END;
