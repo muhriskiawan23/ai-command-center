@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '22'
@@ -42,6 +43,17 @@ jobs:
       - name: Full repository regression
         if: ${{ !cancelled() }}
         run: npm test
+      - name: Shared workspace actual-router and durable Agent integration
+        if: ${{ !cancelled() }}
+        run: node --test tests/core-actual-app-durable-agent.test.mjs
+      - name: Worker syntax and local build (no deployment)
+        if: ${{ !cancelled() }}
+        run: |
+          npm run check
+          "$RUNNER_TEMP/bor-agent-native/node_modules/.bin/wrangler" deploy --dry-run --outdir .wrangler/deploy --config wrangler.jsonc
+      - name: P0 recognized credential patterns in source, history and build
+        if: ${{ !cancelled() }}
+        run: node scripts/security-secret-audit.mjs --history --build
       - name: Install Chromium for local Agent UI regression
         run: npx playwright install --with-deps chromium
       - name: Agent journal to real Tasks UI (all configured viewports)
