@@ -1404,7 +1404,7 @@ async function handleAuthRoute(request, env, url) {
 }
 async function handleConversationRoute(request, env, url) {
   if (url.pathname !== "/api/conversations" && !url.pathname.startsWith("/api/conversations/")) return null;
-  if (["PATCH", "DELETE"].includes(request.method) && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
   let user;
   try { user = await getSession(request, env); }
   catch (error) { console.error("Conversation session lookup failed:", safeError(error)); return json({ error: "Penyimpanan riwayat belum tersedia." }, 503); }
