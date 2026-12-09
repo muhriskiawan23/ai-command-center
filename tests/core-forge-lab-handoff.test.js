@@ -25,7 +25,7 @@ test('cross-repo fixture blobs are exact pinned Forge source, including canonica
  for(const [name,sha] of Object.entries(manifest.files)){const b=readFileSync(new URL(name,root));assert.equal(createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),sha);}
  assert.deepEqual(readFileSync(new URL('core-receipt-contract.mjs',root)),readFileSync(new URL('../evaluation/core-forge-receipt-auth.js',import.meta.url)));
 });
-async function setup(t,{cancelOnBranch=false,alterEffect=false}={}){
+async function setup(t,{cancelOnBranch=false,alterEffect=false,revokeOnBranch=false}={}){
  const db=new DatabaseSync(':memory:'),lab=new DatabaseSync(':memory:');t.after(()=>{db.close();lab.close()});
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('fixture-owner');");
  for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql','core-artifact-handoff.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
@@ -86,6 +86,7 @@ async function setup(t,{cancelOnBranch=false,alterEffect=false}={}){
   if(p==='/git/ref/heads/main')return Response.json({ref:'refs/heads/main',object:{sha:base}});
   if(p==='/git/refs'){
    assert.deepEqual(JSON.parse(init.body),{ref,sha:base});privateHead=base;
+   if(revokeOnBranch)active=false;
    if(cancelOnBranch)journal.append(scope,'cancel',{taskId:scope.taskId,expectedRevision:3,type:'cancel_requested'});
    return Response.json({ref,object:{sha:base}});
   }
@@ -133,4 +134,19 @@ test('revoked Core session after binding denies dispatch and leaves lab approval
 test('different scope or missing reviewed artifact prevents Core handoff',async t=>{
  const f=await setup(t);assert.equal(await f.verifyAdmission({...f.admission,workspaceId:'other'},f.session),false);
  f.db.exec("DELETE FROM core_artifacts WHERE id='review-artifact'");assert.equal(await f.bind(),false);assert.deepEqual(f.writes,[]);
+});
+
+test('Core session revocation during branch creation prevents subsequent writes and requires reconciliation',async t=>{
+ const f=await setup(t,{revokeOnBranch:true});assert.equal(await f.bind(),true);
+ assert.equal((await f.publish()).ok,false);assert.deepEqual(f.writes,['/git/refs']);
+ assert.equal((await f.finish()).status,'reconciliation_required');
+ assert.equal(f.reads.length,0);
+});
+test('completed Forge receipt cannot be replayed to advance journal or reread provider',async t=>{
+ const f=await setup(t);assert.equal(await f.bind(),true);
+ assert.equal((await f.publish()).ok,true);assert.equal((await f.finish()).status,'succeeded');
+ const revision=f.journal.read(scope).revision,reads=f.reads.length;
+ await assert.rejects(f.finish(),/draft_admission_unavailable/);
+ assert.equal(f.journal.read(scope).revision,revision);assert.equal(f.reads.length,reads);
+ assert.equal(f.writes.length,3);
 });
