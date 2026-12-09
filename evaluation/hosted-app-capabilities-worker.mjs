@@ -2,6 +2,7 @@
 // Requires a fresh dedicated synthetic D1 database. Never use production or existing staging.
 import worker from '../src/index.js';
 import {sha256Hex} from '../src/http.js';
+import {AUTOMATION_REVIEW_CRON} from '../src/core/automation-runtime.js';
 export const CANDIDATE='0a5d79ee11612d5f9fef811e26927a40d4f81d5c';
 export const CONTROL_SQL=`CREATE TABLE hosted_app_qa_control (
  id INTEGER PRIMARY KEY CHECK(id=1),
@@ -62,9 +63,29 @@ export async function runScenario(db){
  pass((await call('revoke',{workspaceId:plan.workspaceId,scheduleId:plan.scheduleId,expectedVersion:1})).status===200,'actual_automation_revoke');
  const list=await (await request('/api/core/automations/list')).json();
  pass(list.schedules?.some(x=>x.scheduleId===plan.scheduleId&&x.status==='revoked')&&aiCalls===prior&&searchCalls===1,'revocation_and_no_extra_dispatch');
+ // Separate explicitly synthetic, already-due consent fixture: no clock manipulation.
+ // Exercise the real scheduled entrypoint, then the real authenticated review endpoint.
+ const tickAt=Math.floor(Date.now()/1000),due=tickAt-1,scope=plan.workspaceId,schedule='fixture-due-review',ref='fixture-due-consent';
+ const dueSeed=await db.batch([
+  stmt(db,'INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES(?,?,?,?,?,?,?)',owner,scope,schedule,1,ref,60,due),
+  stmt(db,'INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at) VALUES(?,?,?,?,?,?,?,?,?)',owner,scope,schedule,1,ref,60,tickAt-61,due,tickAt+300)
+ ]);
+ pass(dueSeed.length===2&&dueSeed.every(r=>confirmed(r,1)),'synthetic_due_consent_seeded');
+ const tick=async()=>{const work=[];await worker.scheduled({cron:AUTOMATION_REVIEW_CRON},{...env,BOR_CORE_AUTOMATION_TICK_ENABLED:'true'},{waitUntil(p){work.push(p)}});assert(work.length===1,'actual_tick_not_dispatched');await Promise.all(work);};
+ const occurrences=()=>stmt(db,'SELECT COUNT(*) n FROM core_automation_occurrences WHERE user_id=? AND workspace_id=? AND schedule_id=?',owner,scope,schedule).first();
+ await tick();
+ pass((await occurrences()).n===1&&(await stmt(db,'SELECT COUNT(*) n FROM core_automation_occurrences').first()).n===1,'actual_tick_single_owned_occurrence');
+ await tick();
+ pass((await occurrences()).n===1,'actual_tick_duplicate_denied');
+ const review={workspaceId:scope,scheduleId:schedule,expectedVersion:1,expectedDue:due};
+ pass((await call('acknowledge',review,1)).status===409,'cross_owner_tick_review_denied');
+ pass((await call('acknowledge',review)).status===200,'actual_tick_owner_review');
+ pass((await call('revoke',{workspaceId:scope,scheduleId:schedule,expectedVersion:1})).status===200,'actual_tick_schedule_revoked');
+ await tick();
+ pass((await occurrences()).n===1&&aiCalls===prior&&searchCalls===1,'actual_tick_no_external_dispatch');
  const end=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[0],owner).run();
  pass(confirmed(end,1)&&(await request(memory)).status===401,'revoked_session_denied');
- return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations'],unproven:['Agent','BOR Forge'],automationTickExecuted:false};
+ return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations'],unproven:['Agent','BOR Forge'],automationTickExecuted:true,automationTickScope:'synthetic-due-consent-owner-review'};
  }finally{for(let i=0;i<2;i++){const r=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[i],[owner,other][i]).run();assert(r?.success===true,'session_cleanup_unconfirmed');}}
 }
 export async function runPrivateTick(controller,env,now=Date.now()){
