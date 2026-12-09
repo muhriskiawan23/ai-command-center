@@ -107,3 +107,58 @@ CREATE TRIGGER company_checkpoint_no_replace BEFORE INSERT ON company_finance_da
 WHEN EXISTS(SELECT 1 FROM company_finance_daily_checkpoint WHERE cutoff_ms=NEW.cutoff_ms)
 BEGIN SELECT CASE WHEN EXISTS(SELECT 1 FROM company_finance_daily_checkpoint WHERE cutoff_ms=NEW.cutoff_ms AND snapshot_json=NEW.snapshot_json)
  THEN RAISE(IGNORE) ELSE RAISE(ABORT,'checkpoint changed: reconciliation required') END; END;
+
+-- Synthetic checkpoint journal only. Not a production migration or statutory ledger.
+-- First checkpoint posts cumulative opening-to-date figures; subsequent days post deltas.
+CREATE VIEW company_checkpoint_metrics AS
+SELECT c.cutoff_ms,j.key AS metric,CAST(j.value AS INTEGER) AS units
+FROM company_finance_daily_checkpoint c,json_each(c.snapshot_json) j
+WHERE j.key IN ('collectedMicroUsd','earnedMicroUsd','freeMicroUsd','basicMicroUsd','proMicroUsd');
+
+CREATE TABLE company_checkpoint_journal (
+ cutoff_ms INTEGER NOT NULL REFERENCES company_finance_daily_checkpoint(cutoff_ms),
+ metric TEXT NOT NULL,
+ debit_account TEXT NOT NULL,
+ credit_account TEXT NOT NULL,
+ micro_usd INTEGER NOT NULL CHECK(micro_usd BETWEEN 1 AND 1000000000000000),
+ PRIMARY KEY(cutoff_ms,metric),
+ CHECK((metric='collectedMicroUsd' AND debit_account='payment_clearing' AND credit_account='deferred_subscription_revenue') OR
+       (metric='earnedMicroUsd' AND debit_account='deferred_subscription_revenue' AND credit_account='subscription_revenue') OR
+       (metric IN ('freeMicroUsd','basicMicroUsd','proMicroUsd') AND debit_account='provider_expense_'||substr(metric,1,length(metric)-8) AND credit_account='provider_payable'))
+) STRICT;
+CREATE TRIGGER company_checkpoint_validate BEFORE INSERT ON company_finance_daily_checkpoint
+WHEN NOT EXISTS(SELECT 1 FROM company_finance_daily_checkpoint WHERE cutoff_ms=NEW.cutoff_ms)
+BEGIN
+ SELECT CASE WHEN json_extract(NEW.snapshot_json,'$.dataThroughMs') IS NOT NEW.cutoff_ms-1
+ OR (SELECT count(*) FROM json_each(NEW.snapshot_json) WHERE key IN ('collectedMicroUsd','earnedMicroUsd','deferredMicroUsd','freeMicroUsd','basicMicroUsd','proMicroUsd'))<>6
+ OR (SELECT count(DISTINCT key) FROM json_each(NEW.snapshot_json) WHERE key IN ('collectedMicroUsd','earnedMicroUsd','deferredMicroUsd','freeMicroUsd','basicMicroUsd','proMicroUsd'))<>6
+ OR EXISTS(SELECT 1 FROM json_each(NEW.snapshot_json) WHERE key IN ('collectedMicroUsd','earnedMicroUsd','deferredMicroUsd','freeMicroUsd','basicMicroUsd','proMicroUsd') AND (type<>'text' OR value<>printf('%lld',CAST(value AS INTEGER)) OR CAST(value AS INTEGER) NOT BETWEEN 0 AND 1000000000000000))
+ OR CAST(json_extract(NEW.snapshot_json,'$.collectedMicroUsd') AS INTEGER)<>CAST(json_extract(NEW.snapshot_json,'$.earnedMicroUsd') AS INTEGER)+CAST(json_extract(NEW.snapshot_json,'$.deferredMicroUsd') AS INTEGER)
+ THEN RAISE(ABORT,'invalid checkpoint totals') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_finance_daily_checkpoint)
+ AND NEW.cutoff_ms<>(SELECT max(cutoff_ms)+86400000 FROM company_finance_daily_checkpoint)
+ THEN RAISE(ABORT,'checkpoint gap or out of order') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_checkpoint_metrics m WHERE m.cutoff_ms=NEW.cutoff_ms-86400000 AND CAST(json_extract(NEW.snapshot_json,'$.'||m.metric) AS INTEGER)<m.units)
+ THEN RAISE(ABORT,'cumulative decrease: reconciliation required') END;
+END;
+CREATE VIEW company_checkpoint_deltas AS
+SELECT m.cutoff_ms,m.metric,m.units-coalesce(p.units,0) AS micro_usd,
+ CASE m.metric WHEN 'collectedMicroUsd' THEN 'payment_clearing' WHEN 'earnedMicroUsd' THEN 'deferred_subscription_revenue' ELSE 'provider_expense_'||substr(m.metric,1,length(m.metric)-8) END AS debit_account,
+ CASE m.metric WHEN 'collectedMicroUsd' THEN 'deferred_subscription_revenue' WHEN 'earnedMicroUsd' THEN 'subscription_revenue' ELSE 'provider_payable' END AS credit_account
+FROM company_checkpoint_metrics m LEFT JOIN company_checkpoint_metrics p ON p.cutoff_ms=m.cutoff_ms-86400000 AND p.metric=m.metric;
+CREATE TRIGGER company_checkpoint_journal_guard BEFORE INSERT ON company_checkpoint_journal
+BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_checkpoint_journal WHERE cutoff_ms=NEW.cutoff_ms AND metric=NEW.metric)
+ OR NOT EXISTS(SELECT 1 FROM company_checkpoint_deltas WHERE cutoff_ms=NEW.cutoff_ms AND metric=NEW.metric AND micro_usd=NEW.micro_usd AND debit_account=NEW.debit_account AND credit_account=NEW.credit_account)
+ THEN RAISE(ABORT,'invalid journal posting') END;
+END;
+CREATE TRIGGER company_checkpoint_journal_no_update BEFORE UPDATE ON company_checkpoint_journal BEGIN SELECT RAISE(ABORT,'immutable journal'); END;
+CREATE TRIGGER company_checkpoint_journal_no_delete BEFORE DELETE ON company_checkpoint_journal BEGIN SELECT RAISE(ABORT,'immutable journal'); END;
+CREATE TRIGGER company_checkpoint_post AFTER INSERT ON company_finance_daily_checkpoint BEGIN
+ INSERT INTO company_checkpoint_journal(cutoff_ms,metric,debit_account,credit_account,micro_usd)
+ SELECT cutoff_ms,metric,debit_account,credit_account,micro_usd FROM company_checkpoint_deltas WHERE cutoff_ms=NEW.cutoff_ms AND micro_usd>0;
+END;
+CREATE VIEW company_checkpoint_trial_balance AS
+SELECT account,sum(debit_micro_usd) AS debit_micro_usd,sum(credit_micro_usd) AS credit_micro_usd
+FROM (SELECT debit_account AS account,micro_usd AS debit_micro_usd,0 AS credit_micro_usd FROM company_checkpoint_journal
+ UNION ALL SELECT credit_account,0,micro_usd FROM company_checkpoint_journal) GROUP BY account;
