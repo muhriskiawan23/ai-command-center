@@ -7,6 +7,8 @@ import {importDanaMerchantPrivateKey,importDanaProviderPublicKey} from '../src/d
 import {createDanaSandboxTransport} from '../src/dana-sandbox-transport.js';
 import {createDanaOrderJournal} from '../src/dana-sandbox-order-journal.js';
 import {createDanaCheckoutCoordinator} from '../src/dana-sandbox-checkout-coordinator.js';
+import {createDanaNotifyBoundary} from '../src/dana-sandbox-notify-boundary.js';
+import baseWorker from '../src/dana-sandbox-worker.js';
 import {createDanaNotifyReconciler} from '../src/dana-sandbox-notify-reconciliation.js';
 import {readOfficialDanaObservation} from '../src/dana-official-invoice-observation.js';
 import {claimDanaSandboxRefund} from '../src/dana-refund-claim.js';
@@ -64,3 +66,17 @@ for(const mode of ['hosted','qris'])test(mode+' signed checkout to immutable ref
  assert.equal((await retainDanaRefundObservation(f.refundEnv,response)).state,'refund_response_candidate');const review=await readDanaRefundReview(f.refundEnv,response);assert.equal(review.refundExecuted,false);assert.equal(review.commercialEntitlement,false);assert.equal((await f.observation(x)).result,'review_required');assert.deepEqual(f.calls,['create','query']);
 });
 test('old schema lacks refund fence: paid handoff fails closed until upgrade',async t=>{const f=setup(t,{legacySchema:true}),x=await f.invoice('hosted');await f.checkout.create(x);assert.equal((await f.notify.reconcile(callback(x.order))).result,'matched_paid_candidate');assert.equal((await f.observation(x)).result,'review_required');const before=f.sqlite.prepare('SELECT * FROM dana_sandbox_notify_queries').all();for(const p of ['0005_refund_claim.sql','0006_refund_observation.sql'])f.sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+p,import.meta.url),'utf8'));assert.deepEqual(f.sqlite.prepare('SELECT * FROM dana_sandbox_notify_queries').all(),before);assert.equal((await f.observation(x)).result,'official_invoice_observation');});
+
+for(const mode of ['hosted','qris'])test(mode+' observe-only HTTP boundary with signed fixture and duplicate notification',async t=>{
+ const f=setup(t),x=await f.invoice(mode,mode==='hosted'?'basic':'pro');
+ assert.equal((await f.checkout.create(x)).result,'reference_bound');
+ const env={...f.refundEnv,DANA_SANDBOX_NOTIFY_ENABLE:'observe-only'};
+ const worker=createDanaNotifyBoundary({base:baseWorker,observe:r=>f.notify.reconcile(r),clock:()=>nowMs});
+ const disabled=await worker.fetch(callback(x.order),{...env,DANA_SANDBOX_NOTIFY_ENABLE:'false'});
+ assert.equal(disabled.status,503);assert.deepEqual(f.calls,['create']);
+ const bad=await worker.fetch(callback(x.order,{amount:{value:'1.00',currency:'IDR'}}),env);
+ assert.equal(bad.status,500);assert.deepEqual(f.calls,['create']);
+ const r=await worker.fetch(callback(x.order),env);assert.equal(r.status,500);assert.equal((await r.json()).responseCode,'5005601');assert.equal(r.headers.get('x-timestamp'),ts);
+ assert.equal((await f.observation(x)).result,'official_invoice_observation');
+ const replay=await worker.fetch(callback(x.order),env);assert.equal(replay.status,500);assert.deepEqual(f.calls,['create','query']);
+});
