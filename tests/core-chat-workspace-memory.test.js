@@ -11,7 +11,7 @@ const origin='https://bor.example';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 function fixture(t,{migrate=true}={}){
  const DB=createD1();t.after(()=>DB.sqlite.close());
- DB.sqlite.exec(readFileSync(new URL('../evaluation/core-workspace-schema.sql',import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-artifact-handoff.sql','core-research-evidence.sql','core-chat-research.sql'])DB.sqlite.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
  if(migrate)DB.sqlite.exec(readFileSync(new URL('../staging/core-chat-workspace-memory.sql',import.meta.url),'utf8'));
  const token=seedSession(DB,{id:owner,email:'workspace-owner@example.invalid',sessionBytes:32});
  const otherToken=seedSession(DB,{id:other,email:'workspace-other@example.invalid',sessionBytes:32});
@@ -122,4 +122,30 @@ test('workspace memory revoked during inference withholds output and prevents sa
  f.env.AI.run=async(...args)=>{const r=await run(...args);f.DB.sqlite.prepare('UPDATE core_chat_workspace_memory_settings SET enabled=0').run();return r};
  const r=await f.chat(a);assert.equal(r.status,409);const b=await r.json();assert.equal(b.code,'workspace_memory_changed');assert.equal(b.retryable,false);
  assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+
+test('ordinary saved chat provisions workspace only on explicit opted-in enable',async t=>{
+ const f=fixture(t);f.DB.sqlite.prepare('DELETE FROM core_workspaces WHERE id=?').run('chat:'+a);
+ assert.equal((await f.memory()).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_workspaces WHERE id=?').get('chat:'+a).n,0);
+ assert.equal((await f.memory(a,{action:'enable'})).status,409);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_workspaces WHERE id=?').get('chat:'+a).n,0);
+ await f.enableAccount();assert.equal((await f.memory(a,{action:'enable'})).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT user_id FROM core_workspaces WHERE id=?').get('chat:'+a).user_id,owner);
+ assert.equal((await f.add()).status,201);
+ assert.equal((await f.request('/api/conversations/'+a,{method:'DELETE'})).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_workspaces WHERE id=?').get('chat:'+a).n,0);
+});
+test('research-response cleanup preserves opted-in workspace memory until chat deletion',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const w='chat:'+a,at=Math.floor(Date.now()/1000);
+ const mid=Number(f.DB.sqlite.prepare('INSERT INTO messages(conversation_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)').run(a,owner,'assistant','Synthetic research',at).lastInsertRowid);
+ for(const id of ['research-fixture','studio-fixture'])f.DB.sqlite.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(id,owner,w,id,at);
+ f.DB.sqlite.prepare('INSERT INTO core_chat_research VALUES(?,?,?,?,?,?,?,?)').run(mid,owner,a,w,'research-fixture','studio-fixture','artifact-fixture','a'.repeat(64));
+ f.DB.sqlite.prepare('DELETE FROM messages WHERE id=?').run(mid);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_tasks').get().n,0);
+ assert.equal((await (await f.memory()).json()).items[0].content,marker);
+ assert.equal((await f.request('/api/conversations/'+a,{method:'DELETE'})).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,0);
+ assert.deepEqual(f.DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
 });
