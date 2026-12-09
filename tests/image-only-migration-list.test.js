@@ -110,7 +110,7 @@ test('reviewed 0012 then 0016 SQL applies locally with no synthetic billing obje
     const objects=db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','trigger','index')").all().map(x=>x.name);
     for(const needed of ['image_wallets','image_jobs','image_credit_ledger','image_reserve','image_reserve_debit','image_refund','image_grant','image_jobs_by_conversation'])
       assert.ok(objects.includes(needed),'Missing expected image schema object: '+needed);
-    assert.ok(!objects.some(name=>/^billing_|^duitku|^midtrans/.test(name)),'Generated image migration must not create billing objects');
+    assert.ok(!objects.some(name=>/^billing_|^dana_|^duitku|^midtrans/.test(name)),'Generated image migration must not create billing objects');
     assert.ok(db.prepare('PRAGMA table_info(image_jobs)').all().some(x=>x.name==='conversation_id'));
   } finally{db.close();}
 });
@@ -125,4 +125,11 @@ test('dedicated D1 image inventory workflow can only list, never apply or deploy
   assert.doesNotMatch(workflow,/^\s*(?:npx|wrangler)\b[^\n]*\brestore\b/m);
   assert.match(workflow,/environment: production/);
   assert.match(workflow,/permissions:\s+contents: read/);
+});
+
+test('DANA sandbox SQL cannot enter the image-only migration listing',()=>{
+  testRoot(root=>{
+    fs.appendFileSync(path.join(root,'migrations/0016_image_chat_history.sql'),'\nCREATE TABLE dana_sandbox_invoices(id TEXT);\n');
+    assert.throws(()=>prepareImageOnlyMigrationList({root}),/financial or synthetic billing SQL/);
+  });
 });
