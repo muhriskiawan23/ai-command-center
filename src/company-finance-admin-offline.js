@@ -34,6 +34,13 @@ export async function handleCompanyFinanceAdmin(request,env,{getSession,readProj
   const user=await getSession(request,env);
   const status=authorizeFinance({...input,userId:user?.id});if(status!==200)return deny(status);
   const quota=await limitAdmin(user.id);if(quota!==true)return deny(quota===false?429:503);
+  // Verify original session and current admin allowlist after async operations.
+  const currentAccess=async()=>{
+   const current=await getSession(request,env);
+   if(!current||current.id!==user.id)return 401;
+   return authorizeFinance({...input,enabled:env.BOR_COMPANY_FINANCE_ADMIN_ENABLED,adminIds:env.BOR_COMPANY_FINANCE_ADMIN_IDS,userId:current.id});
+  };
+  const admission=await currentAccess();if(admission!==200)return deny(admission);
   if(url.pathname==="/admin/finance/trial-balance.csv"){
    if(typeof readTrialBalance!=="function")return deny(503);
    const rows=await readTrialBalance();
@@ -46,6 +53,7 @@ export async function handleCompanyFinanceAdmin(request,env,{getSession,readProj
    }
    if(debit!==credit)return deny(503);
    const csv="mode,account,debit_micro_usd,credit_micro_usd\r\n"+rows.map(r=>"synthetic_projection_only,"+r.account+","+r.debit+","+r.credit).join("\r\n")+"\r\n";
+   const live=await currentAccess();if(live!==200)return deny(live);
    return new Response(csv,{status:200,headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=bor-trial-balance-synthetic.csv"}});
   }
   const snapshot=await readProjection();
@@ -58,8 +66,10 @@ export async function handleCompanyFinanceAdmin(request,env,{getSession,readProj
   if(url.pathname==="/admin/finance/report.csv"){
    const fields=["freeMicroUsd","basicMicroUsd","proMicroUsd","collectedMicroUsd","earnedMicroUsd","deferredMicroUsd"];
    const csv="mode,metric,amount_micro_usd\r\n"+fields.map(k=>"synthetic_projection_only,"+k+","+snapshot[k]).join("\r\n")+"\r\n";
+   const live=await currentAccess();if(live!==200)return deny(live);
    return new Response(csv,{status:200,headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=bor-finance-synthetic.csv"}});
   }
+  const live=await currentAccess();if(live!==200)return deny(live);
   return new Response(html,{status:200,headers:{...headers,"Content-Type":"text/html; charset=utf-8"}});
  }catch{return deny(503)}
 }
