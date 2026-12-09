@@ -100,3 +100,65 @@ test('claimed failure explicitly suppresses retry in streaming and preserves leg
  const legacy=await f.post('d42b341b-ffc1-4228-b098-d74e2142978d');
  assert.equal(legacy.status,502);assert.equal((await legacy.json()).code,'ai_error');
 });
+
+test('durable replay locates legacy mixed-case UUIDs without new provider dispatch',async t=>{
+ const f=fixture(t);f.success();
+ const mixed='F42b341B-fFc1-4228-B098-d74E2142978d';
+ f.env.BOR_CORE_DURABLE_CHAT_ADMISSION='false';
+ const initial=await f.post(mixed);assert.equal(initial.status,200);
+ const saved=await initial.json();assert.equal(saved.saved,true);
+ const count=f.calls();
+ f.env.BOR_CORE_DURABLE_CHAT_ADMISSION='true';
+ for(const key of [rid,rid.toUpperCase(),mixed]){
+  const replay=await f.post(key);assert.equal(replay.status,200);
+  const value=await replay.json();assert.equal(value.replayed,true);assert.equal(value.responseId,saved.responseId);
+ }
+ assert.equal(f.calls(),count);
+ const sessionHash=createHash('sha256').update(f.token).digest('hex');
+ assert.equal((await claimCoreChatAttempt(f.DB,{userId:'fixture-owner',requestId:rid,sessionHash})).status,'held');
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_attempt_claims').get().n,0);
+ const status=await worker.fetch(new Request('https://bor.example/api/core/chat/attempt-status?requestId='+rid,{headers:{Cookie:'__Host-borai_session='+f.token}}),f.env);
+ assert.equal((await status.json()).status,'saved');
+});
+test('historical case collisions fail closed rather than selecting one saved response',async t=>{
+ const f=fixture(t);f.success();f.env.BOR_CORE_DURABLE_CHAT_ADMISSION='false';
+ assert.equal((await f.post(rid)).status,200);
+ assert.equal((await f.post(rid.toUpperCase())).status,200);
+ const count=f.calls();
+ assert.equal(f.DB.sqlite.prepare("SELECT COUNT(*) n FROM messages WHERE user_id='fixture-owner' AND role='user'").get().n,2);
+ f.env.BOR_CORE_DURABLE_CHAT_ADMISSION='true';
+ const response=await f.post(rid);assert.equal(response.status,503);
+ const body=await response.json();assert.equal(body.code,'ai_provider_reconciliation_required');assert.equal(body.retryable,false);
+ assert.equal(f.calls(),count);
+ const status=await worker.fetch(new Request('https://bor.example/api/core/chat/attempt-status?requestId='+rid,{headers:{Cookie:'__Host-borai_session='+f.token}}),f.env);
+ assert.equal((await status.json()).status,'held');
+});
+test('new durable requests persist canonical UUID and replay alternate case',async t=>{
+ const f=fixture(t);f.success();assert.equal((await f.post(rid.toUpperCase())).status,200);
+ assert.equal(f.DB.sqlite.prepare("SELECT idempotency_key FROM messages WHERE role='user'").get().idempotency_key,rid);
+ const count=f.calls();assert.equal((await (await f.post(rid)).json()).replayed,true);assert.equal(f.calls(),count);
+});
+test('revoked exact session cannot receive a previously loaded saved replay',async t=>{
+ const f=fixture(t);f.success();assert.equal((await f.post()).status,200);
+ const count=f.calls(),prepare=f.DB.prepare;
+ let intercepted=0;
+ f.DB.prepare=sql=>{
+  const stmt=prepare(sql);
+  if(!sql.includes('request_content')||!sql.includes('COLLATE NOCASE'))return stmt;
+  return {...stmt,bind:(...args)=>{
+   const bound=stmt.bind(...args);
+   return {...bound,all:async()=>{
+    const result=await bound.all();
+    if(!intercepted++){
+     assert.equal(result.results.length,1);
+     const tokenHash=createHash('sha256').update(f.token).digest('hex');
+     assert.equal(Number(f.DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash).changes),1);
+    }
+    return result;
+   }};
+  }};
+ };
+ const response=await f.post();assert.equal(intercepted,1);assert.equal(response.status,401);
+ assert.equal(f.calls(),count);
+ assert.ok(!(await response.text()).includes('Tetes air jatuh'));
+});

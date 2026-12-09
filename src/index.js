@@ -1608,16 +1608,26 @@ async function readJsonBody(request) {
 async function findSavedChatRequest(env, user, requestId, expectedMessage) {
   if (!env.DB || !user || !requestId) return null;
   try {
-    const row = await env.DB.prepare(
-      "SELECT u.conversation_id, u.content AS request_content, a.id AS response_id, a.content AS response, a.links_json AS links_json FROM messages u " +
+    const canonical = env.BOR_CORE_DURABLE_CHAT_ADMISSION === "true";
+    const statement = env.DB.prepare(
+      "SELECT u.conversation_id, u.role AS request_role, u.content AS request_content, a.id AS response_id, a.content AS response, a.links_json AS links_json FROM messages u " +
       // D1 batch writes the user+assistant pair atomically. Only the very next
       // message for this owner/conversation can be the saved reply. Never
       // attach a later unrelated assistant to a stranded user request.
       "LEFT JOIN messages a ON a.id = (SELECT MIN(next.id) FROM messages next " +
       "WHERE next.conversation_id = u.conversation_id AND next.user_id = u.user_id AND next.id > u.id) " +
       "AND a.role = 'assistant' " +
-      "WHERE u.user_id = ? AND u.idempotency_key = ? ORDER BY u.id ASC LIMIT 1"
-    ).bind(user.id, requestId).first();
+      "WHERE u.user_id = ? AND u.idempotency_key = ?" +
+      (canonical ? " COLLATE NOCASE ORDER BY u.id ASC LIMIT 2" : " ORDER BY u.id ASC LIMIT 1")
+    ).bind(user.id, canonical ? requestId.toLowerCase() : requestId);
+    let row;
+    if (canonical) {
+      const result = await statement.all();
+      if (result?.success !== true || !Array.isArray(result.results)) throw new Error("chat_replay_read_unavailable");
+      if (result.results.length > 1) return { ambiguous: true };
+      row = result.results[0];
+      if (row && row.request_role !== "user") return { ambiguous: true };
+    } else row = await statement.first();
     if (!row) return null;
     // Reusing a stable request ID for different content must never silently
     // replay an unrelated answer or bypass the original prompt context.
@@ -2055,7 +2065,14 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (isConfidentialityRequest(message, user ? [] : clientHistory.history)) return policyReply();
       if (user && body.requestId) {
         try {
+          const canonical = env.BOR_CORE_DURABLE_CHAT_ADMISSION === "true";
+          if (canonical) body.requestId = body.requestId.toLowerCase();
           const saved = await findSavedChatRequest(env, user, body.requestId, message);
+          if (saved && !(await activeChatSessionHash(request, env, user.id))) return authRequiredResponse();
+          if (saved?.ambiguous || (canonical && saved?.incomplete)) return json({
+            error: "Catatan permintaan sebelumnya belum dapat dipastikan. Jangan kirim ulang secara otomatis.",
+            code: "ai_provider_reconciliation_required", retryable: false, stage: "ai_generation"
+          }, 503);
           if (saved?.conflict) return json({ error: "ID permintaan sudah digunakan untuk pesan berbeda.", code: "chat_request_id_conflict" }, 409);
           if (saved?.incomplete) return json({ error: "Permintaan sebelumnya belum memiliki pasangan jawaban tersimpan. Muat ulang riwayat sebelum mengulang.", code: "chat_turn_incomplete" }, 409);
           if (saved) return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
@@ -2553,7 +2570,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             if (body.requestId) {
               try {
                 const saved = await activeChatSessionHash(request, env, user.id) ? await findSavedChatRequest(env, user, body.requestId, message) : null;
-                if (saved && !saved.incomplete && !saved.conflict && await activeChatSessionHash(request, env, user.id)) {
+                if (saved && !saved.incomplete && !saved.conflict && !saved.ambiguous && await activeChatSessionHash(request, env, user.id)) {
                   await refundUsage(env, usage.day, usage.charges);
                   return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
                 }

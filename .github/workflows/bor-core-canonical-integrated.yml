@@ -1,0 +1,154 @@
+name: BOR AI canonical integrated candidate evidence (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-chat-canonical-reconciliation-20261209]
+    paths: [.github/workflows/bor-core-canonical-integrated.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [b4b5a3c9bcbd58c43307eb7d26543df9fa50d268]
+    env:
+      EXPECTED_HEAD: ${{ matrix.candidate }}
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Verify pinned source and install locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          [[ -z "$(git status --porcelain)" ]]
+          npm ci
+      - name: Generate isolated config, dry-run build and scan artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/prepare-v3-app-staging.mjs
+          [[ ! -e .wrangler/deploy ]]
+          npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false --config wrangler.v3-app-staging.generated.jsonc --outdir .wrangler/deploy
+          [[ -d .wrangler/deploy ]]
+          [[ -n "$(find .wrangler/deploy -type f -name '*.js' -print -quit)" ]]
+          [[ -z "$(find .wrangler/deploy ! -type f ! -type d -print -quit)" ]]
+          node scripts/security-secret-audit.mjs --history --build
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          import {classify} from './scripts/security-secret-audit.mjs';
+          const text=readFileSync('wrangler.v3-app-staging.generated.jsonc','utf8');
+          const config=JSON.parse(text);
+          assert.equal(classify(text).length,0,'recognized credential pattern in generated config');
+          assert.equal(config.name,'bor-ai-v3-app-staging');
+          assert.equal(config.workers_dev,false);
+          assert.equal(config.preview_urls,false);
+          assert.equal(config.ai,undefined);
+          assert.equal(config.triggers,undefined);
+          assert.equal(config.vars.BOR_CORE_OPENAI_RECOVERY_READ_ENABLED,'false');
+          assert.equal(config.vars.BOR_CORE_RECOVERY_PILOT_ENABLED,'false');
+          assert.equal(config.vars.BOR_TEXT_AI_DAILY_USD_LIMIT,'0');
+          assert.equal(config.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'0');
+          assert.notEqual(config.vars.BOR_CORE_DURABLE_CHAT_ADMISSION,'true');
+          assert.notEqual(config.vars.BOR_CORE_STRICT_PROVIDER_DISPATCH,'true');
+          console.log('Generated config: redacted credential-pattern scan and default-off checks PASS.');
+          NODE
+          git diff --quiet HEAD -- src/ public/ wrangler.jsonc
+          [[ -z "$(git ls-files --others --exclude-standard -- public/ src/)" ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          printf 'Exact candidate %s build and scan PASS\n' "$EXPECTED_HEAD"
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_HEAD: b4b5a3c9bcbd58c43307eb7d26543df9fa50d268
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b4b5a3c9bcbd58c43307eb7d26543df9fa50d268
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Full repository regression on pinned candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          npm ci
+          npm test
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      EXPECTED_HEAD: b4b5a3c9bcbd58c43307eb7d26543df9fa50d268
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b4b5a3c9bcbd58c43307eb7d26543df9fa50d268
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Browser matrix on isolated local Worker and synthetic providers
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+      - name: Retain browser diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: consolidated-browser-diagnostics-${{ env.EXPECTED_HEAD }}
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 1
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: b4b5a3c9bcbd58c43307eb7d26543df9fa50d268
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b4b5a3c9bcbd58c43307eb7d26543df9fa50d268
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Verify candidate and release isolation
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          [[ -z "$(git status --porcelain)" ]]
+          node --test tests/core-release-isolation.test.js
+      - name: Install pinned local Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/bor-native" --no-save --no-package-lock wrangler@4.165.0
+      - name: Native local Workerd and D1 restart recovery
+        run: BOR_LOCAL_WRANGLER="$RUNNER_TEMP/bor-native/node_modules/.bin/wrangler" node tools/recovery/billing-native-local.mjs
