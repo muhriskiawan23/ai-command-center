@@ -11,7 +11,7 @@ export function inspectEvidence(run,rows){
  for(let i=0;i<rows.length;i++){
   const r=rows[i], [name,code]=expected[i];
   if(!r||r.seq!==i+1||r.run_id!==run.run_id||r.name!==name||r.expected!==code||!id(r.reference,25)||!['claimed','passed','review'].includes(r.state))return report('invalid');
-  if(i===1?r.reference!==rows[0].reference:seen.has(r.reference))return report('invalid');seen.add(r.reference);
+  if(seen.has(r.reference))return report('invalid');seen.add(r.reference);
   if(r.state==='passed'&&(r.http_status!==Number(code.slice(0,3))||r.response_code!==code))return report('invalid');
   if(r.state==='claimed'&&(r.http_status!==null||r.response_code!==null))return report('invalid');
   if(r.state==='review'&&(r.http_status!==null&&(!Number.isInteger(r.http_status)||r.http_status<100||r.http_status>599)||r.response_code!==null&&(typeof r.response_code!=='string'||!/^\d{7}$/.test(r.response_code))))return report('invalid');

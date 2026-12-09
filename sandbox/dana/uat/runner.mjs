@@ -32,22 +32,42 @@ export async function run(env,{send=fetch,clock=Date.now}={}){
  if(claim?.meta?.changes!==1)return 'already_claimed';
  const read=()=>db.prepare('SELECT run_id,started_ms,state FROM dana_uat_run_v1 WHERE slot=1').first();
  const saved=await read();if(saved?.run_id!==c.run||saved.started_ms!==started||saved.state!=='claimed')return 'blocked';
- const ref=()=>crypto.randomUUID().replaceAll('-','').slice(0,25),first=ref(),expiry=iso(started+600000);
- const scenarios=[['CreateOrderRedirect','2005400',first],['CreateOrderInconsistentRequest','4045418',first],['CreateOrderInvalidFieldFormat','4005401',ref()],['CreateOrderInvalidMandatoryField','4005402',ref()],['CreateOrderUnauthorized','4015400',ref()]];
+ const ref=()=>crypto.randomUUID().replaceAll('-','').slice(0,25),expiry=iso(started+600000);
+ const scenarios=[['CreateOrderRedirect','2005400',ref()],['CreateOrderInconsistentRequest','4045418',ref()],['CreateOrderInvalidFieldFormat','4005401',ref()],['CreateOrderInvalidMandatoryField','4005402',ref()],['CreateOrderUnauthorized','4015400',ref()]];
+ if(new Set(scenarios.map(x=>x[2])).size!==5)return 'blocked';
  for(let i=0;i<scenarios.length;i++){
   const [name,expected,reference]=scenarios[i];if(clock()>=c.end)break;
-  const body={partnerReferenceNo:reference,merchantId:c.merchant,amount:{value:i===1?'11000.00':i===2?'10000':'10000.00',currency:'IDR'},externalStoreId:c.shop,validUpTo:expiry,urlParams:[{url:ORIGIN+'/checkout/return',type:'PAY_RETURN',isDeeplink:'N'},{url:ORIGIN+'/v1.0/debit/notify',type:'NOTIFICATION',isDeeplink:'N'}],additionalInfo:{order:{orderTitle:'BOR AI sandbox UAT',scenario:'REDIRECT'},mcc:c.mcc,envInfo:{sourcePlatform:'IPG',terminalType:'SYSTEM',orderTerminalType:'WEB'}}};
-  const raw=JSON.stringify(body),ts=iso(clock()),message=crypto.randomUUID();
-  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(raw))),x=>x.toString(16).padStart(2,'0')).join('');
-  const sig=new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',c.key,enc.encode('POST:'+PATH+':'+digest+':'+ts)));
-  const headers={'Content-Type':'application/json',Accept:'application/json','X-TIMESTAMP':ts,'X-SIGNATURE':btoa(String.fromCharCode(...sig)),'X-PARTNER-ID':c.client,'X-EXTERNAL-ID':message,'CHANNEL-ID':c.channel,ORIGIN};
-  if(i===3)delete headers['X-TIMESTAMP'];if(i===4)headers['X-SIGNATURE']=btoa(String.fromCharCode(...new Uint8Array(256)));
+  const body={partnerReferenceNo:reference,merchantId:c.merchant,amount:{value:i===1?'1.00':i===2?'1500':i>=3?'15000.00':'1.00',currency:'IDR'},externalStoreId:i===0?c.shop:'',validUpTo:expiry,urlParams:[{url:ORIGIN+'/checkout/return',type:'PAY_RETURN',isDeeplink:'N'},{url:ORIGIN+'/v1.0/debit/notify',type:'NOTIFICATION',isDeeplink:'N'}],additionalInfo:{order:{orderTitle:'BOR AI sandbox UAT',scenario:i===0?'REDIRECT':'API'},mcc:c.mcc,envInfo:{sourcePlatform:'IPG',terminalType:'SYSTEM',orderTerminalType:'WEB'}}};
+  if(i>0)body.payOptionDetails=[{payMethod:i>=3?'VIRTUAL_ACCOUNT':'BALANCE',payOption:i>=3?'VIRTUAL_ACCOUNT_BRI':'',transAmount:{...body.amount}}];
   const w=await db.prepare("INSERT INTO dana_uat_case_v1(seq,run_id,name,reference,expected,state) VALUES(?,?,?,?,?,'claimed')").bind(i+1,c.run,name,reference,expected).run();
   if(w?.meta?.changes!==1)break;
   const evidence=await db.prepare('SELECT * FROM dana_uat_case_v1 WHERE seq=? AND run_id=?').bind(i+1,c.run).first();
   if(evidence?.name!==name||evidence.reference!==reference||evidence.expected!==expected||evidence.state!=='claimed'||clock()>=c.end)break;
-  let status=null,code=null,passed=false;const controller=new AbortController();let timer;
-  try{const task=async()=>{const r=await send(API+PATH,{method:'POST',headers,body:raw,redirect:'error',signal:controller.signal});check(r instanceof Response&&!r.redirected&&r.url===API+PATH);const data=await bounded(r);const code=typeof data?.responseCode==='string'&&/^\d{7}$/.test(data.responseCode)?data.responseCode:null;let passed=code===expected&&r.status===Number(expected.slice(0,3));if(i===0)passed=passed&&data.partnerReferenceNo===reference&&id(data.referenceNo,64)&&typeof data.webRedirectUrl==='string'&&data.webRedirectUrl.startsWith('https://');return {status:r.status,code,passed:!!passed};};({status,code,passed}=await Promise.race([task(),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('timeout'));},Math.max(1,Math.min(8000,c.end-clock())));})]));}catch{}finally{clearTimeout(timer);controller.abort();}
+  // Each case is durably claimed before any request. Conflict uses two requests
+  // under one immutable claim; no retries, even if the seed response is uncertain.
+  async function attempt(payload,expectedCode,{seed=false}={}){
+   let status=null,code=null,passed=false;const controller=new AbortController();let timer;
+   try{check(clock()<c.end);const raw=JSON.stringify(payload),ts=iso(clock()),message=crypto.randomUUID();
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(raw))),x=>x.toString(16).padStart(2,'0')).join('');
+    const sig=new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',c.key,enc.encode('POST:'+PATH+':'+digest+':'+ts)));
+    const headers={'Content-Type':'application/json',Accept:'application/json','X-TIMESTAMP':ts,'X-SIGNATURE':btoa(String.fromCharCode(...sig)),'X-PARTNER-ID':c.client,'X-EXTERNAL-ID':message,'CHANNEL-ID':c.channel,ORIGIN};
+    if(i===3)headers['X-TIMESTAMP']='';if(i===4)headers['X-SIGNATURE']=btoa(String.fromCharCode(...new Uint8Array(256)));
+    check(clock()<c.end);
+    const task=async()=>{const r=await send(API+PATH,{method:'POST',headers,body:raw,redirect:'error',signal:controller.signal});check(r instanceof Response&&!r.redirected&&r.url===API+PATH);const data=await bounded(r);const code=typeof data?.responseCode==='string'&&/^\d{7}$/.test(data.responseCode)?data.responseCode:null;let passed=code===expectedCode&&r.status===Number(expectedCode.slice(0,3));if(i===0||seed)passed=passed&&data.partnerReferenceNo===reference&&id(data.referenceNo,64);if(i===0)passed=passed&&typeof data.webRedirectUrl==='string'&&data.webRedirectUrl.startsWith('https://');if(!seed&&(i===1||i===2))passed=passed&&data.partnerReferenceNo===reference;return {status:r.status,code,passed:!!passed};};
+    ({status,code,passed}=await Promise.race([task(),new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('timeout'));},Math.max(1,Math.min(8000,c.end-clock())));})]));
+   }catch{}finally{clearTimeout(timer);controller.abort();}return {status,code,passed};
+  }
+  let outcome;
+  if(i===1){
+   const seed=await attempt(body,'2005400',{seed:true});
+   if(!seed.passed){outcome={...seed,passed:false};}
+   else{
+    // DANA's official scenario allows time for the first order to become visible.
+    if(clock()+2000>=c.end)outcome={status:null,code:null,passed:false};
+    else {await new Promise(resolve=>setTimeout(resolve,2000));body.amount.value='10000.00';body.payOptionDetails[0].transAmount.value='10000.00';outcome=await attempt(body,expected);}
+   }
+  }else outcome=await attempt(body,expected);
+  const {status,code,passed}=outcome;
   const state=passed?'passed':'review';const done=await db.prepare("UPDATE dana_uat_case_v1 SET state=?,http_status=?,response_code=? WHERE seq=? AND run_id=? AND state='claimed'").bind(state,status,code,i+1,c.run).run();
   const confirmed=await db.prepare('SELECT * FROM dana_uat_case_v1 WHERE seq=? AND run_id=?').bind(i+1,c.run).first();
   if(done?.meta?.changes!==1||confirmed?.state!==state||confirmed?.http_status!==status||confirmed?.response_code!==code||!passed)break;
