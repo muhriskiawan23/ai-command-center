@@ -12,7 +12,8 @@ const DANA_SANDBOX_PROVIDER_PUBLIC_KEY = [
  '-----END PUBLIC KEY-----'
 ].join('\n');
 const validId=(s,n)=>typeof s==='string'&&s.length>=1&&s.length<=n&&/^[A-Za-z0-9._-]+$/.test(s);
-const fields=Object.freeze(['DANA_SANDBOX_ENVIRONMENT','DANA_SANDBOX_MERCHANT_ID','DANA_SANDBOX_CLIENT_ID','DANA_SANDBOX_PRIVATE_KEY','DANA_SANDBOX_CHANNEL_ID','DANA_SANDBOX_HOSTED_MCC','DANA_SANDBOX_QRIS_STORE_ID']);
+const commonFields=Object.freeze(['DANA_SANDBOX_ENVIRONMENT','DANA_SANDBOX_MERCHANT_ID','DANA_SANDBOX_CLIENT_ID','DANA_SANDBOX_PRIVATE_KEY','DANA_SANDBOX_CHANNEL_ID']);
+const hostedField='DANA_SANDBOX_HOSTED_MCC',qrisField='DANA_SANDBOX_QRIS_STORE_ID';
 function privatePem(value){
  if(typeof value!=='string'||value.length>4096)throw new Error('Invalid sandbox key');
  const s=value.trim();
@@ -26,22 +27,26 @@ function rejected(missing,invalid){
  return Object.freeze({ready:false,missing:Object.freeze(missing),invalid:Object.freeze(invalid),authorization:'not_granted'});
 }
 // Snapshot only explicit fields; never serialize env or output key material.
-export async function loadDanaSandboxConfiguration(env){
+export async function loadDanaSandboxConfiguration(env,mode='both'){
+ if(!['both','hosted','qris'].includes(mode))return rejected([],['mode']);
+ const hosted=mode!=='qris',qris=mode!=='hosted';
+ const fields=[...commonFields,...(hosted?[hostedField]:[]),...(qris?[qrisField]:[])];
  const e={};
  try{for(const field of fields)e[field]=env?.[field];}catch{return rejected([],['environment_read_failed']);}
  const missing=fields.filter(k=>e[k]===undefined||e[k]===null||e[k]==='');
  if(missing.length)return rejected(missing,[]);
  const invalid=[];
  if(e.DANA_SANDBOX_ENVIRONMENT!=='sandbox')invalid.push('DANA_SANDBOX_ENVIRONMENT');
- for(const [field,max] of [['DANA_SANDBOX_MERCHANT_ID',64],['DANA_SANDBOX_CLIENT_ID',36],['DANA_SANDBOX_CHANNEL_ID',5],['DANA_SANDBOX_QRIS_STORE_ID',64]])if(!validId(e[field],max))invalid.push(field);
- if(typeof e.DANA_SANDBOX_HOSTED_MCC!=='string'||!/^\d{4}$/.test(e.DANA_SANDBOX_HOSTED_MCC))invalid.push('DANA_SANDBOX_HOSTED_MCC');
+ for(const [field,max] of [['DANA_SANDBOX_MERCHANT_ID',64],['DANA_SANDBOX_CLIENT_ID',36],['DANA_SANDBOX_CHANNEL_ID',5]])if(!validId(e[field],max))invalid.push(field);
+ if(hosted&&(typeof e[hostedField]!=='string'||!/^\d{4}$/.test(e[hostedField])))invalid.push(hostedField);
+ if(qris&&!validId(e[qrisField],64))invalid.push(qrisField);
  if(invalid.length)return rejected([],invalid);
  let merchantKey,providerKey;
  try{merchantKey=await importDanaMerchantPrivateKey(privatePem(e.DANA_SANDBOX_PRIVATE_KEY));}
  catch{return rejected([],['DANA_SANDBOX_PRIVATE_KEY']);}
  try{providerKey=await importDanaProviderPublicKey(DANA_SANDBOX_PROVIDER_PUBLIC_KEY);}
  catch{return rejected([],['official_sandbox_provider_key']);}
- const config=Object.freeze({environment:'sandbox',merchantId:e.DANA_SANDBOX_MERCHANT_ID,clientId:e.DANA_SANDBOX_CLIENT_ID,channelId:e.DANA_SANDBOX_CHANNEL_ID,hostedMcc:e.DANA_SANDBOX_HOSTED_MCC,qrisStoreId:e.DANA_SANDBOX_QRIS_STORE_ID,merchantKey,providerKey});
+ const config=Object.freeze({environment:'sandbox',merchantId:e.DANA_SANDBOX_MERCHANT_ID,clientId:e.DANA_SANDBOX_CLIENT_ID,channelId:e.DANA_SANDBOX_CHANNEL_ID,mode,...(hosted?{hostedMcc:e[hostedField]}:{}),...(qris?{qrisStoreId:e[qrisField]}:{}),merchantKey,providerKey});
  // Non-enumerable capability, deliberately inaccessible in JSON.stringify.
  // Server code may consume it; never forward the object to clients.
  return Object.freeze(Object.defineProperty({ready:true,authorization:'not_granted'},'config',{value:config,enumerable:false}));

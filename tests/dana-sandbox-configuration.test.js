@@ -37,3 +37,29 @@ test('reject malformed, public, wrong size and PKCS1 keys; never leak failed inp
   assert.deepEqual(r,{ready:false,missing:[],invalid:['DANA_SANDBOX_PRIVATE_KEY'],authorization:'not_granted'});
  }
 });
+
+test('hosted-only readiness does not require or read QRIS store metadata',async()=>{
+ const {DANA_SANDBOX_QRIS_STORE_ID,...hosted}=env;
+ Object.defineProperty(hosted,'DANA_SANDBOX_QRIS_STORE_ID',{get(){throw Error('must not read QRIS metadata')}});
+ const r=await loadDanaSandboxConfiguration(hosted,'hosted');
+ assert.equal(r.ready,true);assert.equal(r.config.mode,'hosted');assert.equal(r.config.hostedMcc,'5814');assert.equal(Object.hasOwn(r.config,'qrisStoreId'),false);
+ assert.deepEqual((await loadDanaSandboxConfiguration({...env,DANA_SANDBOX_QRIS_STORE_ID:undefined})).missing,['DANA_SANDBOX_QRIS_STORE_ID']);
+ assert.deepEqual(JSON.parse(JSON.stringify(r)),{ready:true,authorization:'not_granted'});
+});
+test('QRIS-only readiness does not require or read hosted MCC',async()=>{
+ const {DANA_SANDBOX_HOSTED_MCC,...qris}=env;
+ Object.defineProperty(qris,'DANA_SANDBOX_HOSTED_MCC',{get(){throw Error('must not read hosted metadata')}});
+ const r=await loadDanaSandboxConfiguration(qris,'qris');
+ assert.equal(r.ready,true);assert.equal(r.config.mode,'qris');assert.equal(r.config.qrisStoreId,'synthetic-store');assert.equal(Object.hasOwn(r.config,'hostedMcc'),false);
+ assert.deepEqual((await loadDanaSandboxConfiguration({...env,DANA_SANDBOX_HOSTED_MCC:undefined})).missing,['DANA_SANDBOX_HOSTED_MCC']);
+});
+test('explicit product modes still require common secrets and their own metadata; invalid mode fails closed',async()=>{
+ for(const mode of ['hosted','qris']){
+  assert.deepEqual((await loadDanaSandboxConfiguration({...env,DANA_SANDBOX_PRIVATE_KEY:undefined},mode)).missing,['DANA_SANDBOX_PRIVATE_KEY']);
+  assert.equal((await loadDanaSandboxConfiguration({...env,DANA_SANDBOX_ENVIRONMENT:'production'},mode)).ready,false);
+ }
+ assert.deepEqual((await loadDanaSandboxConfiguration({...env,DANA_SANDBOX_HOSTED_MCC:'bad'},'hosted')).invalid,['DANA_SANDBOX_HOSTED_MCC']);
+ assert.deepEqual((await loadDanaSandboxConfiguration({...env,DANA_SANDBOX_QRIS_STORE_ID:'bad/store'},'qris')).invalid,['DANA_SANDBOX_QRIS_STORE_ID']);
+ assert.deepEqual((await loadDanaSandboxConfiguration(env,'unknown')).invalid,['mode']);
+ assert.equal((await loadDanaSandboxConfiguration(env)).config.mode,'both');
+});
