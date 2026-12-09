@@ -418,6 +418,13 @@ function addCoreJournalDetail(item,task,active){
         line.textContent=(index+1)+". "+coreCapabilityLabels[step.capability]+" — "+coreJournalLabels[step.status];
         fragment.append(line);
       });
+      if(detail.steps.some(step=>step.capability==="agent")){
+        const note=document.createElement("span");note.style.display="block";
+        note.textContent=detail.status==="reconciliation_required"
+          ?"Hasil Agent belum dapat dipastikan. Jangan jalankan ulang sebelum rekonsiliasi."
+          :"Status Agent tercatat dalam jurnal. Tampilan ini tidak memberikan izin eksekusi.";
+        fragment.append(note);
+      }
       stepsView.replaceChildren(fragment);
       output.textContent="Status tercatat: "+coreJournalLabels[detail.status]+" · "+detail.steps.length+" langkah";
       if(task.kind==="journal")item.querySelector("strong").textContent=task.capabilities.map(cap=>coreCapabilityLabels[cap]).join(" → ")+" — "+coreJournalLabels[detail.status];

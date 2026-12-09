@@ -22,7 +22,8 @@ const token=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Arra
 const fixtureTables=['users','sessions','conversations','messages','core_workspaces','core_tasks','core_chat_workspace_memories','core_studio_reports','core_automation_schedules','daily_usage','core_chat_workspace_memory_settings','core_research_evidence','core_automation_consents','core_automation_occurrences','core_automation_consent_receipts','core_automation_consent_proposals'];
 const count=async(db,table)=>{assert(fixtureTables.includes(table),'invalid_table');return (await stmt(db,'SELECT COUNT(*) n FROM '+table).first()).n};
 function confirmed(r,n){return r?.success===true&&r.meta?.changes===n}
-export async function runScenario(db){
+export async function runScenario(db,{localContinuation=null}={}){
+ if(localContinuation!==null&&typeof localContinuation!=='function')throw Error('invalid_local_continuation');
  const cases=[];const pass=(ok,name)=>{assert(ok,name);cases.push(name)};
  const at=Math.floor(Date.now()/1000),keys=[token(),token()],hashes=await Promise.all(keys.map(sha256Hex));
  // Refuse any previous users/history; dedicated fresh fixture only.
@@ -98,6 +99,10 @@ export async function runScenario(db){
  pass((await call('revoke',{workspaceId:scope,scheduleId:schedule,expectedVersion:1})).status===200,'actual_tick_schedule_revoked');
  await tick();
  pass((await occurrences()).n===1&&aiCalls===prior&&searchCalls===1,'actual_tick_no_external_dispatch');
+ if(localContinuation){
+  await localContinuation(Object.freeze({db,scope:Object.freeze({userId:owner,workspaceId:scope}),sessionHash:hashes[0],request}));
+  pass(aiCalls===prior&&searchCalls===1,'local_continuation_no_additional_provider_dispatch');
+ }
  const end=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[0],owner).run();
  pass(confirmed(end,1)&&(await request(memory)).status===401,'revoked_session_denied');
  // The returned evidence is only delivered if finally verifies the cleanup.

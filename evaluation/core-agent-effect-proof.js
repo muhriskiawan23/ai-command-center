@@ -7,15 +7,20 @@ const time=x=>Number.isSafeInteger(x)&&x>=0;
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const where='user_id=? AND workspace_id=? AND task_id=?';
 export function readAgentEffectProof(db,state,p,approvalId,receiptRef,revision,finalized=false){
-   const proposalDigest=agentApprovalProposalDigest(p),keys=[p.userId,p.workspaceId,p.taskId];
+   const keys=[p.userId,p.workspaceId,p.taskId];
+   const row=db.prepare('SELECT proposal_digest,issued_at,expires_at,consumed_at FROM core_action_approvals WHERE '+where+' AND approval_id=?').get(...keys,approvalId);
+   const head=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
+   const allEvents=db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys);
+   return deriveAgentEffectProof(state,p,approvalId,receiptRef,revision,{row,head,allEvents},finalized);
+}
+// Pure proof derivation shared by synchronous SQLite and asynchronous D1 snapshots.
+export function deriveAgentEffectProof(state,p,approvalId,receiptRef,revision,{row,head,allEvents},finalized=false){
+   const proposalDigest=agentApprovalProposalDigest(p);
    assertGenericJournalTask(state);
    const step=state.steps.find(s=>s.id===p.stepId);
    if(state.revision!==revision||step?.capability!=='agent'||step.action!==p.action||step.approvalRef!==approvalId||step.runId!==p.runId||step.admissionRef!==p.admissionRef)return null;
-   const row=db.prepare('SELECT proposal_digest,issued_at,expires_at,consumed_at FROM core_action_approvals WHERE '+where+' AND approval_id=?').get(...keys,approvalId);
    if(!row||row.proposal_digest!==proposalDigest||![row.issued_at,row.expires_at,row.consumed_at].every(time)||row.consumed_at<row.issued_at||row.consumed_at>=row.expires_at)return null;
-   const head=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE '+where).get(...keys);
-   if(head.revision!==state.revision+(finalized?1:0))return null;
-   const allEvents=db.prepare('SELECT revision,event_id,event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys);
+   if(!head||head.revision!==state.revision+(finalized?1:0))return null;
    const events=finalized?allEvents.slice(0,-1):allEvents;
    if(events.length!==state.revision)return null;
    let before=createTaskState(p.taskId,{steps:JSON.parse(head.plan_json)});
