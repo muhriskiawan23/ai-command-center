@@ -1,3 +1,4 @@
+import {projectFunding,projectCashStatement} from './company-management-report.js';
 import {projectSubscriptionFinance} from './company-finance-projection-offline.js';
 // Dedicated, synthetic database only. Never use this adapter for real customer data.
 export async function openCompanyFinanceFixture(env){
@@ -112,4 +113,18 @@ export async function readFixtureTrialBalance(db){
  });
  if(debit!==credit)throw Error('unbalanced journal');
  return result;
+}
+
+// All management report inputs share one read transaction in the isolated DB.
+export async function readCompanyManagement(db,now){
+ const r=await db.batch([
+  ...reportStatements(db,now),
+  db.prepare('SELECT CAST(cap_micro_usd AS TEXT) cap,CAST(credit_liability AS TEXT) liability,CAST(pending_exposure AS TEXT) pending,CAST(recorded_cost AS TEXT) cost,CAST(headroom_micro_usd AS TEXT) headroom,CAST(overrun_micro_usd AS TEXT) overrun FROM company_funding_exposure_fixture'),
+  db.prepare('SELECT reference,incurred_ms,kind,CAST(micro_usd AS TEXT) amount FROM company_cash_movement_fixture WHERE incurred_ms<=? ORDER BY incurred_ms,reference LIMIT 10001').bind(now)
+ ]);
+ if(!Array.isArray(r)||r.length!==4||r.some(x=>x?.success!==true||!Array.isArray(x.results))||r[2].results.length!==1)throw Error('management unavailable');
+ const snapshot=decodeReport(r.slice(0,2),now),funding=projectFunding(r[2].results[0]);
+ // Funding is a current lifetime envelope, never a historical reconstruction.
+ if(BigInt(funding.cost)!==BigInt(snapshot.freeMicroUsd)+BigInt(snapshot.basicMicroUsd)+BigInt(snapshot.proMicroUsd))throw Error('funding cutoff mismatch');
+ return {mode:'synthetic_management',asOfMs:now,funding,cash:projectCashStatement(snapshot,r[3].results),providerInvoiceVerified:false};
 }
