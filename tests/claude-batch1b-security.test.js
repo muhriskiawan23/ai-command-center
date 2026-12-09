@@ -42,10 +42,19 @@ test("Batch 1b: actual Worker local HTTP denies foreign conversation reads, edit
     for(const origin of [null,"null","https://evil.example",app.url+".evil.example",app.url.replace("http:","https:")]){
       for(const method of ["PATCH","DELETE","POST","PUT"]){
         const res=await api(app,alice,"/api/conversations/"+C,{method,origin,...(method==="DELETE"?{}:{body:{title:"changed"}})});
-        assert.equal(res.status,403,method+" "+origin);
+        // Dispatcher returns 405 for unsupported conversation methods before the
+        // handler's Origin guard. Actual supported mutations must return 403.
+        assert.equal(res.status,["POST","PUT"].includes(method)?405:403,method+" "+origin);
         assert.deepEqual(snapshot(app.db),before);
       }
+      const chat=await api(app,alice,"/api/chat",{method:"POST",origin,body:{message:"Synthetic request",conversationId:C}});
+      assert.equal(chat.status,403,"chat POST "+origin);
+      assert.deepEqual(snapshot(app.db),before);
+      const memory=await api(app,alice,"/api/memory/settings",{method:"PUT",origin,body:{enabled:true}});
+      assert.equal(memory.status,403,"memory PUT "+origin);
+      assert.equal(app.db.sqlite.prepare("SELECT COUNT(*) n FROM user_settings WHERE user_id=?").get(A.id).n,0);
     }
+    assert.equal(app.aiCalls.length,0);
     const patch=await api(app,alice,"/api/conversations/"+C,{method:"PATCH",body:{title:"Allowed title",id:"other-conversation",user_id:B.id,owner:B.id,"title=1--":true}});
     assert.equal(patch.status,200);
     const after=snapshot(app.db);
