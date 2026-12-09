@@ -93,3 +93,17 @@ CREATE TRIGGER company_receipt_fixture_no_delete BEFORE DELETE ON company_subscr
 CREATE TRIGGER company_receipt_fixture_no_replace BEFORE INSERT ON company_subscription_receipt_fixture
 WHEN EXISTS(SELECT 1 FROM company_subscription_receipt_fixture WHERE order_id=NEW.order_id OR receipt_ref=NEW.receipt_ref)
 BEGIN SELECT RAISE(ABORT,'duplicate fixture'); END;
+
+-- Daily cumulative reporting checkpoint, not a posted accounting journal or a statutory statement.
+CREATE TABLE company_finance_daily_checkpoint (
+ cutoff_ms INTEGER PRIMARY KEY CHECK(cutoff_ms>=0 AND cutoff_ms<=253402300799999 AND (cutoff_ms+25200000)%86400000=0),
+ snapshot_json TEXT NOT NULL CHECK(json_valid(snapshot_json)),
+ CHECK(json_extract(snapshot_json,'$.asOfMs') IS cutoff_ms),
+ CHECK(json_extract(snapshot_json,'$.mode') IS 'synthetic_projection_only')
+) STRICT;
+CREATE TRIGGER company_checkpoint_no_update BEFORE UPDATE ON company_finance_daily_checkpoint BEGIN SELECT RAISE(ABORT,'immutable checkpoint'); END;
+CREATE TRIGGER company_checkpoint_no_delete BEFORE DELETE ON company_finance_daily_checkpoint BEGIN SELECT RAISE(ABORT,'immutable checkpoint'); END;
+CREATE TRIGGER company_checkpoint_no_replace BEFORE INSERT ON company_finance_daily_checkpoint
+WHEN EXISTS(SELECT 1 FROM company_finance_daily_checkpoint WHERE cutoff_ms=NEW.cutoff_ms)
+BEGIN SELECT CASE WHEN EXISTS(SELECT 1 FROM company_finance_daily_checkpoint WHERE cutoff_ms=NEW.cutoff_ms AND snapshot_json=NEW.snapshot_json)
+ THEN RAISE(IGNORE) ELSE RAISE(ABORT,'checkpoint changed: reconciliation required') END; END;
