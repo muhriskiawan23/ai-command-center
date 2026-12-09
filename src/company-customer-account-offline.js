@@ -32,9 +32,11 @@ export async function handleOwnCompanyAccount(request,env,{getSession,openIsolat
  if(!db?.prepare||db===env.DB)throw Error("wrong database");
  if(u.pathname==="/api/account/transactions"){
   if(typeof readOwnPaymentRecords!=="function")throw Error("transactions unavailable");
-  const records=await readOwnPaymentRecords(db,session.id);
+  const now=clock();
+  if(!natural(now))throw Error("invalid clock");
+  const records=await readOwnPaymentRecords(db,session.id,now);
   if(!Array.isArray(records)||records.some(x=>x?.quote?.userId!==session.id))throw Error("account scope mismatch");
-  const transactions=projectOwnSubscriptionTransactions({records,userId:session.id,asOfMs:clock()});
+  const transactions=projectOwnSubscriptionTransactions({records,userId:session.id,asOfMs:now});
   return respond(200,{mode:"synthetic_only",transactions,commercialEntitlement:false});
  }
  const subscription=await readOwnCreditTerms(db,session.id,clock());
