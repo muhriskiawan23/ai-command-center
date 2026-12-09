@@ -200,3 +200,46 @@ test('unconfirmed private-context write envelope never discloses or automaticall
  assert.equal(body.code,'workspace_memory_save_unconfirmed');assert.equal(body.retryable,false);assert.equal(body.response,undefined);
  assert.equal(f.calls.length,1);assert.equal(batches,1);
 });
+
+test('account-wide workspace capacity rejects whole restore across distinct owned chats',async t=>{
+ const f=fixture(t);await f.enable();
+ const at=Math.floor(Date.now()/1000);
+ // Fill nine other workspaces to 30 items and a tenth to 29.
+ // Seed the durable limit fixture directly, then exercise actual HTTP admission.
+ for(let i=0;i<10;i++){
+  const id='capacity-chat-'+i,wid='chat:'+id;
+  seedConversation(f.DB,{id,userId:owner,title:'Capacity fixture',updatedAt:at});
+  f.DB.sqlite.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run(wid,owner,'Capacity fixture',at);
+  f.DB.sqlite.prepare('INSERT INTO core_chat_workspace_memory_settings VALUES(?,?,?,?,?)').run(owner,wid,id,1,at);
+  for(let j=0;j<(i===9?29:30);j++)f.DB.sqlite.prepare('INSERT INTO core_chat_workspace_memories VALUES(?,?,?,?,?)').run(crypto.randomUUID(),owner,wid,'Capacity preference '+j,at);
+ }
+ const count=()=>f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories WHERE user_id=?').get(owner).n;
+ assert.equal(count(),299);
+ const rejected=await f.memory(a,{action:'restore',items:[{content:'Restore first item'},{content:'Restore second item'}]});
+ assert.equal(rejected.status,409);assert.equal(count(),299);
+ assert.deepEqual((await (await f.memory(a)).json()).items,[]);
+ assert.equal((await f.add('Last allowed account item')).status,201);assert.equal(count(),300);
+ assert.equal((await f.memory(b,{action:'enable'})).status,200);
+ assert.equal((await f.add('Account overflow item',b)).status,409);assert.equal(count(),300);
+ assert.equal((await f.request('/api/memory/settings',{method:'PUT',body:{enabled:true},session:f.otherToken})).status,200);
+ assert.equal((await f.memory(c,{action:'enable'},f.otherToken)).status,200);
+ assert.equal((await f.memory(c,{action:'add',content:'Independent owner item'},f.otherToken)).status,201);
+ assert.equal(count(),300);
+ assert.deepEqual(f.DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('restore rechecks original session at batch execution and never partly imports',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const now=Math.floor(Date.now()/1000),replacement=randomBytes(32).toString('base64url');
+ f.DB.sqlite.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').run(hash(replacement),owner,now+3600,now);
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{if(!intercepted++)f.DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(f.token));return batch(statements)};
+ const items=[{content:'Restore race first item'},{content:'Restore race second item'}];
+ const r=await f.memory(a,{action:'restore',items});
+ assert.equal(r.status,401);assert.doesNotMatch(await r.text(),/Restore race|Prefer concise/);
+ const state=await (await f.memory(a,undefined,replacement)).json();
+ assert.deepEqual(state.items.map(item=>item.content),[marker]);
+ assert.equal((await f.memory(a,{action:'restore',items},replacement)).status,200);
+ assert.equal((await (await f.memory(a,undefined,replacement)).json()).items.length,3);
+ assert.equal(f.calls.length,0);
+});
