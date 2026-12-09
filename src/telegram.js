@@ -1,8 +1,12 @@
 import { isConfidentialityRequest, confidentialityReply } from "./confidentiality.js";
 import { safeError } from "./safe-error.js";
+import { consumeUsage, usageDay } from "./daily-limits.js";
 const MAX_UPDATE_BYTES = 64 * 1024;
 const MAX_MESSAGE_CHARS = 4000;
 const TELEGRAM_TEXT_LIMIT = 3900;
+// Use the signed webhook transport plus a bounded, stable event-day receipt.
+const MAX_UPDATE_AGE_SECONDS = 24 * 60 * 60;
+const MAX_CLOCK_SKEW_SECONDS = 60;
 
 const COMMANDS = {
   "/start": "Halo! Gw BOR AI. Gw adalah AI assistant dengan kemampuan multi-agent untuk membantu menjawab pertanyaan, menganalisis informasi, menyusun tulisan, merencanakan pekerjaan, dan membantu coding.\n\nKirim pertanyaan atau instruksi untuk mulai. Gunakan /help untuk melihat perintah.\n\nCatatan: bot belum menyimpan riwayat percakapan Telegram. Jangan kirim password, API key, atau data sensitif.",
@@ -57,11 +61,33 @@ export async function handleTelegramWebhook(request, env, deps) {
   const message = update?.message;
   const chat = message?.chat;
   const sender = message?.from;
-  if (!validTelegramId(chat?.id) || !validTelegramId(sender?.id) || sender.is_bot || chat.type !== "private") {
+  if (!validTelegramId(chat?.id) || !validTelegramId(sender?.id) || chat.id !== sender.id || sender.is_bot || chat.type !== "private") {
     return response({ ok: true, ignored: true });
   }
   if (typeof message.text !== "string" || !message.text.trim()) return response({ ok: true, ignored: true });
   const text = message.text.trim();
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0 ||
+      !Number.isSafeInteger(message.date) || message.date < now - MAX_UPDATE_AGE_SECONDS ||
+      message.date > now + MAX_CLOCK_SKEW_SECONDS) {
+    return response({ ok: true, ignored: true });
+  }
+  // All private text updates, including static commands, require both controls.
+  // Claim before any outbound send or inference. Ambiguous failures are not retried
+  // automatically; at-most-once processing avoids duplicate provider charges.
+  if (!env.CHAT_LIMITER?.limit || !env.DB?.prepare) return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
+  try {
+    const limited = await env.CHAT_LIMITER.limit({ key: `telegram:${sender.id}` });
+    if (!limited?.success) {
+      return response({ ok: true, rateLimited: true });
+    }
+    const day = usageDay(new Date(message.date * 1000));
+    const claimed = await consumeUsage(env, day, `telegram-update:${update.update_id}`, 1, 1);
+    if (claimed === null) return response({ ok: true, duplicate: true });
+  } catch (error) {
+    console.error("Telegram admission failed:", safeError(error));
+    return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
+  }
   if (text.length > MAX_MESSAGE_CHARS) {
     try { await sendTelegramMessage(token, chat.id, "Pesan terlalu panjang. Batasnya 4.000 karakter per pesan.", deps.fetcher); }
     catch (error) { console.error("Telegram reply failed:", safeError(error)); }
@@ -82,19 +108,6 @@ export async function handleTelegramWebhook(request, env, deps) {
     try { await sendTelegramMessage(token, chat.id, "Perintah tidak dikenal. Gunakan /help untuk melihat daftar perintah BOR AI.", deps.fetcher); }
     catch (error) { console.error("Telegram unknown-command reply failed:", safeError(error)); }
     return response({ ok: true, unknownCommand: true });
-  }
-
-  if (env.CHAT_LIMITER?.limit) {
-    try {
-      const limited = await env.CHAT_LIMITER.limit({ key: `telegram:${sender.id}` });
-      if (!limited?.success) {
-        await sendTelegramMessage(token, chat.id, "Terlalu banyak permintaan. Tunggu sekitar satu menit lalu coba lagi.", deps.fetcher);
-        return response({ ok: true, rateLimited: true });
-      }
-    } catch (error) {
-      console.error("Telegram rate limiter failed:", safeError(error));
-      return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
-    }
   }
 
   if (isConfidentialityRequest(text)) {

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { handleTelegramWebhook } from "../src/telegram.js";
+import { createD1 } from "./e2e/harness.js";
 
 const token = "123456:telegram-test-token";
 const secret = "test_webhook_secret_123";
@@ -8,6 +9,7 @@ const update = (overrides = {}) => ({
   update_id: 123,
   message: {
     message_id: 1,
+    date: Math.floor(Date.now() / 1000),
     from: { id: 77, is_bot: false },
     chat: { id: 77, type: "private" },
     text: "Halo BOR AI",
@@ -17,10 +19,12 @@ const update = (overrides = {}) => ({
 function setup(options = {}) {
   const sent = [];
   const calls = [];
+  const claims = new Set();
   const env = {
     TELEGRAM_BOT_TOKEN: token,
     TELEGRAM_WEBHOOK_SECRET: secret,
-    ...(Object.prototype.hasOwnProperty.call(options, "limiter") ? { CHAT_LIMITER: { limit: async value => { calls.push(value); return { success: options.limiter }; } } } : {})
+    CHAT_LIMITER: { limit: async value => { calls.push(value); return { success: options.limiter ?? true }; } },
+    DB: { prepare: sql => { assert.match(sql,/INSERT INTO daily_usage/); return { bind: (day,subject) => ({ first: async () => { const key=day+":"+subject; if(claims.has(key)) return null; claims.add(key); return {units:1}; } }) }; } }
   };
   const deps = {
     fetcher: async (_url, init) => { sent.push(JSON.parse(init.body)); return Response.json({ ok: true }); },
@@ -119,7 +123,8 @@ test("uses per-Telegram-user rate limiting", async () => {
   assert.equal(result.status, 200);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], { key: "telegram:77" });
-  assert.match(sent[0].text, /Terlalu banyak permintaan/);
+  assert.deepEqual(await result.json(), {ok:true,rateLimited:true});
+  assert.equal(sent.length,0);
 });
 
 test("charges the existing guest daily quota using a Telegram-specific identity", async () => {
@@ -157,4 +162,34 @@ test('Telegram blocks internal BOR AI requests without inference or daily usage 
  assert.equal((await handleTelegramWebhook(request(body,{webhookSecret:'wrong'}),env,deps)).status,401);
  const r=await handleTelegramWebhook(request(body),env,deps);assert.equal(r.status,200);assert.equal((await r.json()).protected,true);
  assert.equal(calls,0);assert.equal(sent.length,1);assert.match(sent[0].text,/tidak dapat/);
+});
+
+test("Claude N-03: duplicate concurrent Telegram updates invoke inference and send at most once using real local SQLite",async t=>{
+  const {env,deps,sent}=setup();
+  env.DB=createD1();t.after(()=>env.DB.sqlite.close());
+  let inference=0;
+  deps.runAgent=async()=>{inference++;return "Synthetic reply";};
+  const body=update();
+  const results=await Promise.all([handleTelegramWebhook(request(body),env,deps),handleTelegramWebhook(request(body),env,deps)]);
+  assert.deepEqual(results.map(r=>r.status),[200,200]);
+  const receipts=await Promise.all(results.map(r=>r.json()));
+  assert.equal(receipts.filter(r=>r.duplicate===true).length,1);
+  assert.equal(inference,1);assert.equal(sent.length,1);
+  const command={...body,update_id:124,message:{...body.message,text:"/help"}};
+  await handleTelegramWebhook(request(command),env,deps);
+  assert.equal((await (await handleTelegramWebhook(request(command),env,deps)).json()).duplicate,true);
+  assert.equal(sent.length,2);assert.equal(inference,1);
+});
+test("Claude N-03: missing admission controls, stale updates and identity mismatch never send or infer",async()=>{
+  for(const missing of ["CHAT_LIMITER","DB"]){
+    const {env,deps,sent}=setup();delete env[missing];
+    deps.runAgent=async()=>assert.fail("no inference");
+    assert.equal((await handleTelegramWebhook(request(update()),env,deps)).status,503);
+    assert.equal(sent.length,0);
+  }
+  const {env,deps,sent}=setup();deps.runAgent=async()=>assert.fail("no inference");
+  for(const body of [update({date:1}),update({chat:{id:78,type:"private"}}),{...update(),update_id:undefined}]){
+    assert.equal((await (await handleTelegramWebhook(request(body),env,deps)).json()).ignored,true);
+  }
+  assert.equal(sent.length,0);
 });
