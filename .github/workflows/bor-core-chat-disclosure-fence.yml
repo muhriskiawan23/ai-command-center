@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        candidate: [9370479e17c929729189dace478755453c14245b]
+        candidate: [0a5d79ee11612d5f9fef811e26927a40d4f81d5c]
     env:
       EXPECTED_HEAD: ${{ matrix.candidate }}
       WRANGLER_SEND_METRICS: 'false'
@@ -74,14 +74,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      EXPECTED_HEAD: 9370479e17c929729189dace478755453c14245b
+      EXPECTED_HEAD: 0a5d79ee11612d5f9fef811e26927a40d4f81d5c
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9370479e17c929729189dace478755453c14245b
+          ref: 0a5d79ee11612d5f9fef811e26927a40d4f81d5c
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -94,20 +94,20 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
           git diff --exit-code f4a81b32b03cbd7f0c0a9886e3b8cfa4ab73384a HEAD -- migrations wrangler.jsonc package.json
           npm ci
-          node --test tests/core-chat-workspace-memory.test.js
+          node --test tests/core-chat-workspace-memory.test.js tests/core-chat-research.test.js tests/memory.test.js
           npm test
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      EXPECTED_HEAD: 9370479e17c929729189dace478755453c14245b
+      EXPECTED_HEAD: 0a5d79ee11612d5f9fef811e26927a40d4f81d5c
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9370479e17c929729189dace478755453c14245b
+          ref: 0a5d79ee11612d5f9fef811e26927a40d4f81d5c
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -134,14 +134,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      EXPECTED_HEAD: 9370479e17c929729189dace478755453c14245b
+      EXPECTED_HEAD: 0a5d79ee11612d5f9fef811e26927a40d4f81d5c
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9370479e17c929729189dace478755453c14245b
+          ref: 0a5d79ee11612d5f9fef811e26927a40d4f81d5c
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
