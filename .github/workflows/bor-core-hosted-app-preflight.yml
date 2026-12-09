@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 0b1266cbba55689f53936dc4d8f517486a3a6bf9
+          ref: 211d180ece52896ba8bd141a2bd366f622ebf107
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -25,7 +25,7 @@ jobs:
           node-version: '22'
       - run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "0b1266cbba55689f53936dc4d8f517486a3a6bf9" ]]
+          [[ "$(git rev-parse HEAD)" == "211d180ece52896ba8bd141a2bd366f622ebf107" ]]
           git diff --exit-code 0a5d79ee11612d5f9fef811e26927a40d4f81d5c HEAD -- src public migrations wrangler.jsonc package.json
           node --check evaluation/hosted-app-capabilities-worker.mjs
           node --test tests/hosted-app-capabilities-worker.test.js
