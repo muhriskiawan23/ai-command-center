@@ -44,12 +44,5 @@ export function managementRows(report){
  else rows.push(['Neraca dan arus kas','Belum tersedia']);
  rows.push(['Invoice aktual','Belum terverifikasi']);return rows;
 }
-// Fixed ASCII PDF layout, bounded rows, no remote renderer or third-party calls.
-export function renderManagementPdf(report){
- const lines=['BOR AI | LAPORAN MANAJEMEN UJI','DATA SINTETIS - BUKAN LAPORAN AKUNTANSI AKTUAL','Cutoff UTC: '+new Date(report.asOfMs).toISOString(),' ',...managementRows(report).map(([k,v])=>k+': '+v),' ','Tidak mencakup pajak, biaya lain, refund atau investasi.','Kapasitas grant bukan jaminan kapasitas layanan.'];
- if(lines.length>35||lines.some(x=>!/^[ -~]{1,110}$/.test(x)))throw Error('invalid PDF text');
- const stream='BT /F1 11 Tf 45 790 Td 17 TL '+lines.map((x,i)=>(i?'T* ':'')+'('+x.replace(/[\\()]/g,'\\$&')+') Tj').join('\n')+' ET\n';
- const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>','<< /Length '+stream.length+' >>\nstream\n'+stream+'endstream'];
- let pdf='%PDF-1.4\n',offsets=[0];for(const [i,o] of objects.entries()){offsets.push(pdf.length);pdf+=(i+1)+' 0 obj\n'+o+'\nendobj\n';}
- const start=pdf.length;pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.slice(1).map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+start+'\n%%EOF\n';return new TextEncoder().encode(pdf);
-}
+// Keep the existing admin route contract, backed by the corporate report pack.
+export {renderFinancialPack as renderManagementPdf} from './company-financial-pack.js';
