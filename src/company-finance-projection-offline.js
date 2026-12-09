@@ -12,3 +12,20 @@ export function quoteSubscription({plan,orderId,userId,issuedAtMs,expiresAtMs,fx
 function receiptForProjection({quote,payment,term}){const q=quoteSubscription({...quote,plan:quote.plan});if(q.amountIdr!==quote.amountIdr)throw new Error("quote amount mismatch");if(payment.source!=="synthetic_merchant_fixture"||payment.status!=="settled"||payment.currency!=="IDR"||payment.orderId!==q.orderId||payment.amountIdr!==q.amountIdr)throw new Error("unmatched synthetic payment");const paidAtMs=stamp(payment.paidAtMs),start=stamp(term.startMs),end=stamp(term.endMs);if(paidAtMs<q.issuedAtMs||paidAtMs>=q.expiresAtMs||start<paidAtMs||end<=start||end-start>32*86400000)throw new RangeError("payment or service window");return Object.freeze({orderId:q.orderId,userId:q.userId,planVersion:q.plan.version,sku:q.plan.sku,reference:id(payment.reference,"merchant reference"),paidAtMs,startMs:start,endMs:end,grossMicroUsd:q.plan.priceMicroUsd,amountIdr:q.amountIdr,providerBudgetMicroUsd:q.plan.maxProviderMicroUsd})}
 
 export function projectSubscriptionFinance({records,asOfMs}){stamp(asOfMs);if(!Array.isArray(records))throw new TypeError("records");const orders=new Map(),refs=new Map();let collected=0n,earned=0n,budget=0n,idr=0n;const journals=[];for(const input of records){const r=receiptForProjection(input),old=orders.get(r.orderId);if(old){if(JSON.stringify(old)!==JSON.stringify(r))throw new Error("conflicting order replay");continue}if(refs.has(r.reference))throw new Error("merchant reference reused");orders.set(r.orderId,r);refs.set(r.reference,r.orderId);if(r.paidAtMs>asOfMs)continue;const gross=BigInt(r.grossMicroUsd),elapsed=BigInt(Math.max(0,Math.min(asOfMs,r.endMs)-r.startMs)),duration=BigInt(r.endMs-r.startMs),recognized=gross*elapsed/duration;collected+=gross;earned+=recognized;budget+=BigInt(r.providerBudgetMicroUsd);idr+=BigInt(r.amountIdr);journals.push({source:r.orderId+":receipt",debit:"payment_clearing",credit:"deferred_subscription_revenue",microUsd:String(gross)});if(recognized>0n)journals.push({source:r.orderId+":recognition_as_of:"+asOfMs,debit:"deferred_subscription_revenue",credit:"subscription_revenue",microUsd:String(recognized)})}return {mode:"synthetic_projection_only",asOfMs,uniqueOrders:orders.size,collectedQuoteMicroUsd:String(collected),collectedIdr:String(idr),earnedMicroUsd:String(earned),deferredMicroUsd:String(collected-earned),originalProviderBudgetMicroUsd:String(budget),journals,limitations:["not a persisted journal","not bank cash or actual accounting FX","excludes fees, taxes, refunds, settlements and provider expenses","recognition is cumulative snapshot, never post multiple snapshots"]}}
+
+// Customer-facing synthetic transaction history. The server supplies the verified
+// account ID and trusted records; never expose raw receipts, FX internals, or costs.
+export function projectOwnSubscriptionTransactions({records,userId,asOfMs}){
+ id(userId,"verified account");stamp(asOfMs);
+ if(!Array.isArray(records)||records.length>10000)throw new TypeError("bounded records required");
+ const own=records.filter(x=>x?.quote?.userId===userId);
+ // Reuse full validation and duplicate/conflict detection for the selected account.
+ projectSubscriptionFinance({records:own,asOfMs});
+ const result=new Map();
+ for(const input of own){
+  const r=receiptForProjection(input);
+  if(r.userId!==userId||r.paidAtMs>asOfMs)continue;
+  result.set(r.orderId,{orderId:r.orderId,plan:r.sku,paidAtMs:r.paidAtMs,amountIdr:r.amountIdr,status:"settled",currency:"IDR"});
+ }
+ return [...result.values()].sort((a,b)=>b.paidAtMs-a.paidAtMs||(a.orderId<b.orderId?-1:a.orderId>b.orderId?1:0)).slice(0,50);
+}
