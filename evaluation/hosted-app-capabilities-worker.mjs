@@ -53,6 +53,17 @@ export async function runScenario(db){
  pass((await request('/api/core/studio/chat-evidence'+qs,'POST')).status===200,'actual_studio_inspect');
  pass((await request('/api/core/studio/saved-report'+qs,'POST')).status===200,'actual_studio_report');
  pass((await request('/api/core/studio/saved-report'+qs,'GET',undefined,1)).status===404,'cross_owner_report_denied');
+ // Actual multi-agent chat in the same owned conversation. Use no search for this turn.
+ const agentBefore=aiCalls,searchBefore=searchCalls;
+ memorySeen=false;
+ let agentResponse;
+ env.BOR_WEB_SEARCH_MODE='off';
+ try{const r=await request('/api/chat','POST',{message:'Evaluasi strategi dokumentasi proyek internal secara ringkas.',conversationId:chatId,requestId:'f42b341b-ffc1-4228-b098-d74e2142978e',language:'id'});
+ agentResponse=await r.json();
+ pass(r.status===200&&agentResponse.saved===true&&agentResponse.conversationId===chatId&&agentResponse.workflow==='multi-agent','actual_agent_saved_multi_agent_http_'+r.status);
+ }finally{env.BOR_WEB_SEARCH_MODE='legacy';}
+ pass(Array.isArray(agentResponse.steps)&&agentResponse.steps.length>=3&&agentResponse.steps.every(s=>s.status==='completed')&&new Set(agentResponse.steps.map(s=>s.agent)).size===agentResponse.steps.length,'actual_agent_distinct_completed_steps');
+ pass(aiCalls-agentBefore>=4&&memorySeen&&searchCalls===searchBefore,'actual_agent_workspace_context_no_search');
  const prior=aiCalls,plan={workspaceId:'chat:'+chatId,scheduleId:'fixture-review',expectedVersion:0,intervalSeconds:60,firstDue:at+180,expiresAt:at+540};
  pass((await call('prepare',plan,1)).status===409,'cross_owner_schedule_denied');
  const p=await call('prepare',plan),proposal=(await p.json()).result;
@@ -85,7 +96,7 @@ export async function runScenario(db){
  pass((await occurrences()).n===1&&aiCalls===prior&&searchCalls===1,'actual_tick_no_external_dispatch');
  const end=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[0],owner).run();
  pass(confirmed(end,1)&&(await request(memory)).status===401,'revoked_session_denied');
- return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations'],unproven:['Agent','BOR Forge'],automationTickExecuted:true,automationTickScope:'synthetic-due-consent-owner-review'};
+ return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations','Agent'],unproven:['BOR Forge'],agentScope:'multi-agent-chat-not-durable-agent-runtime',automationTickExecuted:true,automationTickScope:'synthetic-due-consent-owner-review'};
  }finally{for(let i=0;i<2;i++){const r=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[i],[owner,other][i]).run();assert(r?.success===true,'session_cleanup_unconfirmed');}}
 }
 export async function runPrivateTick(controller,env,now=Date.now()){
@@ -97,7 +108,7 @@ export async function runPrivateTick(controller,env,now=Date.now()){
  if(gate?.candidate!==CANDIDATE||gate.mode!=='armed'||!Number.isSafeInteger(gate.expires_at)||gate.expires_at<=now||gate.expires_at-now>15*60000)return;
  const claim=await stmt(db,"UPDATE hosted_app_qa_control SET mode='running' WHERE id=1 AND candidate=? AND mode='armed' AND expires_at>? AND expires_at<=?",CANDIDATE,now,now+15*60000).run();
  if(!confirmed(claim,1))return;
- let state='failed',evidence={candidate:CANDIDATE,scope:'actual-app-router-five-capabilities-synthetic-providers',providerInvocation:false};
+ let state='failed',evidence={candidate:CANDIDATE,scope:'actual-app-router-six-capabilities-synthetic-providers',providerInvocation:false};
  try{const result=await runScenario(db);evidence={...evidence,...result};state='passed';}catch(e){evidence.reason=String(e?.message??'qa_failed').replace(/[^a-zA-Z0-9_ -]/g,'').slice(0,100)}
  const write=await stmt(db,"UPDATE hosted_app_qa_control SET mode=?,expires_at=0,evidence_json=? WHERE id=1 AND candidate=? AND mode='running'",state,JSON.stringify(evidence),CANDIDATE).run();
  assert(confirmed(write,1),'qa_evidence_unconfirmed');
