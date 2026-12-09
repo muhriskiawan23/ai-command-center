@@ -108,3 +108,18 @@ test('cross-origin, duplicate parameters and invalid action fields fail closed',
  assert.equal((await f.memory(a,{action:'add',content:marker,userId:other})).status,400);
  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,0);
 });
+
+test('workspace consent changed after initial memory snapshot prevents first inference',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const prepare=f.DB.prepare;let reads=0;
+ f.DB.prepare=sql=>{const stmt=prepare(sql);if(!sql.startsWith('WITH scope AS ('))return stmt;return {...stmt,bind:(...args)=>{const b=stmt.bind(...args);return {...b,all:async()=>{const r=await b.all();if(++reads===3)f.DB.sqlite.prepare('UPDATE core_chat_workspace_memory_settings SET enabled=0').run();return r}}}}};
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');
+ assert.equal(f.calls.length,0);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+test('workspace memory revoked during inference withholds output and prevents save or retry',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const run=f.env.AI.run;
+ f.env.AI.run=async(...args)=>{const r=await run(...args);f.DB.sqlite.prepare('UPDATE core_chat_workspace_memory_settings SET enabled=0').run();return r};
+ const r=await f.chat(a);assert.equal(r.status,409);const b=await r.json();assert.equal(b.code,'workspace_memory_changed');assert.equal(b.retryable,false);
+ assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
