@@ -2525,7 +2525,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           // untrusted user context. Do not disable ordinary chat preview merely
           // because the owner has saved memories. Explicit memory mutations and
           // evidence/tool routes remain final-only; output guards stay in place.
-          const draftAllowed=streamPilot&&rememberText===null&&!searchRequired&&!links.length;
+          const draftAllowed=streamPilot&&!workspaceFence&&rememberText===null&&!searchRequired&&!links.length;
           if(streamDiagnostics){
             streamDiagnostics.memoryContext=Boolean(memoryContext);
             streamDiagnostics.route=draftAllowed?"draft_allowed":!streamPilot?streamDiagnostics.route:rememberText!==null?"memory_command":"evidence_context";
@@ -2636,6 +2636,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           result.response += language === "id" ? "\n\n_Mode multi-agent tidak tersedia untuk giliran ini; jawaban dilanjutkan dalam mode standar._" : "\n\n_Multi-agent mode is unavailable for this turn; the answer continued in standard mode._";
           result.multiAgentFallback = true;
         }
+        if(workspaceFence)await workspaceFence();
         if (user) {
           try {
             const sessionHash = await activeChatSessionHash(request, env, user.id);
