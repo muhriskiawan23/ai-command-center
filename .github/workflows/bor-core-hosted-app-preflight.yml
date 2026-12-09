@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 76189ec28331b1e77005eeef80b9a6e3bf603094
+          ref: ab270fbbf36245fa5a47314a91d252851ab1bfd6
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -25,7 +25,11 @@ jobs:
           node-version: '22'
       - run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "76189ec28331b1e77005eeef80b9a6e3bf603094" ]]
+          [[ "$(git rev-parse HEAD)" == "ab270fbbf36245fa5a47314a91d252851ab1bfd6" ]]
           git diff --exit-code 0a5d79ee11612d5f9fef811e26927a40d4f81d5c HEAD -- src public migrations wrangler.jsonc package.json
           node --check evaluation/hosted-app-capabilities-worker.mjs
           node --test tests/hosted-app-capabilities-worker.test.js
+      - name: Pinned Forge offline handoff and release isolation (synthetic transports)
+        run: |
+          set -euo pipefail
+          node --test tests/core-forge-lab-handoff.test.js tests/core-forge-github-effect.test.js tests/core-forge-draft-journal.test.js tests/core-forge-draft-effect.test.js tests/core-release-isolation.test.js
