@@ -12,7 +12,7 @@ export async function readOwnCreditTerms(db,userId,now){
  if(!Array.isArray(rows?.results)||rows.results.length>1)throw Error("invalid term result");
  const t=rows.results[0];
  if(!t)return null;
- if(t.user_id!==userId||!["basic","pro"].includes(t.sku)||![t.starts_ms,t.ends_ms,t.grant_units,t.held_units,t.spent_units,t.remaining_units].every(natural)||t.starts_ms>now||t.ends_ms<=now||t.ends_ms-t.starts_ms!==2592000000||t.grant_units!==(t.sku==="basic"?500000:2000000)||t.held_units+t.spent_units+t.remaining_units!==t.grant_units)throw Error("invalid term");
+ if(t.user_id!==userId||!["basic","pro"].includes(t.sku)||![t.starts_ms,t.ends_ms,t.grant_units,t.held_units,t.spent_units,t.remaining_units].every(natural)||t.starts_ms>now||t.ends_ms<=now||t.ends_ms-t.starts_ms!==2592000000||t.grant_units<(t.sku==="basic"?500000:2000000)||t.grant_units>(t.sku==="basic"?500000:2000000)+10000000||t.held_units+t.spent_units+t.remaining_units!==t.grant_units)throw Error("invalid term");
  return {plan:t.sku,startsAtMs:t.starts_ms,endsAtMs:t.ends_ms,credits:{scale:1000,granted:t.grant_units,held:t.held_units,used:t.spent_units,available:t.remaining_units}};
 }
 export async function handleOwnCompanyAccount(request,env,{getSession,openIsolatedDb,limitAccount,clock,readOwnPaymentRecords}={}){
