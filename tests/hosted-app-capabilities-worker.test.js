@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import worker,{CANDIDATE,CONTROL_SQL,runPrivateTick} from '../evaluation/hosted-app-capabilities-worker.mjs';
+import {createD1,seedSession} from './e2e/harness.js';
+import {loadCoreResearchStagingMigration} from '../scripts/prepare-core-research-staging.mjs';
+import {loadCoreStudioReportStagingMigration} from '../scripts/prepare-core-studio-report-staging.mjs';
+const cron={cron:'* * * * *'};
+function fixture(t,{mode='armed',candidate=CANDIDATE,expires=Date.now()+5*60000}={}){
+ const DB=createD1();t.after(()=>DB.sqlite.close());
+ DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
+ DB.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
+ for(const p of ['evaluation/core-automation-schedule.sql','evaluation/core-automation-consent.sql','staging/core-chat-workspace-memory.sql'])DB.sqlite.exec(readFileSync(new URL('../'+p,import.meta.url),'utf8'));
+ DB.sqlite.exec(CONTROL_SQL);
+ DB.sqlite.prepare('INSERT INTO hosted_app_qa_control VALUES(1,?,?,?,NULL)').run(candidate,mode,expires);
+ const row=()=>DB.sqlite.prepare('SELECT mode,expires_at,evidence_json FROM hosted_app_qa_control').get();
+ return {DB,row};
+}
+test('private actual-app capability runner completes one synthetic scenario and cannot replay',async t=>{
+ const {DB,row}=fixture(t);
+ await runPrivateTick(cron,{DB});
+ const r=row(),e=JSON.parse(r.evidence_json);assert.equal(r.mode,'passed',JSON.stringify(e));assert.equal(r.expires_at,0);
+ assert.equal(e.candidate,CANDIDATE);assert.equal(e.cases.length,18);assert.equal(e.providerInvocation,false);
+ assert.equal(e.syntheticProviders,true);assert.equal(e.searchCalls,1);assert.equal(e.automationTickExecuted,false);
+ assert.deepEqual(e.capabilities,['Chat','Memory','Research','Studio','Automations']);assert.deepEqual(e.unproven,['Agent','BOR Forge']);
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM sessions WHERE expires_at>unixepoch()').get().n,0);
+ assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+ await runPrivateTick(cron,{DB});assert.deepEqual(row(),r);
+ assert.equal((await worker.fetch(new Request('https://fixture.invalid/anything'),{DB})).status,404);
+});
+test('private QA runner refuses wrong gate, expired gate, unexpected binding or cron',async t=>{
+ for(const variant of [{mode:'off'},{candidate:'wrong'},{expires:Date.now()-1},{expires:Date.now()+16*60000},{extra:true},{wrongCron:true}]){
+  const {DB,row}=fixture(t,variant),before=row();
+  await runPrivateTick(variant.wrongCron?{cron:'0 * * * *'}:cron,variant.extra?{DB,AI:{run(){throw Error('must not invoke')}}}:{DB});
+  assert.deepEqual(row(),before);assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM users').get().n,0);
+ }
+});
+test('private QA runner records failure and preserves preexisting identities without rearming',async t=>{
+ const {DB,row}=fixture(t);seedSession(DB,{id:'existing-user',email:'existing@example.invalid',sessionBytes:32});
+ const before=DB.sqlite.prepare('SELECT COUNT(*) n FROM users').get().n;
+ await runPrivateTick(cron,{DB});
+ const r=row();assert.equal(r.mode,'failed');assert.equal(r.expires_at,0);assert.equal(JSON.parse(r.evidence_json).reason,'nonempty_fixture_users');
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM users').get().n,before);
+ await runPrivateTick(cron,{DB});assert.deepEqual(row(),r);
+});
