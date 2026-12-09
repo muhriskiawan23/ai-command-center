@@ -1,0 +1,7 @@
+# Official catalog backend handoff — 2026-12-09
+
+Owner approved public price publication; Cloudflare pricing Worker deployment 55fd3c47-76ac-4cb1-b35e-7274fb422296. List prices: Basic USD 3.99 / IDR 73,381 / 500 credits; Pro USD 9.99 / IDR 183,727 / 2,000 credits, each 30 days, flexible term pool. USD remains management accounting currency. Fixed IDR list amounts use the previously published catalog; cost FX is independent. Fees/taxes and final checkout payable treatment still require verified merchant terms.
+
+Use officialPlanSnapshot / quoteOfficialSubscription for new offline subscription orders, previewOfficialSubscriptionQuote for conservative margin analysis (2x provider allowance stress). Historical synthetic quotes remain reconstructable via existing legacy/candidate paths; never expose those as customer-payable offers. Admin finance display reads official catalog. Official snapshot version rejects modified price/FX and requires 30-day service duration. Synthetic receipts are NOT merchant authentication. No real orders, balances or accounting entries generated. No checkout activation, D1 migration, deploy or provider API calls.
+
+Next: integrate new-order durable invoice path, enforce version-specific settlement and account entitlement in isolated D1 with exact pricing, reconcile provider billing and actual merchant fees, test all seven capabilities, independent review and explicit release approval. PR #714 remains unmerged. Existing public pricing branch 3a829477 is separate and not part of this backend delta.
