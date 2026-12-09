@@ -1,0 +1,31 @@
+name: BOR Core private hosted application preflight (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-hosted-app-preflight-20261209]
+    paths: [.github/workflows/bor-core-hosted-app-preflight.yml]
+permissions:
+  contents: read
+jobs:
+  route-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0b1266cbba55689f53936dc4d8f517486a3a6bf9
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "0b1266cbba55689f53936dc4d8f517486a3a6bf9" ]]
+          git diff --exit-code 0a5d79ee11612d5f9fef811e26927a40d4f81d5c HEAD -- src public migrations wrangler.jsonc package.json
+          node --check evaluation/hosted-app-capabilities-worker.mjs
+          node --test tests/hosted-app-capabilities-worker.test.js
