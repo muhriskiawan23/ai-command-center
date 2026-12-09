@@ -1267,7 +1267,7 @@ function resetWorkspaceMemory(){
   workspaceMemorySnapshot=null;workspaceMemoryBusy=false;
   $("workspaceMemorySection").hidden=true;$("workspaceMemoryControls").hidden=true;
   $("workspaceMemoryStatus").textContent="";$("workspaceMemoryList").replaceChildren();
-  $("workspaceMemoryInput").value="";$("workspaceMemoryToggle").checked=false;$("workspaceMemoryCount").textContent="0 / 30";
+  $("workspaceMemoryInput").value="";$("workspaceMemoryFile").value="";$("workspaceMemoryToggle").checked=false;$("workspaceMemoryCount").textContent="0 / 30";
   $("workspaceMemoryRefresh").disabled=false;
 }
 function workspaceMemoryCurrent(target,seq){
@@ -1286,6 +1286,7 @@ function renderWorkspaceMemory(d,target,seq){
   $("workspaceMemoryAdd").disabled=workspaceMemoryBusy||!d.enabled;
   $("workspaceMemoryClear").disabled=workspaceMemoryBusy||!d.items.length;
   $("workspaceMemoryExport").disabled=workspaceMemoryBusy||!d.items.length;
+  $("workspaceMemoryRestore").disabled=workspaceMemoryBusy||!d.enabled||d.items.length>=30;
   $("workspaceMemoryRefresh").disabled=workspaceMemoryBusy;
   $("workspaceMemoryStatus").textContent=!d.accountEnabled?"Aktifkan memori akun untuk menggunakan memori workspace.":d.enabled?"Aktif untuk percakapan ini saja.":"Nonaktif untuk percakapan ini.";
   $("workspaceMemoryCount").textContent=d.items.length+" / "+d.limits.maxItems;
@@ -1299,6 +1300,16 @@ function renderWorkspaceMemory(d,target,seq){
     li.append(span,del);list.append(li);
   }
 }
+async function workspaceMemoryRequest(target,seq,options={}){
+  const response=await fetch(API+"/api/core/workspace/memory?conversationId="+encodeURIComponent(target.id),{
+    credentials:"same-origin",cache:"no-store",...options,signal:AbortSignal.any([options.signal,AbortSignal.timeout(10000)])
+  });
+  const d=await response.json();
+  if(!workspaceMemoryCurrent(target,seq))throw Error("Workspace berubah.");
+  if(response.status===401){expireSession();throw Error("Sesi tidak aktif.");}
+  if(!response.ok)throw Error(d?.error||"Memori workspace belum tersedia.");
+  return d;
+}
 async function loadWorkspaceMemory(){
   resetWorkspaceMemory();
   if(!memoryOpen||!workspaceMemoryEnabled||state!==AppState.AUTH)return;
@@ -1308,7 +1319,7 @@ async function loadWorkspaceMemory(){
   const controller=new AbortController();workspaceMemoryController=controller;
   $("workspaceMemoryStatus").textContent="Memuat memori workspace…";$("workspaceMemoryRefresh").disabled=true;
   try{
-    const d=await api("/api/core/workspace/memory?conversationId="+encodeURIComponent(target.id),{signal:controller.signal,cache:"no-store",timeoutMs:10000});
+    const d=await workspaceMemoryRequest(target,seq,{signal:controller.signal});
     if(workspaceMemoryCurrent(target,seq))renderWorkspaceMemory(d,target,seq);
   }catch(e){if(workspaceMemoryCurrent(target,seq))$("workspaceMemoryStatus").textContent=e.message||"Memori workspace belum tersedia.";}
   finally{if(workspaceMemoryCurrent(target,seq))$("workspaceMemoryRefresh").disabled=false;}
@@ -1320,7 +1331,7 @@ async function mutateWorkspaceMemory(body){
   workspaceMemoryBusy=true;renderWorkspaceMemory(data,target,seq);
   const controller=new AbortController();workspaceMemoryController=controller;
   try{
-    const d=await api("/api/core/workspace/memory?conversationId="+encodeURIComponent(target.id),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:controller.signal,timeoutMs:10000});
+    const d=await workspaceMemoryRequest(target,seq,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:controller.signal});
     if(workspaceMemoryCurrent(target,seq)){
       workspaceMemoryBusy=false;renderWorkspaceMemory(d,target,seq);if(body.action==="add")$("workspaceMemoryInput").value="";
     }
@@ -1339,6 +1350,19 @@ $("workspaceMemoryExport").addEventListener("click",()=>{
   const bytes=JSON.stringify({version:1,kind:"bor-workspace-memory",items:snap.data.items.map(m=>({content:m.content}))},null,2);
   const url=URL.createObjectURL(new Blob([bytes],{type:"application/json"})),a=document.createElement("a");
   a.href=url;a.download="bor-workspace-memory.json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+$("workspaceMemoryRestore").addEventListener("click",()=>{const s=workspaceMemorySnapshot;if(s&&workspaceMemoryCurrent(s.target,s.seq)&&s.data.enabled&&!workspaceMemoryBusy)$("workspaceMemoryFile").click();});
+$("workspaceMemoryFile").addEventListener("change",async e=>{
+  const snap=workspaceMemorySnapshot,file=e.target.files?.[0];e.target.value="";
+  if(!file||!snap||workspaceMemoryBusy||!workspaceMemoryCurrent(snap.target,snap.seq))return;
+  try{
+    if(file.size>32768)throw Error("Salinan terlalu besar.");
+    const d=JSON.parse(await file.text());
+    if(!workspaceMemoryCurrent(snap.target,snap.seq)||workspaceMemorySnapshot!==snap)return;
+    if(d?.version!==1||d.kind!=="bor-workspace-memory"||Object.keys(d).length!==3||!Array.isArray(d.items)||d.items.length<1||d.items.length>30||!d.items.every(m=>m&&Object.keys(m).length===1&&typeof m.content==="string"&&m.content.length>=3&&m.content.length<=200))throw Error("Format salinan tidak valid.");
+    if(!confirm("Tambahkan "+d.items.length+" memori dari salinan ke percakapan aktif ini? Pastikan isi dan tujuan workspace benar."))return;
+    if(workspaceMemoryCurrent(snap.target,snap.seq)&&workspaceMemorySnapshot===snap)await mutateWorkspaceMemory({action:"restore",items:d.items});
+  }catch(error){if(workspaceMemoryCurrent(snap.target,snap.seq))$("workspaceMemoryStatus").textContent=error.message||"Salinan tidak dapat dipulihkan.";}
 });
 function memoryErr(message){const el=$("memoryError");el.textContent=message||"";el.hidden=!message}
 function renderMemory(data){
