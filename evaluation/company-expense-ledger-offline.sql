@@ -79,9 +79,6 @@ CREATE TRIGGER company_topup_no_delete BEFORE DELETE ON company_topup_grant_fixt
 CREATE TRIGGER company_term_topup_order_guard BEFORE INSERT ON company_credit_terms
 WHEN EXISTS(SELECT 1 FROM company_topup_grant_fixture WHERE order_id=NEW.order_id)
 BEGIN SELECT RAISE(ABORT,'topup order already used'); END;
-CREATE TRIGGER company_subscription_topup_guard BEFORE INSERT ON company_subscription_receipt_fixture
-WHEN EXISTS(SELECT 1 FROM company_topup_grant_fixture WHERE order_id=NEW.order_id OR receipt_ref=NEW.receipt_ref)
-BEGIN SELECT RAISE(ABORT,'topup reference already used'); END;
 
 CREATE VIEW company_credit_balance AS
 SELECT t.term_id,t.user_id,t.sku,t.starts_ms,t.ends_ms,t.grant_units+COALESCE((SELECT sum(g.units) FROM company_topup_grant_fixture g WHERE g.term_id=t.term_id),0) AS grant_units,
@@ -194,3 +191,7 @@ CREATE VIEW company_checkpoint_trial_balance AS
 SELECT account,sum(debit_micro_usd) AS debit_micro_usd,sum(credit_micro_usd) AS credit_micro_usd
 FROM (SELECT debit_account AS account,micro_usd AS debit_micro_usd,0 AS credit_micro_usd FROM company_checkpoint_journal
  UNION ALL SELECT credit_account,0,micro_usd FROM company_checkpoint_journal) GROUP BY account;
+
+CREATE TRIGGER company_subscription_topup_guard BEFORE INSERT ON company_subscription_receipt_fixture
+WHEN EXISTS(SELECT 1 FROM company_topup_grant_fixture WHERE order_id=NEW.order_id OR receipt_ref=NEW.receipt_ref)
+BEGIN SELECT RAISE(ABORT,'topup reference already used'); END;
