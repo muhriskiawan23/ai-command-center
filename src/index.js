@@ -1,3 +1,4 @@
+import {maybeHandleCompanyFinanceMonthlyScheduled} from './company-finance-monthly-close.js';
 import {runCompanyFinanceDailyCheckpoint} from './company-finance-daily-checkpoint.js';
 import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
 import { handleExaOwnerSmoke } from "./exa-owner-smoke.js";
@@ -1915,6 +1916,7 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, env); },
   async scheduled(event, env, ctx) {
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
+    if (maybeHandleCompanyFinanceMonthlyScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
