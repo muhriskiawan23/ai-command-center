@@ -35,3 +35,17 @@ export async function readFinanceFixtureReport(db,now){
  }
  return {mode:p.mode,asOfMs:now,freeMicroUsd:totals.free,basicMicroUsd:totals.basic,proMicroUsd:totals.pro,collectedMicroUsd:p.collectedQuoteMicroUsd,earnedMicroUsd:p.earnedMicroUsd,deferredMicroUsd:p.deferredMicroUsd};
 }
+
+export async function readFixtureTrialBalance(db){
+ const rows=await db.prepare('SELECT account,CAST(debit_micro_usd AS TEXT) AS debit,CAST(credit_micro_usd AS TEXT) AS credit FROM company_checkpoint_trial_balance ORDER BY account LIMIT 8').all();
+ const accounts=new Set(['payment_clearing','deferred_subscription_revenue','subscription_revenue','provider_expense_free','provider_expense_basic','provider_expense_pro','provider_payable']);
+ if(!Array.isArray(rows?.results)||rows.results.length>accounts.size)throw Error('invalid trial balance');
+ let debit=0n,credit=0n;
+ const result=rows.results.map(r=>{
+  if(!accounts.delete(r.account)||![r.debit,r.credit].every(v=>typeof v==='string'&&/^(0|[1-9]\d{0,17})$/.test(v)))throw Error('invalid trial balance row');
+  debit+=BigInt(r.debit);credit+=BigInt(r.credit);
+  return {account:r.account,debit:r.debit,credit:r.credit};
+ });
+ if(debit!==credit)throw Error('unbalanced journal');
+ return result;
+}
