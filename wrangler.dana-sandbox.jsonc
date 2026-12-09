@@ -18,8 +18,8 @@
   "d1_databases": [
     {
       "binding": "DANA_SANDBOX_DB",
-      "database_name": "bor-ai-dana-sandbox",
-      "database_id": "6b728314-85e8-40a8-9cc7-bc858ba8cef3",
+      "database_name": "bor-ai-dana-sandbox-v2",
+      "database_id": "ed5c502e-41dd-4273-89a6-89ccbe615521",
       "migrations_dir": "sandbox/dana/migrations"
     }
   ]
