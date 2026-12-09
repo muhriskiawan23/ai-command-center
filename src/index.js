@@ -2344,6 +2344,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const toolActivity = [];
       let sharedResearchEvidence = null;
       try {
+      // The original signed-in session must still authorize this request after
+      // asynchronous history, quota and memory reads, before downstream work.
+      if(user && !(await activeChatSessionHash(request,env,user.id)))throw new GitHubChatSessionChanged();
       const pdfContext = document ? buildPdfContext(document) : "";
       const spreadsheetContext = spreadsheet ? buildSpreadsheetContext(spreadsheet) : "";
       const presentationContext = presentation ? buildPresentationContext(presentation) : "";
@@ -2666,8 +2669,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
               await workspaceFence();
               return json({error:language==="id"?"Penyimpanan jawaban dengan memori workspace belum dapat dipastikan. Jangan kirim ulang otomatis.":"Workspace-memory answer persistence could not be confirmed. Do not retry automatically.",code:"workspace_memory_save_unconfirmed",retryable:false},503);
             }
+            // A revoked request must not downgrade to an unsaved private answer.
+            if(!(await activeChatSessionHash(request,env,user.id)))throw new GitHubChatSessionChanged();
             if(replaceRows.length){
-              if(!(await activeChatSessionHash(request,env,user.id)))return authRequiredResponse();
               return json({error:language==="id"?"Perubahan giliran terakhir belum dapat dipastikan. Muat ulang percakapan; jangan kirim ulang otomatis.":"Last-turn replacement could not be confirmed. Reload the conversation; do not retry automatically.",code:"chat_turn_replacement_unconfirmed",retryable:false},503);
             }
             if (body.requestId) {
@@ -2675,6 +2679,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
                 const saved = await activeChatSessionHash(request, env, user.id) ? await findSavedChatRequest(env, user, body.requestId, message) : null;
                 if (saved && !saved.incomplete && !saved.conflict && !saved.ambiguous && await activeChatSessionHash(request, env, user.id)) {
                   await refundUsage(env, usage.day, usage.charges);
+                  if(!(await activeChatSessionHash(request,env,user.id)))return authRequiredResponse();
                   return json({ agent: AGENTS[agentId].name, model: MODEL, workflow: "idempotent-replay", response: protectSavedResponse(saved.response, env, language, message), links: saved.links, conversationId: saved.conversationId, responseId: saved.responseId, saved: true, replayed: true, ...(saved.researchEvidenceAvailable && { researchEvidenceAvailable: true }) });
                 }
               } catch (lookupError) { console.error("Chat idempotency recovery failed:", safeError(lookupError)); }
@@ -2694,12 +2699,18 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
         if (links.length) result.links = links;
         if (workspaceFence) await workspaceFence();
-        if (toolSessionActive && !(await toolSessionActive())) return authRequiredResponse();
+        // Ordinary authenticated chat also carries private stored history.
+        if (user && !(await activeChatSessionHash(request,env,user.id))) return authRequiredResponse();
         if (toolActivity.length) result.toolActivity = toolActivity;
         const draft = planFeedbackForm(message);
         if (draft) result.formDraft = { ...draft, script: generateFormsScript(draft) };
         return json(result);
       } catch (error) {
+        // Error payloads can also contain private link and research metadata.
+        if(user && !(await activeChatSessionHash(request,env,user.id))){
+          await refundUsage(env,usage.day,usage.charges);
+          return authRequiredResponse();
+        }
         if(error instanceof WorkspaceMemoryChanged){
           await refundUsage(env,usage.day,usage.charges);
           if(!(await activeChatSessionHash(request,env,user.id)))return authRequiredResponse();
