@@ -3,7 +3,8 @@
 import worker from '../src/index.js';
 import {sha256Hex} from '../src/http.js';
 import {AUTOMATION_REVIEW_CRON} from '../src/core/automation-runtime.js';
-export const CANDIDATE='0a5d79ee11612d5f9fef811e26927a40d4f81d5c';
+// Application source baseline; QA-only changes after this commit do not change the app.
+export const CANDIDATE='3136ff491f9853b5d61966df6ce36798cf2fa522';
 export const CONTROL_SQL=`CREATE TABLE hosted_app_qa_control (
  id INTEGER PRIMARY KEY CHECK(id=1),
  candidate TEXT NOT NULL,
@@ -18,13 +19,14 @@ const requestId='f42b341b-ffc1-4228-b098-d74e2142978d';
 const assert=(ok,name)=>{if(!ok)throw Error(name)};
 const stmt=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const token=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-const count=async(db,table)=>{assert(['users','sessions','conversations','messages','core_workspaces','core_tasks','core_chat_workspace_memories','core_studio_reports','core_automation_schedules'].includes(table),'invalid_table');return (await stmt(db,'SELECT COUNT(*) n FROM '+table).first()).n};
+const fixtureTables=['users','sessions','conversations','messages','core_workspaces','core_tasks','core_chat_workspace_memories','core_studio_reports','core_automation_schedules','daily_usage','core_chat_workspace_memory_settings','core_research_evidence','core_automation_consents','core_automation_occurrences','core_automation_consent_receipts','core_automation_consent_proposals'];
+const count=async(db,table)=>{assert(fixtureTables.includes(table),'invalid_table');return (await stmt(db,'SELECT COUNT(*) n FROM '+table).first()).n};
 function confirmed(r,n){return r?.success===true&&r.meta?.changes===n}
 export async function runScenario(db){
  const cases=[];const pass=(ok,name)=>{assert(ok,name);cases.push(name)};
  const at=Math.floor(Date.now()/1000),keys=[token(),token()],hashes=await Promise.all(keys.map(sha256Hex));
  // Refuse any previous users/history; dedicated fresh fixture only.
- for(const t of ['users','sessions','conversations','messages','core_workspaces','core_tasks','core_chat_workspace_memories','core_studio_reports','core_automation_schedules'])assert(await count(db,t)===0,'nonempty_fixture_'+t);
+ for(const t of fixtureTables)assert(await count(db,t)===0,'nonempty_fixture_'+t);
  let aiCalls=0,searchCalls=0,memorySeen=false;
  const env={DB:db,BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED:'true',BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',BOR_CORE_STUDIO_REPORT_ENABLED:'true',BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_WEB_SEARCH_MODE:'legacy',SEARCH_PROVIDER:'tavily',TAVILY_API_KEY:'synthetic-fixture-not-a-real-key',URL_READER_ENABLED:'false',USAGE_SALT:'hosted-synthetic-fixture',
  CHAT_LIMITER:{limit:async()=>({success:true})},SEARCH_FETCHER:async()=>{searchCalls++;return Response.json({results:[{title:'Synthetic public study',url:'https://publisher.example/research',content:'Synthetic research excerpt.',published_date:new Date().toISOString()}]})},
@@ -96,7 +98,7 @@ export async function runScenario(db){
  pass((await occurrences()).n===1&&aiCalls===prior&&searchCalls===1,'actual_tick_no_external_dispatch');
  const end=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[0],owner).run();
  pass(confirmed(end,1)&&(await request(memory)).status===401,'revoked_session_denied');
- return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations','Agent'],unproven:['BOR Forge'],agentScope:'multi-agent-chat-not-durable-agent-runtime',automationTickExecuted:true,automationTickScope:'synthetic-due-consent-owner-review'};
+ return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations','Agent'],unproven:['BOR Forge','Durable Agent runtime'],agentScope:'multi-agent-chat-not-durable-agent-runtime',automationTickExecuted:true,automationTickScope:'synthetic-due-consent-owner-review'};
  }finally{for(let i=0;i<2;i++){const r=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[i],[owner,other][i]).run();assert(r?.success===true,'session_cleanup_unconfirmed');}}
 }
 export async function runPrivateTick(controller,env,now=Date.now()){
