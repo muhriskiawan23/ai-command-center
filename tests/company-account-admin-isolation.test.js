@@ -1,0 +1,42 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {handleOwnCompanyAccount} from '../src/company-customer-account-offline.js';
+import {handleCompanyFinanceAdmin} from '../src/company-finance-admin-offline.js';
+const origin='https://bor.example.test';
+const env={BOR_COMPANY_CUSTOMER_OFFLINE_ENABLED:'true',BOR_COMPANY_CUSTOMER_ORIGIN:origin,BOR_COMPANY_FINANCE_ADMIN_ENABLED:'true',BOR_COMPANY_FINANCE_ADMIN_ORIGIN:origin,BOR_COMPANY_FINANCE_ADMIN_IDS:'999999'};
+const request=(path,opts)=>new Request(origin+path,opts);
+test('customer and admin boundaries fail closed before protected reads',async()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+  db.exec(readFileSync(new URL('../evaluation/company-expense-ledger-offline.sql',import.meta.url),'utf8'));
+  const add=db.prepare('INSERT INTO company_credit_terms VALUES(?,?,?,?,?,?,?)');
+  add.run('a','orderA','111111','basic',0,2592000000,500000);
+  add.run('b','orderB','222222','pro',0,2592000000,2000000);
+  let reads=0;
+  const adapter={prepare(sql){return {bind(...args){return {async all(){reads++;return {results:db.prepare(sql).all(...args)}}}}}}};
+  const call=(id,path='/api/account/subscription',opts={},overrides={},config=env)=>handleOwnCompanyAccount(request(path,opts),config,{getSession:async()=>id?{id}:null,openIsolatedDb:async()=>adapter,limitAccount:async()=>true,clock:()=>1,...overrides});
+  assert.equal((await call(null)).status,401);
+  assert.equal((await call('111111','/api/account/subscription?user_id=222222')).status,403);
+  assert.equal((await call('111111','/api/account/subscription',{headers:{Origin:'https://evil.test'}})).status,403);
+  assert.equal((await call('111111','/api/account/subscription',{method:'POST'})).status,405);
+  assert.equal((await call('111111',undefined,{}, {limitAccount:async()=>false})).status,429);
+  assert.equal((await call('111111',undefined,{}, {},{})).status,404);
+  assert.equal(reads,0);
+  const a=await call('111111',undefined,{headers:{'X-User-Id':'222222','X-Admin':'true'}});
+  assert.equal(a.status,200);assert.match(a.headers.get('Cache-Control'),/no-store/);
+  const body=await a.json();assert.equal(body.subscription.plan,'basic');assert.equal(body.subscription.credits.granted,500000);
+  assert.doesNotMatch(JSON.stringify(body),/222222|orderB|provider|cost_micro|rate_version|user_id/);
+  assert.equal((await (await call('222222')).json()).subscription.plan,'pro');
+  assert.equal((await (await call('333333')).json()).subscription,null);
+  assert.equal((await (await call('111111',undefined,{}, {clock:()=>2592000000})).json()).subscription,null);
+  let adminReads=0;
+  const admin=id=>handleCompanyFinanceAdmin(request('/admin/finance',{headers:{'X-Admin':'true','X-User-Id':'999999'}}),env,{getSession:async()=>id?{id}:null,limitAdmin:async()=>true,readProjection:async()=>{adminReads++;return {mode:'synthetic_projection_only',freeMicroUsd:'1',basicMicroUsd:'2',proMicroUsd:'3',collectedMicroUsd:'4',earnedMicroUsd:'1',deferredMicroUsd:'3'}}});
+  assert.equal((await admin(null)).status,401);
+  assert.equal((await admin('111111')).status,403);
+  assert.equal((await admin('222222')).status,403);
+  assert.equal(adminReads,0);
+  const ok=await admin('999999');assert.equal(ok.status,200);assert.equal(adminReads,1);assert.match(await ok.text(),/ADMIN ONLY/);
+ }finally{db.close()}
+});
