@@ -30,11 +30,12 @@ test('30-day balances, isolated ownership, exact receipts and durable restart',(
   assert.throws(()=>receipt('p','r0','j1','free','v',end,1,0));
   assert.throws(()=>receipt('p','r0','j1','basic','bad',end,1,1));
   assert.throws(()=>receipt('p','r0','j1','basic','v',end,400001,1));
-  const r=['p','r1','j1','basic','v',end,200000,0];
+  const r=['p','r1','j1','basic','v',end-2,200000,0];
   receipt(...r);receipt(...r);
   assert.deepEqual(balance('t1'),[0,0,500000]);
   assert.equal(db.prepare('SELECT count(*) n FROM company_expense_receipts').get().n,1);
   assert.throws(()=>receipt(...r.slice(0,-1),1));
+  assert.throws(()=>hold('backdated','t1','u1',end-3,500000,'p','v'),/backdated hold/);
   hold('j2','t1','u1',end-1,500000,'p','v');
   receipt('p','r2','j2','basic','v',end,450000,450000);
   assert.deepEqual(balance('t1'),[0,450000,50000]);

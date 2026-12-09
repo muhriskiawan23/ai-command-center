@@ -89,6 +89,10 @@ FROM company_credit_terms t LEFT JOIN company_credit_holds h ON h.term_id=t.term
  LEFT JOIN company_expense_receipts r ON r.job_id=h.job_id GROUP BY t.term_id;
 CREATE TRIGGER company_hold_guard BEFORE INSERT ON company_credit_holds BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=NEW.job_id) OR EXISTS(SELECT 1 FROM company_expense_receipts WHERE job_id=NEW.job_id) THEN RAISE(ABORT,'duplicate job') END;
+ -- Reserve in nondecreasing effective time within each term. A later hold
+ -- or settlement must not fund a historical reservation. This is a
+ -- synthetic admission rule, not an authorization for a live ledger.
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_credit_holds h LEFT JOIN company_expense_receipts r ON r.job_id=h.job_id WHERE h.term_id=NEW.term_id AND (h.held_ms>NEW.held_ms OR r.incurred_ms>NEW.held_ms)) THEN RAISE(ABORT,'backdated hold: reconciliation required') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_credit_balance b WHERE b.term_id=NEW.term_id AND b.user_id=NEW.user_id AND NEW.held_ms>=b.starts_ms AND NEW.held_ms<b.ends_ms AND b.remaining_units-COALESCE((SELECT sum(g.units) FROM company_topup_grant_fixture g WHERE g.term_id=b.term_id AND g.paid_ms>NEW.held_ms),0)>=NEW.max_units) THEN RAISE(ABORT,'term or credit unavailable') END;
 END;
 CREATE TRIGGER company_hold_no_update BEFORE UPDATE ON company_credit_holds BEGIN SELECT RAISE(ABORT,'immutable hold'); END;

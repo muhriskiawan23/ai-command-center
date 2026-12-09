@@ -8,7 +8,22 @@ const validId=x=>typeof x==="string"&&/^\d{6,255}$/.test(x);
 const natural=x=>Number.isSafeInteger(x)&&x>=0;
 export async function readOwnCreditTerms(db,userId,now){
  if(!validId(userId)||!natural(now))throw Error("invalid identity or clock");
- const rows=await db.prepare("SELECT user_id,sku,starts_ms,ends_ms,grant_units,held_units,spent_units,remaining_units FROM company_credit_balance WHERE user_id=? AND starts_ms<=? AND ends_ms>? ORDER BY starts_ms DESC LIMIT 2").bind(userId,now,now).all();
+ // One SQL statement, one effective-time cutoff. The all-time balance view
+ // is for admission only: it must not leak future grants or release a hold
+ // before the receipt's incurred time in a customer snapshot.
+ const rows=await db.prepare(`WITH cutoff(user_id,as_of_ms) AS (VALUES(?,?)),
+ active AS (
+  SELECT t.*,c.as_of_ms,t.grant_units+COALESCE((SELECT SUM(g.units) FROM company_topup_grant_fixture g WHERE g.term_id=t.term_id AND g.user_id=t.user_id AND g.paid_ms<=c.as_of_ms),0) AS effective_grant
+  FROM company_credit_terms t JOIN cutoff c ON t.user_id=c.user_id
+  WHERE t.starts_ms<=c.as_of_ms AND t.ends_ms>c.as_of_ms
+ ), balances AS (
+  SELECT t.user_id,t.sku,t.starts_ms,t.ends_ms,t.effective_grant AS grant_units,
+   COALESCE(SUM(CASE WHEN r.job_id IS NULL THEN h.max_units ELSE 0 END),0) AS held_units,
+   COALESCE(SUM(r.debit_microcredits),0) AS spent_units
+  FROM active t LEFT JOIN company_credit_holds h ON h.term_id=t.term_id AND h.user_id=t.user_id AND h.held_ms<=t.as_of_ms
+   LEFT JOIN company_expense_receipts r ON r.job_id=h.job_id AND r.incurred_ms<=t.as_of_ms
+  GROUP BY t.term_id
+ ) SELECT *,grant_units-held_units-spent_units AS remaining_units FROM balances ORDER BY starts_ms DESC LIMIT 2`).bind(userId,now).all();
  if(!Array.isArray(rows?.results)||rows.results.length>1)throw Error("invalid term result");
  const t=rows.results[0];
  if(!t)return null;
