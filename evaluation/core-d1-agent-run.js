@@ -1,5 +1,5 @@
 // Offline D1 rehearsal of the approved Agent step lifecycle: start, cancel and
-// interrupted-run recovery and verified success finalization. No dispatch, retry or runtime
+// interrupted-run recovery, verified evidence, and synthetic local execution. No external dispatch, retry or runtime
 // wiring. D1 batch is one transaction: each fence below aborts every write when
 // its precondition changed after the snapshot was read.
 import {createHash} from 'node:crypto';
@@ -15,8 +15,8 @@ const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const digestOf=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const where='user_id=? AND workspace_id=? AND task_id=?';
 
-export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000}={}){
- if(typeof clock!=='function'||!Number.isSafeInteger(leaseMs)||leaseMs<1000)throw Error('invalid_agent_run_config');
+export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=null}={}){
+ if(typeof clock!=='function'||!Number.isSafeInteger(leaseMs)||leaseMs<1000||(verifyEffect!==null&&typeof verifyEffect!=='function'))throw Error('invalid_agent_run_config');
  function keysOf(userId,target){
   const keys=[userId,target?.workspaceId,target?.taskId];
   if(!keys.every(id))throw Error('invalid_agent_run_target');
@@ -73,6 +73,43 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000}={}){
    else if(pending||!id(row.receipt_ref))throw Error('outbox_inconsistent');
   }
  }
+
+ // No paid or externally dispatchable actions are admitted by this rehearsal.
+ function budgetFence(keys){
+  return fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_task_budget_policies WHERE '+where+") AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_task_budget_reservations')",...keys);
+ }
+ async function liveProof(auth,target){
+  const owner=auth?.session?.id,sessionHash=auth?.sessionHash,p=Object.freeze({...target?.proposal});
+  const {approvalId,receiptRef,expectedRevision}=target??{};
+  const keys=keysOf(owner,target);
+  if(![approvalId,receiptRef].every(id)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1||expectedRevision>=512||
+     p.userId!==keys[0]||p.workspaceId!==keys[1]||p.taskId!==keys[2]||p.admissionRef?.startsWith('task-budget:'))
+   throw Error('invalid_agent_effect_target');
+  const proposalDigest=agentApprovalProposalDigest(p);
+  const sessionFence=()=>prepareChatSessionWriteFence(db,owner,sessionHash);
+  const {state,head,allEvents,additional}=await snapshot(keys,[
+   db.prepare('SELECT proposal_digest,issued_at,expires_at,consumed_at FROM core_action_approvals WHERE '+where+' AND approval_id=?').bind(...keys,approvalId),
+   sessionFence(),budgetFence(keys),
+   fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_agent_effect_observations WHERE '+where+' AND run_id=?)',...keys,p.runId)
+  ]);
+  if(state.revision!==expectedRevision||state.status!=='running'||state.stopping)throw Error('agent_effect_binding_mismatch');
+  const a=additional[0].results[0];
+  const row=a&&{proposal_digest:a.proposal_digest,issued_at:a.issued_at,expires_at:a.expires_at,consumed_at:a.consumed_at};
+  const proof=deriveAgentEffectProof(state,p,approvalId,receiptRef,expectedRevision,{row,head,allEvents});
+  const started=clock();
+  if(!proof||proof.state!=='running'||!time(started)||started<proof.consumedAt||started-proof.consumedAt>=leaseMs||
+     auth?.session?.id!==owner)throw Error('agent_effect_evidence_required');
+  // Reuse exact snapshot fences both before and after any write.
+  const guards=()=>[sessionFence(),budgetFence(keys),
+   fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,expectedRevision,head.plan_json),
+   fence('SELECT 1 FROM core_action_approvals WHERE '+where+' AND approval_id=? AND proposal_digest=? AND issued_at=? AND expires_at=? AND consumed_at=?',
+    ...keys,approvalId,row.proposal_digest,row.issued_at,row.expires_at,row.consumed_at),
+   historyFence(keys,'core_task_events',['revision','event_id','event_json'],allEvents)];
+  const binding=Object.freeze({scope:Object.freeze({userId:keys[0],workspaceId:keys[1],taskId:keys[2]}),
+   stepId:p.stepId,action:p.action,runId:p.runId,admissionRef:p.admissionRef,approvalId,proposalDigest,targetDigest:p.targetDigest,
+   actionDigest:p.actionDigest,receiptRef,expectedRevision,bindingDigest:proof.bindingDigest});
+  return {keys,p,approvalId,receiptRef,expectedRevision,owner,proof,started,binding,guards};
+ }
  const result=(status,state)=>Object.freeze({status,taskId:state.taskId,revision:state.revision,
   authorization:'not_granted',retryAllowed:false});
 
@@ -101,6 +138,58 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000}={}){
     [sessionFence,fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
     [db.prepare('UPDATE core_action_approvals SET consumed_at=? WHERE '+usable).bind(now,...approval)]);
    return result('start_recorded',next);
+  },
+
+  // Server-configured independent read-only verifier. No caller-supplied
+  // success boolean or effect bytes can enter the observation store.
+  async recordVerifiedEvidence(auth,target){
+   if(!verifyEffect)throw Error('agent_effect_verifier_required');
+   const unavailable=()=>Object.freeze({status:'evidence_unavailable',authorization:'not_granted',retryAllowed:false});
+   try{
+    const s=await liveProof(auth,target);
+    const raw=await verifyEffect(s.binding);
+    const e={verified:raw?.verified,bindingDigest:raw?.bindingDigest,receiptRef:raw?.receiptRef,
+     effectDigest:raw?.effectDigest,observedAt:raw?.observedAt};
+    const now=clock();
+    if(auth?.session?.id!==s.owner||!time(now)||now<s.started||now-s.proof.consumedAt>=leaseMs||
+       e.verified!==true||e.bindingDigest!==s.binding.bindingDigest||e.receiptRef!==s.receiptRef||
+       !hex(e.effectDigest)||!time(e.observedAt)||e.observedAt<s.started||e.observedAt>now||now-e.observedAt>60000)
+     return unavailable();
+    const observationDigest=digestOf(['agent-effect-observation-v1',e.bindingDigest,e.effectDigest,e.observedAt]);
+    const values=[s.approvalId,s.expectedRevision,s.receiptRef,e.bindingDigest,e.effectDigest,e.observedAt,observationDigest];
+    const match=where+' AND run_id=? AND approval_id=? AND observed_revision=? AND receipt_ref=? AND binding_digest=? AND effect_digest=? AND observed_at=? AND observation_digest=? AND finalized_revision IS NULL';
+    const d=agentFixtureDigests(s.p);
+    const fixture=s.p.action==='agent.fixture_write'&&s.p.targetDigest===d.targetDigest&&s.p.actionDigest===d.actionDigest;
+    const fixtureGuard=()=>fixture?[fence('SELECT 1 FROM core_agent_fixture_effects WHERE '+where+' AND run_id=? AND proposal_digest=? AND receipt_ref=? AND effect_digest=? AND executed_at<=?',...s.keys,s.p.runId,s.binding.proposalDigest,s.receiptRef,e.effectDigest,e.observedAt)]:[];
+    // No overwrite or implicit replay: even an identical duplicate is denied.
+    await db.batch([...s.guards(),...fixtureGuard(),
+     db.prepare('INSERT INTO core_agent_effect_observations(user_id,workspace_id,task_id,run_id,approval_id,observed_revision,receipt_ref,binding_digest,effect_digest,observed_at,observation_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(...s.keys,s.p.runId,...values),
+     ...s.guards(),...fixtureGuard(),fence('SELECT 1 FROM core_agent_effect_observations WHERE '+match,...s.keys,s.p.runId,...values)]);
+    return Object.freeze({status:'effect_recorded',taskId:s.keys[2],revision:s.expectedRevision,stepId:s.p.stepId,
+     receiptRef:s.receiptRef,observationDigest,authorization:'not_granted',retryAllowed:false});
+   }catch{return unavailable();}
+  },
+  // Explicit synthetic-only executor. Its sole effect is inserting a bounded
+  // metadata row in the offline fixture table, in the same transaction as all
+  // approval/session fences. No network, arbitrary callback or external tool.
+  async executeFixture(auth,target){
+   const s=await liveProof(auth,target);
+   const d=agentFixtureDigests(s.p);
+   if(s.p.action!=='agent.fixture_write'||s.p.targetDigest!==d.targetDigest||s.p.actionDigest!==d.actionDigest||
+      s.receiptRef!==agentFixtureReceiptRef(s.p))throw Error('agent_fixture_not_admitted');
+   const now=clock();
+   if(!time(now)||now<s.started||now-s.proof.consumedAt>=leaseMs||auth?.session?.id!==s.owner)
+    throw Error('agent_fixture_not_admitted');
+   const effectDigest=digestOf(['agent-fixture-effect-v1',s.binding.proposalDigest,s.receiptRef,now]);
+   const values=[s.binding.proposalDigest,s.receiptRef,effectDigest,now];
+   await db.batch([...s.guards(),
+    fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_agent_effect_observations WHERE '+where+' AND run_id=?)',...s.keys,s.p.runId),
+    db.prepare('INSERT INTO core_agent_fixture_effects(user_id,workspace_id,task_id,run_id,proposal_digest,receipt_ref,effect_digest,executed_at) VALUES(?,?,?,?,?,?,?,?)')
+     .bind(...s.keys,s.p.runId,...values),
+    ...s.guards(),fence('SELECT 1 FROM core_agent_fixture_effects WHERE '+where+' AND run_id=? AND proposal_digest=? AND receipt_ref=? AND effect_digest=? AND executed_at=?',...s.keys,s.p.runId,...values)]);
+   // An execution receipt is not verification and cannot finalize the run.
+   return Object.freeze({status:'fixture_effect_recorded',receiptRef:s.receiptRef,authorization:'not_granted',retryAllowed:false});
   },
   // Trusted server only. Consume an observation produced by the existing
   // independent effect inspector, not a success claim from a model or caller.
@@ -188,4 +277,35 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000}={}){
    return Object.freeze({...result('reconciliation_required',next),receiptRef});
   }
  });
+}
+
+// Fixed, canonical synthetic target and action. No arbitrary input is executed.
+export function agentFixtureDigests(p){
+ return Object.freeze({
+  targetDigest:digestOf(['agent-fixture-target-v1',p.userId,p.workspaceId,p.taskId,p.stepId]),
+  actionDigest:digestOf(['agent-fixture-action-v1','agent.fixture_write','fixed-marker'])
+ });
+}
+export function agentFixtureReceiptRef(p){
+ return 'fixture:'+digestOf(['agent-fixture-receipt-v1',p.userId,p.workspaceId,p.taskId,p.runId]);
+}
+// Independent observation reads the actual committed effect, not the executor's
+// return value. Only the trusted server may configure this verifier.
+export function createD1AgentFixtureVerifier(db,{clock=Date.now}={}){
+ if(typeof clock!=='function')throw Error('invalid_agent_fixture_clock');
+ return async binding=>{
+  if(binding?.action!=='agent.fixture_write')return null;
+  const p={...binding.scope,stepId:binding.stepId,runId:binding.runId};
+  const d=agentFixtureDigests(p);
+  if(binding.targetDigest!==d.targetDigest||binding.actionDigest!==d.actionDigest||binding.receiptRef!==agentFixtureReceiptRef(p))return null;
+  const keys=[p.userId,p.workspaceId,p.taskId];
+  if(![...keys,p.runId].every(id))return null;
+  const {results}=await db.prepare('SELECT proposal_digest,receipt_ref,effect_digest,executed_at FROM core_agent_fixture_effects WHERE '+where+' AND run_id=?').bind(...keys,p.runId).all();
+  const row=results[0],observedAt=clock();
+  if(!row||row.proposal_digest!==binding.proposalDigest||row.receipt_ref!==binding.receiptRef||
+     !time(row.executed_at)||!time(observedAt)||row.executed_at>observedAt||
+     row.effect_digest!==digestOf(['agent-fixture-effect-v1',binding.proposalDigest,binding.receiptRef,row.executed_at]))return null;
+  return Object.freeze({verified:true,bindingDigest:binding.bindingDigest,receiptRef:binding.receiptRef,
+   effectDigest:row.effect_digest,observedAt});
+ };
 }

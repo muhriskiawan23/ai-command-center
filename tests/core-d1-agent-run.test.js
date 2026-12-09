@@ -6,14 +6,14 @@ import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
 import {createAgentEffectInspector} from '../evaluation/core-agent-effect.js';
 import {createAgentRecoveryAudit} from '../evaluation/core-agent-recovery-audit.js';
-import {createD1AgentRun} from '../evaluation/core-d1-agent-run.js';
+import {createD1AgentRun,agentFixtureDigests,agentFixtureReceiptRef,createD1AgentFixtureVerifier} from '../evaluation/core-d1-agent-run.js';
 
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},hash='d'.repeat(64);
 const step={id:'a',capability:'agent',action:'agent.fixture_write',dependsOn:[]};
-function fixture(t){
+function fixture(t,{synthetic=false}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql','core-agent-effect.sql'])
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql','core-agent-effect.sql','core-agent-fixture-effect.sql'])
   db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
  db.prepare("INSERT INTO sessions VALUES(?,'u1',4102444800)").run(hash);
  db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1);");
@@ -22,6 +22,7 @@ function fixture(t){
  journal.append(scope,'seen',{taskId:'t1',expectedRevision:1,type:'approval_observed',stepId:'a',approvalRef:'ap1'});
  const proposal={...scope,stepId:'a',action:step.action,expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(journal.read(scope)),
   targetDigest:'a'.repeat(64),actionDigest:'b'.repeat(64),runId:'run1',admissionRef:'admit1'};
+ if(synthetic)Object.assign(proposal,agentFixtureDigests(proposal));
  createAgentApprovalStore(db).recordVerifiedApproval(proposal,'ap1',1000,900000);
  // Minimal D1 stand-in: a batch is one transaction.
  const statement=(sql,args=[])=>({sql,args,bind:(...a)=>statement(sql,a),all:async()=>({results:db.prepare(sql).all(...args)})});
@@ -34,12 +35,13 @@ function fixture(t){
   catch(error){db.exec('ROLLBACK');throw error;}
  }};
  let now=2000;
- const run=(leaseMs=60000)=>createD1AgentRun(d1,{clock:()=>now,leaseMs});
+ const run=(leaseMs=60000,verifyEffect=null)=>createD1AgentRun(d1,{clock:()=>now,leaseMs,verifyEffect});
+ const fixtureVerifier=createD1AgentFixtureVerifier(d1,{clock:()=>now});
  const auth={session:{id:'u1'},sessionHash:hash};
  const target={workspaceId:'w1',taskId:'t1',eventId:'start1',approvalId:'ap1',proposal};
  const consumed=()=>db.prepare('SELECT consumed_at c FROM core_action_approvals').get().c;
  const untouched=()=>{assert.equal(consumed(),null);assert.equal(journal.read(scope).revision,2);};
- return {db,journal,proposal,run,auth,target,consumed,untouched,setNow:x=>now=x,onWrite:fn=>beforeWrite=fn};
+ return {db,journal,proposal,run,fixtureVerifier,auth,target,consumed,untouched,setNow:x=>now=x,onWrite:fn=>beforeWrite=fn};
 }
 
 test('start consumes the approval once and stays readable by the existing journal',async t=>{
@@ -193,4 +195,91 @@ test('D1 finish cannot reuse an existing journal event id',async t=>{
  const f=await running(t),{target}=await observe(f);
  await assert.rejects(f.run().finishVerified(f.auth,{...target,eventId:'start1'}));
  noFinish(f);
+});
+
+function writerTarget(f){return {...f.target,receiptRef:'effect1',eventId:'finish1',expectedRevision:3};}
+const verified=b=>({verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:3000});
+const evidenceCount=f=>f.db.prepare('SELECT count(*) n FROM core_agent_effect_observations').get().n;
+const fixtureCount=f=>f.db.prepare('SELECT count(*) n FROM core_agent_fixture_effects').get().n;
+test('D1 writer records independent proof then finalizes without SQLite inspector',async t=>{
+ const f=await running(t);f.setNow(3000);
+ const target=writerTarget(f),run=f.run(60000,async b=>verified(b));
+ const r=await run.recordVerifiedEvidence(f.auth,target);
+ assert.equal(r.status,'effect_recorded');assert.equal(evidenceCount(f),1);noFinish(f);
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ assert.equal((await run.finishVerified(f.auth,{...target,observationDigest:r.observationDigest})).status,'finish_recorded');
+ assert.equal(f.journal.read(scope).status,'succeeded');
+});
+test('D1 writer rejects missing verifier and untrusted or wrong proof',async t=>{
+ const f=await running(t);f.setNow(3000);const target=writerTarget(f);
+ await assert.rejects(f.run().recordVerifiedEvidence(f.auth,target),/verifier_required/);
+ for(const verify of [()=>({verified:false}),b=>({...verified(b),receiptRef:'wrong'}),b=>({...verified(b),bindingDigest:'a'.repeat(64)}),b=>({...verified(b),observedAt:2999}),b=>({...verified(b),observedAt:3001}),()=>{throw Error('private verifier error');}]){
+  assert.equal((await f.run(60000,verify).recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ }
+ assert.equal(evidenceCount(f),0);noFinish(f);
+});
+test('D1 writer never calls verifier for a revoked session or foreign owner',async t=>{
+ const f=await running(t);f.setNow(3000);let calls=0;
+ const run=f.run(60000,b=>{calls++;return verified(b);}),target=writerTarget(f);
+ assert.equal((await run.recordVerifiedEvidence({session:{id:'u2'},sessionHash:hash},target)).status,'evidence_unavailable');
+ f.db.exec('DELETE FROM sessions');
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ assert.equal(calls,0);assert.equal(evidenceCount(f),0);
+});
+test('D1 writer rechecks session and journal after asynchronous verification',async t=>{
+ const f=await running(t);f.setNow(3000);
+ const run=f.run(60000,async b=>{f.db.exec('DELETE FROM sessions');return verified(b);});
+ assert.equal((await run.recordVerifiedEvidence(f.auth,writerTarget(f))).status,'evidence_unavailable');
+ assert.equal(evidenceCount(f),0);noFinish(f);
+ const g=await running(t);g.setNow(3000);
+ const other=g.run(60000,async b=>{await g.run().cancel(g.auth,{...g.target,eventId:'cancel1',expectedRevision:3});return verified(b);});
+ assert.equal((await other.recordVerifiedEvidence(g.auth,writerTarget(g))).status,'evidence_unavailable');
+ assert.equal(evidenceCount(g),0);assert.equal(g.journal.read(scope).status,'stopping');
+});
+test('D1 writer rejects history mutation and insertion failure atomically',async t=>{
+ const f=await running(t);f.setNow(3000);
+ f.onWrite(()=>f.db.exec("UPDATE core_task_events SET event_id='changed' WHERE revision=1"));
+ assert.equal((await f.run(60000,verified).recordVerifiedEvidence(f.auth,writerTarget(f))).status,'evidence_unavailable');
+ assert.equal(evidenceCount(f),0);noFinish(f);
+ const g=await running(t);g.setNow(3000);
+ g.db.exec("CREATE TRIGGER refuse_observation BEFORE INSERT ON core_agent_effect_observations BEGIN SELECT RAISE(ABORT,'no'); END;");
+ assert.equal((await g.run(60000,verified).recordVerifiedEvidence(g.auth,writerTarget(g))).status,'evidence_unavailable');
+ assert.equal(evidenceCount(g),0);noFinish(g);
+});
+test('concurrent D1 writers record exactly one observation',async t=>{
+ const f=await running(t);f.setNow(3000);const run=f.run(60000,verified),target=writerTarget(f);
+ const out=await Promise.all([run.recordVerifiedEvidence(f.auth,target),run.recordVerifiedEvidence(f.auth,target)]);
+ assert.equal(out.filter(x=>x.status==='effect_recorded').length,1);assert.equal(evidenceCount(f),1);noFinish(f);
+});
+async function syntheticRun(t){
+ const f=fixture(t,{synthetic:true});await f.run().start(f.auth,f.target);f.setNow(3000);
+ return {f,target:{...writerTarget(f),receiptRef:agentFixtureReceiptRef(f.proposal)}};
+}
+test('synthetic D1 action requires committed effect, independent observation, then verified finish',async t=>{
+ const {f,target}=await syntheticRun(t),run=f.run(60000,f.fixtureVerifier);
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ assert.equal((await run.executeFixture(f.auth,target)).status,'fixture_effect_recorded');
+ assert.equal(fixtureCount(f),1);assert.equal(evidenceCount(f),0);noFinish(f);
+ await assert.rejects(run.executeFixture(f.auth,target));
+ const r=await run.recordVerifiedEvidence(f.auth,target);assert.equal(r.status,'effect_recorded');
+ assert.equal((await run.finishVerified(f.auth,{...target,observationDigest:r.observationDigest})).status,'finish_recorded');
+ assert.equal(f.journal.read(scope).status,'succeeded');assert.equal(fixtureCount(f),1);
+});
+test('synthetic D1 action rejects changed receipt, noncanonical approved action bytes and revoked session',async t=>{
+ const {f,target}=await syntheticRun(t);
+ await assert.rejects(f.run().executeFixture(f.auth,{...target,receiptRef:'other'}),/not_admitted/);
+ f.onWrite(()=>f.db.exec('DELETE FROM sessions'));
+ await assert.rejects(f.run().executeFixture(f.auth,target));assert.equal(fixtureCount(f),0);
+ const g=await running(t);
+ await assert.rejects(g.run().executeFixture(g.auth,writerTarget(g)),/not_admitted/);assert.equal(fixtureCount(g),0);
+});
+test('concurrent synthetic D1 executions produce at most one durable effect',async t=>{
+ const {f,target}=await syntheticRun(t);
+ const out=await Promise.allSettled([f.run().executeFixture(f.auth,target),f.run().executeFixture(f.auth,target)]);
+ assert.equal(out.filter(x=>x.status==='fulfilled').length,1);assert.equal(fixtureCount(f),1);noFinish(f);
+});
+test('synthetic effect deletion after verification blocks D1 evidence recording',async t=>{
+ const {f,target}=await syntheticRun(t);await f.run().executeFixture(f.auth,target);
+ const run=f.run(60000,async b=>{const proof=await f.fixtureVerifier(b);f.db.exec('DELETE FROM core_agent_fixture_effects');return proof;});
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');assert.equal(evidenceCount(f),0);noFinish(f);
 });
