@@ -92,7 +92,9 @@ export async function verifyDanaNotify({request,providerKey,partnerId,merchantId
     requireValue(p.merchantId===merchantId&&validId(p.originalPartnerReferenceNo,64)&&validId(p.originalReferenceNo,64));
     requireValue(record(p.amount)&&p.amount.currency==='IDR'&&typeof p.amount.value==='string'&&/^[1-9]\d{0,15}\.00$/.test(p.amount.value));
     requireValue(['00','05'].includes(p.latestTransactionStatus));
-    requireValue(timestampMs(p.finishedTime)>=timestampMs(p.createdTime));
+    const created=timestampMs(p.createdTime),finished=timestampMs(p.finishedTime);
+    // A signed notification cannot describe completion after its own signed time.
+    requireValue(created<=finished&&finished<=timestampMs(timestamp));
     // Signature authenticates body/path/time, not partner/external-id/channel headers.
     // No durable replay claim or order settlement; callers must query and reconcile.
     return Object.freeze({authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,
