@@ -1,0 +1,44 @@
+name: BOR Core Agent regression and native D1 (NO DEPLOY)
+on:
+  push:
+    branches: [feat/core-d1-agent-run]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-agent-validation
+  cancel-in-progress: true
+jobs:
+  validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Verify exact candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --version
+          node --check tests/fixtures/probe-core-agent-native-d1.mjs
+      - name: Install locked test dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Targeted Agent regression
+        run: node --test tests/core-d1-agent-run.test.js tests/core-d1-agent-budget.test.js tests/core-d1-agent-transition-fence.test.js tests/core-agent-qa-route.test.mjs
+      - name: Install pinned local Wrangler
+        if: ${{ !cancelled() }}
+        run: npm install --prefix "$RUNNER_TEMP/bor-agent-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+      - name: Native local Workerd and D1 Agent probe
+        if: ${{ !cancelled() }}
+        run: node tests/fixtures/probe-core-agent-native-d1.mjs "$RUNNER_TEMP/bor-agent-native/node_modules/wrangler/wrangler-dist/cli.js"
+      - name: Full repository regression
+        if: ${{ !cancelled() }}
+        run: npm test
