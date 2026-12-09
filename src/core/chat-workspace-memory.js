@@ -17,9 +17,9 @@ export async function readChatWorkspaceMemoryState(db,userId,conversationId){
  const result=await db.prepare(`WITH scope AS (
   SELECT w.user_id,w.id,COALESCE(s.enabled,0) AS opted_in,
     CASE WHEN ${accountEnabled} THEN 1 ELSE 0 END AS account_enabled
-  FROM core_workspaces w JOIN conversations c ON c.id=? AND c.user_id=w.user_id
-  LEFT JOIN core_chat_workspace_memory_settings s ON s.user_id=w.user_id AND s.workspace_id=w.id AND s.conversation_id=c.id
-  WHERE w.user_id=? AND w.id=?
+  FROM conversations c LEFT JOIN core_workspaces w ON w.id='chat:'||c.id
+  LEFT JOIN core_chat_workspace_memory_settings s ON s.user_id=c.user_id AND s.workspace_id=w.id AND s.conversation_id=c.id
+  WHERE c.id=? AND c.user_id=? AND (w.id IS NULL OR (w.user_id=c.user_id AND w.id=?))
  ), items AS (
  SELECT id,content,created_at FROM core_chat_workspace_memories WHERE user_id=? AND workspace_id=? ORDER BY created_at DESC,id LIMIT ?
  )
@@ -81,7 +81,13 @@ export async function handleChatWorkspaceMemory(request,env,{getSession,readJson
   const result=await createAutomationSessionWriteBoundary(env.DB)(request,async(principal,d)=>{
    if(principal.subjectId!==owner)return null;
    const p=(sql,...args)=>d.prepare(sql).bind(...args);
-   const guard=p(`SELECT json(CASE WHEN EXISTS(${owned}) THEN 'null' ELSE 'workspace unavailable' END)`,conversationId,owner,wid);
+   const guard=p(`SELECT json(CASE WHEN EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND c.user_id=?
+     AND NOT EXISTS(SELECT 1 FROM core_workspaces w WHERE w.id=? AND w.user_id<>c.user_id))
+     THEN 'null' ELSE 'workspace unavailable' END)`,conversationId,owner,wid);
+   // Only an explicit enable with account consent provisions a missing workspace.
+   const create=action==='enable'?p(`INSERT INTO core_workspaces(id,user_id,title,created_at)
+      SELECT ?,user_id,substr(COALESCE(NULLIF(title,''),'Percakapan'),1,180),? FROM conversations
+      WHERE id=? AND user_id=? AND ${accountEnabled} ON CONFLICT(id) DO NOTHING`,wid,at,conversationId,owner,owner):null;
    let stmt;
    if(action==='enable'||action==='disable'){
     stmt=p(`INSERT INTO core_chat_workspace_memory_settings(user_id,workspace_id,conversation_id,enabled,updated_at)
@@ -98,14 +104,14 @@ export async function handleChatWorkspaceMemory(request,env,{getSession,readJson
      crypto.randomUUID(),owner,wid,value.content,at,conversationId,owner,wid,owner,owner,wid,owner,wid,limit,owner,accountLimit);
    }else if(action==='delete')stmt=p('DELETE FROM core_chat_workspace_memories WHERE user_id=? AND workspace_id=? AND id=?',owner,wid,body.id);
    else stmt=p('DELETE FROM core_chat_workspace_memories WHERE user_id=? AND workspace_id=?',owner,wid);
-   const results=await d.batch([guard,stmt]);
-   return confirmed(results[1],action==='clear'?limit:1);
+   const results=await d.batch([guard,...(create?[create]:[]),stmt]);
+   return confirmed(results.at(-1),action==='clear'?limit:1);
   });
   if(result===null||!await live())return json({error:'Sesi tidak aktif.'},401);
   if(result===0&&action!=='clear')return json({error:action==='delete'?'Memori tidak ditemukan.':'Memori tidak berubah: periksa persetujuan, duplikasi atau kapasitas.'},action==='delete'?404:409);
   const current=await readChatWorkspaceMemoryState(env.DB,owner,conversationId);
   if(!await live())return json({error:'Sesi tidak aktif.'},401);
-  return current?json(current,action==='add'?201:200):json({error:'Workspace tidak ditemukan.'},404);
+  return current?json({...current,limits:{maxItems:limit,maxAccountItems:accountLimit,maxChars:200}},action==='add'?201:200):json({error:'Workspace tidak ditemukan.'},404);
  }catch{
   try{if(user&&(await getSession(request,env))?.id!==user.id)return json({error:'Sesi tidak aktif.'},401);}catch{}
   return json({error:'Memori workspace belum tersedia.'},503);
