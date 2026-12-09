@@ -1,0 +1,28 @@
+name: BOR Core Forge lab cross-repo handoff (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-forge-lab-handoff-20261209]
+    paths: [.github/workflows/bor-core-forge-lab-handoff.yml, evaluation/core-forge-lab-admission.js, tests/core-forge-lab-handoff.test.js, 'tests/fixtures/forge-lab/**']
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: |
+          set -euo pipefail
+          git diff --exit-code ce25f13f03181e887562c8b904d7843af11811fb HEAD -- src public migrations tools package.json wrangler.jsonc
+          node --test tests/core-forge-lab-handoff.test.js tests/core-forge-github-effect.test.js tests/core-forge-draft-journal.test.js tests/core-forge-draft-effect.test.js tests/core-release-isolation.test.js
