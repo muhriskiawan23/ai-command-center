@@ -17,15 +17,32 @@ function named(v,name) {
 }
 function idrForUsd(microUsd,rateMicroIdrPerUsd){return ceilDiv(microUsd*rateMicroIdrPerUsd,FX_DIVISOR)}
 // Server-provided assumptions, NEVER customer-controlled and never a live or persisted FX lock.
-export function previewBillingQuote({
+export function previewBillingQuote(inputs){return previewWithCatalog(inputs,BOR_PLAN_PRICES);}
+
+// Candidate only. Keep the legacy quote contract unchanged until explicit release.
+export const BOR_CANDIDATE_PLAN_PRICES=Object.freeze({
+  basic:Object.freeze({priceUsd:'3.99',period:'30_days',credits:500,providerBudgetUsd:'0.50'}),
+  pro:Object.freeze({priceUsd:'9.99',period:'30_days',credits:2000,providerBudgetUsd:'2.00'})
+});
+export function previewCandidateSubscriptionQuote(inputs){
+  const plan=Object.hasOwn(BOR_CANDIDATE_PLAN_PRICES,inputs?.sku)?BOR_CANDIDATE_PLAN_PRICES[inputs.sku]:null;
+  if(!plan)throw new TypeError('unknown candidate subscription');
+  if(inputs.topupPriceUsd!==undefined)throw new TypeError('candidate price cannot be overridden');
+  // Full-redemption stress: two times the draft provider allowance.
+  const stressBudget=(parseUsdMicro(plan.providerBudgetUsd)*2n);
+  const budget=String(stressBudget/1000000n)+'.'+String(stressBudget%1000000n).padStart(6,'0');
+  const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:'candidate-20261209-v1',providerBudgetUsd:budget},BOR_CANDIDATE_PLAN_PRICES);
+  return Object.freeze({...q,periodDays:30,candidateOnly:true,baseProviderBudgetUsd:plan.providerBudgetUsd,creditPolicy:'flexible_term_pool'});
+}
+function previewWithCatalog({
   sku,topupPriceUsd,proposedCredits,proposedTariffVersion,
   fxIdrPerUsd,fxSource,issuedAtMs,expiresAtMs,
   gatewayMethod,gatewayFeeIdr,gatewayFeeSource,gatewayFeeTaxIdr,
   providerBudgetUsd,fxReserveIdr,refundReserveIdr,otherVariableCostsIdr,
   minimumContributionBps
-}){
+},catalog){
   named(sku,'sku');
-  const plan=BOR_PLAN_PRICES[sku];
+  const plan=Object.hasOwn(catalog,sku)?catalog[sku]:undefined;
   if(!plan&&sku!=='topup')throw new TypeError('unknown sku');
   if(plan&&topupPriceUsd!==undefined)throw new TypeError('plan price is fixed in USD');
   if(!plan&&typeof topupPriceUsd!=='string')throw new TypeError('topup price requires an explicitly configured USD string');

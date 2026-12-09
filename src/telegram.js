@@ -112,7 +112,7 @@ export async function handleTelegramWebhook(request, env, deps) {
   const message = update?.message;
   const chat = message?.chat;
   const sender = message?.from;
-  if (!validTelegramId(chat?.id) || !validTelegramId(sender?.id) || sender.is_bot || chat.type !== "private") {
+  if (!validTelegramId(chat?.id) || !validTelegramId(sender?.id) || chat.id !== sender.id || sender.is_bot || chat.type !== "private") {
     return response({ ok: true, ignored: true });
   }
   if (typeof message.text !== "string" || !message.text.trim()) return response({ ok: true, ignored: true });

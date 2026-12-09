@@ -1,0 +1,30 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {projectCompanyStatements} from '../src/company-finance-statements.js';
+import {reconcileCompanyProviderCost} from '../src/company-provider-cost-reconciliation.js';
+const row=(account,debit,credit)=>({account,debit,credit});
+test('partial finance statements retain negative contribution and never invent cash flow',()=>{
+ const rows=[row('payment_clearing','1000','0'),row('deferred_subscription_revenue','300','1000'),row('subscription_revenue','0','300'),row('provider_expense_free','400','0'),row('provider_payable','0','400')];
+ const p=projectCompanyStatements(rows);
+ assert.equal(p.revenueMicroUsd,'300');assert.equal(p.deferredRevenueMicroUsd,'700');assert.equal(p.providerExpenseMicroUsd,'400');assert.equal(p.contributionBeforeOtherCostsMicroUsd,'-100');assert.equal(p.cashFlowMicroUsd,null);assert.equal(p.netProfitMicroUsd,null);
+ assert.throws(()=>projectCompanyStatements([...rows,rows[0]]));
+ assert.throws(()=>projectCompanyStatements(rows.slice(0,-1)));
+ assert.throws(()=>projectCompanyStatements([row('payment_clearing','01','01')]));
+ assert.throws(()=>projectCompanyStatements([row('payment_clearing','100','100'),row('provider_expense_free','50','50')].map((r,i)=>i?{...r,credit:'0'}:r)));
+});
+test('provider invoice reconciliation requires scoped measured evidence and never self-attests coverage',()=>{
+ const expected={provider:'example',account:'sandbox',startMs:100,endMs:200};
+ const invoice={...expected,currency:'USD',reference:'invoice-1',microUsd:'2000'};
+ const rates=[{model:'model-a',version:'v1',startMs:100,endMs:200,inputRateMicroUsdPerMillion:'1000000',outputRateMicroUsdPerMillion:'2000000'}];
+ const r={provider:'example',account:'sandbox',requestId:'r1',model:'model-a',rateVersion:'v1',measured:true,incurredMs:150,inputTokens:1000,outputTokens:500};
+ const params={expected,invoice,rates,receipts:[r]};
+ const p=reconcileCompanyProviderCost(params);
+ assert.equal(p.status,'matches_submitted_receipts');assert.equal(p.measuredMicroUsd,'2000');assert.equal(p.varianceMicroUsd,'0');assert.equal(p.complete,false);
+ assert.equal(reconcileCompanyProviderCost({...params,invoice:null}).status,'missing_invoice');
+ assert.equal(reconcileCompanyProviderCost({...params,invoice:{...invoice,microUsd:'2100'}}).varianceMicroUsd,'100');
+ assert.throws(()=>reconcileCompanyProviderCost({...params,receipts:[r,r]}));
+ assert.throws(()=>reconcileCompanyProviderCost({...params,receipts:[{...r,measured:false}]}));
+ assert.throws(()=>reconcileCompanyProviderCost({...params,receipts:[{...r,incurredMs:200}]}));
+ assert.throws(()=>reconcileCompanyProviderCost({...params,invoice:{...invoice,account:'wrong'}}));
+ assert.throws(()=>reconcileCompanyProviderCost({...params,rates:[]}));
+});

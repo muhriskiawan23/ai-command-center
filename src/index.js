@@ -1,3 +1,5 @@
+import {runCompanyFinanceDailyCheckpoint} from './company-finance-daily-checkpoint.js';
+import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
 import { handleExaOwnerSmoke } from "./exa-owner-smoke.js";
 import { equivalentUnitsIntent, equivalentUnitsOnly, extractEquivalentUnitFacts, calculateEquivalentUnits, renderEquivalentUnits } from "./equivalent-units.js";
 import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.js";
@@ -7,7 +9,7 @@ import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, sear
 import { streamChatSearch } from "./chat-search-progress.js";
 import { runTieredSearch, tieredSearchEnabled, exaPersonalLimit, exaPersonalSubject } from "./search-tier-router.js";
 import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
-import { guestAdmission, handleGuestSession } from "./guest-session.js";
+import { guestAdmission, guestNetworkKey, handleGuestSession } from "./guest-session.js";
 import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
 import { chatCapabilityOverview } from "./chat-capability-overview.js";
@@ -1457,7 +1459,7 @@ async function handleAuthRoute(request, env, url) {
 }
 async function handleConversationRoute(request, env, url) {
   if (url.pathname !== "/api/conversations" && !url.pathname.startsWith("/api/conversations/")) return null;
-  if (["PATCH", "DELETE"].includes(request.method) && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
   let user;
   try { user = await getSession(request, env); }
   catch (error) { console.error("Conversation session lookup failed:", safeError(error)); return json({ error: "Penyimpanan riwayat belum tersedia." }, 503); }
@@ -1914,6 +1916,7 @@ export default {
   async scheduled(event, env, ctx) {
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
+    if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
   async fetch(request, env) {
     const automationResponse = maybeHandleAutomationHttp(request, env, { getSession });
@@ -1927,6 +1930,7 @@ export default {
 };
 
 async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) {
+    if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && isCompanyFinanceRoute(new URL(request.url).pathname)) return dispatchCompanyFinance(request,env,{getSession});
     const rawTextEnv = env;
     const searchClassifierAI = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
       ? withTextInferenceBudget(env,"other").AI : env.AI;
@@ -2122,7 +2126,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (env.CHAT_LIMITER?.limit) {
         let rateLimit;
         try {
-          const clientKey = request.headers.get("CF-Connecting-IP") || "unknown-client";
+          const clientKey = !user && env.BOR_SIGNED_GUEST_ENABLED === "true"
+            ? guestNetworkKey(request.headers.get("CF-Connecting-IP"))
+            : request.headers.get("CF-Connecting-IP") || "unknown-client";
           rateLimit = await env.CHAT_LIMITER.limit({ key: clientKey });
           // Signed-in users are also limited per account, so one account cannot multiply its quota across IPs.
           if (rateLimit?.success && user) rateLimit = await env.CHAT_LIMITER.limit({ key: `user:${user.id}` });

@@ -316,3 +316,14 @@ test("Telegram replay claims use the original UTC day and isolate bot identities
     assert.equal(sent.length,2);
   } finally {sqlite.close();}
 });
+
+
+test("private Telegram chat must belong to the authenticated update sender", async () => {
+  const {env,deps,sent,calls}=setup();
+  deps.runAgent=async()=>assert.fail("unexpected inference");
+  const result=await handleTelegramWebhook(request(update({chat:{id:78,type:"private"}})),env,deps);
+  assert.equal(result.status,200);
+  assert.deepEqual(await result.json(),{ok:true,ignored:true});
+  assert.equal(sent.length,0);
+  assert.equal(calls.length,0);
+});

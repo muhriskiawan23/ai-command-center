@@ -29,8 +29,30 @@ async function readIdentity(request,k,day){
   if(!await crypto.subtle.verify("HMAC",k,bytes(m[3]),encoder.encode("guest-cookie-v1:"+payload)))return null;
   return "guest:"+await mac(k,"guest-subject-v1:"+payload);
 }
+// Use Cloudflare's trusted client-IP header only. Canonicalize IPv6 to /64
+// for guest admission; IPv4-mapped IPv6 shares the IPv4 bucket.
+// Invalid or missing IPs share a single conservative bucket.
+export function guestNetworkKey(raw) {
+  const ip = typeof raw === "string" ? raw : "";
+  if (/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(ip) &&
+      ip.split(".").every(n => Number(n) <= 255)) return ip;
+  if (!ip.includes(":") || !/^[0-9a-f:.]+$/i.test(ip)) return "unknown-client";
+  try {
+    const host = new URL("http://[" + ip + "]/").hostname.slice(1,-1);
+    const halves = host.split("::");
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+    const groups = halves.length === 2 ? [...left,...Array(8-left.length-right.length).fill("0"),...right] : left;
+    if (groups.length !== 8 || groups.some(x=>!/^[0-9a-f]{1,4}$/i.test(x))) return "unknown-client";
+    const n = groups.map(x=>parseInt(x,16));
+    if(n.slice(0,5).every(x=>x===0)&&n[5]===65535)
+      return [n[6]>>8,n[6]&255,n[7]>>8,n[7]&255].join(".");
+    return n.slice(0,4).map(x=>x.toString(16).padStart(4,"0")).join(":")+"::/64";
+  } catch { return "unknown-client"; }
+}
+
 async function network(request,k,day){
-  return mac(k,"guest-network-v1:"+JSON.stringify([day,request.headers.get("CF-Connecting-IP")||"unknown-client"]));
+  return mac(k,"guest-network-v1:"+JSON.stringify([day,guestNetworkKey(request.headers.get("CF-Connecting-IP"))]));
 }
 export async function guestAdmission(request,env,day){
   if(env.BOR_SIGNED_GUEST_ENABLED!=="true")return null;

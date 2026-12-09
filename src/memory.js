@@ -59,9 +59,13 @@ const neutralise = (value) => String(value).replace(/</g, "‹").replace(/>/g, "
 export function buildMemoryBlock(items) {
   const lines = [];
   let total = 0;
+  const seen = new Set();
   for (const item of items || []) {
     const line = `- ${neutralise(item.content)}`;
-    if (total + line.length > MEMORY_PROMPT_MAX_CHARS) break;
+    // Exact duplicate facts add no context; retain distinct facts and original order.
+    if (seen.has(line)) continue;
+    if (total + line.length + 1 > MEMORY_PROMPT_MAX_CHARS) break;
+    seen.add(line);
     total += line.length + 1;
     lines.push(line);
   }
