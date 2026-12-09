@@ -4,6 +4,7 @@
 import {getTaskProfile} from './task-profiles.js';
 const integer = n => Number.isSafeInteger(n) && n >= 0;
 const identifier = s => typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}$/.test(s);
+const modelIdentifier = (s, provider) => identifier(s) || (provider === 'cloudflare-workers-ai' && typeof s === 'string' && s.length <= 160 && /^@cf\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s));
 export function selectModelCandidate(candidates, requirements) {
   const r = requirements;
   if (!Array.isArray(candidates) || candidates.length > 256 || !r ||
@@ -14,17 +15,17 @@ export function selectModelCandidate(candidates, requirements) {
   // a restriction, never proof of availability or permission to spend.
   const pin = r.requiredModel;
   if (pin !== undefined && (!pin || typeof pin !== 'object' || Array.isArray(pin) ||
-      !identifier(pin.provider) || !identifier(pin.id))) throw new TypeError('invalid_required_model');
+      !identifier(pin.provider) || !modelIdentifier(pin.id,pin.provider))) throw new TypeError('invalid_required_model');
   const profile = getTaskProfile(r.capability);
   const identities = new Set();
   for (const candidate of candidates) {
-    if (!candidate || !identifier(candidate.id) || !identifier(candidate.provider)) continue;
+    if (!candidate || !modelIdentifier(candidate.id,candidate.provider) || !identifier(candidate.provider)) continue;
     const key = JSON.stringify([candidate.provider,candidate.id]);
     if (identities.has(key)) throw new TypeError('duplicate_model_candidate');
     identities.add(key);
   }
   if (r.deadlineAt <= r.now) return Object.freeze({status:'unavailable',reason:'deadline'});
-  const eligible = candidates.filter(c => c && identifier(c.id) && identifier(c.provider) &&
+  const eligible = candidates.filter(c => c && modelIdentifier(c.id,c.provider) && identifier(c.provider) &&
     (pin === undefined || (c.provider === pin.provider && c.id === pin.id)) &&
     c.entitlementVerified === true && c.policyAllowed === true && c.available === true &&
     Array.isArray(c.verifiedCapabilities) && c.verifiedCapabilities.length <= 32 &&

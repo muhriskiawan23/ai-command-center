@@ -36,3 +36,10 @@ test('duplicate model identity and unknown semantic profile fail closed',()=>{
  assert.throws(()=>selectModelCandidate([model('x'),model('x',{available:false})],req()),/duplicate_model_candidate/);
  assert.throws(()=>selectModelCandidate([],{...req(),capability:'constructor'}),/Unknown task profile/);
 });
+test('canonical Workers AI IDs are pinned without admitting other provider namespaces',()=>{
+ const id='@cf/meta/llama-3.3-70b-instruct-fp8-fast',provider='cloudflare-workers-ai';
+ const candidate=model(id,{provider,alternativeApproved:true});
+ assert.equal(selectModelCandidate([candidate],{...req(),requiredModel:{id,provider}}).modelId,id);
+ assert.equal(selectModelCandidate([model(id)],req()).status,'unavailable');
+ assert.throws(()=>selectModelCandidate([candidate],{...req(),requiredModel:{id:'@cf/meta/../x',provider}}),/invalid_required_model/);
+});
