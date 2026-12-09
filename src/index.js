@@ -1,3 +1,4 @@
+import {runCompanyFinanceDailyCheckpoint} from './company-finance-daily-checkpoint.js';
 import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
 import { handleExaOwnerSmoke } from "./exa-owner-smoke.js";
 import { equivalentUnitsIntent, equivalentUnitsOnly, extractEquivalentUnitFacts, calculateEquivalentUnits, renderEquivalentUnits } from "./equivalent-units.js";
@@ -1778,7 +1779,10 @@ async function handleUsageRoute(request, env) {
 
 export default {
   async queue(batch, env) { await consumeImageQueue(batch, env); },
-  async scheduled(event, env, ctx) { ctx.waitUntil(cleanupImageJobs(env)); },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(cleanupImageJobs(env));
+    if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
+  },
   async fetch(request, env) {
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&
         (request.headers.get("X-BOR-Activity-Progress") === "1" || (request.headers.get("X-BOR-Chat-Progress") === "1" && searchMode(env) === "v2"))) {
