@@ -1,5 +1,6 @@
 // Review-only RC715 preflight. No network, upload, activation, or CLI side effects.
 import {prepareV3ProductionReleaseConfig,REQUIRED_ACTIVE_VARS} from './prepare-v3-production-release.mjs';
+import {assertRoutineBindingParity} from './routine-release-binding-parity.mjs';
 export const RC715_ACTIVE_VERSION='9c27dc2f-5694-4831-9e15-4862fdbf80c2';
 export const RC715_EXTRA_VARS=Object.freeze([
  'BOR_EXA_SEARCH_ENABLED','BOR_FILE_DAILY_LIMIT_USER','BOR_FREE_FEATURE_ISOLATION',
@@ -36,4 +37,17 @@ export function prepareRc715ActiveReleaseConfig(source,active){
  if(varsExpected.size||secretsExpected.size||infraExpected.size||vars.URL_READER_ENABLED!=='true'||vars.TAVILY_EXTRACT_DAILY_URL_LIMIT!=='8'||vars.BOR_VOICE_ENABLED!=='false')fail();
  // Do not log the returned config: live plain-text settings may be private.
  return {...config,vars,secrets:{required:secrets.sort()}};
+}
+
+// Caller supplies freshly fetched, trusted metadata from the same production
+// script, including the deployment inventory AFTER the inactive version upload.
+// This only verifies binding parity; it cannot attest code provenance or release approval.
+export function verifyRc715InactiveCandidate(source,active,candidate,expectedCandidateVersion){
+ const fail=()=>{throw Error('RC715 inactive candidate preflight rejected')};
+ prepareRc715ActiveReleaseConfig(source,active);
+ if(typeof expectedCandidateVersion!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(expectedCandidateVersion)||expectedCandidateVersion===RC715_ACTIVE_VERSION||candidate?.id!==expectedCandidateVersion)fail();
+ const parity=assertRoutineBindingParity(active.version,candidate);
+ if(parity.bindingCount!==67)fail();
+ // Do not return any resource identifiers, binding values or configuration.
+ return {bindingCount:67,bindingParity:true,sourceIdentityVerified:false,releaseAuthorized:false};
 }
