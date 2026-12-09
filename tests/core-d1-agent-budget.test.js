@@ -14,7 +14,7 @@ const counter='provider:openai:backup:text:global:micro-usd';
 const budgetEnv={USAGE_SALT:'synthetic-only',BOR_TEXT_PROVIDER_POOLS_ENABLED:'true',BOR_TEXT_PROVIDER_ACCOUNT_POOLS_ENABLED:'true',
  BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0.0001',BOR_LUNA_TEXT_POOL_USER:'0.0001',BOR_LUNA_TEXT_POOL_GUEST:'0',BOR_LUNA_TEXT_POOL_OTHER:'0',
  BOR_LUNA_TEXT_POOL_USER_FIRST_COUNT:'2',BOR_LUNA_TEXT_POOL_USER_FIRST_USD:'0.00002',BOR_LUNA_TEXT_POOL_USER_ACCOUNT_USD:'0.00004'};
-function fixture(t){
+function fixture(t,companyCap=null){
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
  raw.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2'); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
  for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-agent-budget-bindings.sql','evaluation/core-agent-external-claims.sql'])
@@ -46,14 +46,20 @@ function fixture(t){
    raw.exec('COMMIT');return out;
   }catch(e){raw.exec('ROLLBACK');throw e;}
  }};
+ const companyFinance=companyCap===null?null:{rehearsal:true,termId:'term-u1'};
+ if(companyFinance){
+  for(const file of ['company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','company-cash-movements-offline.sql','company-source-journal-offline.sql','core-agent-company-finance-offline.sql'])raw.exec(readFileSync(new URL('../evaluation/'+file,import.meta.url),'utf8'));
+  raw.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,?)').run(companyCap);
+  raw.prepare('INSERT INTO company_credit_terms VALUES(?,?,?,?,?,?,?)').run('term-u1','order-u1','u1','basic',now-1000,now-1000+2592000000,500000);
+ }
  const auth={session:{id:'u1'},sessionHash:hash};
  const service=(extra={})=>createD1AgentBudget(d1,{registry,authorize:()=>allowed,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound,outputBound}),
-  clock:()=>now,budgetEnv,lunaModelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],...extra});
+  clock:()=>now,budgetEnv,lunaModelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],companyFinance,...extra});
  const reserve=(target=targets[0],extra={})=>service(extra).reserve(auth,target);
  const usage=()=>raw.prepare('SELECT day,subject,units FROM daily_usage ORDER BY day,subject').all();
  const claims=()=>raw.prepare('SELECT * FROM core_task_budget_reservations').all();
  const bindings=()=>raw.prepare('SELECT * FROM core_agent_budget_bindings').all();
- return {raw,d1,journal,registry,auth,targets,reserve,service,usage,claims,bindings,deny:()=>allowed=false,setBounds:(i,o)=>{inputBound=i;outputBound=o;},
+ return {raw,d1,journal,registry,auth,targets,reserve,service,usage,claims,bindings,companyFinance,deny:()=>allowed=false,setBounds:(i,o)=>{inputBound=i;outputBound=o;},
   advance:ms=>now+=ms,clock:()=>now,hook:fn=>hook=fn};
 }
 test('approved Agent reserves exact bounded micro-USD in existing shared counters without dispatch',async t=>{
@@ -144,7 +150,7 @@ function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,perm
  let dispatched=0,observed=null;
  const runner=createD1AgentRun(f.d1,{clock:f.clock,leaseMs:180000,registry:f.registry,authorizeExternal:permission,
   meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],
-   verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
+   companyFinance:f.companyFinance,verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
   externalAdapters:[{action,adapterId:'fixture-adapter',
    invoke:invoke??(async b=>{
     dispatched++;observed=b;
@@ -264,4 +270,37 @@ test('metered Agent rechecks session and cancellation after independent usage ve
   assert.deepEqual(f.usage(),before);assert.equal(settlements(f).length,0);
   assert.equal(f.raw.prepare('SELECT finalized_revision FROM core_agent_effect_observations').get().finalized_revision,null);
  }
+});
+
+const companyExposure=f=>f.raw.prepare('SELECT * FROM company_funding_exposure_fixture').get();
+const companyReceipts=f=>f.raw.prepare('SELECT * FROM company_expense_receipts').all();
+test('metered Agent reserves company funds and posts exact verified expense with finish and source journal',async t=>{
+ const f=fixture(t,500100),{runner,target}=await meteredEvidence(f);
+ assert.equal(companyExposure(f).pending_exposure,10);assert.equal(companyReceipts(f).length,0);
+ const result=await runner.finishVerified(f.auth,target);assert.equal(result.actualMicroUsd,3);
+ assert.equal(companyExposure(f).pending_exposure,0);assert.equal(companyExposure(f).recorded_cost,3);assert.equal(companyExposure(f).credit_liability,499997);
+ const [r]=companyReceipts(f);assert.equal(r.job_id,f.targets[0].proposal.admissionRef);assert.equal(r.receipt_id,settlements(f)[0].provider_request_digest);assert.equal(r.cost_micro_usd,3);
+ assert.equal(f.raw.prepare('SELECT micro_usd FROM company_source_journal').get().micro_usd,3);assert.equal(f.journal.read(scope).status,'succeeded');
+ await assert.rejects(runner.finishVerified(f.auth,target));assert.equal(companyReceipts(f).length,1);
+});
+test('company cap denial rolls back provider counters; company booking failure rolls back Agent finish',async t=>{
+ const f=fixture(t,500009);await assert.rejects(f.reserve(),/company funding/);assert.deepEqual(f.usage(),[]);assert.deepEqual(f.claims(),[]);assert.equal(companyExposure(f).pending_exposure,0);
+ const g=fixture(t,500100),{runner,target}=await meteredEvidence(g);g.raw.exec("CREATE TRIGGER reject_company_receipt BEFORE INSERT ON company_expense_receipts BEGIN SELECT RAISE(ABORT,'company booking failed'); END");
+ await assert.rejects(runner.finishVerified(g.auth,target),/company booking failed/);assert.equal(g.journal.read(scope).status,'running');assert.equal(companyExposure(g).pending_exposure,10);assert.equal(settlements(g).length,0);assert.equal(companyReceipts(g).length,0);assert.ok(g.usage().every(x=>x.units===10));
+});
+test('company hold released only on exact pre-start cancellation; repeat is idempotent',async t=>{
+ const f=fixture(t,500100),target=f.targets[0],cancel={...target,expectedRevision:3};await f.reserve();await assert.rejects(f.service().releaseCancelled(f.auth,cancel));assert.equal(companyExposure(f).pending_exposure,10);
+ await createD1AgentRun(f.d1,{clock:f.clock}).cancel(f.auth,{...target,eventId:'cancel1',expectedRevision:2});
+ assert.equal((await f.service().releaseCancelled(f.auth,cancel)).status,'cancelled_reservation_released');assert.equal(companyExposure(f).pending_exposure,0);assert.equal(companyExposure(f).recorded_cost,0);assert.equal(companyReceipts(f)[0].receipt_id,'cancel:'+target.proposal.admissionRef);
+ f.advance(1000);assert.equal((await f.service().releaseCancelled(f.auth,cancel)).status,'cancelled_reservation_released');assert.equal(companyReceipts(f).length,1);
+});
+test('uncertain metered Agent retains company hold and cannot release or replay',async t=>{
+ const f=fixture(t,500100),{runner}=meteredRunner(f,{invoke:async()=>{throw Error('unknown')}});await f.reserve();await runner.start(f.auth,f.targets[0]);const target=externalTarget(f.targets[0]);assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_outcome_unknown');
+ await assert.rejects(runner.executeExternal(f.auth,target));f.advance(180000);await runner.recoverInterrupted(scope);assert.equal(companyExposure(f).pending_exposure,10);assert.equal(companyReceipts(f).length,0);
+});
+
+test('installed bridge denies missing reservation config and missing source journal posting',async t=>{
+ const f=fixture(t,500100);await assert.rejects(f.reserve(f.targets[0],{companyFinance:null}),/agent company hold required/);assert.deepEqual(f.usage(),[]);
+ const {runner,target}=await meteredEvidence(f);f.raw.exec('DROP TRIGGER company_source_post_expense');
+ await assert.rejects(runner.finishVerified(f.auth,target),/agent company journal required/);assert.equal(companyReceipts(f).length,0);assert.equal(companyExposure(f).pending_exposure,10);assert.equal(f.journal.read(scope).status,'running');
 });

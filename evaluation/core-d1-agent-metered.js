@@ -2,6 +2,7 @@
 // this rehearsal. No real provider client, production migration or customer debit.
 // Use the existing shared reservation, counters and replay guard.
 import {createHash} from 'node:crypto';
+import {createAgentCompanyFinance} from './core-agent-company-finance.js';
 import {agentApprovalProposalDigest} from './core-approval.js';
 import {agentBudgetOperationKey} from './core-d1-agent-budget.js';
 import {createTaskBudgetPricing} from './core-task-budget-pricing.js';
@@ -25,6 +26,7 @@ export function createD1AgentMetered(db,config){
     typeof config.modelId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/.test(config.modelId))
   throw Error('agent_metered_config_required');
  const {modelId,usageSalt,verifyUsage}=config,pricing=createTaskBudgetPricing(config);
+ const company=createAgentCompanyFinance(db,config.companyFinance);
  const cost=(inputTokens,outputTokens)=>calculateProviderCostMicroUsd({inputTokens,outputTokens,
   inputRateMicroUsdPerMillion:pricing.input,outputRateMicroUsdPerMillion:pricing.output});
  const fence=(sql,...args)=>db.prepare("SELECT json(CASE WHEN EXISTS ("+sql+") THEN 'null' ELSE 'agent metered binding changed' END)").bind(...args);
@@ -65,7 +67,7 @@ export function createD1AgentMetered(db,config){
    exact('core_task_budget_policies',keys,policyCols,policy),
    fence('SELECT 1 FROM core_task_budget_account_pins WHERE operation_key=? AND account_subject=?',op,account)];
   const counterGuard=(markerUnits,min)=>fence("SELECT 1 WHERE (SELECT count(*) FROM daily_usage WHERE day=? AND subject IN (?,?,?) AND typeof(units)='integer' AND units BETWEEN ? AND 9007199254740991)=3 AND EXISTS (SELECT 1 FROM daily_usage WHERE day=? AND subject=? AND typeof(units)='integer' AND units=?)",c.day,global,pool,account,min,c.day,marker,markerUnits);
-  const active=()=>[...base(),counterGuard(c.reserved_micro_usd,c.reserved_micro_usd),
+  const active=()=>[...base(),...(company?company.active(op,keys[0],c.reserved_micro_usd,c.rate_version):[]),counterGuard(c.reserved_micro_usd,c.reserved_micro_usd),
    fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_task_budget_completions WHERE operation_key=?) AND NOT EXISTS (SELECT 1 FROM core_task_budget_settlements WHERE operation_key=?) AND NOT EXISTS (SELECT 1 FROM core_task_budget_cancellation_releases WHERE operation_key=?)',op,op,op)];
   const budget=Object.freeze({operationKey:op,budgetBindingDigest:bound,pricingDigest:c.pricing_digest,rateVersion:c.rate_version,modelId,
    day:c.day,inputBound:m.input_bound,outputBound:m.output_bound,reservedMicroUsd:c.reserved_micro_usd});
@@ -88,18 +90,20 @@ export function createD1AgentMetered(db,config){
    const evidenceDigest=hash(['agent-metered-settlement-v1',request,usage,actual]);
    const completionDigest=hash(['agent-metered-completion-v1',proposalDigest,op,revision,observationDigest,acceptanceDigest,evidenceDigest]);
    const receiptRef='completion:'+completionDigest;
+   const booking=company?.settle(op,keys[0],c.reserved_micro_usd,c.rate_version,now,actual,requestDigest);
    const prior=()=>[...active(),
     fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_task_budget_response_guard WHERE provider_request_digest=?)',requestDigest)];
    // Same four counters and marker semantics as settleProviderBudget. All
    // statements are committed with the finish event and evidence consumption.
    const writes=()=>[
+    ...(booking?booking.writes():[]),
     db.prepare('UPDATE daily_usage SET units=CASE WHEN subject=? THEN 0 ELSE units-? END, updated_at=? WHERE day=? AND subject IN (?,?,?,?)')
      .bind(marker,c.reserved_micro_usd-actual,Math.floor(now/1000),c.day,global,pool,account,marker),
     db.prepare("SELECT json(CASE WHEN changes()=4 THEN 'null' ELSE 'agent settlement counter mismatch' END)"),
     db.prepare('INSERT INTO core_task_budget_response_guard(provider_request_digest,reservation_day) VALUES(?,?)').bind(requestDigest,c.day),
     db.prepare('INSERT INTO core_task_budget_settlements(operation_key,provider_request_digest,actual_micro_usd,evidence_digest) VALUES(?,?,?,?)').bind(op,requestDigest,actual,evidenceDigest),
     db.prepare('INSERT INTO core_task_budget_completions(operation_key,run_id,finish_revision,outcome,evidence_digest) VALUES(?,?,?,?,?)').bind(op,p.runId,revision+1,'succeeded',completionDigest)];
-   const after=()=>[...base(),counterGuard(0,actual),
+   const after=()=>[...base(),...(booking?booking.after():[]),counterGuard(0,actual),
     fence('SELECT 1 FROM core_task_budget_response_guard WHERE provider_request_digest=? AND reservation_day=?',requestDigest,c.day),
     fence('SELECT 1 FROM core_task_budget_settlements WHERE operation_key=? AND provider_request_digest=? AND actual_micro_usd=? AND evidence_digest=?',op,requestDigest,actual,evidenceDigest),
     fence('SELECT 1 FROM core_task_budget_completions WHERE operation_key=? AND run_id=? AND finish_revision=? AND outcome=? AND evidence_digest=?',op,p.runId,revision+1,'succeeded',completionDigest),

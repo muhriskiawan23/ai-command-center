@@ -9,6 +9,7 @@ import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from './core-ap
 import {createTaskBudgetPricing} from './core-task-budget-pricing.js';
 import {parseUsdMicro,calculateProviderCostMicroUsd} from '../src/credit-metering.js';
 import {reserveProviderBudget} from '../src/provider-budget-pools.js';
+import {createAgentCompanyFinance} from './core-agent-company-finance.js';
 import {releaseCancelledD1Reservation} from './core-d1-cancelled-budget-recovery.js';
 
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -20,10 +21,11 @@ const global='provider:openai:backup:text:global:micro-usd',pool=global+':pool:u
 export function agentBudgetOperationKey(p){
  return 'task-budget:'+hash(['core-budget-operation-v1',p.userId,p.workspaceId,p.taskId,p.stepId,p.expectedRevision]);
 }
-export function createD1AgentBudget(db,{registry,authorize,quote,clock=Date.now,budgetEnv,lunaModelId,rateVersion,rates}={}){
+export function createD1AgentBudget(db,{registry,authorize,quote,clock=Date.now,budgetEnv,lunaModelId,rateVersion,rates,companyFinance=null}={}){
  if(typeof registry?.get!=='function'||typeof authorize!=='function'||typeof quote!=='function'||typeof clock!=='function'||
     !model(lunaModelId)||budgetEnv?.BOR_TEXT_PROVIDER_POOLS_ENABLED!=='true'||budgetEnv?.BOR_TEXT_PROVIDER_ACCOUNT_POOLS_ENABLED!=='true'||
     typeof budgetEnv.USAGE_SALT!=='string'||!budgetEnv.USAGE_SALT)throw Error('agent_budget_config_required');
+ const company=createAgentCompanyFinance(db,companyFinance);
  const env=Object.freeze({...budgetEnv,DB:undefined}),pricing=createTaskBudgetPricing({rateVersion,rates});
  const capBig=parseUsdMicro(env.BOR_TEXT_BACKUP_DAILY_USD_LIMIT);
  if(capBig<1n||capBig>BigInt(Number.MAX_SAFE_INTEGER))throw Error('agent_budget_invalid_cap');
@@ -121,6 +123,7 @@ export function createD1AgentBudget(db,{registry,authorize,quote,clock=Date.now,
     db.prepare("SELECT json(CASE WHEN changes()=4 THEN 'null' ELSE 'agent budget denied' END)"),
     db.prepare('INSERT INTO core_task_budget_reservations(user_id,workspace_id,task_id,step_id,expected_revision,operation_key,binding_digest,day,provider,model_id,reserved_micro_usd,receipt_marker,rate_version,pricing_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(...claim),
     db.prepare('INSERT INTO core_task_budget_account_pins(operation_key,account_subject) VALUES(?,?)').bind(op,account),
+    ...(company?company.reserve(op,user,amount,pricing.rateVersion,at):[]),
     db.prepare('INSERT INTO core_agent_budget_bindings(operation_key,user_id,workspace_id,task_id,approval_id,proposal_digest,input_bound,output_bound) VALUES(?,?,?,?,?,?,?,?)').bind(...meta),
     ...guards(),
     fence('SELECT 1 FROM core_task_budget_reservations WHERE '+where+' AND step_id=? AND expected_revision=? AND operation_key=? AND binding_digest=? AND day=? AND provider=? AND model_id=? AND reserved_micro_usd=? AND receipt_marker=? AND rate_version=? AND pricing_digest=?',...claim),
@@ -163,7 +166,7 @@ export function createD1AgentBudget(db,{registry,authorize,quote,clock=Date.now,
    const before=guards(),result=await db.batch([...before,...statements,...guards()]);
    return result.slice(before.length,before.length+statements.length);
   }};
-  return releaseCancelledD1Reservation(guarded,{id:user},{workspaceId:keys[1],taskId:keys[2],expectedRevision:revision},{usageSalt:env.USAGE_SALT});
+  return releaseCancelledD1Reservation(guarded,{id:user},{workspaceId:keys[1],taskId:keys[2],expectedRevision:revision},{usageSalt:env.USAGE_SALT,afterRelease:company?()=>company.cancellation(op,user,clock()):null});
  }
  });
 }

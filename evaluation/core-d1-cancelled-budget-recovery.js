@@ -11,7 +11,8 @@ async function hash(value) {
   return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function releaseCancelledD1Reservation(db, session, target, {usageSalt} = {}) {
+export async function releaseCancelledD1Reservation(db, session, target, {usageSalt,afterRelease=null} = {}) {
+  if (afterRelease!==null&&typeof afterRelease!=='function') throw Error('recovery_config_required');
   if (!id(session?.id)) throw Error('authentication_required');
   if (typeof usageSalt !== 'string' || !usageSalt) throw Error('recovery_config_required');
   if (!target || ![target.workspaceId, target.taskId].every(id) ||
@@ -107,14 +108,14 @@ export async function releaseCancelledD1Reservation(db, session, target, {usageS
     SELECT ?, CASE WHEN changes()=4 THEN ? END, ? WHERE changes()<>0`).bind(op, revision, digest);
   // Replay is only accepted from the same verified snapshot. Check all proof
   // and state again inside the batch by using the guarded query as a read.
-  const recover = db.prepare(`${snapshot}
-    SELECT evidence_digest FROM core_task_budget_cancellation_releases
+  const proven = `SELECT evidence_digest FROM core_task_budget_cancellation_releases
     WHERE operation_key=?6 AND cancellation_revision=?4 AND EXISTS (SELECT 1 FROM current_proof)
       AND EXISTS (SELECT 1 FROM daily_usage WHERE day=?12 AND subject=?13 AND typeof(units)='integer' AND units=0)
       AND (SELECT COUNT(*) FROM daily_usage WHERE day=?12 AND subject IN (?16,?17,?18)
-        AND typeof(units)='integer' AND units BETWEEN 0 AND 9007199254740991)=3`
-  ).bind(...proofArgs, global, pool, account);
-  const [, , outcome] = await db.batch([release, record, recover]);
+        AND typeof(units)='integer' AND units BETWEEN 0 AND 9007199254740991)=3`;
+  const recover = db.prepare(`${snapshot} ${proven}`).bind(...proofArgs, global, pool, account);
+  const extra=afterRelease===null?[]:[db.prepare(`${snapshot} SELECT json(CASE WHEN (${proven})=?19 THEN 'null' ELSE 'cancellation proof unavailable' END)`).bind(...proofArgs,global,pool,account,digest),...afterRelease()];
+  const [, , outcome] = await db.batch([release, record, recover,...extra]);
   if (outcome.results[0]?.evidence_digest !== digest) throw Error('cancellation_release_unavailable');
   return Object.freeze({taskId, revision, status: 'cancelled_reservation_released', budget: 'released', authorization: 'not_granted'});
 }
