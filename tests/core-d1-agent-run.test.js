@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {createAgentEffectInspector} from '../evaluation/core-agent-effect.js';
 import {createAgentRecoveryAudit} from '../evaluation/core-agent-recovery-audit.js';
 import {createD1AgentRun} from '../evaluation/core-d1-agent-run.js';
 
@@ -33,7 +34,7 @@ function fixture(t){
   catch(error){db.exec('ROLLBACK');throw error;}
  }};
  let now=2000;
- const run=()=>createD1AgentRun(d1,{clock:()=>now,leaseMs:60000});
+ const run=(leaseMs=60000)=>createD1AgentRun(d1,{clock:()=>now,leaseMs});
  const auth={session:{id:'u1'},sessionHash:hash};
  const target={workspaceId:'w1',taskId:'t1',eventId:'start1',approvalId:'ap1',proposal};
  const consumed=()=>db.prepare('SELECT consumed_at c FROM core_action_approvals').get().c;
@@ -87,4 +88,109 @@ test('cancel before start blocks it; cancel during a run keeps the outcome unres
  f.setNow(62000);assert.equal((await f.run().recoverInterrupted(scope)).status,'reconciliation_required');
  const g=fixture(t);await g.run().cancel(g.auth,{...cancel,expectedRevision:2});
  await assert.rejects(g.run().start(g.auth,g.target));assert.equal(g.consumed(),null);
+});
+
+// Only the trusted inspector produces persisted observations. Tests do not
+// manufacture a successful outcome from a request's claimed receipt.
+async function running(t){
+ const f=fixture(t);
+ await f.run().start(f.auth,f.target);
+ return f;
+}
+async function observe(f,at=3000,verifyEffect){
+ f.setNow(at);
+ const inspector=createAgentEffectInspector(f.db,{now:()=>at,verifyEffect:verifyEffect??(async binding=>({
+  verified:true,bindingDigest:binding.bindingDigest,receiptRef:binding.receiptRef,effectDigest:'e'.repeat(64),observedAt:at
+ }))});
+ const target={...f.target,eventId:'finish1',receiptRef:'effect1',expectedRevision:f.journal.read(scope).revision};
+ const result=await inspector.record(f.auth.session,target);
+ return {result,target:{...target,observationDigest:result.observationDigest}};
+}
+function noFinish(f,revision=3){
+ assert.equal(f.journal.read(scope).revision,revision);
+ assert.equal(f.db.prepare('SELECT finalized_revision FROM core_agent_effect_observations').get()?.finalized_revision??null,null);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_events').get().n,revision);
+}
+test('verified D1 finish binds stored proof, journal and outbox in one transaction',async t=>{
+ const f=await running(t),{result,target}=await observe(f);
+ assert.equal(result.status,'effect_recorded');
+ const r=await f.run().finishVerified(f.auth,target);
+ assert.deepEqual(r,{status:'finish_recorded',taskId:'t1',revision:4,authorization:'not_granted',retryAllowed:false});
+ const state=f.journal.read(scope);
+ assert.equal(state.status,'succeeded');assert.equal(state.steps[0].receiptRef,'effect1');
+ assert.equal(f.db.prepare('SELECT finalized_revision FROM core_agent_effect_observations').get().finalized_revision,4);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_outbox').get().n,4);
+ await assert.rejects(f.run().finishVerified(f.auth,target),/stale_revision/);
+});
+test('D1 finish rejects missing or unverified evidence, forged digest and changed proposal',async t=>{
+ const f=await running(t);
+ const missing={...f.target,eventId:'finish1',receiptRef:'effect1',expectedRevision:3,observationDigest:'e'.repeat(64)};
+ await assert.rejects(f.run().finishVerified(f.auth,missing),/agent_effect_evidence_required/);
+ const unverified=await observe(f,3000,async()=>({verified:false}));
+ assert.equal(unverified.result.status,'evidence_unavailable');
+ await assert.rejects(f.run().finishVerified(f.auth,missing),/agent_effect_evidence_required/);
+ const {target}=await observe(f);
+ await assert.rejects(f.run().finishVerified(f.auth,{...target,observationDigest:'f'.repeat(64)}),/agent_effect_evidence_required/);
+ await assert.rejects(f.run().finishVerified(f.auth,{...target,proposal:{...f.proposal,actionDigest:'c'.repeat(64)}}),/agent_effect_evidence_required/);
+ await assert.rejects(f.run().finishVerified(f.auth,{...target,receiptRef:'other'}),/agent_effect_evidence_required/);
+ await assert.rejects(f.run().finishVerified({session:{id:'u2'},sessionHash:hash},target),/invalid_agent_effect_target/);
+ noFinish(f);
+});
+test('D1 finish rejects stale or future evidence and expired run leases',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ f.setNow(2999);await assert.rejects(f.run().finishVerified(f.auth,target),/agent_effect_evidence_required/);
+ f.setNow(62000);await assert.rejects(f.run().finishVerified(f.auth,target),/agent_effect_evidence_required/);
+ f.setNow(63001);await assert.rejects(f.run(120000).finishVerified(f.auth,target),/agent_effect_evidence_required/);
+ noFinish(f);
+});
+test('D1 finish never upgrades stopping or uncertain steps to success',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ await f.run().cancel(f.auth,{...f.target,eventId:'cancel1',expectedRevision:3});
+ await assert.rejects(f.run().finishVerified(f.auth,{...target,expectedRevision:4}),/agent_effect_binding_mismatch/);
+ f.setNow(62000);await f.run().recoverInterrupted(scope);
+ await assert.rejects(f.run().finishVerified(f.auth,{...target,expectedRevision:5}),/agent_effect_binding_mismatch/);
+ assert.equal(f.journal.read(scope).status,'reconciliation_required');noFinish(f,5);
+});
+test('competing D1 finishes consume one observation and write exactly one event',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ const results=await Promise.allSettled(['finish1','finish2'].map(eventId=>f.run().finishVerified(f.auth,{...target,eventId})));
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal(f.journal.read(scope).revision,4);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_events').get().n,4);
+ assert.equal(f.db.prepare('SELECT finalized_revision FROM core_agent_effect_observations').get().finalized_revision,4);
+});
+test('D1 finish fails closed when the session is revoked after evidence snapshot',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ f.onWrite(()=>f.db.exec('DELETE FROM sessions'));
+ await assert.rejects(f.run().finishVerified(f.auth,target));noFinish(f);
+});
+test('D1 finish rejects evidence or event history rewritten after snapshot',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ f.onWrite(()=>f.db.prepare('UPDATE core_agent_effect_observations SET effect_digest=?').run('f'.repeat(64)));
+ await assert.rejects(f.run().finishVerified(f.auth,target));noFinish(f);
+ const g=await running(t),{target:other}=await observe(g);
+ g.onWrite(()=>g.db.exec("UPDATE core_task_events SET event_id='rewritten' WHERE revision=1"));
+ await assert.rejects(g.run().finishVerified(g.auth,other));noFinish(g);
+});
+test('D1 finish rolls back the entire batch when finalization update fails',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ f.db.exec("CREATE TRIGGER fail_effect BEFORE UPDATE OF finalized_revision ON core_agent_effect_observations BEGIN SELECT RAISE(ABORT,'finish failed'); END;");
+ await assert.rejects(f.run().finishVerified(f.auth,target),/finish failed/);
+ noFinish(f);assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_outbox').get().n,3);
+});
+test('D1 finish rolls back if the outbox trigger does not publish the new revision',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ f.db.exec('DROP TRIGGER core_task_event_outbox');
+ await assert.rejects(f.run().finishVerified(f.auth,target));noFinish(f);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_outbox').get().n,3);
+});
+test('D1 finish does not bypass the reserved budget adapter',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ f.db.exec('CREATE TABLE core_task_budget_reservations(dummy INTEGER)');
+ await assert.rejects(f.run().finishVerified(f.auth,target));noFinish(f);
+});
+test('D1 finish cannot reuse an existing journal event id',async t=>{
+ const f=await running(t),{target}=await observe(f);
+ await assert.rejects(f.run().finishVerified(f.auth,{...target,eventId:'start1'}));
+ noFinish(f);
 });
