@@ -149,3 +149,24 @@ test('research-response cleanup preserves opted-in workspace memory until chat d
  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,0);
  assert.deepEqual(f.DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('restore is explicit, bounded, all-or-nothing, never enables or overwrites',async t=>{
+ const f=fixture(t),items=[{content:'Project preference alpha'},{content:'Project preference beta'}];
+ const restore=(items,id=a,session=f.token)=>f.memory(id,{action:'restore',items},session);
+ assert.equal((await restore(items)).status,409);
+ await f.enable();assert.equal((await restore(items)).status,200);
+ assert.equal((await restore([{content:'New item'},items[0]])).status,409);
+ assert.equal((await restore([{content:'Valid item'},{content:'password fixture'}])).status,400);
+ assert.equal((await restore([{content:'Same item'},{content:'same item'}])).status,400);
+ assert.equal((await restore([{content:'Valid item',owner:'other'}])).status,400);
+ assert.equal((await restore(items,b)).status,409);
+ assert.equal((await restore(items,a,f.otherToken)).status,404);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,2);
+ assert.equal((await f.memory(a,{action:'disable'})).status,200);
+ assert.equal((await restore([{content:'Another preference'}])).status,409);
+ assert.equal((await f.memory(a,{action:'clear'})).status,200);
+ assert.equal((await f.memory(a,{action:'enable'})).status,200);
+ assert.equal((await restore(Array.from({length:30},(_,i)=>({content:'Restored preference '+i})))).status,200);
+ assert.equal((await restore([{content:'Over capacity'}])).status,409);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,30);
+});
