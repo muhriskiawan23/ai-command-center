@@ -31,3 +31,41 @@ SELECT date(incurred_ms/1000,'unixepoch') AS day_utc, bucket, provider,
   count(*) AS receipt_count, sum(cost_micro_usd) AS cost_micro_usd,
   sum(debit_microcredits) AS debit_microcredits
 FROM company_expense_receipts GROUP BY day_utc,bucket,provider;
+
+-- Paid-term fixture: all balances in milli-credits (1 unit = 1 microUSD at draft tariff).
+-- Trusted synthetic inputs only; no payment verification, auth, live D1 or global cash allocation.
+CREATE TABLE company_credit_terms (
+  term_id TEXT PRIMARY KEY NOT NULL, order_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL, sku TEXT NOT NULL CHECK(sku IN ('basic','pro')),
+  starts_ms INTEGER NOT NULL CHECK(starts_ms BETWEEN 0 AND 253399708799999),
+  ends_ms INTEGER NOT NULL CHECK(ends_ms=starts_ms+2592000000),
+  grant_units INTEGER NOT NULL CHECK((sku='basic' AND grant_units=500000) OR (sku='pro' AND grant_units=2000000))
+) STRICT;
+CREATE TRIGGER company_term_guard BEFORE INSERT ON company_credit_terms BEGIN
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM company_credit_terms t WHERE t.term_id=NEW.term_id OR t.order_id=NEW.order_id OR (t.user_id=NEW.user_id AND t.starts_ms<NEW.ends_ms AND t.ends_ms>NEW.starts_ms)) THEN RAISE(ABORT,'duplicate or overlapping term') END;
+END;
+CREATE TRIGGER company_term_no_update BEFORE UPDATE ON company_credit_terms BEGIN SELECT RAISE(ABORT,'immutable term'); END;
+CREATE TRIGGER company_term_no_delete BEFORE DELETE ON company_credit_terms BEGIN SELECT RAISE(ABORT,'immutable term'); END;
+CREATE TABLE company_credit_holds (
+  job_id TEXT PRIMARY KEY NOT NULL, term_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  held_ms INTEGER NOT NULL, max_units INTEGER NOT NULL CHECK(max_units BETWEEN 1 AND 2000000),
+  provider TEXT NOT NULL, rate_version TEXT NOT NULL
+) STRICT;
+CREATE VIEW company_credit_balance AS
+SELECT t.term_id,t.user_id,t.sku,t.starts_ms,t.ends_ms,t.grant_units,
+ COALESCE(SUM(CASE WHEN r.job_id IS NULL THEN h.max_units ELSE 0 END),0) AS held_units,
+ COALESCE(SUM(r.debit_microcredits),0) AS spent_units,
+ t.grant_units-COALESCE(SUM(CASE WHEN r.job_id IS NULL THEN h.max_units ELSE r.debit_microcredits END),0) AS remaining_units
+FROM company_credit_terms t LEFT JOIN company_credit_holds h ON h.term_id=t.term_id
+ LEFT JOIN company_expense_receipts r ON r.job_id=h.job_id GROUP BY t.term_id;
+CREATE TRIGGER company_hold_guard BEFORE INSERT ON company_credit_holds BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=NEW.job_id) OR EXISTS(SELECT 1 FROM company_expense_receipts WHERE job_id=NEW.job_id) THEN RAISE(ABORT,'duplicate job') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_credit_balance b WHERE b.term_id=NEW.term_id AND b.user_id=NEW.user_id AND NEW.held_ms>=b.starts_ms AND NEW.held_ms<b.ends_ms AND b.remaining_units>=NEW.max_units) THEN RAISE(ABORT,'term or credit unavailable') END;
+END;
+CREATE TRIGGER company_hold_no_update BEFORE UPDATE ON company_credit_holds BEGIN SELECT RAISE(ABORT,'immutable hold'); END;
+CREATE TRIGGER company_hold_no_delete BEFORE DELETE ON company_credit_holds BEGIN SELECT RAISE(ABORT,'immutable hold'); END;
+-- Receipt is the single settlement event. An uncertain job remains held. Platform failures may debit zero.
+CREATE TRIGGER company_paid_receipt_guard BEFORE INSERT ON company_expense_receipts BEGIN
+ SELECT CASE WHEN NEW.bucket='free' AND EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=NEW.job_id) THEN RAISE(ABORT,'paid job cannot settle as free') END;
+ SELECT CASE WHEN NEW.bucket<>'free' AND NOT EXISTS(SELECT 1 FROM company_credit_holds h JOIN company_credit_terms t ON t.term_id=h.term_id WHERE h.job_id=NEW.job_id AND t.sku=NEW.bucket AND h.provider=NEW.provider AND h.rate_version=NEW.rate_version AND NEW.incurred_ms>=h.held_ms AND NEW.cost_micro_usd<=h.max_units AND NEW.debit_microcredits<=h.max_units) THEN RAISE(ABORT,'invalid paid settlement') END;
+END;
