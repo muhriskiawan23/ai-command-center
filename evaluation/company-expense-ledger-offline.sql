@@ -69,3 +69,27 @@ CREATE TRIGGER company_paid_receipt_guard BEFORE INSERT ON company_expense_recei
  SELECT CASE WHEN NEW.bucket='free' AND EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=NEW.job_id) THEN RAISE(ABORT,'paid job cannot settle as free') END;
  SELECT CASE WHEN NEW.bucket<>'free' AND NOT EXISTS(SELECT 1 FROM company_credit_holds h JOIN company_credit_terms t ON t.term_id=h.term_id WHERE h.job_id=NEW.job_id AND t.sku=NEW.bucket AND h.provider=NEW.provider AND h.rate_version=NEW.rate_version AND NEW.incurred_ms>=h.held_ms AND NEW.cost_micro_usd<=h.max_units AND NEW.debit_microcredits<=h.max_units) THEN RAISE(ABORT,'invalid paid settlement') END;
 END;
+
+-- Explicit synthetic database identity. Never apply this fixture to production.
+CREATE TABLE company_finance_attestation (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ service TEXT NOT NULL CHECK(service='bor-company-finance-synthetic'),
+ schema_version INTEGER NOT NULL CHECK(schema_version=1)
+) STRICT;
+INSERT INTO company_finance_attestation VALUES(1,'bor-company-finance-synthetic',1);
+-- Validated server-owned fixtures only; not a payment event or grant.
+CREATE TABLE company_subscription_receipt_fixture (
+ order_id TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL,
+ receipt_ref TEXT NOT NULL UNIQUE, paid_ms INTEGER NOT NULL CHECK(paid_ms>=0),
+ record_json TEXT NOT NULL CHECK(json_valid(record_json)),
+ CHECK(json_extract(record_json,'$.quote.orderId') IS order_id),
+ CHECK(json_extract(record_json,'$.quote.userId') IS user_id),
+ CHECK(json_extract(record_json,'$.payment.reference') IS receipt_ref),
+ CHECK(json_extract(record_json,'$.payment.paidAtMs') IS paid_ms)
+) STRICT;
+CREATE INDEX company_subscription_fixture_owner ON company_subscription_receipt_fixture(user_id,paid_ms DESC);
+CREATE TRIGGER company_receipt_fixture_no_update BEFORE UPDATE ON company_subscription_receipt_fixture BEGIN SELECT RAISE(ABORT,'immutable fixture'); END;
+CREATE TRIGGER company_receipt_fixture_no_delete BEFORE DELETE ON company_subscription_receipt_fixture BEGIN SELECT RAISE(ABORT,'immutable fixture'); END;
+CREATE TRIGGER company_receipt_fixture_no_replace BEFORE INSERT ON company_subscription_receipt_fixture
+WHEN EXISTS(SELECT 1 FROM company_subscription_receipt_fixture WHERE order_id=NEW.order_id OR receipt_ref=NEW.receipt_ref)
+BEGIN SELECT RAISE(ABORT,'duplicate fixture'); END;
