@@ -243,3 +243,18 @@ test('restore rechecks original session at batch execution and never partly impo
  assert.equal((await (await f.memory(a,undefined,replacement)).json()).items.length,3);
  assert.equal(f.calls.length,0);
 });
+
+test('truncated private-context receipt never reports a saved or retryable answer',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const batch=f.DB.batch;let calls=0;
+ f.DB.batch=async statements=>{
+  const result=await batch(statements);calls++;
+  // Simulate loss of one successful statement receipt, preserving the
+  // final assistant INSERT's apparently valid last_row_id.
+  return result.slice(1);
+ };
+ const r=await f.chat(a);assert.equal(r.status,503);const body=await r.json();
+ assert.equal(body.code,'workspace_memory_save_unconfirmed');assert.equal(body.retryable,false);
+ assert.equal(body.response,undefined);assert.equal(body.saved,undefined);
+ assert.equal(calls,1);assert.equal(f.calls.length,1);
+});
