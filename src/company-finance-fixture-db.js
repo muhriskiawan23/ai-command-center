@@ -128,3 +128,19 @@ export async function readCompanyManagement(db,now){
  if(BigInt(funding.cost)!==BigInt(snapshot.freeMicroUsd)+BigInt(snapshot.basicMicroUsd)+BigInt(snapshot.proMicroUsd))throw Error('funding cutoff mismatch');
  return {mode:'synthetic_management',asOfMs:now,funding,cash:projectCashStatement(snapshot,r[3].results),providerInvoiceVerified:false};
 }
+
+// Report-only schema fence. Run after session authorization; no protected reads
+// until the selected report mode agrees with the installed synthetic schema.
+export async function openCompanyFinanceReportFixture(env,mode){
+ const review=mode==='review',legacy=mode==='legacy';
+ const a=env?.BOR_COMPANY_OFFICIAL_REVERSAL_FIXTURE_ENABLED==='true',b=env?.BOR_COMPANY_REVERSAL_REPORT_ENABLED==='true';
+ if(env?.BOR_COMPANY_FINANCE_RUNTIME_MODE!=='isolated_synthetic_v1'||(!review&&!legacy)||(review?(!a||!b):(a||b)))throw Error('report mode mismatch');
+ const db=await openCompanyFinanceFixture(env);
+ const expected=new Map([['company_official_reversal_fixture','table'],['company_reversal_correction_register','table'],['company_official_reversal_review','view'],['company_reversal_expected_correction','view'],['company_reversal_proposed_journal','view']]);
+ const result=await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN (?,?,?,?,?)').bind(...expected.keys()).all();
+ if(!Array.isArray(result?.results)||result.results.length>expected.size)throw Error('invalid report schema');
+ const seen=new Set();
+ for(const row of result.results){if(!expected.has(row.name)||expected.get(row.name)!==row.type||seen.has(row.name))throw Error('invalid report schema');seen.add(row.name)}
+ if(review?seen.size!==expected.size:seen.size!==0)throw Error('reversal reconciliation schema mismatch');
+ return db;
+}

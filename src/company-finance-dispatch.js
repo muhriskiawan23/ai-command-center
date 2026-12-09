@@ -1,7 +1,8 @@
+import {handleReversalReviewAdmin,readReversalTransactions,readOwnReversalAwareCredits} from './company-reversal-review-report.js';
 import {readClosedLedger} from './company-closed-ledger-report.js';
 import {handleCompanyFinanceAdmin} from './company-finance-admin-offline.js';
 import {handleOwnCompanyAccount} from './company-customer-account-offline.js';
-import {openCompanyFinanceFixture,readOwnPaymentFixtures,readFinanceFixtureReport,readFixtureTrialBalance,readFixtureMonthlyStatement,readCompanyManagement} from './company-finance-fixture-db.js';
+import {openCompanyFinanceReportFixture,readOwnPaymentFixtures,readFinanceFixtureReport,readFixtureTrialBalance,readFixtureMonthlyStatement,readCompanyManagement} from './company-finance-fixture-db.js';
 
 // Explicit staging-only composition. No production DB, payment, or provider writes.
 const paths=new Set(['/admin/finance','/admin/finance/report.csv','/admin/finance/trial-balance.csv','/admin/finance/monthly.csv','/admin/finance/management.pdf','/admin/finance/closed-ledger.pdf','/api/account/subscription','/api/account/transactions']);
@@ -18,18 +19,23 @@ export async function dispatchCompanyFinance(request,env,{getSession,clock=Date.
   const key=Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
   return (await env.CHAT_LIMITER.limit({key:'company-finance:'+key}))?.success;
  };
+ if(env.BOR_COMPANY_OFFICIAL_REVERSAL_FIXTURE_ENABLED==='true'||env.BOR_COMPANY_REVERSAL_REPORT_ENABLED==='true'){
+  if(env.BOR_COMPANY_OFFICIAL_REVERSAL_FIXTURE_ENABLED!=='true'||env.BOR_COMPANY_REVERSAL_REPORT_ENABLED!=='true')return new Response('Reconciliation required',{status:503,headers:{'Cache-Control':'private, no-store'}});
+  if(path.startsWith('/admin/'))return handleReversalReviewAdmin(request,env,{getSession,clock,limitAdmin:id=>limit('admin',id)});
+  return handleOwnCompanyAccount(request,env,{getSession,clock,limitAccount:id=>limit('account',id),openIsolatedDb:e=>openCompanyFinanceReportFixture(e,'review'),readCredits:(db,owner,now)=>readOwnReversalAwareCredits(db,{owner,now}),readTransactions:readReversalTransactions});
+ }
  if(path.startsWith('/admin/')){
   return handleCompanyFinanceAdmin(request,env,{
    getSession,limitAdmin:id=>limit('admin',id),
-   readClosedLedger:env.BOR_COMPANY_FINANCE_CLOSED_LEDGER_ENABLED==='true'?async()=>readClosedLedger(await openCompanyFinanceFixture(env),clock()):null,
-   readManagement:env.BOR_COMPANY_FINANCE_MANAGEMENT_ENABLED==='true'?async()=>readCompanyManagement(await openCompanyFinanceFixture(env),clock()):null,
-   readMonthlyStatement:async()=>readFixtureMonthlyStatement(await openCompanyFinanceFixture(env),clock()),
-   readTrialBalance:async()=>readFixtureTrialBalance(await openCompanyFinanceFixture(env)),
-   readProjection:async()=>readFinanceFixtureReport(await openCompanyFinanceFixture(env),clock())
+   readClosedLedger:env.BOR_COMPANY_FINANCE_CLOSED_LEDGER_ENABLED==='true'?async()=>readClosedLedger(await openCompanyFinanceReportFixture(env,'legacy'),clock()):null,
+   readManagement:env.BOR_COMPANY_FINANCE_MANAGEMENT_ENABLED==='true'?async()=>readCompanyManagement(await openCompanyFinanceReportFixture(env,'legacy'),clock()):null,
+   readMonthlyStatement:async()=>readFixtureMonthlyStatement(await openCompanyFinanceReportFixture(env,'legacy'),clock()),
+   readTrialBalance:async()=>readFixtureTrialBalance(await openCompanyFinanceReportFixture(env,'legacy')),
+   readProjection:async()=>readFinanceFixtureReport(await openCompanyFinanceReportFixture(env,'legacy'),clock())
   });
  }
  return handleOwnCompanyAccount(request,env,{
   getSession,clock,limitAccount:id=>limit('account',id),
-  openIsolatedDb:openCompanyFinanceFixture,readOwnPaymentRecords:readOwnPaymentFixtures
+  openIsolatedDb:e=>openCompanyFinanceReportFixture(e,'legacy'),readOwnPaymentRecords:readOwnPaymentFixtures
  });
 }
