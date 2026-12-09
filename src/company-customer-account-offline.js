@@ -28,6 +28,9 @@ export async function handleOwnCompanyAccount(request,env,{getSession,openIsolat
  if(!validId(session.id))throw Error("invalid identity");
  const quota=await limitAccount(session.id);
  if(quota!==true)return respond(quota===false?429:503,{error:"unavailable"});
+ // Recheck the same request cookie after asynchronous admission and before disclosure.
+ const stillOwn=async()=> (await getSession(request,env))?.id===session.id;
+ if(!await stillOwn())return respond(401,{error:"authentication_required"});
  const db=await openIsolatedDb(env);
  if(!db?.prepare||db===env.DB)throw Error("wrong database");
  if(u.pathname==="/api/account/transactions"){
@@ -37,9 +40,11 @@ export async function handleOwnCompanyAccount(request,env,{getSession,openIsolat
   const records=await readOwnPaymentRecords(db,session.id,now);
   if(!Array.isArray(records)||records.some(x=>x?.quote?.userId!==session.id))throw Error("account scope mismatch");
   const transactions=projectOwnSubscriptionTransactions({records,userId:session.id,asOfMs:now});
+  if(!await stillOwn())return respond(401,{error:"authentication_required"});
   return respond(200,{mode:"synthetic_only",transactions,commercialEntitlement:false});
  }
  const subscription=await readOwnCreditTerms(db,session.id,clock());
+ if(!await stillOwn())return respond(401,{error:"authentication_required"});
  return respond(200,{mode:"synthetic_only",subscription,transactionsAvailable:typeof readOwnPaymentRecords==='function',commercialEntitlement:false});
  }catch{return respond(503,{error:"unavailable"})}
 }
