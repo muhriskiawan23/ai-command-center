@@ -1,5 +1,5 @@
 // Isolated synthetic review only; no posting or money transfer.
-import {openCompanyFinanceFixture} from './company-finance-fixture-db.js';
+import {openCompanyFinanceFixture,openCompanyFinanceReportFixture} from './company-finance-fixture-db.js';
 import {proposeOfficialReversalCorrection,readOwnReversalAwareCredits} from './company-reversal-correction-offline.js';
 import {projectSubscriptionFinance,projectOwnSubscriptionTransactions} from './company-finance-projection-offline.js';
 import {authorizeFinance} from './company-finance-admin-offline.js';
@@ -81,7 +81,7 @@ export async function handleReversalReviewAdmin(request,env,{getSession,limitAdm
   const user=await getSession(request,env);const status=authorizeFinance({...input,userId:user?.id});if(status!==200)return deny(status);
   const limit=await limitAdmin(user.id);if(limit!==true)return deny(limit===false?429:503);
   if(u.pathname==='/admin/finance/trial-balance.csv')return deny(503);
-  const p=await readReversalReview(await openCompanyFinanceFixture(env),clock());
+  const p=await readReversalReview(await openCompanyFinanceReportFixture(env,'review'),clock());
   if(u.pathname==='/admin/finance/report.csv'){
    const csv='mode,metric,value\r\n'+Object.keys(labels).map(k=>p.mode+','+k+','+p[k]).join('\r\n')+'\r\n'+['correctionCount','retainedProposalCount','pendingProposalCount'].map(k=>p.mode+','+k+','+p[k]).join('\r\n')+'\r\n'+p.mode+',cashFlowMicroUsd,unavailable\r\n';
    return new Response(csv,{headers:{...headers,'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename=bor-reversal-review-synthetic.csv'}});
