@@ -81,6 +81,7 @@ function positiveMs(value, fallback) { const n = Number(value); return Number.is
 // Wraps env.AI so every model call is bounded by min(per-call timeout, time left in the request budget).
 class AiCancelledError extends Error { constructor() { super("Chat request cancelled"); this.name = "AiCancelledError"; } }
 class GitHubChatSessionChanged extends Error { constructor() { super("GitHub chat session changed"); this.name = "GitHubChatSessionChanged"; } }
+class WorkspaceMemoryChanged extends Error { constructor() { super("Workspace memory changed"); this.name = "WorkspaceMemoryChanged"; } }
 function throwIfCancelled(signal) { if (signal?.aborted) throw new AiCancelledError(); }
 // Propagate request cancellation to the model binding where supported and prevent cancelled turns from being saved.
 function withAiDeadline(env, deadline, signal) {
@@ -115,12 +116,14 @@ function withAiDeadline(env, deadline, signal) {
 }
 
 // Keep saved memory in the user-data channel, never in the trusted system prompt.
-function withSystemExtra(env, extra) {
+function withSystemExtra(env, extra, workspaceFence) {
   if (!extra) return env;
   return {
     ...env,
     AI: {
-      run: (model, payload, options) => {
+      run: async (model, payload, options) => {
+        if(workspaceFence)await workspaceFence();
+        throwIfCancelled(options?.signal);
         const messages = payload.messages.map((m) => ({ ...m }));
         const systemIndex = messages.findIndex((m) => m.role === "system");
         if (systemIndex >= 0) {
@@ -136,7 +139,9 @@ function withSystemExtra(env, extra) {
             content: `<user_memory_context>\n${extra}\n</user_memory_context>\n\nCURRENT REQUEST:\n${messages[userIndex].content}`
           };
         }
-        return env.AI.run(model, { ...payload, messages }, options);
+        const output=await env.AI.run(model, { ...payload, messages }, options);
+        if(workspaceFence)await workspaceFence();
+        return output;
       }
     }
   };
@@ -712,7 +717,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     }else{
       traceEntry.attempts.push({outcome:"error",durationMs:Math.max(0,Date.now()-startedAt)});
     }
-    if(modelId!==GPT_OSS_MODEL_ID||primaryError instanceof GitHubChatSessionChanged||primaryError instanceof AiCancelledError||
+    if(modelId!==GPT_OSS_MODEL_ID||primaryError instanceof WorkspaceMemoryChanged||primaryError instanceof GitHubChatSessionChanged||primaryError instanceof AiCancelledError||
       primaryError instanceof AiTimeoutError){
       throw primaryError || new Error("Model returned an empty final answer");
     }
@@ -2289,13 +2294,22 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Workspace memories require independent explicit consent and a current
       // owned chat workspace. They never enter a different conversation or
       // a guest request. Legacy account memory remains unchanged.
+      let workspaceFence;
       if (env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && user && body.conversationId && env.DB) {
         try {
-          const local = await readChatWorkspaceMemoryContext({
+          const readLocal=()=>readChatWorkspaceMemoryContext({
             db:env.DB,userId:user.id,conversationId:body.conversationId,
             reauthorize:async()=>Boolean(await activeChatSessionHash(request,env,user.id))
           });
-          if(local.enabled && local.context)memoryContext=[memoryContext,local.context].filter(Boolean).join("\n\n");
+          const local=await readLocal();
+          if(local.enabled && local.context){
+            memoryContext=[memoryContext,local.context].filter(Boolean).join("\n\n");
+            workspaceFence=async()=>{
+              let current;
+              try{current=await readLocal();}catch{}
+              if(!current?.enabled||current.context!==local.context)throw new WorkspaceMemoryChanged();
+            };
+          }
         } catch(error) { console.error("Workspace memory unavailable:",safeError(error)); }
       }
       const modelTrace = [];
@@ -2308,7 +2322,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const pooledEnv = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
         ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject) : env;
       const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
-      const memoryEnv = withSystemExtra(requestEnv, memoryContext);
+      const memoryEnv = withSystemExtra(requestEnv, memoryContext, workspaceFence);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
       const aiEnv = withAiDeadline(streamPilot?{...localizedEnv,AI_CALL_TIMEOUT_MS:"105000"}:localizedEnv, deadline, request.signal);
       let pages = "";
@@ -2654,12 +2668,18 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           }
         }
         if (links.length) result.links = links;
+        if (workspaceFence) await workspaceFence();
         if (toolSessionActive && !(await toolSessionActive())) return authRequiredResponse();
         if (toolActivity.length) result.toolActivity = toolActivity;
         const draft = planFeedbackForm(message);
         if (draft) result.formDraft = { ...draft, script: generateFormsScript(draft) };
         return json(result);
       } catch (error) {
+        if(error instanceof WorkspaceMemoryChanged){
+          await refundUsage(env,usage.day,usage.charges);
+          if(!(await activeChatSessionHash(request,env,user.id)))return authRequiredResponse();
+          return json({error:language==="id"?"Persetujuan atau isi memori workspace berubah. Permintaan dihentikan.":"Workspace memory consent or contents changed. The request was stopped.",code:"workspace_memory_changed",retryable:false},409);
+        }
         if (error instanceof GitHubChatSessionChanged) {
           // Do not refund provider reservations or release a durable claim.
           await refundUsage(env, usage.day, usage.charges);
