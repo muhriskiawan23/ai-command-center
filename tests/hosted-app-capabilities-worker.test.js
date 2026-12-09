@@ -22,6 +22,7 @@ test('private actual-app capability runner completes one synthetic scenario and 
  const r=row(),e=JSON.parse(r.evidence_json);assert.equal(r.mode,'passed',JSON.stringify(e));assert.equal(r.expires_at,0);
  assert.equal(e.candidate,CANDIDATE);assert.equal(e.cases.length,28);assert.equal(e.providerInvocation,false);
  assert.equal(e.syntheticProviders,true);assert.equal(e.searchCalls,1);assert.equal(e.automationTickExecuted,true);
+ assert.equal(e.sessionCleanupVerified,true);assert.equal(e.activeScheduleCleanupVerified,true);
  assert.equal(e.automationTickScope,'synthetic-due-consent-owner-review');
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_occurrences').get().n,1);
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_schedules WHERE revoked=0').get().n,0);
@@ -59,4 +60,33 @@ test('private QA rejects pre-existing usage even when user and workspace tables 
  assert.equal(JSON.parse(r.evidence_json).reason,'nonempty_fixture_daily_usage');
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM users').get().n,0);
  assert.equal(DB.sqlite.prepare('SELECT units FROM daily_usage').get().units,1);
+});
+
+// Deliberate transport faults must never be reported as a successful hosted run.
+for(const fault of ['unconfirmed_write','residual_session','residual_schedule'])test('private QA refuses '+fault+' cleanup evidence',async t=>{
+ const {DB,row}=fixture(t),batch=DB.batch.bind(DB);let cleanupCalls=0;
+ DB.batch=async statements=>{
+  const result=await batch(statements);
+  if(statements.length===4&&result[2]?.results?.length===1&&Object.hasOwn(result[2].results[0],'n')&&result[3]?.results?.length===1&&Object.hasOwn(result[3].results[0],'n')){
+   cleanupCalls++;
+   if(fault==='unconfirmed_write')result[0].meta.changes=0;
+   if(fault==='residual_session')result[2].results[0].n=1;
+   if(fault==='residual_schedule')result[3].results[0].n=1;
+  }
+  return result;
+ };
+ await runPrivateTick(cron,{DB});
+ const r=row(),e=JSON.parse(r.evidence_json);assert.equal(cleanupCalls,1);assert.equal(r.mode,'failed');assert.equal(r.expires_at,0);
+ assert.equal(e.reason,({unconfirmed_write:'session_cleanup_unconfirmed',residual_session:'session_cleanup_residual',residual_schedule:'schedule_cleanup_residual'})[fault]);
+ assert.equal(e.sessionCleanupVerified,undefined);assert.equal(e.activeScheduleCleanupVerified,undefined);
+ await runPrivateTick(cron,{DB});assert.deepEqual(row(),r);
+});
+test('concurrent private ticks claim exactly one synthetic scenario',async t=>{
+ const {DB,row}=fixture(t);
+ await Promise.all([runPrivateTick(cron,{DB}),runPrivateTick(cron,{DB}),runPrivateTick(cron,{DB})]);
+ const r=row(),e=JSON.parse(r.evidence_json);assert.equal(r.mode,'passed',JSON.stringify(e));assert.equal(e.cases.length,28);
+ assert.equal(e.sessionCleanupVerified,true);assert.equal(e.activeScheduleCleanupVerified,true);
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM users').get().n,2);
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_occurrences').get().n,1);
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM sessions WHERE expires_at>unixepoch()').get().n,0);
 });
