@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/dana-sandbox-worker.js';
 import { baseline,runQaLifecycle } from '../scripts/dana-hosted-qa-lifecycle.mjs';
 
-function fixture({installFails=false,restoreFails=false,badBaseline=false,scopeFails=false,proofFails=false,revocationFails=false}={}){
+function fixture({installFails=false,restoreFails=false,badBaseline=false,scopeFails=false,proofFails=false,dispatchFenceFails=false,revocationFails=false}={}){
   let digest,originalDigest,installs=0,restores=0,reads=0;
   const state={worker:baseline.worker,version:baseline.version,traffic:100,database:baseline.database,bindingCount:1,secrets:[],previewEnabled:false,logpush:false,tailConsumers:0,loggingVerified:!badBaseline};
   const adapter={
@@ -23,7 +23,7 @@ function fixture({installFails=false,restoreFails=false,badBaseline=false,scopeF
   const fetcher=async(url,init)=>{
     const req=new Request(url,init);
     assert.equal(new URL(url).origin,'https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev');
-    const env={DANA_SANDBOX_QA_TOKEN_SHA256:digest||((revocationFails&&restores)?originalDigest:undefined),DANA_SANDBOX_DB:{prepare(){reads++;return{bind(){return{first:async()=>({invoice_ok:proofFails?0:1,attempt_ok:1,evidence_ok:1})}}}}}};
+    const env={DANA_SANDBOX_QA_TOKEN_SHA256:digest||((revocationFails&&restores)?originalDigest:undefined),DANA_SANDBOX_DB:{prepare(){reads++;return{bind(){return{first:async()=>({invoice_ok:proofFails?0:1,attempt_ok:1,evidence_ok:1,dispatch_fence_ok:dispatchFenceFails?0:1})}}}}}};
     return worker.fetch(req,env);
   };
   return {adapter,fetcher,counts:()=>({installs,restores,reads}),state};
@@ -52,4 +52,7 @@ test('failed restoration is a hard failure',async()=>{
 });
 test('accepting the old token after restore is a hard failure',async()=>{
   const f=fixture({revocationFails:true});await assert.rejects(run(f),/CLEANUP UNVERIFIED/);
+});
+test('missing dispatch fence fails closed and still restores baseline',async()=>{
+  const f=fixture({dispatchFenceFails:true});await assert.rejects(run(f),/Authenticated QA status/);assert.equal(f.counts().restores,1);assert.deepEqual(f.state.secrets,[]);
 });
