@@ -304,3 +304,12 @@ test('installed bridge denies missing reservation config and missing source jour
  const {runner,target}=await meteredEvidence(f);f.raw.exec('DROP TRIGGER company_source_post_expense');
  await assert.rejects(runner.finishVerified(f.auth,target),/agent company journal required/);assert.equal(companyReceipts(f).length,0);assert.equal(companyExposure(f).pending_exposure,10);assert.equal(f.journal.read(scope).status,'running');
 });
+
+test('installed company bridge denies cancellation without finance configuration atomically',async t=>{
+ const f=fixture(t,500100),target=f.targets[0],cancel={...target,expectedRevision:3};await f.reserve();
+ await createD1AgentRun(f.d1,{clock:f.clock}).cancel(f.auth,{...target,eventId:'cancel1',expectedRevision:2});
+ const before=f.usage();await assert.rejects(f.service({companyFinance:null}).releaseCancelled(f.auth,cancel));
+ assert.deepEqual(f.usage(),before);assert.equal(companyExposure(f).pending_exposure,10);assert.equal(companyReceipts(f).length,0);
+ assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_budget_cancellation_releases').get().n,0);
+ assert.equal((await f.service().releaseCancelled(f.auth,cancel)).status,'cancelled_reservation_released');assert.equal(companyExposure(f).pending_exposure,0);
+});

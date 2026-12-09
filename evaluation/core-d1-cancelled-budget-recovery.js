@@ -114,7 +114,10 @@ export async function releaseCancelledD1Reservation(db, session, target, {usageS
       AND (SELECT COUNT(*) FROM daily_usage WHERE day=?12 AND subject IN (?16,?17,?18)
         AND typeof(units)='integer' AND units BETWEEN 0 AND 9007199254740991)=3`;
   const recover = db.prepare(`${snapshot} ${proven}`).bind(...proofArgs, global, pool, account);
-  const extra=afterRelease===null?[]:[db.prepare(`${snapshot} SELECT json(CASE WHEN (${proven})=?19 THEN 'null' ELSE 'cancellation proof unavailable' END)`).bind(...proofArgs,global,pool,account,digest),...afterRelease()];
+  // When the company bridge is installed, the entire release must include its
+  // accounting proof. Check the schema inside the same transaction so a missing
+  // callback cannot release provider counters while leaving company funds held.
+  const extra=afterRelease===null?[db.prepare("SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='company_agent_bridge_fixture') THEN 'null' ELSE 'company cancellation config required' END)")]:[db.prepare(`${snapshot} SELECT json(CASE WHEN (${proven})=?19 THEN 'null' ELSE 'cancellation proof unavailable' END)`).bind(...proofArgs,global,pool,account,digest),...afterRelease()];
   const [, , outcome] = await db.batch([release, record, recover,...extra]);
   if (outcome.results[0]?.evidence_digest !== digest) throw Error('cancellation_release_unavailable');
   return Object.freeze({taskId, revision, status: 'cancelled_reservation_released', budget: 'released', authorization: 'not_granted'});

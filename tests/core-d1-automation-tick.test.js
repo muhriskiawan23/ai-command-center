@@ -169,3 +169,12 @@ test('workspace deleted between due scan and snapshot cannot create orphan tasks
  assert.equal(f.db.prepare("SELECT count(*) n FROM core_tasks WHERE user_id='owner'").get().n,0);
  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('review-only automation creates no provider holds or expenses with fully committed synthetic funding',async t=>{
+ const f=fixture(t);for(const name of ['company-expense-ledger-offline.sql','company-funding-envelope-offline.sql'])f.db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ f.db.exec("INSERT INTO company_funding_envelope_fixture VALUES(1,500000); INSERT INTO company_credit_terms VALUES('term','order','owner','basic',0,2592000000,500000)");
+ const snapshot=()=>f.db.prepare('SELECT * FROM company_funding_exposure_fixture').get();const before=snapshot();assert.equal(before.headroom_micro_usd,0);
+ Object.defineProperties(f.env,{AI:{get(){assert.fail('review-only tick cannot call AI')}},SEARCH_FETCHER:{get(){assert.fail('review-only tick cannot search')}}});
+ f.add('funded-review');assert.equal((await runD1AutomationCheckpoint(f.env,{now:()=>f.at})).created,1);assert.deepEqual(snapshot(),before);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM company_expense_receipts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM company_credit_holds').get().n,0);
+});

@@ -223,3 +223,13 @@ test('actual app workspace -> verified durable Agent -> separately approved Forg
  assert.equal(completed,true);assert.equal(result.cases.length,29);assert.equal(result.searchCalls,1);assert.equal(result.sessionCleanupVerified,true);
  assert.equal(raw.prepare('SELECT COUNT(*) n FROM sessions WHERE expires_at>unixepoch()').get().n,0);
 });
+
+test('fixed reviewed-patch Forge pilot does not fabricate AI expenses or consume AI credits',async t=>{
+ const f=await setup(t);for(const name of ['company-expense-ledger-offline.sql','company-funding-envelope-offline.sql'])f.db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ f.db.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,500000)').run();
+ f.db.prepare('INSERT INTO company_credit_terms VALUES(?,?,?,?,?,?,?)').run('term','order',f.scope.userId,'basic',0,2592000000,500000);
+ const snapshot=()=>f.db.prepare('SELECT * FROM company_funding_exposure_fixture').get();const before=snapshot();assert.equal(before.headroom_micro_usd,0);
+ assert.equal(await f.bind(),true);assert.equal((await f.publish()).ok,true);assert.equal((await f.finish()).status,'succeeded');
+ assert.deepEqual(f.writes,['/git/refs','/graphql','/pulls']);assert.deepEqual(snapshot(),before);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM company_expense_receipts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM company_credit_holds').get().n,0);
+});
