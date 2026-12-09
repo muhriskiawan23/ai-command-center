@@ -6,7 +6,13 @@ import {readFileSync} from 'node:fs';
 import {createCoreForgeAdmissionVerifier} from '../evaluation/core-forge-lab-admission.js';
 import {createForgeEvidenceJournal} from '../evaluation/core-forge-evidence-journal.js';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
-import {createApprovalStore} from '../evaluation/core-approval.js';
+import {resolveArtifactHandoff} from '../evaluation/core-artifact-handoff.js';
+import {createApprovalStore,createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {createD1} from './e2e/harness.js';
+import {runScenario} from '../evaluation/hosted-app-capabilities-worker.mjs';
+import {loadCoreResearchStagingMigration} from '../scripts/prepare-core-research-staging.mjs';
+import {loadCoreStudioReportStagingMigration} from '../scripts/prepare-core-studio-report-staging.mjs';
+import {createD1AgentRun,agentFixtureDigests,agentFixtureReceiptRef,createD1AgentFixtureVerifier} from '../evaluation/core-d1-agent-run.js';
 import {draftProposal} from '../evaluation/core-forge-draft-binding.js';
 import {createForgeLabAuthority,authoritySchema} from './fixtures/forge-lab/review-authority.mjs';
 import {createCoreReceiptBridge,coreReceiptSchema} from './fixtures/forge-lab/core-receipt-bridge.mjs';
@@ -15,8 +21,6 @@ const repo='muhriskiawan23/bor-ai-coding-lab',base='a'.repeat(40),head='b'.repea
 const actor='308138823',repoId='1481415876',scope={userId:'fixture-owner',workspaceId:'work',taskId:'task'};
 const files=[{path:'examples/greeting-review/greet.mjs',content:'example\n'},{path:'examples/greeting-review/greet.test.mjs',content:'test\n'}];
 const digest=digestReviewedFiles(files),bytes=Buffer.from(JSON.stringify(files.map(f=>[f.path,f.content])));
-const identity={verified:true,userId:scope.userId,githubUserId:actor,appId:'202',installationId:'303',repositoryId:repoId};
-const intent={...identity,baseRef:'refs/heads/main',baseSha:base,patchDigest:digest};
 const ref='refs/heads/forge/review-'+digest.slice(0,12),branch=ref.slice(11);
 const blob=f=>createHash('sha1').update('blob '+Buffer.byteLength(f.content)+'\0').update(f.content).digest('hex');
 test('cross-repo fixture blobs are exact pinned Forge source, including canonical Core signing bytes',()=>{
@@ -25,17 +29,23 @@ test('cross-repo fixture blobs are exact pinned Forge source, including canonica
  for(const [name,sha] of Object.entries(manifest.files)){const b=readFileSync(new URL(name,root));assert.equal(createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),sha);}
  assert.deepEqual(readFileSync(new URL('core-receipt-contract.mjs',root)),readFileSync(new URL('../evaluation/core-forge-receipt-auth.js',import.meta.url)));
 });
-async function setup(t,{cancelOnBranch=false,alterEffect=false,revokeOnBranch=false}={}){
- const db=new DatabaseSync(':memory:'),lab=new DatabaseSync(':memory:');t.after(()=>{db.close();lab.close()});
+async function setup(t,{cancelOnBranch=false,alterEffect=false,revokeOnBranch=false,shared=null}={}){
+ const db=shared?.db.sqlite??new DatabaseSync(':memory:'),lab=new DatabaseSync(':memory:');t.after(()=>{if(!shared)db.close();lab.close()});
+ const scope=shared?{...shared.scope,taskId:'forge-integrated'}:{userId:'fixture-owner',workspaceId:'work',taskId:'task'};
+ const identity={verified:true,userId:scope.userId,githubUserId:actor,appId:'202',installationId:'303',repositoryId:repoId};
+ const intent={...identity,baseRef:'refs/heads/main',baseSha:base,patchDigest:digest};
+ if(!shared){
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('fixture-owner');");
  for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql','core-artifact-handoff.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
  db.exec("INSERT INTO core_workspaces VALUES ('work','fixture-owner','Workspace',1); INSERT INTO core_tasks VALUES ('review','fixture-owner','work','r1',1),('task','fixture-owner','work','r2',1);");
- const producer={...scope,taskId:'review'},j0=createTaskJournal(db);
- j0.create(producer,{steps:[{id:'review-code',capability:'agent',action:'agent.review',dependsOn:[]}]});
+ }else{db.prepare('INSERT INTO core_tasks VALUES (?,?,?,?,?)').run(scope.taskId,scope.userId,scope.workspaceId,'forge-integrated-request',1);}
+ const producer={...scope,taskId:shared?.producerTaskId??'review'},j0=createTaskJournal(db);
+ if(!shared){j0.create(producer,{steps:[{id:'review-code',capability:'agent',action:'agent.review',dependsOn:[]}]});
  j0.append(producer,'review-start',{taskId:'review',expectedRevision:0,type:'start',stepId:'review-code',runId:'review-run',admissionRef:'review-admit'});
- j0.append(producer,'review-finish',{taskId:'review',expectedRevision:1,type:'finish',stepId:'review-code',runId:'review-run',receiptRef:'review-receipt',outcome:'succeeded'});
- db.exec("INSERT INTO core_artifacts VALUES ('review-artifact','fixture-owner','work','review','code',1)");
- db.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)').run(scope.userId,scope.workspaceId,'review-artifact',1,'review',2,digest);
+ j0.append(producer,'review-finish',{taskId:'review',expectedRevision:1,type:'finish',stepId:'review-code',runId:'review-run',receiptRef:'review-receipt',outcome:'succeeded'});}
+ // The reviewed bytes are fixed synthetic code, NOT generated by the Agent marker.
+ db.prepare('INSERT INTO core_artifacts VALUES (?,?,?,?,?,?)').run('review-artifact',scope.userId,scope.workspaceId,producer.taskId,'code',1);
+ db.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)').run(scope.userId,scope.workspaceId,'review-artifact',1,producer.taskId,shared?.producerRevision??2,digest);
  const key=await crypto.subtle.importKey('raw',new Uint8Array(32),'AES-GCM',false,['encrypt']);
  const iv=new Uint8Array(12),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode('synthetic-read-token'));
  const row={user_id:scope.userId,github_user_id:Number(actor),encrypted_access_token:Buffer.from(iv).toString('base64url')+'.'+Buffer.from(cipher).toString('base64url'),access_token_expires_at:Math.floor(Date.now()/1000)+600,updated_at:100};
@@ -76,7 +86,7 @@ async function setup(t,{cancelOnBranch=false,alterEffect=false,revokeOnBranch=fa
  const session=authority.registerSession('fixture-session-0001',2000);
  authority.recordReviewedRun(session,{runId:'run-1',baseSha:base,files,passed:true,reviewed:true,expiresAt:1800});
  authority.recordExplicitApproval(session,{approvalId:'approval-1',runId:'run-1',baseSha:base,patchDigest:digest,confirmed:true,expiresAt:1500});
- const verifyAdmission=createCoreForgeAdmissionVerifier(db,{authenticateSession:async s=>active?{...identity,sessionRef:s.sessionRef}:null,readArtifactBytes:reader,now:()=>1000});
+ const verifyAdmission=createCoreForgeAdmissionVerifier(db,{authenticateSession:async s=>active&&(!shared||db.prepare('SELECT 1 FROM sessions WHERE token_hash=? AND user_id=? AND expires_at>unixepoch()').get(shared.sessionHash,scope.userId))?{...identity,sessionRef:s.sessionRef}:null,readArtifactBytes:reader,now:()=>1000});
  const bridge=createCoreReceiptBridge(lab,{verifyAdmission,...trust,privateKey,now:()=>1000});
  const fetcher=async(url,init)=>{
   const u=new URL(url);assert.equal(u.origin,'https://api.github.com');assert.equal(init.redirect,'error');assert.equal(new Headers(init.headers).get('authorization'),'Bearer synthetic-write-token');
@@ -107,7 +117,7 @@ async function setup(t,{cancelOnBranch=false,alterEffect=false,revokeOnBranch=fa
  const bind=()=>bridge.bindAdmission(session,admission);
  const publish=()=>bridge.publishBound(authority,session,'approval-1',{getToken:async()=> 'synthetic-write-token',fetcher});
  const finish=()=>journal.appendForgeDraftReceipt(scope,'finish',journal.read(scope).revision,bridge.issueReceipt(session,'approval-1'));
- return {db,lab,journal,session,admission,verifyAdmission,bind,publish,finish,writes,reads,disable:()=>{active=false}};
+ return {db,lab,journal,session,admission,verifyAdmission,bind,publish,finish,writes,reads,scope,disable:()=>{active=false}};
 }
 test('Core approved admission -> actual lab publisher -> signed receipt -> independent artifact and GitHub readback -> canonical finish',async t=>{
  const f=await setup(t);assert.equal(await f.bind(),true);
@@ -149,4 +159,67 @@ test('completed Forge receipt cannot be replayed to advance journal or reread pr
  await assert.rejects(f.finish(),/draft_admission_unavailable/);
  assert.equal(f.journal.read(scope).revision,revision);assert.equal(f.reads.length,reads);
  assert.equal(f.writes.length,3);
+});
+
+// Same actual application workspace, durable Agent and pinned lab publisher.
+// All provider transports are synthetic; the approved review patch is fixed,
+// not generated by the Agent. No remote call or actual PR is created.
+test('actual app workspace -> verified durable Agent -> separately approved Forge publisher and receipt',async t=>{
+ const db=createD1();t.after(()=>db.sqlite.close());const raw=db.sqlite;
+ raw.exec(loadCoreResearchStagingMigration().sql);raw.exec(loadCoreStudioReportStagingMigration().sql);
+ for(const p of ['evaluation/core-automation-schedule.sql','evaluation/core-automation-consent.sql','staging/core-chat-workspace-memory.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-agent-fixture-effect.sql'])raw.exec(readFileSync(new URL('../'+p,import.meta.url),'utf8'));
+ let completed=false;
+ const result=await runScenario(db,{localContinuation:async ({scope,sessionHash,request})=>{
+  const journal=createTaskJournal(raw),taskId='verified-agent-producer',s={...scope,taskId},stepId='fixture',approvalId='agent-only-approval';
+  let now=Date.now();const clock=()=>now,auth={session:{id:scope.userId},sessionHash};
+  raw.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(taskId,scope.userId,scope.workspaceId,'agent-producer-request',Math.floor(now/1000));
+  journal.create(s,{steps:[{id:stepId,capability:'agent',action:'agent.fixture_write',dependsOn:[]}]});
+  journal.append(s,'wait',{taskId,expectedRevision:0,type:'wait_for_approval',stepId});
+  journal.append(s,'approval',{taskId,expectedRevision:1,type:'approval_observed',stepId,approvalRef:approvalId});
+  const proposal={...s,stepId,action:'agent.fixture_write',expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(journal.read(s)),runId:'agent-producer-run',admissionRef:'agent-producer-admit'};
+  Object.assign(proposal,agentFixtureDigests(proposal));
+  createAgentApprovalStore(raw).recordVerifiedApproval(proposal,approvalId,now-1000,now+300000);
+  const runtime=createD1AgentRun(db,{clock,leaseMs:60000,verifyEffect:createD1AgentFixtureVerifier(db,{clock})});
+  const start={workspaceId:scope.workspaceId,taskId,approvalId,proposal,eventId:'start'},target={...start,eventId:'finish',expectedRevision:3,receiptRef:agentFixtureReceiptRef(proposal)};
+  assert.equal((await runtime.start(auth,start)).status,'start_recorded');
+  assert.equal((await runtime.recordVerifiedEvidence(auth,target)).status,'evidence_unavailable');
+  await runtime.executeFixture(auth,target);const evidence=await runtime.recordVerifiedEvidence(auth,target);
+  assert.equal((await runtime.finishVerified(auth,{...target,observationDigest:evidence.observationDigest})).status,'finish_recorded');
+  assert.equal(journal.read(s).status,'succeeded');
+  const f=await setup(t,{shared:{db,scope,sessionHash,producerTaskId:taskId,producerRevision:4}});
+  const original=raw.prepare('SELECT effect_digest FROM core_agent_fixture_effects WHERE task_id=?').get(taskId).effect_digest;
+  raw.prepare('UPDATE core_agent_fixture_effects SET effect_digest=? WHERE task_id=?').run('0'.repeat(64),taskId);
+  assert.equal(await f.bind(),false);assert.deepEqual(f.writes,[]);
+  raw.prepare('UPDATE core_agent_fixture_effects SET effect_digest=? WHERE task_id=?').run(original,taskId);
+  raw.prepare('UPDATE core_agent_effect_observations SET finalized_revision=NULL WHERE task_id=?').run(taskId);
+  assert.equal(await f.bind(),false);assert.deepEqual(f.writes,[]);
+  raw.prepare('UPDATE core_agent_effect_observations SET finalized_revision=4 WHERE task_id=?').run(taskId);
+  const sessionExpiry=raw.prepare('SELECT expires_at FROM sessions WHERE token_hash=?').get(sessionHash).expires_at;
+  raw.prepare('UPDATE sessions SET expires_at=0 WHERE token_hash=?').run(sessionHash);
+  assert.equal(await f.bind(),false);assert.deepEqual(f.writes,[]);
+  raw.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(sessionExpiry,sessionHash);
+  // A second durable Agent is interrupted before a confirmed effect. Even
+  // an artifact row pointing at its terminal event cannot authorize handoff.
+  const heldId='held-agent-producer',held={...scope,taskId:heldId};
+  raw.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(heldId,scope.userId,scope.workspaceId,'held-producer-request',Math.floor(now/1000));
+  journal.create(held,{steps:[{id:stepId,capability:'agent',action:'agent.fixture_write',dependsOn:[]}]});
+  journal.append(held,'wait',{taskId:heldId,expectedRevision:0,type:'wait_for_approval',stepId});
+  journal.append(held,'approval',{taskId:heldId,expectedRevision:1,type:'approval_observed',stepId,approvalRef:'held-approval'});
+  const hp={...proposal,...held,snapshotDigest:agentApprovalSnapshotDigest(journal.read(held)),runId:'held-run',admissionRef:'held-admit'};
+  Object.assign(hp,agentFixtureDigests(hp));createAgentApprovalStore(raw).recordVerifiedApproval(hp,'held-approval',now-1000,now+300000);
+  await runtime.start(auth,{workspaceId:scope.workspaceId,taskId:heldId,approvalId:'held-approval',proposal:hp,eventId:'start'});
+  now+=60000;assert.equal((await runtime.recoverInterrupted(held)).status,'reconciliation_required');
+  raw.prepare('INSERT INTO core_artifacts VALUES (?,?,?,?,?,?)').run('held-artifact',scope.userId,scope.workspaceId,heldId,'code',1);
+  raw.prepare('INSERT INTO core_artifact_versions VALUES (?,?,?,?,?,?,?)').run(scope.userId,scope.workspaceId,'held-artifact',1,heldId,journal.read(held).revision,'a'.repeat(64));
+  assert.equal(resolveArtifactHandoff(raw,{...scope,targetTaskId:f.scope.taskId},{artifactId:'held-artifact',version:1,digest:'a'.repeat(64)}),null);
+  assert.equal(await f.bind(),true);assert.equal((await f.publish()).ok,true);assert.equal((await f.finish()).status,'succeeded');
+  const detail='/api/core/tasks/detail?'+new URLSearchParams({workspaceId:scope.workspaceId,taskId:f.scope.taskId});
+  assert.equal((await (await request(detail)).json()).task.status,'succeeded');
+  assert.equal((await request(detail,'GET',undefined,1)).status,404);
+  assert.equal(raw.prepare('SELECT COUNT(*) n FROM core_action_approvals WHERE task_id IN (?,?) AND consumed_at IS NOT NULL').get(taskId,f.scope.taskId).n,2);
+  assert.equal((await f.publish()).ok,false);assert.equal(f.writes.length,3);
+  assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(),[]);completed=true;
+ }});
+ assert.equal(completed,true);assert.equal(result.cases.length,29);assert.equal(result.searchCalls,1);assert.equal(result.sessionCleanupVerified,true);
+ assert.equal(raw.prepare('SELECT COUNT(*) n FROM sessions WHERE expires_at>unixepoch()').get().n,0);
 });

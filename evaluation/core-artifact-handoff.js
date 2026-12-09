@@ -3,6 +3,39 @@
 import {createHash} from 'node:crypto';
 import {createTaskJournal} from './core-task-journal.js';
 import {assertGenericJournalTask} from '../src/core/task-admission.js';
+import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
+import {agentApprovalSnapshotDigest,agentApprovalProposalDigest} from './core-approval.js';
+import {readAgentEffectProof} from './core-agent-effect-proof.js';
+import {agentFixtureDigests,agentFixtureReceiptRef} from './core-d1-agent-run.js';
+
+const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+// Only the fixed synthetic Agent action is supported by this proof. A fixture
+// marker is NOT a code artifact or permission to dispatch Forge. The existing
+// byte verifier and separately reviewed Forge approval remain mandatory.
+function verifiedFixtureProducer(db,producer,state,event,revision){
+  if(state.status!=='succeeded'||state.revision!==revision)return false;
+  const keys=[producer.userId,producer.workspaceId,producer.taskId];
+  const where='user_id=? AND workspace_id=? AND task_id=?';
+  const head=db.prepare('SELECT plan_json FROM core_task_journals WHERE '+where).get(...keys);
+  const events=db.prepare('SELECT event_json FROM core_task_events WHERE '+where+' ORDER BY revision').all(...keys).map(r=>JSON.parse(r.event_json));
+  let prior=createTaskState(producer.taskId,{steps:JSON.parse(head.plan_json)}),proposal=null,approvalId=null;
+  for(const e of events.slice(0,-1)){
+    if(e.type==='start'&&e.stepId===event.stepId&&e.runId===event.runId){
+      const step=prior.steps.find(x=>x.id===e.stepId);
+      approvalId=step.approvalRef;
+      proposal={...producer,stepId:e.stepId,action:step.action,expectedRevision:prior.revision,snapshotDigest:agentApprovalSnapshotDigest(prior),runId:e.runId,admissionRef:e.admissionRef};
+      Object.assign(proposal,agentFixtureDigests(proposal));
+    }
+    prior=applyTaskEvent(prior,e);
+  }
+  if(!proposal||!approvalId||event.receiptRef!==agentFixtureReceiptRef(proposal))return false;
+  const proof=readAgentEffectProof(db,prior,proposal,approvalId,event.receiptRef,revision-1,true);
+  const o=db.prepare('SELECT * FROM core_agent_effect_observations WHERE '+where+' AND run_id=?').get(...keys,event.runId);
+  const f=db.prepare('SELECT * FROM core_agent_fixture_effects WHERE '+where+' AND run_id=?').get(...keys,event.runId);
+  const pd=agentApprovalProposalDigest(proposal);
+  return !!(proof?.state==='running'&&o&&f&&o.approval_id===approvalId&&o.observed_revision===revision-1&&o.finalized_revision===revision&&o.receipt_ref===event.receiptRef&&o.binding_digest===proof.bindingDigest&&f.proposal_digest===pd&&f.receipt_ref===event.receiptRef&&Number.isSafeInteger(f.executed_at)&&Number.isSafeInteger(o.observed_at)&&f.executed_at>=proof.consumedAt&&f.executed_at<=o.observed_at&&f.effect_digest===hash(['agent-fixture-effect-v1',pd,event.receiptRef,f.executed_at])&&o.effect_digest===f.effect_digest&&o.observation_digest===hash(['agent-effect-observation-v1',o.binding_digest,o.effect_digest,o.observed_at]));
+}
+
 
 const id = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 export function resolveArtifactHandoff(db, scope, ref) {
@@ -30,6 +63,7 @@ export function resolveArtifactHandoff(db, scope, ref) {
       const step=state.steps.find(item=>item.id===e.stepId);
       if(e.type!=='finish'||e.outcome!=='succeeded'||e.taskId!==producer.taskId||e.expectedRevision!==row.producer_revision-1||
          step?.status!=='succeeded'||step.runId!==e.runId||step.receiptRef!==e.receiptRef)return null;
+      if(step.action==='agent.fixture_write'&&!verifiedFixtureProducer(db,producer,state,e,row.producer_revision))return null;
       return Object.freeze({contractVersion:1,artifactId:ref.artifactId,artifactVersion:ref.version,digest:ref.digest,
         kind:row.kind,producerTaskId:producer.taskId,producerRevision:row.producer_revision,
         producerStepId:e.stepId,producerReceiptRef:e.receiptRef,targetTaskId:scope.targetTaskId});
