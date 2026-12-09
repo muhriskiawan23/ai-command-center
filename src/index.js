@@ -42,6 +42,7 @@ import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, a
 import { readCoreMemory } from "./core/memory-bridge.js";
 import { handleChatWorkspaceMemory, readChatWorkspaceMemoryContext, prepareWorkspaceMemoryWriteFence } from "./core/chat-workspace-memory.js";
 import { prepareChatSessionWriteFence } from "./core/chat-session-write.js";
+import { deleteConversationWithStudioCleanup, prepareStudioCleanup } from "./core/studio-cleanup.js";
 import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
 import { handleCoreChatAttemptStatus } from "./core/chat-attempt-status-route.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
@@ -1503,7 +1504,9 @@ async function handleConversationRoute(request, env, url) {
   if (url.pathname === "/api/conversations" && request.method === "DELETE") {
     const hash = await currentSession();
     if (!hash) return authRequiredResponse();
-    const result = await env.DB.prepare("DELETE FROM conversations WHERE user_id = ?" + liveSession).bind(user.id, hash, user.id).run();
+    const result = env.BOR_CORE_STUDIO_CLEANUP_QUEUE_ENABLED === "true"
+      ? await deleteConversationWithStudioCleanup(env.DB, {userId:user.id,sessionHash:hash})
+      : await env.DB.prepare("DELETE FROM conversations WHERE user_id = ?" + liveSession).bind(user.id, hash, user.id).run();
     const changes = writeChanges(result);
     if (changes === 0 && !(await currentSession())) return authRequiredResponse();
     return json({ deleted: true });
@@ -1590,7 +1593,9 @@ async function handleConversationRoute(request, env, url) {
   if (request.method === "DELETE") {
     const hash = await currentSession();
     if (!hash) return authRequiredResponse();
-    const result = await env.DB.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?" + liveSession).bind(conversationId, user.id, hash, user.id).run();
+    const result = env.BOR_CORE_STUDIO_CLEANUP_QUEUE_ENABLED === "true"
+      ? await deleteConversationWithStudioCleanup(env.DB, {userId:user.id,sessionHash:hash,conversationId})
+      : await env.DB.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?" + liveSession).bind(conversationId, user.id, hash, user.id).run();
     if (writeChanges(result) === 0) {
       if (!(await currentSession())) return authRequiredResponse();
       return json({ error: "Chat tidak ditemukan." }, 404);
@@ -1769,6 +1774,9 @@ async function persistConversation(env, user, conversationId, message, response,
       .bind(id,user.id,rows[0].rid,id,user.id,rows[1].rid));
     statements.push(env.DB.prepare("DELETE FROM messages WHERE id IN (?, ?) AND conversation_id = ? AND user_id = ?")
       .bind(replaceRows[0], replaceRows[1], id, user.id));
+    if (env.BOR_CORE_STUDIO_CLEANUP_QUEUE_ENABLED === "true") {
+      statements.push(...prepareStudioCleanup(env.DB,user.id,id),prepareChatSessionWriteFence(env.DB,user.id,sessionHash));
+    }
   }
   if (!conversationId) {
     statements.push(env.DB.prepare("INSERT INTO conversations (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")

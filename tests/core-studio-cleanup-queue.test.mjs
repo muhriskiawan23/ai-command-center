@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {deleteConversationWithStudioCleanup,prepareStudioCleanup} from '../src/core/studio-cleanup.js';
+const hash='a'.repeat(64),otherHash='b'.repeat(64);
+function fixture(t){
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
+ raw.exec(`PRAGMA foreign_keys=ON;
+ CREATE TABLE users(id TEXT PRIMARY KEY);
+ CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,expires_at INTEGER);
+ CREATE TABLE conversations(id TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id));
+ CREATE TABLE messages(id INTEGER PRIMARY KEY,conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,user_id TEXT);
+ CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,PRIMARY KEY(user_id,workspace_id,id));
+ CREATE TABLE core_studio_reports(user_id TEXT,workspace_id TEXT,report_task_id TEXT,response_id INTEGER REFERENCES messages(id) ON DELETE CASCADE);
+ CREATE TABLE core_studio_cleanup_pending(user_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(user_id,workspace_id,task_id));
+ CREATE TRIGGER core_studio_report_cleanup AFTER DELETE ON core_studio_reports BEGIN INSERT OR IGNORE INTO core_studio_cleanup_pending VALUES(OLD.user_id,OLD.workspace_id,OLD.report_task_id); END;
+ INSERT INTO users VALUES('alice'),('bob');
+ INSERT INTO sessions VALUES('${hash}','alice',unixepoch()+1000),('${otherHash}','bob',unixepoch()+1000);
+ INSERT INTO conversations VALUES('alice-chat-1','alice'),('alice-chat-2','alice'),('bob-chat-001','bob');
+ INSERT INTO messages VALUES(1,'alice-chat-1','alice'),(2,'alice-chat-2','alice'),(3,'bob-chat-001','bob');
+ INSERT INTO core_tasks VALUES('alice','chat:alice-chat-1','report1'),('alice','chat:alice-chat-2','report2'),('bob','chat:bob-chat-001','report3');
+ INSERT INTO core_studio_reports VALUES('alice','chat:alice-chat-1','report1',1),('alice','chat:alice-chat-2','report2',2),('bob','chat:bob-chat-001','report3',3);`);
+ let failAt=-1;
+ const db={prepare(sql){return {bind(...args){return {sql,args}}}},async batch(items){raw.exec('BEGIN');try{const out=items.map(({sql,args},i)=>{if(i===failAt)throw Error('injected');const s=raw.prepare(sql);if(/^SELECT/i.test(sql))return {success:true,results:s.all(...args)};return {success:true,meta:{changes:Number(s.run(...args).changes)}}});raw.exec('COMMIT');return out;}catch(e){raw.exec('ROLLBACK');throw e}}};
+ const count=(table,user)=>raw.prepare('SELECT count(*) n FROM '+table+' WHERE user_id=?').get(user).n;
+ const del=(conversationId=null,sessionHash=hash)=>deleteConversationWithStudioCleanup(db,{userId:'alice',sessionHash,conversationId});
+ return {raw,db,count,del,failAt:i=>{failAt=i}};
+}
+test('single deletion drains only targeted owner workspace',async t=>{const f=fixture(t);assert.equal((await f.del('alice-chat-1')).meta.changes,1);assert.equal(f.count('core_tasks','alice'),1);assert.equal(f.count('core_tasks','bob'),1);assert.equal(f.count('core_studio_cleanup_pending','alice'),0);});
+test('bulk deletion preserves foreign user',async t=>{const f=fixture(t);assert.equal((await f.del()).meta.changes,2);assert.equal(f.count('core_tasks','alice'),0);assert.equal(f.count('core_tasks','bob'),1);assert.equal(f.count('core_studio_cleanup_pending','alice'),0);});
+test('foreign target cannot delete or drain other owner',async t=>{const f=fixture(t);assert.equal((await f.del('bob-chat-001')).meta.changes,0);assert.equal(f.count('core_tasks','bob'),1);assert.equal(f.count('conversations','bob'),1);});
+test('revoked or mismatched session rolls back',async t=>{const f=fixture(t);await assert.rejects(f.del(null,otherHash));f.raw.exec("DELETE FROM sessions WHERE user_id='alice'");await assert.rejects(f.del());assert.equal(f.count('conversations','alice'),2);assert.equal(f.count('core_tasks','alice'),2);});
+test('mid-batch failure rolls back original deletion and queue',async t=>{const f=fixture(t);f.failAt(2);await assert.rejects(f.del());assert.equal(f.count('conversations','alice'),2);assert.equal(f.count('core_studio_reports','alice'),2);assert.equal(f.count('core_studio_cleanup_pending','alice'),0);});
+test('message replacement cleanup stays in transaction and preserves other chat',async t=>{const f=fixture(t);await f.db.batch([f.db.prepare('DELETE FROM messages WHERE id=? AND user_id=?').bind(1,'alice'),...prepareStudioCleanup(f.db,'alice','alice-chat-1')]);assert.equal(f.count('conversations','alice'),2);assert.equal(f.count('core_tasks','alice'),1);assert.equal(f.count('core_tasks','bob'),1);assert.equal(f.count('core_studio_cleanup_pending','alice'),0);});
