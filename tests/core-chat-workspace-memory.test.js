@@ -170,3 +170,24 @@ test('restore is explicit, bounded, all-or-nothing, never enables or overwrites'
  assert.equal((await restore([{content:'Over capacity'}])).status,409);
  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,30);
 });
+
+test('workspace consent changes at atomic chat persistence roll back both messages',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{
+  if(!intercepted++)f.DB.sqlite.prepare('UPDATE core_chat_workspace_memory_settings SET enabled=0').run();
+  return batch(statements);
+ };
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');
+ assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+test('workspace item deletion at atomic chat persistence denies stale output',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{
+  if(!intercepted++)f.DB.sqlite.prepare('DELETE FROM core_chat_workspace_memories').run();
+  return batch(statements);
+ };
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');
+ assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
