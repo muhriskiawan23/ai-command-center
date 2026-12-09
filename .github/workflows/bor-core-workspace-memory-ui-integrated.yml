@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        candidate: [699b0fa5e9d3ef9b130899a27c723bf332fd4620]
+        candidate: [10ccdc3c94d497ecd78bbcadf093de19c1f4da7f]
     env:
       EXPECTED_HEAD: ${{ matrix.candidate }}
       WRANGLER_SEND_METRICS: 'false'
@@ -63,6 +63,7 @@ jobs:
           assert.equal(config.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'0');
           assert.notEqual(config.vars.BOR_CORE_DURABLE_CHAT_ADMISSION,'true');
           assert.notEqual(config.vars.BOR_CORE_STRICT_PROVIDER_DISPATCH,'true');
+          assert.notEqual(config.vars.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED,'true');
           console.log('Generated config: redacted credential-pattern scan and default-off checks PASS.');
           NODE
           git diff --quiet HEAD -- src/ public/ wrangler.jsonc
@@ -73,14 +74,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      EXPECTED_HEAD: 699b0fa5e9d3ef9b130899a27c723bf332fd4620
+      EXPECTED_HEAD: 10ccdc3c94d497ecd78bbcadf093de19c1f4da7f
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 699b0fa5e9d3ef9b130899a27c723bf332fd4620
+          ref: 10ccdc3c94d497ecd78bbcadf093de19c1f4da7f
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -96,14 +97,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      EXPECTED_HEAD: 699b0fa5e9d3ef9b130899a27c723bf332fd4620
+      EXPECTED_HEAD: 10ccdc3c94d497ecd78bbcadf093de19c1f4da7f
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 699b0fa5e9d3ef9b130899a27c723bf332fd4620
+          ref: 10ccdc3c94d497ecd78bbcadf093de19c1f4da7f
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -130,14 +131,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      EXPECTED_HEAD: 699b0fa5e9d3ef9b130899a27c723bf332fd4620
+      EXPECTED_HEAD: 10ccdc3c94d497ecd78bbcadf093de19c1f4da7f
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 699b0fa5e9d3ef9b130899a27c723bf332fd4620
+          ref: 10ccdc3c94d497ecd78bbcadf093de19c1f4da7f
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
