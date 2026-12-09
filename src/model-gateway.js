@@ -261,7 +261,33 @@ export function evaluateModelCandidates({
 export function selectModel(options = {}) {
   const evaluated = evaluateModelCandidates(options);
   if (!evaluated.eligible.length) throw new NoEligibleModelError(options.task, evaluated.rejected);
-  const selected = evaluated.eligible[0];
+  let selected = evaluated.eligible[0];
+  // Explicit server-side experimental policy only. Never trade unknown quality or
+  // reliability for lower cost, and never relax the existing approval/data gates.
+  const costPolicy = options.constraints?.costEfficiency;
+  if (costPolicy !== undefined) {
+    if (!costPolicy || typeof costPolicy !== "object" ||
+        !Number.isFinite(costPolicy.maxQualityDelta) || costPolicy.maxQualityDelta < 0 || costPolicy.maxQualityDelta > 0.02 ||
+        !Number.isFinite(costPolicy.maxReliabilityDelta) || costPolicy.maxReliabilityDelta < 0 || costPolicy.maxReliabilityDelta > 0.01 ||
+        !Number.isFinite(options.requirements?.minQualityScore) ||
+        !Number.isFinite(options.constraints?.maxCostUsd)) throw new TypeError("invalid cost-efficiency policy");
+    const task = options.task;
+    const bestQuality = selected.model.qualityScores?.[task];
+    const bestReliability = selected.model.reliability;
+    // Keep the normal selection if its evidence is incomplete.
+    if (finiteNumber(bestQuality) && finiteNumber(bestReliability) && finiteNumber(selected.estimatedCostUsd)) {
+      const alternatives = evaluated.eligible.filter(candidate =>
+        finiteNumber(candidate.model.qualityScores?.[task]) &&
+        candidate.model.qualityScores[task] >= bestQuality - costPolicy.maxQualityDelta &&
+        finiteNumber(candidate.model.reliability) &&
+        candidate.model.reliability >= bestReliability - costPolicy.maxReliabilityDelta &&
+        finiteNumber(candidate.estimatedCostUsd) &&
+        candidate.estimatedCostUsd < selected.estimatedCostUsd
+      );
+      alternatives.sort((a,b) => a.estimatedCostUsd-b.estimatedCostUsd || b.score-a.score || a.model.id.localeCompare(b.model.id));
+      if (alternatives.length) selected = alternatives[0];
+    }
+  }
   return {
     model: selected.model,
     policyVersion: evaluated.policyVersion,
