@@ -1,0 +1,29 @@
+name: BOR Core history session fence (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-history-session-fence-20261209]
+    paths: [.github/workflows/bor-core-history-session-fence.yml, src/index.js, tests/core-history-session-race.test.js]
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: |
+          set -euo pipefail
+          git diff --exit-code 6bfb1c58619e345164a01948f41bf03b40c2cf72 HEAD -- public migrations tools package.json wrangler.jsonc
+          node --check src/index.js
+          node --test tests/core-history-session-race.test.js tests/core-memory-session-race.test.js tests/core-chat-attempt-claim.test.js tests/core-chat-research.test.js tests/core-release-isolation.test.js

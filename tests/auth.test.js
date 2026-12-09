@@ -50,7 +50,7 @@ function mockDB({ user = { id: "google-sub-123", email: "owner@example.com", nam
           return null;
         },
         async all() { calls.push({ type: "all", sql, values: this.values }); return { results: [] }; },
-        async run() { calls.push({ type: "run", sql, values: this.values }); return { meta: { changes: 0 } }; }
+        async run() { calls.push({ type: "run", sql, values: this.values }); return { success: true, meta: { changes: 0 } }; }
       };
       calls.push({ type: "prepare", sql });
       return statement;
@@ -116,7 +116,10 @@ test("a user cannot delete a conversation that is not owned by their account", a
   }), { DB: db });
   assert.equal(res.status, 404);
   assert.equal((await res.json()).error, "Chat tidak ditemukan.");
-  assert.ok(db.calls.some((call) => call.sql?.startsWith("DELETE FROM conversations WHERE id = ? AND user_id = ?")));
+  const deletion = db.calls.find(call => call.type === "run" && call.sql?.startsWith("DELETE FROM conversations WHERE id = ? AND user_id = ?"));
+  assert.ok(deletion);
+  assert.match(deletion.sql, /EXISTS \(SELECT 1 FROM sessions WHERE token_hash = \? AND user_id = \? AND expires_at > unixepoch\(\)\)/);
+  assert.deepEqual(deletion.values, ["someone-elses-chat", "google-sub-123", createHash("sha256").update(SESSION_COOKIE.split("=")[1]).digest("hex"), "google-sub-123"]);
 });
 
 test("a signed-in chat is stored as one user/assistant pair and returns its conversation ID", async () => {
@@ -244,4 +247,20 @@ test("Google authentication fails closed when the rate limiter throws", async ()
   });
   assert.equal(res.status, 503);
   assert.match((await res.json()).error, /pembatasan percobaan login/i);
+});
+
+test("history deletion never claims success or absence on an unconfirmed D1 result", async () => {
+  const db = mockDB();
+  const prepare = db.prepare;
+  db.prepare = sql => {
+    const stmt = prepare(sql);
+    if (sql.startsWith("DELETE FROM conversations")) stmt.run = async () => ({ meta: { changes: 0 } });
+    return stmt;
+  };
+  const res = await worker.fetch(request("/api/conversations/someone-elses-chat", {
+    method: "DELETE",
+    headers: { Cookie: SESSION_COOKIE, Origin: "https://example.test" }
+  }), { DB: db });
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).deleted, undefined);
 });

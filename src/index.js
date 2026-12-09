@@ -1434,6 +1434,13 @@ async function handleConversationRoute(request, env, url) {
   catch (error) { console.error("Conversation session lookup failed:", safeError(error)); return json({ error: "Penyimpanan riwayat belum tersedia." }, 503); }
   if (!user) return authRequiredResponse();
   if (!env.DB) return json({ error: "Penyimpanan riwayat belum tersedia." }, 503);
+  const currentSession = () => activeChatSessionHash(request, env, user.id);
+  const liveSession = " AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > unixepoch())";
+  const writeChanges = result => {
+    const n = result?.meta?.changes;
+    if (result?.success !== true || !Number.isSafeInteger(n) || n < 0) throw new Error("conversation_write_unconfirmed");
+    return n;
+  };
   if (url.pathname === "/api/conversations" && request.method === "GET") {
     const query = String(url.searchParams.get("q") || "").trim().slice(0, 100);
     const archived = url.searchParams.get("archived") === "1" ? 1 : 0;
@@ -1461,7 +1468,9 @@ async function handleConversationRoute(request, env, url) {
       "SELECT c.id, c.title, c.pinned, c.archived, c.created_at, c.updated_at FROM conversations c " +
       "WHERE " + clauses.join(" AND ") + " ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC LIMIT 101"
     ).bind(...values).all();
-    const rows = result.results || [];
+    if (!(await currentSession())) return authRequiredResponse();
+    if (result?.success !== true || !Array.isArray(result.results)) throw new Error("conversation_read_unconfirmed");
+    const rows = result.results;
     const hasMore = rows.length > 100;
     const conversations = rows.slice(0, 100);
     const last = conversations.at(-1);
@@ -1469,13 +1478,18 @@ async function handleConversationRoute(request, env, url) {
     return json({ conversations, query, archived: Boolean(archived), hasMore, nextCursor });
   }
   if (url.pathname === "/api/conversations" && request.method === "DELETE") {
-    await env.DB.prepare("DELETE FROM conversations WHERE user_id = ?").bind(user.id).run();
+    const hash = await currentSession();
+    if (!hash) return authRequiredResponse();
+    const result = await env.DB.prepare("DELETE FROM conversations WHERE user_id = ?" + liveSession).bind(user.id, hash, user.id).run();
+    const changes = writeChanges(result);
+    if (changes === 0 && !(await currentSession())) return authRequiredResponse();
     return json({ deleted: true });
   }
   const conversationId = url.pathname.slice("/api/conversations/".length);
   if (!/^[a-zA-Z0-9-]{8,80}$/.test(conversationId)) return json({ error: "Chat tidak ditemukan." }, 404);
   if (request.method === "GET") {
     const conversation = await env.DB.prepare("SELECT id, title, pinned, archived, created_at, updated_at FROM conversations WHERE id = ? AND user_id = ?").bind(conversationId, user.id).first();
+    if (!(await currentSession())) return authRequiredResponse();
     if (!conversation) return json({ error: "Chat tidak ditemukan." }, 404);
     // Bounded response: the newest MESSAGES_PAGE_MAX messages, oldest-first. `truncated` tells the client older ones exist.
     const result = await env.DB.prepare(
@@ -1483,7 +1497,9 @@ async function handleConversationRoute(request, env, url) {
       "FROM messages m LEFT JOIN answer_feedback f ON f.message_id = m.id AND f.user_id = m.user_id " +
       "WHERE m.conversation_id = ? AND m.user_id = ? ORDER BY m.id DESC LIMIT ?"
     ).bind(conversationId, user.id, MESSAGES_PAGE_MAX + 1).all();
-    let rows = result.results || [];
+    if (!(await currentSession())) return authRequiredResponse();
+    if (result?.success !== true || !Array.isArray(result.results)) throw new Error("conversation_read_unconfirmed");
+    let rows = result.results;
     const truncated = rows.length > MESSAGES_PAGE_MAX;
     if (truncated) rows = rows.slice(0, MESSAGES_PAGE_MAX);
     const messages = rows.reverse().map((row) => ({
@@ -1504,6 +1520,7 @@ async function handleConversationRoute(request, env, url) {
       try { imageJobs = await listChatImageJobs(env,user.id,conversationId); }
       catch { imageHistoryUnavailable = true; }
     }
+    if (!(await currentSession())) return authRequiredResponse();
     return json({ conversation, messages, truncated, imageJobs, imageHistoryUnavailable });
   }
   if (request.method === "PATCH") {
@@ -1537,14 +1554,24 @@ async function handleConversationRoute(request, env, url) {
       updates.push("archived = ?");
       values.push(archived ? 1 : 0);
     }
-    values.push(conversationId, user.id);
-    const result = await env.DB.prepare("UPDATE conversations SET " + updates.join(", ") + " WHERE id = ? AND user_id = ?").bind(...values).run();
-    if (!result.meta?.changes) return json({ error: "Chat tidak ditemukan." }, 404);
+    const hash = await currentSession();
+    if (!hash) return authRequiredResponse();
+    values.push(conversationId, user.id, hash, user.id);
+    const result = await env.DB.prepare("UPDATE conversations SET " + updates.join(", ") + " WHERE id = ? AND user_id = ?" + liveSession).bind(...values).run();
+    if (writeChanges(result) === 0) {
+      if (!(await currentSession())) return authRequiredResponse();
+      return json({ error: "Chat tidak ditemukan." }, 404);
+    }
     return json({ updated: true, id: conversationId, ...(hasTitle ? { title } : {}), ...(hasPinned ? { pinned } : {}), ...(hasArchived ? { archived } : {}) });
   }
   if (request.method === "DELETE") {
-    const result = await env.DB.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?").bind(conversationId, user.id).run();
-    if (!result.meta?.changes) return json({ error: "Chat tidak ditemukan." }, 404);
+    const hash = await currentSession();
+    if (!hash) return authRequiredResponse();
+    const result = await env.DB.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?" + liveSession).bind(conversationId, user.id, hash, user.id).run();
+    if (writeChanges(result) === 0) {
+      if (!(await currentSession())) return authRequiredResponse();
+      return json({ error: "Chat tidak ditemukan." }, 404);
+    }
     return json({ deleted: true, id: conversationId });
   }
   return json({ error: "Metode HTTP tidak didukung untuk endpoint ini." }, 405, { Allow: "GET, PATCH, DELETE" });
