@@ -234,9 +234,9 @@ test('restore rechecks original session at batch execution and never partly impo
  f.DB.sqlite.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').run(hash(replacement),owner,now+3600,now);
  const batch=f.DB.batch;let intercepted=0;
  f.DB.batch=async statements=>{if(!intercepted++)f.DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(f.token));return batch(statements)};
- const items=[{content:'Restore race first item'},{content:'Restore race second item'}];
+ const items=[{content:'Restore fixture first item'},{content:'Restore fixture second item'}];
  const r=await f.memory(a,{action:'restore',items});
- assert.equal(r.status,401);assert.doesNotMatch(await r.text(),/Restore race|Prefer concise/);
+ assert.equal(r.status,401);assert.equal(intercepted,1);assert.doesNotMatch(await r.text(),/Restore fixture|Prefer concise/);
  const state=await (await f.memory(a,undefined,replacement)).json();
  assert.deepEqual(state.items.map(item=>item.content),[marker]);
  assert.equal((await f.memory(a,{action:'restore',items},replacement)).status,200);
