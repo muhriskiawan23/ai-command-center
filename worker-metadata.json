@@ -1,0 +1,40 @@
+{
+  "worker": "bor-ai-core-recovery-private-qa-20261207",
+  "version": "33293533-ea77-4b45-9b64-d2fc8a076392",
+  "modules": [
+    "evaluation/core-recovery-private-workflow.js",
+    "evaluation/web-search-package-policy.js",
+    "src/core/automation-session.js",
+    "src/core/openai-recovery-reader.js",
+    "src/core/task-plan.js",
+    "src/core/task-recovery-inspection.js",
+    "src/core/task-recovery-pilot-route.js",
+    "src/core/task-recovery-runtime.js",
+    "src/core/task-recovery-session.js",
+    "src/core/task-recovery-snapshot.js",
+    "src/core/task-state.js",
+    "src/core/usage-cleanup.js",
+    "src/credit-metering.js",
+    "src/daily-limits.js",
+    "src/http.js",
+    "src/provider-budget-pools.js",
+    "src/provider-usage-receipt.js",
+    "src/safe-error.js",
+    "src/web-search-turn-quota.js"
+  ],
+  "bindings": [
+    {
+      "name": "DB",
+      "type": "d1",
+      "database_id": "708a714d-78c1-42f9-9bfe-3d868609ef44"
+    }
+  ],
+  "compatibility_date": "2026-10-28",
+  "compatibility_flags": [],
+  "workers_dev": false,
+  "previews_enabled": false,
+  "schedules": [],
+  "normalized_multipart_boundary": "ARCHIVE-BOUNDARY",
+  "source_sha256": "383e2ff09f52222d06ac5db8d817fc34e4601359520951951f0209d079fecf13",
+  "database_snapshot_sha256": "3020da8be1cb470c13bdb972ecf08719e0c131f3a393908e82d47728cf35a99a"
+}
