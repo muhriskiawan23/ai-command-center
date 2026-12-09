@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        candidate: [11dfd4a4f6025bc46a96f0ddc8b5ec0f06285afc]
+        candidate: [ed825920f518675ead9801ed597f5e7a5b7cf66e]
     env:
       EXPECTED_HEAD: ${{ matrix.candidate }}
       WRANGLER_SEND_METRICS: 'false'
@@ -73,14 +73,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      EXPECTED_HEAD: 11dfd4a4f6025bc46a96f0ddc8b5ec0f06285afc
+      EXPECTED_HEAD: ed825920f518675ead9801ed597f5e7a5b7cf66e
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 11dfd4a4f6025bc46a96f0ddc8b5ec0f06285afc
+          ref: ed825920f518675ead9801ed597f5e7a5b7cf66e
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -96,14 +96,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      EXPECTED_HEAD: 11dfd4a4f6025bc46a96f0ddc8b5ec0f06285afc
+      EXPECTED_HEAD: ed825920f518675ead9801ed597f5e7a5b7cf66e
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 11dfd4a4f6025bc46a96f0ddc8b5ec0f06285afc
+          ref: ed825920f518675ead9801ed597f5e7a5b7cf66e
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -130,14 +130,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      EXPECTED_HEAD: 11dfd4a4f6025bc46a96f0ddc8b5ec0f06285afc
+      EXPECTED_HEAD: ed825920f518675ead9801ed597f5e7a5b7cf66e
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_ACCOUNT_ID: ''
       CLOUDFLARE_API_TOKEN: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 11dfd4a4f6025bc46a96f0ddc8b5ec0f06285afc
+          ref: ed825920f518675ead9801ed597f5e7a5b7cf66e
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
