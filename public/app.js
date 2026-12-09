@@ -341,13 +341,14 @@ const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
-let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,coreAutomationsEnabled=false;
+let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
 function clearCoreAutomationSchedules(){
   $("coreAutomationSchedulePanel").hidden=true;
   $("coreAutomationScheduleList").replaceChildren();$("coreAutomationScheduleStatus").textContent="";
 }
 function resetCoreTasks(){
   closeStudioEvidence();
+  workspaceMemoryEnabled=false;resetWorkspaceMemory();
   coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;coreAutomationsEnabled=false;clearCoreAutomationSchedules();
   $("sidebarTasks").disabled=true;$("sidebarTasks").title="Coming soon";$("sidebarTasksState").textContent="Coming soon";
   $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";$("coreTasksCoverage").textContent="";$("coreTasksCoverage").hidden=true;
@@ -363,6 +364,8 @@ async function refreshCoreTasksAvailability(){
     const config=await response.json();
     if(epoch!==coreTasksEpoch||state!==AppState.AUTH||currentUser?.id!==owner)return;
     coreTasksEnabled=config.coreTasksReadEnabled===true;
+    workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
+    if(memoryOpen)void loadWorkspaceMemory();
     coreAutomationsEnabled=coreTasksEnabled&&config.coreAutomationsEnabled===true;
     $("sidebarTasks").disabled=!coreTasksEnabled;
     $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan":"Coming soon";
@@ -748,7 +751,7 @@ function resetChatView(){
   clearDraftQueue();
   resetComposerIntent();
   navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();lockComposer();
-  activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
+  resetWorkspaceMemory();activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
   $("workflow").hidden=true;promptEl.value="";resizePrompt();
 }
 function clearSessionData(){resetCoreTasks();historyRequestSeq++;historyCursor=null;historyHasMore=false;historyLoadingMore=false;currentUser=null;conversations=[];resetChatView();renderHistory()}
@@ -1253,6 +1256,90 @@ mq.addEventListener("change",()=>{if(!isDrawerMode())closeDrawerDom(false);syncI
 
 /* ---------- 5b. Memori (opsional, hanya akun login) ---------- */
 const memoryPanel=$("memoryPanel");let memoryOpen=false,memoryLastFocus=null;
+let workspaceMemorySeq=0,workspaceMemorySnapshot=null,workspaceMemoryController=null,workspaceMemoryBusy=false;
+function workspaceMemoryTarget(){
+  if(state!==AppState.AUTH||!currentUser?.id||!workspaceMemoryEnabled)return null;
+  const chat=conversations.find(c=>c.id===activeId);
+  return chat?.serverId?{owner:currentUser.id,id:chat.serverId,epoch:coreTasksEpoch}:null;
+}
+function resetWorkspaceMemory(){
+  workspaceMemorySeq++;workspaceMemoryController?.abort();workspaceMemoryController=null;
+  workspaceMemorySnapshot=null;workspaceMemoryBusy=false;
+  $("workspaceMemorySection").hidden=true;$("workspaceMemoryControls").hidden=true;
+  $("workspaceMemoryStatus").textContent="";$("workspaceMemoryList").replaceChildren();
+  $("workspaceMemoryInput").value="";$("workspaceMemoryToggle").checked=false;$("workspaceMemoryCount").textContent="0 / 30";
+  $("workspaceMemoryRefresh").disabled=false;
+}
+function workspaceMemoryCurrent(target,seq){
+  const current=workspaceMemoryTarget();
+  return memoryOpen&&seq===workspaceMemorySeq&&current?.owner===target.owner&&current.id===target.id&&current.epoch===target.epoch;
+}
+function workspaceMemoryValid(d){
+  return d?.available===true&&typeof d.enabled==="boolean"&&typeof d.optedIn==="boolean"&&typeof d.accountEnabled==="boolean"&&d.enabled===(d.optedIn&&d.accountEnabled)&&Array.isArray(d.items)&&d.items.length<=30&&d.limits?.maxItems===30&&d.items.every(m=>typeof m?.id==="string"&&/^[a-f0-9-]{36}$/.test(m.id)&&typeof m.content==="string"&&m.content.length>=3&&m.content.length<=200&&Number.isSafeInteger(m.created_at));
+}
+function renderWorkspaceMemory(d,target,seq){
+  if(!workspaceMemoryCurrent(target,seq))return;
+  if(!workspaceMemoryValid(d))throw Error("Respons memori workspace tidak valid.");
+  workspaceMemorySnapshot={target,seq,data:d};$("workspaceMemoryControls").hidden=false;
+  $("workspaceMemoryToggle").checked=d.optedIn;$("workspaceMemoryToggle").disabled=workspaceMemoryBusy||(!d.accountEnabled&&!d.optedIn);
+  $("workspaceMemoryInput").disabled=workspaceMemoryBusy||!d.enabled;
+  $("workspaceMemoryAdd").disabled=workspaceMemoryBusy||!d.enabled;
+  $("workspaceMemoryClear").disabled=workspaceMemoryBusy||!d.items.length;
+  $("workspaceMemoryExport").disabled=workspaceMemoryBusy||!d.items.length;
+  $("workspaceMemoryRefresh").disabled=workspaceMemoryBusy;
+  $("workspaceMemoryStatus").textContent=!d.accountEnabled?"Aktifkan memori akun untuk menggunakan memori workspace.":d.enabled?"Aktif untuk percakapan ini saja.":"Nonaktif untuk percakapan ini.";
+  $("workspaceMemoryCount").textContent=d.items.length+" / "+d.limits.maxItems;
+  const list=$("workspaceMemoryList");list.replaceChildren();
+  for(const m of d.items){
+    const li=document.createElement("li");li.className="memory-item";
+    const span=document.createElement("span");span.textContent=m.content;
+    const del=document.createElement("button");del.type="button";del.className="memory-del";del.textContent="Hapus";del.disabled=workspaceMemoryBusy;
+    del.setAttribute("aria-label","Hapus memori workspace: "+m.content);
+    del.addEventListener("click",()=>{if(workspaceMemoryCurrent(target,seq))void mutateWorkspaceMemory({action:"delete",id:m.id});});
+    li.append(span,del);list.append(li);
+  }
+}
+async function loadWorkspaceMemory(){
+  resetWorkspaceMemory();
+  if(!memoryOpen||!workspaceMemoryEnabled||state!==AppState.AUTH)return;
+  $("workspaceMemorySection").hidden=false;
+  const target=workspaceMemoryTarget(),seq=workspaceMemorySeq;
+  if(!target){$("workspaceMemoryStatus").textContent="Buka percakapan yang tersimpan untuk mengelola memori workspace.";return;}
+  const controller=new AbortController();workspaceMemoryController=controller;
+  $("workspaceMemoryStatus").textContent="Memuat memori workspace…";$("workspaceMemoryRefresh").disabled=true;
+  try{
+    const d=await api("/api/core/workspace/memory?conversationId="+encodeURIComponent(target.id),{signal:controller.signal,cache:"no-store",timeoutMs:10000});
+    if(workspaceMemoryCurrent(target,seq))renderWorkspaceMemory(d,target,seq);
+  }catch(e){if(workspaceMemoryCurrent(target,seq))$("workspaceMemoryStatus").textContent=e.message||"Memori workspace belum tersedia.";}
+  finally{if(workspaceMemoryCurrent(target,seq))$("workspaceMemoryRefresh").disabled=false;}
+}
+async function mutateWorkspaceMemory(body){
+  const snap=workspaceMemorySnapshot;
+  if(!snap||workspaceMemoryBusy||!workspaceMemoryCurrent(snap.target,snap.seq))return;
+  const {target,seq,data}=snap;
+  workspaceMemoryBusy=true;renderWorkspaceMemory(data,target,seq);
+  const controller=new AbortController();workspaceMemoryController=controller;
+  try{
+    const d=await api("/api/core/workspace/memory?conversationId="+encodeURIComponent(target.id),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:controller.signal,timeoutMs:10000});
+    if(workspaceMemoryCurrent(target,seq)){
+      workspaceMemoryBusy=false;renderWorkspaceMemory(d,target,seq);if(body.action==="add")$("workspaceMemoryInput").value="";
+    }
+  }catch(e){if(workspaceMemoryCurrent(target,seq)){workspaceMemoryBusy=false;renderWorkspaceMemory(data,target,seq);$("workspaceMemoryStatus").textContent=e.message||"Perubahan belum terkonfirmasi. Muat ulang sebelum mencoba lagi.";}}
+}
+$("workspaceMemoryRefresh").addEventListener("click",loadWorkspaceMemory);
+$("workspaceMemoryToggle").addEventListener("change",e=>void mutateWorkspaceMemory({action:e.target.checked?"enable":"disable"}));
+$("workspaceMemoryAdd").addEventListener("click",()=>{const content=$("workspaceMemoryInput").value.trim();if(content)void mutateWorkspaceMemory({action:"add",content});});
+$("workspaceMemoryInput").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();$("workspaceMemoryAdd").click();}});
+$("workspaceMemoryClear").addEventListener("click",()=>{if(confirm("Hapus semua memori workspace chat ini? Memori personal tidak ikut terhapus."))void mutateWorkspaceMemory({action:"clear"});});
+$("workspaceMemoryExport").addEventListener("click",()=>{
+  const snap=workspaceMemorySnapshot;
+  if(!snap||workspaceMemoryBusy||!workspaceMemoryCurrent(snap.target,snap.seq))return;
+  // A local export of the exact displayed snapshot. No session, credentials,
+  // owner ID, internal memory IDs or automatic re-import.
+  const bytes=JSON.stringify({version:1,kind:"bor-workspace-memory",items:snap.data.items.map(m=>({content:m.content}))},null,2);
+  const url=URL.createObjectURL(new Blob([bytes],{type:"application/json"})),a=document.createElement("a");
+  a.href=url;a.download="bor-workspace-memory.json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
 function memoryErr(message){const el=$("memoryError");el.textContent=message||"";el.hidden=!message}
 function renderMemory(data){
   $("memoryToggle").checked=Boolean(data.enabled);
@@ -1275,11 +1362,12 @@ async function loadMemory(){
 function openMemoryDom(){
   if(memoryOpen)return;
   memoryOpen=true;memoryLastFocus=document.activeElement;memoryPanel.hidden=false;
+  void loadWorkspaceMemory();
   document.body.classList.add("drawer-open");$("app").inert=true;$("memoryInput").value="";memoryErr("");$("memoryClose").focus();
 }
 function closeMemoryDom(restoreFocus=true){
   if(!memoryOpen)return;
-  memoryOpen=false;memoryPanel.hidden=true;$("app").inert=false;
+  memoryOpen=false;resetWorkspaceMemory();memoryPanel.hidden=true;$("app").inert=false;
   if(!drawerOpen)document.body.classList.remove("drawer-open");
   if(restoreFocus&&memoryLastFocus&&memoryLastFocus.isConnected)memoryLastFocus.focus();
 }
@@ -1343,7 +1431,7 @@ $("memoryClose").addEventListener("click",closeMemory);
 memoryPanel.addEventListener("click",e=>{if(e.target===memoryPanel)closeMemory()});
 $("memoryToggle").addEventListener("change",async e=>{
   const want=e.target.checked;
-  try{await api("/api/memory/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:want})});memoryErr("")}
+  try{await api("/api/memory/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:want})});memoryErr("");void loadWorkspaceMemory()}
   catch(err){e.target.checked=!want;memoryErr(err.message)}
 });
 $("memoryAdd").addEventListener("click",addMemoryItem);
@@ -1428,7 +1516,7 @@ function hydrateChatImageTurns(messages,imageJobs){
   }).map(({item})=>item);
 }
 async function showChat(cid){
-  closeStudioEvidence();
+  resetWorkspaceMemory();closeStudioEvidence();
   const c=conversations.find(x=>x.id===cid);if(!c)return false;
   const seq=++navSeq;
   if(state===AppState.AUTH&&!c.loaded&&c.serverId){
