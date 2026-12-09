@@ -11,10 +11,11 @@ function parseRows(result,max){
  if(!Array.isArray(result?.results)||result.results.length>max)throw Error('bounded report required');
  return result.results.map(r=>{if(typeof r.record_json!=='string'||r.record_json.length>16384)throw Error('invalid fixture');return JSON.parse(r.record_json)});
 }
-export async function readOwnPaymentFixtures(db,owner){
+export async function readOwnPaymentFixtures(db,owner,now){
  if(typeof owner!=='string'||!/^\d{6,255}$/.test(owner))throw Error('verified owner required');
- const rows=await db.prepare('SELECT record_json FROM company_subscription_receipt_fixture WHERE user_id=? ORDER BY paid_ms DESC,order_id LIMIT 10001').bind(owner).all();
- const records=parseRows(rows,10000);
+ if(!Number.isSafeInteger(now)||now<0)throw Error('invalid clock');
+ const rows=await db.prepare('SELECT record_json FROM company_subscription_receipt_fixture WHERE user_id=? AND paid_ms<=? ORDER BY paid_ms DESC,order_id LIMIT 50').bind(owner,now).all();
+ const records=parseRows(rows,50);
  if(records.some(r=>r?.quote?.userId!==owner))throw Error('owner mismatch');
  return records;
 }
