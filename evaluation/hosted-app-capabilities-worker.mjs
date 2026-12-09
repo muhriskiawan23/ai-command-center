@@ -29,7 +29,7 @@ export async function runScenario(db){
  CHAT_LIMITER:{limit:async()=>({success:true})},SEARCH_FETCHER:async()=>{searchCalls++;return Response.json({results:[{title:'Synthetic public study',url:'https://publisher.example/research',content:'Synthetic research excerpt.',published_date:new Date().toISOString()}]})},
  AI:{async run(_model,payload){aiCalls++;if(payload.messages?.some(m=>m.role==='user'&&String(m.content).includes(marker)))memorySeen=true;
  if(payload.messages?.[0]?.content?.includes('Decide if the latest message needs a public web lookup'))return {response:JSON.stringify({search:true,category:'technology',query:question})};
- return {response:'Penelitian sintetis ini menguji alur bukti riset pada aplikasi BOR AI. Hasilnya berasal dari data uji deterministik dalam workspace yang sama. Ini jawaban deterministik yang cukup panjang dengan kalimat lengkap untuk pemeriksaan kualitas agent.'};}}};
+ return {response:'Penelitian sintetis ini menguji alur bukti riset pada aplikasi BOR AI. Hasilnya berasal dari data uji deterministik dalam workspace yang sama.\nIni jawaban deterministik dari stub AI untuk pengujian antarmuka. Jawaban sengaja dibuat cukup panjang dan berisi kalimat lengkap agar lolos pemeriksaan kualitas agent pada alur multi-agent.'};}}};
  const request=(path,method='GET',body,actor=0)=>worker.fetch(new Request(origin+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...(actor===null?{}:{Cookie:'__Host-borai_session='+keys[actor]})},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
  const memory='/api/core/workspace/memory?conversationId='+chatId;
  const call=(action,body,actor=0)=>request('/api/core/automations/'+action,'POST',body,actor);
@@ -45,7 +45,7 @@ export async function runScenario(db){
  pass((await request(memory,'POST',{action:'add',content:marker})).status===201,'workspace_memory_written');
  pass((await request(memory,'GET',undefined,1)).status===404,'cross_owner_memory_denied');
  const sent=await request('/api/chat','POST',{message:question,conversationId:chatId,requestId,language:'id'}),saved=await sent.json();
- pass(sent.status===200&&saved.saved===true&&saved.conversationId===chatId,'actual_chat_saved');
+ pass(sent.status===200&&saved.saved===true&&saved.conversationId===chatId,'actual_chat_saved_http_'+sent.status);
  pass(memorySeen&&aiCalls>0,'actual_workspace_memory_context');
  pass(saved.researchEvidenceAvailable===true&&searchCalls===1,'actual_research_publication');
  const qs='?conversationId='+encodeURIComponent(chatId)+'&responseId='+encodeURIComponent(saved.responseId);
