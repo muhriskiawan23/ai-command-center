@@ -8,7 +8,7 @@ test('cost preference requires measured quality, reliability, cost and existing 
  const base={...BASELINE_MODEL_CATALOG[0],baseline:false,contextWindowTokens:8000,maxOutputTokens:2000,p95LatencyMs:100,reliability:0.99,qualityScores:{fast_chat:0.96},inputCostPerMillionUsd:1,outputCostPerMillionUsd:1};
  const premium={...base,id:'premium'};
  const efficient={...base,id:'efficient',qualityScores:{fast_chat:0.95},inputCostPerMillionUsd:0.6,outputCostPerMillionUsd:0.6};
- const lowerQuality={...efficient,id:'lower-quality',qualityScores:{fast_chat:0.92},inputCostPerMillionUsd:0.01,outputCostPerMillionUsd:0.01};
+ const lowerQuality={...efficient,id:'lower-quality',qualityScores:{fast_chat:0.91},inputCostPerMillionUsd:0.01,outputCostPerMillionUsd:0.01};
  const unknown={...efficient,id:'unknown',reliability:null,inputCostPerMillionUsd:0.01,outputCostPerMillionUsd:0.01};
  const external={...efficient,id:'external',provider:'other',external:true,approved:false,inputCostPerMillionUsd:0.01,outputCostPerMillionUsd:0.01};
  const requirements={inputTokens:1000,outputTokens:1000,minQualityScore:0.90};
