@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createOfficialInvoiceFixture,settleOfficialInvoiceFixture} from '../src/company-official-invoice-fixture.js';
+import {projectSubscriptionFinance} from '../src/company-finance-projection-offline.js';
+import {readOwnCreditTerms} from '../src/company-customer-account-offline.js';
+const schema=name=>readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8');
+const at=1796817257245;
+test('official fixture persists invoice and atomically grants term plus finance receipt once',async()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+ db.exec('PRAGMA foreign_keys=ON');db.exec(schema('company-expense-ledger-offline.sql'));db.exec(schema('company-official-invoice-offline.sql'));
+ const adapter={prepare(sql){const ex=args=>({async first(){return db.prepare(sql).get(...args)},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:db.prepare(sql).run(...args)}}});return {...ex([]),bind(...args){return ex(args)}}},async batch(){throw Error('unused')}};
+ const env={BOR_COMPANY_FINANCE_RUNTIME_MODE:'isolated_synthetic_v1',BOR_COMPANY_OFFICIAL_INVOICE_FIXTURE_ENABLED:'true',BOR_COMPANY_FINANCE_FIXTURE_NAME:'bor-ai-company-finance-fixture',COMPANY_FINANCE_FIXTURE_DB:adapter};
+ const marginInputs={fxIdrPerUsd:'20000',fxSource:'fixture',gatewayMethod:'fixture',gatewayFeeIdr:500,gatewayFeeSource:'fixture',gatewayFeeTaxIdr:0,fxReserveIdr:1000,refundReserveIdr:1000,otherVariableCostsIdr:1000,minimumContributionBps:1000};
+ const input={owner:'111111',orderId:'order1',sku:'basic',now:at,expiresAtMs:at+900000,marginInputs};
+ await assert.rejects(()=>createOfficialInvoiceFixture({},input));
+ await assert.rejects(()=>createOfficialInvoiceFixture(env,{...input,marginInputs:{...marginInputs,gatewayFeeIdr:999999}}));
+ assert.equal((await createOfficialInvoiceFixture(env,input)).amountIdr,'73381');
+ assert.equal((await createOfficialInvoiceFixture(env,input)).duplicate,true);
+ await assert.rejects(()=>createOfficialInvoiceFixture(env,{...input,sku:'pro'}));
+ const payment={source:'synthetic_merchant_fixture',status:'settled',currency:'IDR',orderId:'order1',amountIdr:'73381',paidAtMs:at+1,reference:'ref1'};
+ const s={owner:input.owner,orderId:input.orderId,payment,now:at+2};
+ for(const patch of [{owner:'222222'},{payment:{...payment,source:'browser'}},{payment:{...payment,amountIdr:'1'}},{payment:{...payment,paidAtMs:at+900000},now:at+900000}])await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,...patch}));
+ assert.equal((await settleOfficialInvoiceFixture(env,s)).commercialEntitlement,false);
+ assert.equal((await settleOfficialInvoiceFixture(env,s)).duplicate,true);
+ await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,payment:{...payment,reference:'ref2'}}));
+ assert.equal((await readOwnCreditTerms(adapter,'111111',at+2)).credits.available,500000);
+ assert.equal(await readOwnCreditTerms(adapter,'222222',at+2),null);
+ assert.equal(await readOwnCreditTerms(adapter,'111111',at+1+2592000000),null);
+ const records=db.prepare('SELECT record_json FROM company_subscription_receipt_fixture').all().map(r=>JSON.parse(r.record_json));
+ const report=projectSubscriptionFinance({records,asOfMs:at+2});
+ assert.equal(report.collectedQuoteMicroUsd,'3990000');assert.equal(report.uniqueOrders,1);
+ await createOfficialInvoiceFixture(env,{...input,orderId:'order2'});
+ await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,orderId:'order2',payment:{...payment,orderId:'order2',reference:'ref3'}}));
+ assert.equal(db.prepare('SELECT count(*) n FROM company_official_settlement_fixture').get().n,1);
+ assert.equal(db.prepare('SELECT count(*) n FROM company_subscription_receipt_fixture').get().n,1);
+ assert.throws(()=>db.exec('DELETE FROM company_official_invoice_fixture'));
+ assert.throws(()=>db.exec('DELETE FROM company_official_settlement_fixture'));
+ }finally{db.close()}
+});
