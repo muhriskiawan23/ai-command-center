@@ -75,11 +75,13 @@ export function createDanaSandboxTransport({merchantId,clientId,key,fetchImpl=gl
    }
    const match=screenDanaQuery(snapshot,p);
    if(!match.matched)return unresolved('query_response_unmatched');
+   let paidAtMs=null;
    if(match.status==='paid_candidate'){
     const paidAt=timestamp(p.paidTime);
-    if(!Number.isFinite(paidAt)||!Number.isSafeInteger(snapshot.expiresAtMs)||paidAt>snapshot.expiresAtMs||paidAt>nowMs||reversalAmbiguous(p))return unresolved('paid_response_requires_review');
+    if(!Number.isFinite(paidAt)||!Number.isSafeInteger(snapshot.expiresAtMs)||paidAt>=snapshot.expiresAtMs||paidAt>nowMs||reversalAmbiguous(p))return unresolved('paid_response_requires_review');
+    paidAtMs=paidAt;
    }
-   return Object.freeze({result:'query_candidate',status:match.status,orderId:snapshot.orderId,providerReference:snapshot.providerReference,mode:snapshot.mode,authorization:'not_granted',requiresAtomicSettlement:true});
+   return Object.freeze({result:'query_candidate',status:match.status,orderId:snapshot.orderId,providerReference:snapshot.providerReference,mode:snapshot.mode,paidAtMs,authorization:'not_granted',requiresAtomicSettlement:true});
   };
   try{
    // Timer bounds fetch AND streamed body. Abort the underlying native fetch.

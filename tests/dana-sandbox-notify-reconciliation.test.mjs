@@ -24,7 +24,7 @@ function request(o=base,patch={},badSignature=false){
 }
 async function setup(t,{patch={},fail=false,skipBind=false,wrapDb=x=>x,externalId}={}){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec('PRAGMA foreign_keys=ON;');
- for(const f of ['0001_order_journal.sql','0002_notify_reconciliation.sql'])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql'])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+f,import.meta.url),'utf8'));
  t.after(()=>sqlite.close());
  const db={prepare(q){return{bind(...a){return{first:async()=>sqlite.prepare(q).get(...a)??null,run:async()=>({meta:{changes:Number(sqlite.prepare(q).run(...a).changes)}})};}};}};
  const j=createDanaOrderJournal({db,merchantId,clientId});
@@ -51,7 +51,7 @@ test('signed notify and matching query persist only non-authorizing sandbox cand
  const f=await setup(t);const r=await f.r.reconcile(request());
  assert.deepEqual(r,{result:'matched_paid_candidate',authorization:'not_granted',sandbox:true});
  assert.equal(f.calls(),1);const s=f.sqlite.prepare('SELECT * FROM dana_sandbox_notify_queries').get();
- assert.equal(s.state,'matched_paid_candidate');assert.equal(s.provider_reference,'H-REF');
+ assert.equal(s.state,'matched_paid_candidate');assert.equal(s.provider_reference,'H-REF');assert.equal(s.paid_at_ms,nowMs);
  assert.throws(()=>f.sqlite.exec("UPDATE dana_sandbox_notify_queries SET state='matched_cancelled'"));
  assert.throws(()=>f.sqlite.exec("DELETE FROM dana_sandbox_notify_queries"));
 });
@@ -89,4 +89,11 @@ test('query message ID collision with create is rejected before network',async t
 test('post-query persistence failure leaves claimed evidence and suppresses success/replay',async t=>{
  const f=await setup(t,{wrapDb:db=>({prepare(sql){if(sql.startsWith('UPDATE dana_sandbox_notify_queries'))return{bind(){return{run:async()=>{throw Error('synthetic persistence failure');}};}};return db.prepare(sql);}})});
  assert.equal((await f.r.reconcile(request())).result,'review_required');assert.equal(f.sqlite.prepare('SELECT state FROM dana_sandbox_notify_queries').get().state,'claimed');assert.equal((await f.r.reconcile(request())).result,'already_claimed_review_required');assert.equal(f.calls(),1);
+});
+
+test('paid timestamp before attempt or at expiry cannot become a matched observation',async t=>{
+ for(const paidTime of ['2026-12-07T16:54:59+07:00','2026-12-07T17:05:00+07:00']){
+  const f=await setup(t,{patch:{paidTime}});assert.equal((await f.r.reconcile(request())).result,'review_required');
+  assert.equal(f.sqlite.prepare('SELECT paid_at_ms FROM dana_sandbox_notify_queries').get().paid_at_ms,null);
+ }
 });

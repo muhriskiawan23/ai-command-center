@@ -22,7 +22,7 @@ test('both modes query through fixed sandbox origin, signed headers, no redirect
    calls++;assert.equal(new URL(url).origin,'https://api.sandbox.dana.id');assert.equal(init.redirect,'error');assert.equal(init.method,'POST');assert.ok(init.headers['X-SIGNATURE']);assert.equal(init.headers['X-PARTNER-ID'],clientId);assert.equal(JSON.parse(init.body).merchantId,merchantId);
    return response(url,{...paid,serviceCode:order.mode==='hosted'?'54':'47'});
   });
-  const r=await execute(t,order);assert.equal(calls,1);assert.equal(r.status,'paid_candidate');assert.equal(r.authorization,'not_granted');
+  const r=await execute(t,order);assert.equal(calls,1);assert.equal(r.status,'paid_candidate');assert.equal(r.paidAtMs,nowMs);assert.equal(r.authorization,'not_granted');
  }
 });
 test('create response produces reference candidate only; never leaks checkout URL, QR or raw provider data',async()=>{
