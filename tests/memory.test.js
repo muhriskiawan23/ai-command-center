@@ -282,8 +282,8 @@ test("chat memory write stops if the exact session is revoked during AI generati
   return result;
  };
  const res=await chat(alice,"Ingat bahwa aku suka kopi tanpa gula",{language:"id"});
- assert.equal(res.status,200);assert.ok(generated>0);
- assert.doesNotMatch((await res.json()).response,/✓ Disimpan di memori/);
+ assert.equal(res.status,401);assert.ok(generated>0);
+ assert.equal((await res.json()).response,undefined);
  assert.equal(app.db.sqlite.prepare("SELECT count(*) n FROM user_memories").get().n,0);
 });
 
@@ -301,8 +301,8 @@ test("chat memory INSERT atomically rejects revoked, expired or reassigned token
    }};}};
   };
   const res=await chat(alice,"Ingat bahwa aku suka kopi tanpa gula",{language:"id"});
-  assert.equal(res.status,200);assert.equal(inserts,1);
-  assert.doesNotMatch((await res.json()).response,/✓ Disimpan di memori/);
+  assert.equal(res.status,401);assert.equal(inserts,1);
+  assert.equal((await res.json()).response,undefined);
   assert.equal(app.db.sqlite.prepare("SELECT count(*) n FROM user_memories").get().n,0);
  }
 });

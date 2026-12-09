@@ -473,8 +473,8 @@ test('one saved chat workspace projects all seven capabilities and blocks downst
 
 
 // Inject session loss just before the atomic persistence boundary, not merely
-// before the earlier session lookup. Existing chat response remains usable,
-// but no revoked-session persistence can be reported as successful.
+// before the earlier session lookup. A revoked session receives no answer,
+// even if an earlier authorized chat write committed before revocation.
 test('actual chat and research batches reject revoked expired or reassigned session',async t=>{
  for(const phase of ['chat','research']){
   for(const mutation of ["DELETE FROM sessions WHERE user_id='owner'","UPDATE sessions SET expires_at=0 WHERE user_id='owner'","UPDATE sessions SET user_id='other' WHERE user_id='owner'"]){
@@ -489,8 +489,8 @@ test('actual chat and research batches reject revoked expired or reassigned sess
     return batch(statements);
    };
    const res=await chat(),body=await res.json();
-   assert.equal(res.status,200);assert.equal(mutated,1);assert.equal(searchCalls(),1);
-   assert.equal(body.saved,phase==='research');
+   assert.equal(res.status,401);assert.equal(mutated,1);assert.equal(searchCalls(),1);
+   assert.equal(body.saved,undefined);assert.equal(body.response,undefined);
    assert.equal(body.researchEvidenceAvailable,undefined);
    assert.equal(DB.sqlite.prepare('SELECT count(*) n FROM messages').get().n,phase==='chat'?0:2);
    for(const table of ['core_workspaces','core_tasks','core_task_events','core_artifacts','core_chat_research','core_research_evidence']){
