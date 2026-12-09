@@ -49,6 +49,14 @@ test('integrated database, admin CSV and own account boundaries',async()=>{
   assert.equal(db.prepare('SELECT count(*) n FROM company_finance_daily_checkpoint').get().n,1);
   const checkpoint=JSON.parse(db.prepare('SELECT snapshot_json FROM company_finance_daily_checkpoint').get().snapshot_json);
   assert.equal(checkpoint.collectedMicroUsd,'13980000');assert.equal(checkpoint.dataThroughMs,cutoff-1);
+  assert.equal((await call('/admin/finance/trial-balance.csv','111111')).status,403);
+  const trial=await call('/admin/finance/trial-balance.csv','999999');
+  assert.equal(trial.status,200);assert.match(trial.headers.get('Cache-Control'),/no-store/);
+  const trialCsv=await trial.text();
+  assert.match(trialCsv,/payment_clearing,13980000,0/);
+  assert.match(trialCsv,/provider_expense_free,1234,0/);
+  assert.doesNotMatch(trialCsv,/111111|222222|o111111/);
+
   db.prepare('INSERT INTO company_expense_receipts VALUES(?,?,?,?,?,?,?,?)').run('test','late1','latejob','free','v1',61,1,0);
   await assert.rejects(()=>runCompanyFinanceDailyCheckpoint(jobEnv,scheduled),/reconciliation required/);
   assert.throws(()=>db.exec('DELETE FROM company_finance_daily_checkpoint'));
