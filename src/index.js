@@ -1353,6 +1353,7 @@ async function handleAuthRoute(request, env, url) {
       googleSignInEnabled: Boolean(env.GOOGLE_CLIENT_ID && env.DB),
       ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
+      ...(env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && { coreChatWorkspaceMemoryEnabled: true }),
       ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && { coreAutomationsEnabled: true })
     });
   }
