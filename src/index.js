@@ -79,6 +79,7 @@ function positiveMs(value, fallback) { const n = Number(value); return Number.is
 
 // Wraps env.AI so every model call is bounded by min(per-call timeout, time left in the request budget).
 class AiCancelledError extends Error { constructor() { super("Chat request cancelled"); this.name = "AiCancelledError"; } }
+class GitHubChatSessionChanged extends Error { constructor() { super("GitHub chat session changed"); this.name = "GitHubChatSessionChanged"; } }
 function throwIfCancelled(signal) { if (signal?.aborted) throw new AiCancelledError(); }
 // Propagate request cancellation to the model binding where supported and prevent cancelled turns from being saved.
 function withAiDeadline(env, deadline, signal) {
@@ -464,9 +465,18 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
   }).join("\n").trim();
 
   const taskProfile = taskProfileForAgent(agentId);
+  const assertToolSession = async () => {
+    if (typeof options.toolSessionActive !== "function") return;
+    let active = false;
+    try { active = await options.toolSessionActive(); } catch {}
+    if (!active) throw new GitHubChatSessionChanged();
+  };
+  const toolEnv = options.toolSessionActive ? { ...env, BOR_GITHUB_SESSION_CHECK: options.toolSessionActive } : env;
+  await assertToolSession();
   const chatTools = !options.reviewDraft && !options.searchFallback && ["coordinator", "coder"].includes(agentId)
-    ? await availableGitHubTools(userMessage, options?.user, env).catch(() => [])
+    ? await availableGitHubTools(userMessage, options?.user, toolEnv).catch(() => [])
     : [];
+  await assertToolSession();
   const completionEligible = agentId === "coordinator" &&
     (options.allowListCompletion === true || options.allowAnswerCompletion === true) &&
     !context && !chatTools.length && !options.reviewDraft && !options.searchFallback &&
@@ -594,7 +604,9 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     let primaryError=null;
     try {
       if(previewCall)options.onStreamMetric?.({requestedTokens:maxTokens});
+      await assertToolSession();
       generated=await env.AI.run(modelId,payload,previewCall?{onDraft:options.onDraft,lunaLongOutput:true}:undefined);
+      await assertToolSession();
       // Only a fixed model outcome is needed; the canonical answer remains unchanged.
       if(previewCall){
         const metrics=generated?.borStreamMetrics;
@@ -606,7 +618,9 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       let toolExecutions = 0;
       while (toolDefinitions.length && extractGitHubToolCalls(generated).length && toolExecutions < 2) {
         const calls = extractGitHubToolCalls(generated).slice(0, 2 - toolExecutions);
+        await assertToolSession();
         const reservation = await reserveGitHubToolInferenceBudget(env, toolMessages, maxTokens, calls.length);
+        await assertToolSession();
         if (!reservation.allowed) {
           generated = { response: pluginBudgetMessage(env.BOR_RESPONSE_LANGUAGE) };
           break;
@@ -633,8 +647,10 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         for (const call of normalizedCalls) {
           let toolResult;
           env.BOR_ACTIVITY?.("github", "running");
-          try { toolResult = await executeGitHubChatTool(options?.user, env, call.name, call.arguments); }
+          await assertToolSession();
+          try { toolResult = await executeGitHubChatTool(options?.user, toolEnv, call.name, call.arguments); }
           catch { toolResult = { error: "The GitHub tool could not complete this read request." }; }
+          await assertToolSession();
           env.BOR_ACTIVITY?.("github", toolResult?.error ? "unavailable" : "completed");
           // Tool responses are explicitly framed as untrusted content and never logged.
           toolMessages.push({
@@ -649,7 +665,9 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         traceEntry.calls++;
         const toolInferenceStarted = Date.now();
         try {
+          await assertToolSession();
           generated = await env.AI.run(modelId, { ...payload, messages: toolMessages });
+          await assertToolSession();
           traceEntry.attempts.push({ outcome: "success", durationMs: Math.max(0, Date.now() - toolInferenceStarted) });
         } catch (error) {
           traceEntry.attempts.push({ outcome: "error", durationMs: Math.max(0, Date.now() - toolInferenceStarted) });
@@ -657,7 +675,9 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
         }
       }
       if (toolDefinitions.length && extractGitHubToolCalls(generated).length) {
+        await assertToolSession();
         const reservation = await reserveGitHubToolInferenceBudget(env, toolMessages, maxTokens, 1);
+        await assertToolSession();
         if (!reservation.allowed) {
           generated = { response: pluginBudgetMessage(env.BOR_RESPONSE_LANGUAGE) };
         } else {
@@ -666,7 +686,9 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
           traceEntry.calls++;
           const finalInferenceStarted = Date.now();
           try {
+            await assertToolSession();
             generated = await env.AI.run(modelId, { ...payload, messages: toolMessages, tools: [] });
+            await assertToolSession();
             traceEntry.attempts.push({ outcome: "success", durationMs: Math.max(0, Date.now() - finalInferenceStarted) });
           } catch (error) {
             traceEntry.attempts.push({ outcome: "error", durationMs: Math.max(0, Date.now() - finalInferenceStarted) });
@@ -689,7 +711,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     }else{
       traceEntry.attempts.push({outcome:"error",durationMs:Math.max(0,Date.now()-startedAt)});
     }
-    if(modelId!==GPT_OSS_MODEL_ID||primaryError instanceof AiCancelledError||
+    if(modelId!==GPT_OSS_MODEL_ID||primaryError instanceof GitHubChatSessionChanged||primaryError instanceof AiCancelledError||
       primaryError instanceof AiTimeoutError){
       throw primaryError || new Error("Model returned an empty final answer");
     }
@@ -2123,6 +2145,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       }
       const arithmeticRequest = !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision && agentId === "coordinator" ? routeArithmetic(message) : null;
       const githubToolRequest = !arithmeticRequest && shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
+      const toolSessionActive = githubToolRequest ? async () => Boolean(await activeChatSessionHash(request, env, user.id)) : undefined;
       let useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
       const found = extractUrls(message);
       const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
@@ -2479,12 +2502,12 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             streamDiagnostics.memoryContext=Boolean(memoryContext);
             streamDiagnostics.route=draftAllowed?"draft_allowed":!streamPilot?streamDiagnostics.route:rememberText!==null?"memory_command":"evidence_context";
           }
-          const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user, visionObservation, allowListCompletion: ordinaryText && !links.length, onDraft:draftAllowed?observedDraft:undefined, onStreamMetric:draftAllowed?recordStreamMetric:undefined });
+          const response = await runAgent(aiEnv, "coordinator", message, "", history, pages, { user, visionObservation, toolSessionActive, allowListCompletion: ordinaryText && !links.length, onDraft:draftAllowed?observedDraft:undefined, onStreamMetric:draftAllowed?recordStreamMetric:undefined });
           onActivity?.("compose", "completed");
           result = { agent: AGENTS.coordinator.name, workflow: "single-agent", agentsUsed: [AGENTS.coordinator.name], response };
         } else {
           onActivity?.("compose", "running");
-          const response = await runAgent(aiEnv, agentId, message, "", history, pages, { user, visionObservation });
+          const response = await runAgent(aiEnv, agentId, message, "", history, pages, { user, visionObservation, toolSessionActive });
           onActivity?.("compose", "completed");
           result = { agent: AGENTS[agentId].name, workflow: "single-agent", response };
         }
@@ -2617,11 +2640,17 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           }
         }
         if (links.length) result.links = links;
+        if (toolSessionActive && !(await toolSessionActive())) return authRequiredResponse();
         if (toolActivity.length) result.toolActivity = toolActivity;
         const draft = planFeedbackForm(message);
         if (draft) result.formDraft = { ...draft, script: generateFormsScript(draft) };
         return json(result);
       } catch (error) {
+        if (error instanceof GitHubChatSessionChanged) {
+          // Do not refund provider reservations or release a durable claim.
+          await refundUsage(env, usage.day, usage.charges);
+          return authRequiredResponse();
+        }
         if (error instanceof AiCancelledError || request.signal.aborted) {
           await refundUsage(env, usage.day, usage.charges);
           return json({ error: "Generasi dihentikan.", code: "generation_cancelled" }, 499);
