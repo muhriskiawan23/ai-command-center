@@ -258,3 +258,42 @@ test('truncated private-context receipt never reports a saved or retryable answe
  assert.equal(body.response,undefined);assert.equal(body.saved,undefined);
  assert.equal(calls,1);assert.equal(f.calls.length,1);
 });
+
+function storedTurns(f){
+ return f.DB.sqlite.prepare('SELECT id, role, content FROM messages WHERE conversation_id=? AND user_id=? ORDER BY id').all(a,owner);
+}
+function seedTurn(f,userText,assistantText){
+ const at=Math.floor(Date.now()/1000);
+ const insert=f.DB.sqlite.prepare('INSERT INTO messages(conversation_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)');
+ insert.run(a,owner,'user',userText,at);insert.run(a,owner,'assistant',assistantText,at);
+}
+const replaceTurn=f=>f.request('/api/chat',{body:{conversationId:a,replaceLastTurn:true,message:'Write a different short greeting.',language:'en'}});
+test('last-turn replacement commits exact latest pair in the normal case',async t=>{
+ const f=fixture(t);seedTurn(f,'Original prompt','Original answer');
+ const r=await replaceTurn(f);assert.equal(r.status,200,await r.clone().text());assert.equal((await r.json()).saved,true);
+ const rows=storedTurns(f);assert.equal(rows.length,2);assert.deepEqual(rows.map(x=>x.role),['user','assistant']);
+ assert.equal(rows[0].content,'Write a different short greeting.');assert.notEqual(rows[1].content,'Original answer');
+ assert.equal(f.calls.length,1);
+});
+for(const withMemory of [false,true])test('concurrent append at replacement batch preserves both committed turns, workspace memory '+withMemory,async t=>{
+ const f=fixture(t);if(withMemory){await f.enable();await f.add();}
+ seedTurn(f,'Original prompt','Original answer');
+ const before=storedTurns(f);const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{
+   if(!intercepted++)seedTurn(f,'Concurrent prompt','Concurrent answer');
+   return batch(statements);
+ };
+ const r=await replaceTurn(f);assert.equal(r.status,503,await r.clone().text());const body=await r.json();
+ assert.equal(body.code,withMemory?'workspace_memory_save_unconfirmed':'chat_turn_replacement_unconfirmed');
+ assert.equal(body.retryable,false);assert.equal(body.response,undefined);assert.equal(intercepted,1);
+ assert.deepEqual(storedTurns(f).slice(0,2),before);
+ assert.deepEqual(storedTurns(f).slice(2).map(x=>x.content),['Concurrent prompt','Concurrent answer']);
+ assert.equal(f.calls.length,1);
+});
+test('unconfirmed last-turn replacement receipt never reports success or resends',async t=>{
+ const f=fixture(t);seedTurn(f,'Original prompt','Original answer');const batch=f.DB.batch;let calls=0;
+ f.DB.batch=async statements=>{calls++;const result=await batch(statements);return result.slice(1)};
+ const r=await replaceTurn(f);assert.equal(r.status,503,await r.clone().text());const body=await r.json();
+ assert.equal(body.code,'chat_turn_replacement_unconfirmed');assert.equal(body.retryable,false);assert.equal(body.response,undefined);
+ assert.equal(calls,1);assert.equal(f.calls.length,1);
+});
