@@ -318,6 +318,10 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const adapter=externalAction(p.action)?adapters.get(p.action):null;
    if(externalAction(p.action)&&(!adapter||receiptRef!==agentExternalReceiptRef(p,adapter.adapterId)))throw Error('agent_external_not_admitted');
    const externalFinishGuard=()=>adapter?[fence('SELECT 1 FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND acceptance_digest IS NOT NULL AND accepted_at IS NOT NULL AND observation_digest=? AND observed_acceptance_digest=acceptance_digest',...keys,p.runId,agentApprovalProposalDigest(p),adapter.adapterId,receiptRef,observationDigest)]:[];
+   const d=agentFixtureDigests(p);
+   const canonicalFixture=p.action==='agent.fixture_write'&&p.targetDigest===d.targetDigest&&p.actionDigest===d.actionDigest;
+   if(canonicalFixture&&receiptRef!==agentFixtureReceiptRef(p))throw Error('agent_fixture_not_admitted');
+   const fixtureFinishGuard=()=>canonicalFixture?[fence('SELECT 1 FROM core_agent_fixture_effects WHERE '+where+' AND run_id=? AND proposal_digest=? AND receipt_ref=? AND effect_digest=? AND executed_at BETWEEN ? AND ?',...keys,p.runId,agentApprovalProposalDigest(p),receiptRef,o.effect_digest,proof.consumedAt,o.observed_at)]:[];
    const journalGuard=revision=>fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,revision,head.plan_json);
    const eventsGuard=rows=>historyFence(keys,'core_task_events',['revision','event_id','event_json'],rows);
    const outboxGuard=rows=>historyFence(keys,'core_task_outbox',['revision','receipt_ref'],rows);
@@ -331,7 +335,7 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
     if(!hex(acceptance))throw Error('agent_metered_usage_unverified');
     acceptanceGuard=()=>[fence('SELECT 1 FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND acceptance_digest=? AND observation_digest=? AND observed_acceptance_digest=? AND accepted_at IS NOT NULL',
      ...keys,p.runId,agentApprovalProposalDigest(p),adapter.adapterId,receiptRef,acceptance,observationDigest,acceptance)];
-    await db.batch([sessionFence,...money.active(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard(),...acceptanceGuard()]);
+    await db.batch([sessionFence,...money.active(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard(),...acceptanceGuard(),...fixtureFinishGuard()]);
     const binding=Object.freeze({scope:Object.freeze({userId:keys[0],workspaceId:keys[1],taskId:keys[2]}),proposalDigest:agentApprovalProposalDigest(p),
      bindingDigest:proof.bindingDigest,stepId:p.stepId,runId:p.runId,receiptRef,adapterId:adapter.adapterId});
     settlement=await money.settlement(binding,observationDigest,acceptance,expectedRevision,now);
@@ -344,12 +348,12 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const event={taskId:keys[2],expectedRevision,type:'finish',stepId:p.stepId,runId:p.runId,receiptRef:settlement?settlement.receiptRef:receiptRef,outcome:'succeeded'};
    const nextRevision=expectedRevision+1;
    const next=await commit(keys,state,eventId,event,
-    [prepareChatSessionWriteFence(db,keys[0],sessionHash),...preBudget(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard(),...acceptanceGuard()],
+    [prepareChatSessionWriteFence(db,keys[0],sessionHash),...preBudget(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard(),...acceptanceGuard(),...fixtureFinishGuard()],
     settlement?settlement.writes():[],
     // Insert the finish event before updating the FK-bound observation. Check
     // both postconditions and the exact old history inside the same D1 batch.
     [db.prepare('UPDATE core_agent_effect_observations SET finalized_revision=? WHERE '+evidencePredicate).bind(nextRevision,...keys,p.runId,...evidenceValues,null),
-     prepareChatSessionWriteFence(db,keys[0],sessionHash),...postBudget(),approvalGuard(),journalGuard(nextRevision),evidenceGuard(nextRevision),...externalFinishGuard(),...acceptanceGuard(),
+     prepareChatSessionWriteFence(db,keys[0],sessionHash),...postBudget(),approvalGuard(),journalGuard(nextRevision),evidenceGuard(nextRevision),...externalFinishGuard(),...acceptanceGuard(),...fixtureFinishGuard(),
      eventsGuard([...allEvents,{revision:nextRevision,event_id:eventId,event_json:JSON.stringify(event)}]),
      outboxGuard([...outbox,{revision:nextRevision,receipt_ref:null}])]);
    return settlement?Object.freeze({...result('finish_recorded',next),actualMicroUsd:settlement.actual,budget:'settled'}):result('finish_recorded',next);
