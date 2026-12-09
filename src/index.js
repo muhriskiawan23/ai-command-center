@@ -7,7 +7,7 @@ import { googleGroundingAllowed, planWebSearch, runWebSearchV2, searchMode, sear
 import { streamChatSearch } from "./chat-search-progress.js";
 import { runTieredSearch, tieredSearchEnabled, exaPersonalLimit, exaPersonalSubject } from "./search-tier-router.js";
 import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
-import { guestAdmission, handleGuestSession } from "./guest-session.js";
+import { guestAdmission, guestNetworkKey, handleGuestSession } from "./guest-session.js";
 import { canGiveUnverifiedOverview, UNVERIFIED_OVERVIEW_RULES, formatSearchFallback, usableUnverifiedOverview } from "./search-answer-fallback.js";
 import { BACKUP_MODEL, withTextProviderFailover } from "./text-provider-failover.js";
 import { chatCapabilityOverview } from "./chat-capability-overview.js";
@@ -1969,7 +1969,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (env.CHAT_LIMITER?.limit) {
         let rateLimit;
         try {
-          const clientKey = request.headers.get("CF-Connecting-IP") || "unknown-client";
+          const clientKey = !user && env.BOR_SIGNED_GUEST_ENABLED === "true"
+            ? guestNetworkKey(request.headers.get("CF-Connecting-IP"))
+            : request.headers.get("CF-Connecting-IP") || "unknown-client";
           rateLimit = await env.CHAT_LIMITER.limit({ key: clientKey });
           // Signed-in users are also limited per account, so one account cannot multiply its quota across IPs.
           if (rateLimit?.success && user) rateLimit = await env.CHAT_LIMITER.limit({ key: `user:${user.id}` });
