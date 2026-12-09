@@ -373,6 +373,7 @@ test("Tavily results pass the same URL, freshness, deduplication and source-dive
 
 test("provider-neutral search adapter defaults to Brave and returns the normalized provider identifier", async () => {
   const result = await searchExternal("current technology", "web", { BRAVE_SEARCH_API_KEY: "secret" }, {
+    now: Date.parse("2026-11-09T12:00:00Z"),
     fetcher: async () => jsonResponse({ results: [{
       title: "Current technology",
       url: "https://publisher.example/current",
@@ -415,6 +416,7 @@ test("provider readiness ignores whitespace-only secrets and selects a usable fa
     TAVILY_API_KEY: "  ",
     BRAVE_SEARCH_API_KEY: "brave-valid"
   }, {
+    now: Date.parse("2026-11-09T12:00:00Z"),
     fetcher: async () => jsonResponse({ results: [{
       title: "Current technology",
       url: "https://publisher.example/current",

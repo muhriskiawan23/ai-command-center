@@ -79,7 +79,7 @@ test("shared provider budget remains opt-in until the production D1 migration is
   const result = await searchExternal("legacy-compatible search", "web", {
     BRAVE_SEARCH_API_KEY: "test-key",
     SEARCH_FETCHER: async () => { calls += 1; return successResponse(); }
-  }, { circuitBreaker: createSearchCircuitBreaker() });
+  }, { now: Date.parse("2026-11-09T12:00:00Z"), circuitBreaker: createSearchCircuitBreaker() });
   assert.equal(result.results[0].ok, true);
   assert.equal(calls, 1);
 });
