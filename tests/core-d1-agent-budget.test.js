@@ -5,7 +5,8 @@ import {readFileSync} from 'node:fs';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
 import {createD1AgentBudget,agentBudgetOperationKey} from '../evaluation/core-d1-agent-budget.js';
-import {createD1AgentRun} from '../evaluation/core-d1-agent-run.js';
+import {agentMeteredAcceptanceDigest} from '../evaluation/core-d1-agent-metered.js';
+import {createD1AgentRun,agentExternalDigests,agentExternalReceiptRef} from '../evaluation/core-d1-agent-run.js';
 import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},hash='d'.repeat(64);
 const action='agent.external.fixture_write';
@@ -16,7 +17,7 @@ const budgetEnv={USAGE_SALT:'synthetic-only',BOR_TEXT_PROVIDER_POOLS_ENABLED:'tr
 function fixture(t){
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
  raw.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2'); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-agent-budget-bindings.sql'])
+ for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-agent-budget-bindings.sql','evaluation/core-agent-external-claims.sql'])
   raw.exec(readFileSync(new URL('../'+name,import.meta.url),'utf8'));
  raw.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash,'u1',4102444800);
  raw.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u1','w1','r2',1);");
@@ -30,11 +31,12 @@ function fixture(t){
   journal.append(s,'seen',{taskId,expectedRevision:1,type:'approval_observed',stepId,approvalRef:approvalId});
   const proposal={...s,stepId,action,expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(journal.read(s)),
    targetDigest:'a'.repeat(64),actionDigest:'b'.repeat(64),runId:'run1'};
+  Object.assign(proposal,agentExternalDigests(action,'fixture-adapter','target','write-marker'));
   proposal.admissionRef=agentBudgetOperationKey(proposal);
   createAgentApprovalStore(raw).recordVerifiedApproval(proposal,approvalId,now-1000,now+300000);
   return {workspaceId:s.workspaceId,taskId,approvalId,proposal,eventId:'start1'};
  });
- const statement=(sql,args=[])=>({sql,args,bind:(...a)=>statement(sql,a)});
+ const statement=(sql,args=[])=>({sql,args,bind:(...a)=>statement(sql,a),all:async()=>({results:raw.prepare(sql).all(...args)})});
  const d1={prepare:sql=>statement(sql),async batch(list){
   await Promise.resolve();
   if(hook&&list.some(s=>/^\s*(INSERT|UPDATE|WITH requested|WITH current_proof)/.test(s.sql))){const fn=hook;hook=null;fn();}
@@ -135,4 +137,131 @@ test('Agent release rejects missing cancellation, revoked session and consumed a
  g.hook(()=>g.raw.exec('DELETE FROM sessions'));
  await assert.rejects(g.service().releaseCancelled(g.auth,{...g.targets[0],expectedRevision:3}));
  assert.ok(g.usage().every(x=>x.units===10));
+});
+
+const requestId='resp_fixture_usage';
+function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,permission=()=>true}={}){
+ let dispatched=0,observed=null;
+ const runner=createD1AgentRun(f.d1,{clock:f.clock,leaseMs:180000,registry:f.registry,authorizeExternal:permission,
+  meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],
+   verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
+  externalAdapters:[{action,adapterId:'fixture-adapter',
+   invoke:invoke??(async b=>{
+    dispatched++;observed=b;
+    assert.equal(b.budget.inputBound,6);assert.equal(b.budget.outputBound,4);assert.equal(b.budget.reservedMicroUsd,10);
+    return {accepted:true,receiptRef:b.receiptRef,providerRequestId:request,
+     acceptanceDigest:agentMeteredAcceptanceDigest(b.proposalDigest,b.receiptRef,b.budget.modelId,request)};
+   }),
+   verify:verifyEffect??(async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null)
+  }]
+ });
+ return {runner,calls:()=>dispatched};
+}
+function usageProof(b,request=requestId){
+ return {...b,verified:true,final:true,allIn:true,standardTextOnly:true,providerStatus:'completed',
+  response:{id:request,model:b.modelId,usage:{prompt_tokens:2,completion_tokens:1,total_tokens:3}}};
+}
+function externalTarget(t){
+ return {...t,eventId:'finish1',receiptRef:agentExternalReceiptRef(t.proposal,'fixture-adapter'),expectedRevision:3,
+  targetBytes:'target',actionBytes:'write-marker'};
+}
+async function meteredEvidence(f,opts={},task=f.targets[0]){
+ const {runner,calls}=meteredRunner(f,opts);
+ await f.reserve(task);
+ assert.equal((await runner.start(f.auth,task)).status,'start_recorded');
+ const target=externalTarget(task);
+ assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_acceptance_recorded');
+ const proof=await runner.recordVerifiedEvidence(f.auth,target);
+ assert.equal(proof.status,'effect_recorded');
+ return {runner,calls,target:{...target,observationDigest:proof.observationDigest}};
+}
+const settlements=f=>f.raw.prepare('SELECT * FROM core_task_budget_settlements').all();
+const completions=f=>f.raw.prepare('SELECT * FROM core_task_budget_completions').all();
+const replayGuards=f=>f.raw.prepare('SELECT * FROM core_task_budget_response_guard').all();
+test('metered Agent reserves, consumes approval, dispatches once and settles exact independently measured usage',async t=>{
+ const f=fixture(t),{runner,calls,target}=await meteredEvidence(f);
+ assert.equal(calls(),1);assert.ok(f.usage().every(x=>x.units===10));
+ assert.equal(f.journal.read(scope).status,'running');
+ const result=await runner.finishVerified(f.auth,target);
+ assert.equal(result.status,'finish_recorded');assert.equal(result.actualMicroUsd,3);assert.equal(result.budget,'settled');
+ assert.equal(f.journal.read(scope).status,'succeeded');assert.match(f.journal.read(scope).steps[0].receiptRef,/^completion:/);
+ assert.equal(settlements(f).length,1);assert.equal(settlements(f)[0].actual_micro_usd,3);
+ assert.equal(completions(f).length,1);assert.equal(replayGuards(f).length,1);
+ const marker=f.claims()[0].receipt_marker;
+ assert.ok(f.usage().every(x=>x.units===(x.subject===marker?0:3)));
+ const before=f.usage();await assert.rejects(runner.finishVerified(f.auth,target));assert.deepEqual(f.usage(),before);
+});
+test('metered Agent cannot start or dispatch without exact reservation and cannot spend an old UTC day',async t=>{
+ const f=fixture(t),{runner,calls}=meteredRunner(f),task=f.targets[0];
+ await assert.rejects(runner.start(f.auth,task));assert.equal(calls(),0);
+ await f.reserve();await runner.start(f.auth,task);f.advance(61000);
+ await assert.rejects(runner.executeExternal(f.auth,externalTarget(task)));assert.equal(calls(),0);
+ assert.equal(f.raw.prepare('SELECT count(*) n FROM core_agent_external_claims').get().n,0);
+ assert.ok(f.usage().every(x=>x.units===10));
+});
+test('metered Agent may settle on original reservation day after UTC rollover',async t=>{
+ const f=fixture(t),{runner,target}=await meteredEvidence(f);
+ f.advance(61000); // refresh evidence is intentionally not automatic
+ await assert.rejects(runner.finishVerified(f.auth,target));assert.ok(f.usage().every(x=>x.units===10));
+ // A second fixture records the independently observed effect after rollover.
+ const g=fixture(t),{runner:r}=meteredRunner(g);
+ await g.reserve();await r.start(g.auth,g.targets[0]);
+ const tx=externalTarget(g.targets[0]);await r.executeExternal(g.auth,tx);
+ g.advance(61000);const p=await r.recordVerifiedEvidence(g.auth,tx);
+ assert.equal(p.status,'effect_recorded');
+ assert.equal((await r.finishVerified(g.auth,{...tx,observationDigest:p.observationDigest})).actualMicroUsd,3);
+ assert.ok(g.usage().every(x=>x.day==='2026-12-04'));
+});
+test('metered Agent rejects wrong provider identity, incomplete proof and out-of-bound usage without refund',async t=>{
+ for(const mode of ['wrong-id','not-final','over-bound','wrong-binding']){
+  const f=fixture(t),{runner,target}=await meteredEvidence(f,{verifyUsage:async b=>{
+   const proof=usageProof(b,mode==='wrong-id'?'resp_other':requestId);
+   if(mode==='not-final')proof.final=false;
+   if(mode==='over-bound')proof.response.usage={prompt_tokens:7,completion_tokens:1,total_tokens:8};
+   if(mode==='wrong-binding')proof.pricingDigest='f'.repeat(64);
+   return proof;
+  }});
+  await assert.rejects(runner.finishVerified(f.auth,target),/usage_unverified/);
+  assert.equal(settlements(f).length,0);assert.equal(completions(f).length,0);assert.ok(f.usage().every(x=>x.units===10));
+  assert.equal(f.journal.read(scope).status,'running');
+ }
+});
+test('metered Agent settlement rollback retains every counter and leaves evidence unconsumed',async t=>{
+ const f=fixture(t),{runner,target}=await meteredEvidence(f);
+ f.raw.exec("CREATE TRIGGER fail_settlement BEFORE INSERT ON core_task_budget_settlements BEGIN SELECT RAISE(ABORT,'fixture_settlement_error'); END;");
+ const before=f.usage();await assert.rejects(runner.finishVerified(f.auth,target),/fixture_settlement_error/);
+ assert.deepEqual(f.usage(),before);assert.equal(replayGuards(f).length,0);assert.equal(completions(f).length,0);
+ assert.equal(f.raw.prepare('SELECT finalized_revision FROM core_agent_effect_observations').get().finalized_revision,null);
+ assert.equal(f.journal.read(scope).revision,3);
+});
+test('metered Agent concurrent finish settles one time and rejects provider replay across tasks',async t=>{
+ const f=fixture(t),{runner,target}=await meteredEvidence(f);
+ const results=await Promise.allSettled([runner.finishVerified(f.auth,target),runner.finishVerified(f.auth,{...target,eventId:'finish2'})]);
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);assert.equal(settlements(f).length,1);
+ const other=await meteredEvidence(f,{},f.targets[1]);const before=f.usage();
+ await assert.rejects(other.runner.finishVerified(f.auth,other.target));assert.deepEqual(f.usage(),before);
+ assert.equal(settlements(f).length,1);assert.equal(replayGuards(f).length,1);
+ assert.equal(f.journal.read({...scope,taskId:'t2'}).status,'running');
+});
+test('metered Agent missing acceptance or lost response retains full reservation and never retries',async t=>{
+ const f=fixture(t),{runner}=meteredRunner(f,{invoke:async()=>{throw Error('lost');}});
+ await f.reserve();await runner.start(f.auth,f.targets[0]);
+ const target=externalTarget(f.targets[0]);assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_outcome_unknown');
+ await assert.rejects(runner.executeExternal(f.auth,target));
+ assert.equal((await runner.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ f.advance(180000);assert.equal((await runner.recoverInterrupted(scope)).status,'reconciliation_required');
+ assert.ok(f.usage().every(x=>x.units===10));assert.equal(settlements(f).length,0);
+ await assert.rejects(f.service().releaseCancelled(f.auth,{...f.targets[0],expectedRevision:3}));
+});
+
+test('metered Agent rechecks session and cancellation after independent usage verification',async t=>{
+ for(const mode of ['revoked','cancelled']){
+  const f=fixture(t);let mutate;
+  const {runner,target}=await meteredEvidence(f,{verifyUsage:async b=>{await mutate();return usageProof(b);}});
+  const before=f.usage();
+  mutate=mode==='revoked'?()=>f.raw.exec('DELETE FROM sessions'):()=>runner.cancel(f.auth,{...target,eventId:'cancel2',expectedRevision:3});
+  await assert.rejects(runner.finishVerified(f.auth,target));
+  assert.deepEqual(f.usage(),before);assert.equal(settlements(f).length,0);
+  assert.equal(f.raw.prepare('SELECT finalized_revision FROM core_agent_effect_observations').get().finalized_revision,null);
+ }
 });

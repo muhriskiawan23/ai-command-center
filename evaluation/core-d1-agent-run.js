@@ -9,6 +9,7 @@ import {assertGenericJournalTask,assertSerialTaskStart} from '../src/core/task-a
 import {prepareChatSessionWriteFence} from '../src/core/chat-session-write.js';
 import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from './core-approval.js';
 import {deriveAgentEffectProof} from './core-agent-effect-proof.js';
+import {createD1AgentMetered,agentMeteredAcceptanceDigest} from './core-d1-agent-metered.js';
 
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0;
@@ -16,8 +17,9 @@ const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const digestOf=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const where='user_id=? AND workspace_id=? AND task_id=?';
 
-export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=null,externalAdapters=[],registry=null,authorizeExternal=null}={}){
+export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=null,externalAdapters=[],registry=null,authorizeExternal=null,meteredConfig=null}={}){
  if(typeof clock!=='function'||!Number.isSafeInteger(leaseMs)||leaseMs<1000||(verifyEffect!==null&&typeof verifyEffect!=='function'))throw Error('invalid_agent_run_config');
+ const metered=meteredConfig===null?null:createD1AgentMetered(db,meteredConfig);
  const adapters=new Map();
  if(!Array.isArray(externalAdapters)||externalAdapters.length>32)throw Error('invalid_agent_external_config');
  for(const a of externalAdapters){
@@ -25,8 +27,8 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   if(!id(a?.adapterId)||!externalAction(a?.action)||adapters.has(a.action)||typeof a?.invoke!=='function'||
      typeof a?.verify!=='function'||typeof authorizeExternal!=='function'||descriptor?.key!==a.action||
      descriptor.effect!=='write'||descriptor.dataClass!=='public'||descriptor.requiresApproval!==true||
-     descriptor.maxCostMicroUsd!==0||!id(descriptor.permission))throw Error('invalid_agent_external_config');
-  adapters.set(a.action,Object.freeze({adapterId:a.adapterId,permission:descriptor.permission,invoke:a.invoke,verify:a.verify}));
+     (!Number.isSafeInteger(descriptor.maxCostMicroUsd)||descriptor.maxCostMicroUsd<0||descriptor.maxCostMicroUsd>0&&!metered)||!id(descriptor.permission))throw Error('invalid_agent_external_config');
+  adapters.set(a.action,Object.freeze({adapterId:a.adapterId,permission:descriptor.permission,maxCost:descriptor.maxCostMicroUsd,invoke:a.invoke,verify:a.verify}));
  }
  function keysOf(userId,target){
   const keys=[userId,target?.workspaceId,target?.taskId];
@@ -85,7 +87,7 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   }
  }
 
- // No paid or externally dispatchable actions are admitted by this rehearsal.
+ // The unmetered branch must not bypass the existing priced ledger.
  function budgetFence(keys){
   return fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_task_budget_policies WHERE '+where+") AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_task_budget_reservations')",...keys);
  }
@@ -94,24 +96,29 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   const {approvalId,receiptRef,expectedRevision}=target??{};
   const keys=keysOf(owner,target);
   if(![approvalId,receiptRef].every(id)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1||expectedRevision>=512||
-     p.userId!==keys[0]||p.workspaceId!==keys[1]||p.taskId!==keys[2]||p.admissionRef?.startsWith('task-budget:'))
+     p.userId!==keys[0]||p.workspaceId!==keys[1]||p.taskId!==keys[2])
    throw Error('invalid_agent_effect_target');
   const proposalDigest=agentApprovalProposalDigest(p);
   const sessionFence=()=>prepareChatSessionWriteFence(db,owner,sessionHash);
   const {state,head,allEvents,additional}=await snapshot(keys,[
    db.prepare('SELECT proposal_digest,issued_at,expires_at,consumed_at FROM core_action_approvals WHERE '+where+' AND approval_id=?').bind(...keys,approvalId),
-   sessionFence(),budgetFence(keys),
+   sessionFence(),
    fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_agent_effect_observations WHERE '+where+' AND run_id=?)',...keys,p.runId)
   ]);
   if(state.revision!==expectedRevision||state.status!=='running'||state.stopping)throw Error('agent_effect_binding_mismatch');
   const a=additional[0].results[0];
   const row=a&&{proposal_digest:a.proposal_digest,issued_at:a.issued_at,expires_at:a.expires_at,consumed_at:a.consumed_at};
   const proof=deriveAgentEffectProof(state,p,approvalId,receiptRef,expectedRevision,{row,head,allEvents});
+  const adapter=adapters.get(p.action);
+  const reserved=p.admissionRef.startsWith('task-budget:');
+  if(reserved&&(!metered||!adapter||adapter.maxCost<1)||!reserved&&adapter?.maxCost>0)throw Error('reserved_budget_adapter_required');
+  const money=reserved?await metered.read(keys,p,approvalId,state,adapter.maxCost):null;
+  const activeBudget=()=>money?money.active():[budgetFence(keys)];
   const started=clock();
   if(!proof||proof.state!=='running'||!time(started)||started<proof.consumedAt||started-proof.consumedAt>=leaseMs||
-     auth?.session?.id!==owner)throw Error('agent_effect_evidence_required');
+     (auth?.session?.id!==owner||auth?.sessionHash!==sessionHash))throw Error('agent_effect_evidence_required');
   // Reuse exact snapshot fences both before and after any write.
-  const guards=()=>[sessionFence(),budgetFence(keys),
+  const guards=()=>[sessionFence(),...activeBudget(),
    fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,expectedRevision,head.plan_json),
    fence('SELECT 1 FROM core_action_approvals WHERE '+where+' AND approval_id=? AND proposal_digest=? AND issued_at=? AND expires_at=? AND consumed_at=?',
     ...keys,approvalId,row.proposal_digest,row.issued_at,row.expires_at,row.consumed_at),
@@ -119,7 +126,8 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   const binding=Object.freeze({scope:Object.freeze({userId:keys[0],workspaceId:keys[1],taskId:keys[2]}),
    stepId:p.stepId,action:p.action,runId:p.runId,admissionRef:p.admissionRef,approvalId,proposalDigest,targetDigest:p.targetDigest,
    actionDigest:p.actionDigest,receiptRef,expectedRevision,bindingDigest:proof.bindingDigest});
-  return {keys,p,approvalId,receiptRef,expectedRevision,owner,sessionHash,proof,started,binding,guards,expiresAt:row.expires_at};
+  await db.batch(guards());
+  return {keys,p,approvalId,receiptRef,expectedRevision,owner,sessionHash,proof,started,binding,guards,money,expiresAt:row.expires_at};
  }
  const result=(status,state)=>Object.freeze({status,taskId:state.taskId,revision:state.revision,
   authorization:'not_granted',retryAllowed:false});
@@ -132,7 +140,7 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const keys=keysOf(session?.id,target);
    const digest=agentApprovalProposalDigest(proposal);
    const sessionFence=prepareChatSessionWriteFence(db,session.id,sessionHash);
-   const state=await load(keys);
+   const {state,head,allEvents}=await snapshot(keys);
    if(state.revision!==proposal.expectedRevision)throw Error('stale_revision');
    const step=state.steps.find(s=>s.id===proposal.stepId);
    if(!id(approvalId)||step?.capability!=='agent'||step.approvalRef!==approvalId||step.action!==proposal.action||
@@ -141,15 +149,24 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const event={taskId:keys[2],expectedRevision:state.revision,type:'start',stepId:step.id,
     runId:proposal.runId,admissionRef:proposal.admissionRef};
    assertSerialTaskStart(state,event);
+   const adapter=adapters.get(proposal.action),reserved=proposal.admissionRef.startsWith('task-budget:');
+   if(reserved&&(!metered||!adapter||adapter.maxCost<1)||!reserved&&adapter?.maxCost>0)throw Error('reserved_budget_adapter_required');
+   if(externalAction(proposal.action)&&!adapter)throw Error('agent_external_not_admitted');
+   const money=reserved?await metered.read(keys,proposal,approvalId,state,adapter.maxCost):null;
+   const activeBudget=()=>money?money.active():[budgetFence(keys)];
    const now=clock();
-   if(!time(now))throw Error('invalid_agent_run_clock');
+   if(!time(now)||session?.id!==keys[0]||money&&!money.sameDay(now))throw Error('invalid_agent_run_clock');
    const approval=[...keys,approvalId,digest,now,now];
    const usable='user_id=? AND workspace_id=? AND task_id=? AND approval_id=? AND proposal_digest=? AND consumed_at IS NULL AND issued_at<=? AND expires_at>?';
-   if(proposal.admissionRef.startsWith('task-budget:'))throw Error('reserved_budget_adapter_required');
-   if(externalAction(proposal.action)&&!adapters.has(proposal.action))throw Error('agent_external_not_admitted');
-   const next=await commit(keys,state,target.eventId,event,
-    [sessionFence,budgetFence(keys),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
-    [db.prepare('UPDATE core_action_approvals SET consumed_at=? WHERE '+usable).bind(now,...approval)]);
+   const eventId=target.eventId;
+   const next=await commit(keys,state,eventId,event,
+    [sessionFence,...activeBudget(),fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,state.revision,head.plan_json),
+     historyFence(keys,'core_task_events',['revision','event_id','event_json'],allEvents),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
+    [db.prepare('UPDATE core_action_approvals SET consumed_at=? WHERE '+usable).bind(now,...approval)],
+    [prepareChatSessionWriteFence(db,keys[0],sessionHash),...activeBudget(),
+     fence('SELECT 1 FROM core_action_approvals WHERE '+where+' AND approval_id=? AND proposal_digest=? AND consumed_at=?',...keys,approvalId,digest,now),
+     fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,state.revision+1,head.plan_json),
+     historyFence(keys,'core_task_events',['revision','event_id','event_json'],[...allEvents,{revision:state.revision+1,event_id:eventId,event_json:JSON.stringify(event)}])]);
    return result('start_recorded',next);
   },
 
@@ -168,11 +185,11 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
      acceptance=results[0]?.acceptance_digest;
      if(!hex(acceptance))return unavailable();
     }
-    const raw=adapter?await adapter.verify(Object.freeze({...s.binding,adapterId:adapter.adapterId,acceptanceDigest:acceptance})):await verifyEffect(s.binding);
+    const raw=adapter?await adapter.verify(Object.freeze({...s.binding,adapterId:adapter.adapterId,acceptanceDigest:acceptance,...(s.money?{budget:s.money.budget}:{})})):await verifyEffect(s.binding);
     const e={verified:raw?.verified,bindingDigest:raw?.bindingDigest,receiptRef:raw?.receiptRef,
      effectDigest:raw?.effectDigest,observedAt:raw?.observedAt};
     const now=clock();
-    if(auth?.session?.id!==s.owner||!time(now)||now<s.started||now-s.proof.consumedAt>=leaseMs||
+    if(auth?.session?.id!==s.owner||auth?.sessionHash!==s.sessionHash||!time(now)||now<s.started||now-s.proof.consumedAt>=leaseMs||
        e.verified!==true||e.bindingDigest!==s.binding.bindingDigest||e.receiptRef!==s.receiptRef||
        !hex(e.effectDigest)||!time(e.observedAt)||e.observedAt<s.started||e.observedAt>now||now-e.observedAt>60000)
      return unavailable();
@@ -194,7 +211,8 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
      receiptRef:s.receiptRef,observationDigest,authorization:'not_granted',retryAllowed:false});
    }catch{return unavailable();}
   },
-  // Only an injected, server-owned, zero-cost public write adapter can run.
+  // Only an injected, server-owned, public write adapter can run. Metered
+  // adapters require the explicit offline configuration and active reservation.
   // The persistent claim is the dispatch boundary: once written, never retry,
   // even when the process dies before calling the adapter or receiving a reply.
   async executeExternal(auth,target){
@@ -204,10 +222,10 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    if(!a||s.receiptRef!==agentExternalReceiptRef(s.p,a.adapterId))throw Error('agent_external_not_admitted');
    const digests=agentExternalDigests(s.p.action,a.adapterId,targetBytes,actionBytes);
    if(digests.targetDigest!==s.p.targetDigest||digests.actionDigest!==s.p.actionDigest)throw Error('agent_external_bytes_mismatch');
-   const request=Object.freeze({...s.binding,adapterId:a.adapterId,permission:a.permission,targetBytes,actionBytes});
+   const request=Object.freeze({...s.binding,adapterId:a.adapterId,permission:a.permission,targetBytes,actionBytes,...(s.money?{budget:s.money.budget}:{})});
    if(await authorizeExternal(request)!==true)throw Error('agent_external_permission_denied');
    const now=clock(),deadlineAt=Math.min(s.expiresAt,s.proof.consumedAt+leaseMs,Number.MAX_SAFE_INTEGER);
-   const current=()=>{const at=clock();return auth?.session?.id===s.owner&&auth?.sessionHash===s.sessionHash&&time(at)&&at>=now&&at<deadlineAt;};
+   const current=()=>{const at=clock();return auth?.session?.id===s.owner&&auth?.sessionHash===s.sessionHash&&time(at)&&at>=now&&at<deadlineAt&&(!s.money||s.money.sameDay(at));};
    if(!time(now)||now<s.started||!current())throw Error('agent_external_not_admitted');
    const claimWhere=where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND claimed_at=?';
    const claimArgs=[...s.keys,s.p.runId,s.binding.proposalDigest,a.adapterId,s.receiptRef,now];
@@ -221,11 +239,13 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
     // Recheck the durable claim and session immediately before invocation.
     // A provider cannot share the D1 transaction; cancellation after this
     // boundary cannot guarantee revocation of a request already in flight.
+    if(await authorizeExternal(request)!==true)return unknown();
     await db.batch([...s.guards(),noEvidence(),pending()]);
     if(!current())return unknown();
     const raw=await a.invoke(Object.freeze({...request,idempotencyKey:s.receiptRef,deadlineAt}));
     const acceptedAt=clock(),acceptanceDigest=raw?.acceptanceDigest;
     if(!current()||raw?.accepted!==true||raw?.receiptRef!==s.receiptRef||!hex(acceptanceDigest)||!time(acceptedAt)||acceptedAt<now)return unknown();
+    if(s.money&&agentMeteredAcceptanceDigest(s.binding.proposalDigest,s.receiptRef,s.money.budget.modelId,raw?.providerRequestId)!==acceptanceDigest)return unknown();
     await db.batch([...s.guards(),noEvidence(),pending(),
      db.prepare('UPDATE core_agent_external_claims SET acceptance_digest=?,accepted_at=? WHERE '+claimWhere+' AND acceptance_digest IS NULL AND accepted_at IS NULL').bind(acceptanceDigest,acceptedAt,...claimArgs),
      ...s.guards(),noEvidence(),fence('SELECT 1 FROM core_agent_external_claims WHERE '+claimWhere+' AND acceptance_digest=? AND accepted_at=?',...claimArgs,acceptanceDigest,acceptedAt)]);
@@ -287,11 +307,9 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
       observationDigest!==digestOf(['agent-effect-observation-v1',o.binding_digest,o.effect_digest,o.observed_at]))
     throw Error('agent_effect_evidence_required');
    checkOutbox(outbox,expectedRevision);
-   // This unmetered rehearsal cannot settle a reserved budget or a priced plan.
-   // Reject any scoped policy or installed reservation ledger rather than
-   // bypass the dedicated budget adapter, even if a caller claims zero cost.
-   const budgetGuard=()=>fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_task_budget_policies WHERE '+where+") AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_task_budget_reservations')",...keys);
-   if(p.admissionRef.startsWith('task-budget:'))throw Error('reserved_budget_adapter_required');
+   // Reserved execution requires the dedicated metered guard and verified usage.
+   // The unmetered path still rejects any installed reservation ledger.
+   const reserved=p.admissionRef.startsWith('task-budget:');
    const approvalGuard=()=>fence('SELECT 1 FROM core_action_approvals WHERE '+approvalWhere+' AND proposal_digest=? AND issued_at=? AND expires_at=? AND consumed_at=?',
     ...keys,approvalId,row.proposal_digest,row.issued_at,row.expires_at,row.consumed_at);
    const evidenceValues=[approvalId,expectedRevision,receiptRef,o.binding_digest,o.effect_digest,o.observed_at,observationDigest];
@@ -303,17 +321,38 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const journalGuard=revision=>fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,revision,head.plan_json);
    const eventsGuard=rows=>historyFence(keys,'core_task_events',['revision','event_id','event_json'],rows);
    const outboxGuard=rows=>historyFence(keys,'core_task_outbox',['revision','receipt_ref'],rows);
-   const event={taskId:keys[2],expectedRevision,type:'finish',stepId:p.stepId,runId:p.runId,receiptRef,outcome:'succeeded'};
+   if(reserved&&(!metered||!adapter||adapter.maxCost<1)||!reserved&&adapter?.maxCost>0)throw Error('reserved_budget_adapter_required');
+   const money=reserved?await metered.read(keys,p,approvalId,state,adapter.maxCost):null;
+   let settlement=null,acceptanceGuard=()=>[];
+   if(money){
+    const {results}=await db.prepare('SELECT acceptance_digest FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND accepted_at IS NOT NULL AND observation_digest=? AND observed_acceptance_digest=acceptance_digest')
+     .bind(...keys,p.runId,agentApprovalProposalDigest(p),adapter.adapterId,receiptRef,observationDigest).all();
+    const acceptance=results[0]?.acceptance_digest;
+    if(!hex(acceptance))throw Error('agent_metered_usage_unverified');
+    acceptanceGuard=()=>[fence('SELECT 1 FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND acceptance_digest=? AND observation_digest=? AND observed_acceptance_digest=? AND accepted_at IS NOT NULL',
+     ...keys,p.runId,agentApprovalProposalDigest(p),adapter.adapterId,receiptRef,acceptance,observationDigest,acceptance)];
+    await db.batch([sessionFence,...money.active(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard(),...acceptanceGuard()]);
+    const binding=Object.freeze({scope:Object.freeze({userId:keys[0],workspaceId:keys[1],taskId:keys[2]}),proposalDigest:agentApprovalProposalDigest(p),
+     bindingDigest:proof.bindingDigest,stepId:p.stepId,runId:p.runId,receiptRef,adapterId:adapter.adapterId});
+    settlement=await money.settlement(binding,observationDigest,acceptance,expectedRevision,now);
+    const finished=clock();
+    if(session?.id!==keys[0]||!time(finished)||finished<now||finished-proof.consumedAt>=leaseMs||finished-o.observed_at>60000)
+     throw Error('agent_metered_usage_unverified');
+   }
+   const preBudget=()=>settlement?settlement.prior():[budgetFence(keys)];
+   const postBudget=()=>settlement?settlement.after():[budgetFence(keys)];
+   const event={taskId:keys[2],expectedRevision,type:'finish',stepId:p.stepId,runId:p.runId,receiptRef:settlement?settlement.receiptRef:receiptRef,outcome:'succeeded'};
    const nextRevision=expectedRevision+1;
    const next=await commit(keys,state,eventId,event,
-    [sessionFence,budgetGuard(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard()],[],
+    [prepareChatSessionWriteFence(db,keys[0],sessionHash),...preBudget(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard(),...acceptanceGuard()],
+    settlement?settlement.writes():[],
     // Insert the finish event before updating the FK-bound observation. Check
     // both postconditions and the exact old history inside the same D1 batch.
     [db.prepare('UPDATE core_agent_effect_observations SET finalized_revision=? WHERE '+evidencePredicate).bind(nextRevision,...keys,p.runId,...evidenceValues,null),
-     prepareChatSessionWriteFence(db,keys[0],sessionHash),budgetGuard(),approvalGuard(),journalGuard(nextRevision),evidenceGuard(nextRevision),...externalFinishGuard(),
+     prepareChatSessionWriteFence(db,keys[0],sessionHash),...postBudget(),approvalGuard(),journalGuard(nextRevision),evidenceGuard(nextRevision),...externalFinishGuard(),...acceptanceGuard(),
      eventsGuard([...allEvents,{revision:nextRevision,event_id:eventId,event_json:JSON.stringify(event)}]),
      outboxGuard([...outbox,{revision:nextRevision,receipt_ref:null}])]);
-   return result('finish_recorded',next);
+   return settlement?Object.freeze({...result('finish_recorded',next),actualMicroUsd:settlement.actual,budget:'settled'}):result('finish_recorded',next);
   },
   async cancel({session,sessionHash}={},target){
    const keys=keysOf(session?.id,target);
