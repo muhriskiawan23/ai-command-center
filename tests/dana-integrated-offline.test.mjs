@@ -9,6 +9,8 @@ import {createDanaOrderJournal} from '../src/dana-sandbox-order-journal.js';
 import {createDanaCheckoutCoordinator} from '../src/dana-sandbox-checkout-coordinator.js';
 import {createDanaNotifyReconciler} from '../src/dana-sandbox-notify-reconciliation.js';
 import {readOfficialDanaObservation} from '../src/dana-official-invoice-observation.js';
+import {claimDanaSandboxRefund} from '../src/dana-refund-claim.js';
+import {retainDanaRefundObservation,readDanaRefundReview} from '../src/dana-refund-observation.js';
 import {officialPlan,BOR_OFFICIAL_CATALOG_VERSION} from '../src/official-plan-catalog.js';
 const ts='2026-12-10T03:00:00+07:00', nowMs=Date.parse(ts), expiresAtMs=nowMs+600000;
 const merchantId='SYNTH-MERCHANT',clientId='SYNTH-CLIENT',channelId='95221',ownerId='SYNTH-OWNER';
@@ -20,9 +22,9 @@ function callback(o,patch={}){
  const body=JSON.stringify({originalPartnerReferenceNo:o.orderId,originalReferenceNo:'REF-'+o.orderId,merchantId,amount:{value:String(o.amountIdr)+'.00',currency:'IDR'},latestTransactionStatus:'00',createdTime:ts,finishedTime:ts,...patch});
  return new Request(origin+path,{method:'POST',body,headers:{'content-type':'application/json','x-partner-id':clientId,'x-external-id':'SYNTH-NOTIFY','channel-id':channelId,'x-timestamp':ts,'x-signature':sign('RSA-SHA256',Buffer.from('POST:'+path+':'+createHash('sha256').update(body).digest('hex')+':'+ts),provider.privateKey).toString('base64')}});
 }
-function setup(t,{failCreate=false,failQuery=false,queryPatch={}}={}){
+function setup(t,{failCreate=false,failQuery=false,queryPatch={},legacySchema=false}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('PRAGMA foreign_keys=ON');
- for(const file of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0004_single_dispatched_attempt.sql'])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+file,import.meta.url),'utf8'));
+ for(const file of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0004_single_dispatched_attempt.sql',...(legacySchema?[]:['0005_refund_claim.sql','0006_refund_observation.sql'])])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+file,import.meta.url),'utf8'));
  const db={prepare(sql){return {bind(...args){return {first:async()=>sqlite.prepare(sql).get(...args)??null,run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}})};}};}};
  const journal=createDanaOrderJournal({db,merchantId,clientId});const calls=[];
  const transport=createDanaSandboxTransport({merchantId,clientId,key,fetchImpl:async(url,init)=>{
@@ -40,7 +42,7 @@ function setup(t,{failCreate=false,failQuery=false,queryPatch={}}={}){
  const checkout=createDanaCheckoutCoordinator({journal,transport,clock:()=>nowMs});const notify=createDanaNotifyReconciler({db,transport,providerKey,merchantId,clientId,channelId,clock:()=>nowMs});
  async function invoice(mode,sku='basic',suffix=mode){const invoiceId='INV-'+suffix,order={provider:'dana',environment:'sandbox',mode,orderId:'ORD-'+suffix,merchantId,clientId,amountIdr:Number(officialPlan(sku).priceIdr),currency:'IDR',expiresAtMs,mcc:'4816',storeId:'SYNTH-SHOP'};assert.equal((await journal.registerInvoice({invoiceId,ownerId,amountIdr:order.amountIdr,expiresAtMs,nowMs})).result,'invoice_recorded');return {invoiceId,ownerId,order,externalId:'CREATE-'+suffix,channelId,sku};}
  function observation(x){return readOfficialDanaObservation(db,{invoiceId:x.invoiceId,ownerId,merchantId,clientId,sku:x.sku,catalogVersion:BOR_OFFICIAL_CATALOG_VERSION});}
- return {sqlite,checkout,notify,invoice,observation,calls};
+ return {sqlite,checkout,notify,invoice,observation,calls,refundEnv:{DANA_SANDBOX_DB:db,DANA_SANDBOX_ENVIRONMENT:'sandbox',DANA_SANDBOX_MERCHANT_ID:merchantId,DANA_SANDBOX_CLIENT_ID:clientId,BOR_DANA_REFUND_CLAIM_ENABLED:'true',BOR_DANA_REFUND_OBSERVATION_ENABLED:'true'}};
 }
 for(const mode of ['hosted','qris'])test(mode+' complete offline chain: official price, signed create, durable claim, signed callback, query, readback',async t=>{
  const f=setup(t),x=await f.invoice(mode,mode==='hosted'?'basic':'pro');assert.equal((await f.checkout.create(x)).result,'reference_bound');assert.equal((await f.observation(x)).result,'review_required');
@@ -52,3 +54,13 @@ test('create ambiguity cannot be resent or yield observation',async t=>{const f=
 test('query timeout cannot yield observation or retry',async t=>{const f=setup(t,{failQuery:true}),x=await f.invoice('hosted');await f.checkout.create(x);assert.equal((await f.notify.reconcile(callback(x.order))).result,'review_required');assert.equal((await f.notify.reconcile(callback(x.order))).result,'already_claimed_review_required');assert.equal((await f.observation(x)).result,'review_required');assert.deepEqual(f.calls,['create','query']);});
 test('wrong amount and inconsistent completion time never query',async t=>{const f=setup(t),x=await f.invoice('qris');await f.checkout.create(x);for(const patch of [{amount:{value:'1.00',currency:'IDR'}},{finishedTime:'2026-12-10T03:00:01+07:00'}])assert.equal((await f.notify.reconcile(callback(x.order,patch))).result,'unverified');assert.deepEqual(f.calls,['create']);});
 test('provider cancellation or reversal never yields paid observation',async t=>{for(const queryPatch of [{latestTransactionStatus:'05'},{additionalInfo:{amountDetail:{refundAmount:{currency:'IDR',value:'1.00'}}}}]){const f=setup(t,{queryPatch}),x=await f.invoice('hosted');await f.checkout.create(x);assert.equal((await f.notify.reconcile(callback(x.order))).result,'review_required');assert.equal((await f.observation(x)).result,'review_required');}});
+
+for(const mode of ['hosted','qris'])test(mode+' signed checkout to immutable refund review; blocks further paid handoff',async t=>{
+ const f=setup(t),x=await f.invoice(mode,mode==='hosted'?'basic':'pro');assert.equal((await f.checkout.create(x)).result,'reference_bound');assert.equal((await f.notify.reconcile(callback(x.order))).result,'matched_paid_candidate');assert.equal((await f.observation(x)).result,'official_invoice_observation');
+ const claim={invoiceId:x.invoiceId,ownerId,partnerRefundNo:'REFUND-'+mode,nowMs:nowMs+1000};
+ const claims=await Promise.all(Array.from({length:20},()=>claimDanaSandboxRefund(f.refundEnv,claim)));assert.equal(claims.filter(r=>r.result==='refund_claim_retained').length,1);
+ assert.equal((await f.observation(x)).result,'review_required');assert.equal((await readDanaRefundReview(f.refundEnv,claim)).result,'claim_awaiting_reconciliation');
+ const response={...claim,nowMs:nowMs+3000,httpStatus:200,body:{responseCode:'2005800',originalPartnerReferenceNo:x.order.orderId,originalReferenceNo:'REF-'+x.order.orderId,partnerRefundNo:claim.partnerRefundNo,refundNo:'SYNTH-REFUND-'+mode,refundAmount:{value:String(x.order.amountIdr)+'.00',currency:'IDR'},refundTime:new Date(nowMs+2000+25200000).toISOString().slice(0,19)+'+07:00'}};
+ assert.equal((await retainDanaRefundObservation(f.refundEnv,response)).state,'refund_response_candidate');const review=await readDanaRefundReview(f.refundEnv,response);assert.equal(review.refundExecuted,false);assert.equal(review.commercialEntitlement,false);assert.equal((await f.observation(x)).result,'review_required');assert.deepEqual(f.calls,['create','query']);
+});
+test('old schema lacks refund fence: paid handoff fails closed until upgrade',async t=>{const f=setup(t,{legacySchema:true}),x=await f.invoice('hosted');await f.checkout.create(x);assert.equal((await f.notify.reconcile(callback(x.order))).result,'matched_paid_candidate');assert.equal((await f.observation(x)).result,'review_required');const before=f.sqlite.prepare('SELECT * FROM dana_sandbox_notify_queries').all();for(const p of ['0005_refund_claim.sql','0006_refund_observation.sql'])f.sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+p,import.meta.url),'utf8'));assert.deepEqual(f.sqlite.prepare('SELECT * FROM dana_sandbox_notify_queries').all(),before);assert.equal((await f.observation(x)).result,'official_invoice_observation');});

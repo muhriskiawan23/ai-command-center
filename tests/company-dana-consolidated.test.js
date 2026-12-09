@@ -11,7 +11,8 @@ function setup(t){
  const finance=new DatabaseSync(':memory:'),dana=new DatabaseSync(':memory:');t.after(()=>{finance.close();dana.close()});
  for(const db of [finance,dana])db.exec('PRAGMA foreign_keys=ON');
  for(const p of ['company-expense-ledger-offline.sql','company-official-invoice-offline.sql','company-dana-observation-inbox-offline.sql'])finance.exec(sql('evaluation/'+p));
- for(const p of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql'])dana.exec(sql('sandbox/dana/migrations/'+p));
+ // Deliberately omit 0004 to reproduce historical competing attempts; integrated suite covers full migrations.
+ for(const p of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0005_refund_claim.sql','0006_refund_observation.sql'])dana.exec(sql('sandbox/dana/migrations/'+p));
  const env={BOR_COMPANY_FINANCE_RUNTIME_MODE:'isolated_synthetic_v1',BOR_COMPANY_OFFICIAL_INVOICE_FIXTURE_ENABLED:'true',BOR_COMPANY_DANA_INBOX_ENABLED:'true',BOR_COMPANY_FINANCE_FIXTURE_NAME:'bor-ai-company-finance-fixture',COMPANY_FINANCE_FIXTURE_DB:adapter(finance),DANA_SANDBOX_DB:adapter(dana),DANA_SANDBOX_ENVIRONMENT:'sandbox',DANA_SANDBOX_MERCHANT_ID:'merchant',DANA_SANDBOX_CLIENT_ID:'client'};
  return {finance,dana,env};
 }
@@ -62,4 +63,17 @@ test('official invoice forward handoff locks amount and owner, no payment or gra
  assert.equal(f.dana.prepare('SELECT count(*) n FROM dana_sandbox_invoices').get().n,1);
  assert.equal(f.dana.prepare('SELECT count(*) n FROM dana_sandbox_attempts').get().n,0);
  assert.equal(f.finance.prepare('SELECT count(*) n FROM company_credit_terms').get().n,0);
+});
+
+test('finance inbox refuses new paid evidence after refund claim, retains prior review-only record',async t=>{
+ const f=setup(t);
+ for(const [sku,owner,orderId,mode,ref,attempt] of [['basic','111111','INV1','hosted','R1','A1'],['pro','222222','INV2','qris','R2','A2']]){
+  await seed(f,{sku,owner,orderId,mode,ref,attempt});const input={owner,orderId,now:at+4000};
+  if(mode==='hosted')assert.equal((await captureOfficialDanaObservation(f.env,input)).result,'observation_retained');
+  f.dana.prepare('INSERT INTO dana_sandbox_refund_claims VALUES(?,?,?,?,?,?,?,?)').run(orderId,attempt,'merchant','client',ref,'REFUND-'+orderId,Number(officialPlan(sku).priceIdr),at+4000);
+  assert.equal((await captureOfficialDanaObservation(f.env,{...input,now:at+5000})).result,'review_required');
+ }
+ assert.equal(f.finance.prepare('SELECT count(*) n FROM company_dana_observation_inbox_fixture').get().n,1);
+ assert.equal(f.finance.prepare('SELECT disposition FROM company_dana_observation_inbox_fixture').get().disposition,'review_required');
+ for(const table of ['company_credit_terms','company_official_settlement_fixture','company_subscription_receipt_fixture','company_checkpoint_journal'])assert.equal(f.finance.prepare('SELECT count(*) n FROM '+table).get().n,0);
 });
