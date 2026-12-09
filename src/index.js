@@ -1791,6 +1791,7 @@ async function persistConversation(env, user, conversationId, message, response,
     );
     batchResults = await env.DB.batch(legacyStatements);
   }
+  if(workspaceMemorySnapshot&&(!Array.isArray(batchResults)||!batchResults.every(x=>x?.success===true)))throw Error("workspace_chat_write_unconfirmed");
   // Use the receipt from this write. A concurrent turn may already have appended another reply.
   const responseId = batchResults.at(-1)?.meta?.last_row_id;
   if (!Number.isSafeInteger(responseId) || responseId <= 0) {
@@ -2651,7 +2652,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           } catch (error) {
             // A failed private-context persistence batch cannot downgrade to an
             // unguarded unsaved answer or idempotent replay.
-            if(workspaceFence)throw new WorkspaceMemoryChanged();
+            if(workspaceFence){
+              await workspaceFence();
+              return json({error:language==="id"?"Penyimpanan jawaban dengan memori workspace belum dapat dipastikan. Jangan kirim ulang otomatis.":"Workspace-memory answer persistence could not be confirmed. Do not retry automatically.",code:"workspace_memory_save_unconfirmed",retryable:false},503);
+            }
             if (body.requestId) {
               try {
                 const saved = await activeChatSessionHash(request, env, user.id) ? await findSavedChatRequest(env, user, body.requestId, message) : null;
