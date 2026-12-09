@@ -191,3 +191,12 @@ test('workspace item deletion at atomic chat persistence denies stale output',as
  const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');
  assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
 });
+
+test('unconfirmed private-context write envelope never discloses or automatically retries an answer',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ let batches=0;const batch=f.DB.batch;
+ f.DB.batch=async statements=>{const result=await batch(statements);batches++;return result.map((x,i)=>i===1?{...x,success:false}:x)};
+ const r=await f.chat(a);assert.equal(r.status,503);const body=await r.json();
+ assert.equal(body.code,'workspace_memory_save_unconfirmed');assert.equal(body.retryable,false);assert.equal(body.response,undefined);
+ assert.equal(f.calls.length,1);assert.equal(batches,1);
+});
