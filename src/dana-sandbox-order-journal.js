@@ -37,8 +37,8 @@ export function createDanaOrderJournal({db,merchantId,clientId}){
   async claimDispatch({attemptId,invoiceId,ownerId,nowMs}){
    check(validTime(nowMs));const s={attemptId,invoiceId,ownerId};const args=scope(s);
    // Compare-and-set before any network activity. No second dispatch claim even on crash.
-   const r=await db.prepare("UPDATE dana_sandbox_attempts SET state='dispatched',updated_at=? WHERE id=? AND invoice_id=? AND merchant_id=? AND client_id=? AND state='prepared' AND created_at<=? AND expires_at>? AND EXISTS(SELECT 1 FROM dana_sandbox_invoices WHERE id=? AND owner_id=?)")
-     .bind(nowMs,args[0],args[1],merchantId,clientId,nowMs,nowMs,invoiceId,ownerId).run();
+   const r=await db.prepare("UPDATE dana_sandbox_attempts SET state='dispatched',updated_at=? WHERE id=? AND invoice_id=? AND merchant_id=? AND client_id=? AND state='prepared' AND created_at<=? AND expires_at>? AND EXISTS(SELECT 1 FROM dana_sandbox_invoices WHERE id=? AND owner_id=?) AND NOT EXISTS(SELECT 1 FROM dana_sandbox_attempts other WHERE other.invoice_id=? AND other.id<>? AND other.state<>'prepared')")
+     .bind(nowMs,args[0],args[1],merchantId,clientId,nowMs,nowMs,invoiceId,ownerId,invoiceId,attemptId).run();
    if(!changed(r))return blocked();
    const a=await read(s);
    if(!a||a.state!=='dispatched')return blocked();
