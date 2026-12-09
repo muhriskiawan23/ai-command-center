@@ -1,0 +1,48 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const schema=readFileSync(new URL('../evaluation/company-expense-ledger-offline.sql',import.meta.url),'utf8');
+const end=2592000000;
+test('30-day balances, isolated ownership, exact receipts and durable restart',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'bor-credit-'));const file=join(dir,'db');let db=new DatabaseSync(file);
+ try{
+  db.exec(schema);
+  const term=(...a)=>db.prepare('INSERT INTO company_credit_terms VALUES(?,?,?,?,?,?,?)').run(...a);
+  const hold=(...a)=>db.prepare('INSERT INTO company_credit_holds VALUES(?,?,?,?,?,?,?)').run(...a);
+  const receipt=(...a)=>db.prepare('INSERT INTO company_expense_receipts VALUES(?,?,?,?,?,?,?,?)').run(...a);
+  const balance=id=>Object.values(db.prepare('SELECT held_units,spent_units,remaining_units FROM company_credit_balance WHERE term_id=?').get(id));
+  term('t1','o1','u1','basic',0,end,500000);
+  assert.throws(()=>term('t1','o1','u1','basic',0,end,500000));
+  assert.throws(()=>term('t2','o2','u1','pro',1,end+1,2000000));
+  assert.throws(()=>term('t2','o2','u1','pro',end,end*2,500000));
+  term('t2','o2','u1','pro',end,end*2,2000000);
+  assert.deepEqual(balance('t1'),[0,0,500000]);
+  assert.throws(()=>hold('j0','t1','u2',0,1,'p','v'));
+  assert.throws(()=>hold('j0','t1','u1',end,1,'p','v'));
+  hold('j1','t1','u1',86400000,400000,'p','v');
+  assert.deepEqual(balance('t1'),[400000,0,100000]);
+  assert.throws(()=>hold('j1','t1','u1',86400000,400000,'p','v'));
+  assert.throws(()=>hold('j2','t1','u1',172800000,100001,'p','v'));
+  assert.throws(()=>receipt('p','r0','j0','basic','v',end,1,1));
+  assert.throws(()=>receipt('p','r0','j1','free','v',end,1,0));
+  assert.throws(()=>receipt('p','r0','j1','basic','bad',end,1,1));
+  assert.throws(()=>receipt('p','r0','j1','basic','v',end,400001,1));
+  const r=['p','r1','j1','basic','v',end,200000,0];
+  receipt(...r);receipt(...r);
+  assert.deepEqual(balance('t1'),[0,0,500000]);
+  assert.equal(db.prepare('SELECT count(*) n FROM company_expense_receipts').get().n,1);
+  assert.throws(()=>receipt(...r.slice(0,-1),1));
+  hold('j2','t1','u1',end-1,500000,'p','v');
+  receipt('p','r2','j2','basic','v',end,450000,450000);
+  assert.deepEqual(balance('t1'),[0,450000,50000]);
+  assert.deepEqual(balance('t2'),[0,0,2000000]);
+  assert.throws(()=>db.exec('UPDATE company_credit_holds SET max_units=1'));
+  assert.throws(()=>db.exec('DELETE FROM company_credit_terms'));
+  db.close();db=new DatabaseSync(file);
+  assert.deepEqual(balance('t1'),[0,450000,50000]);
+  assert.deepEqual(Object.values(db.prepare('SELECT SUM(cost_micro_usd),SUM(debit_microcredits) FROM company_expense_daily').get()),[650000,450000]);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
