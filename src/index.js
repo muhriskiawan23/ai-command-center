@@ -36,6 +36,7 @@ import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
 import { readCoreMemory } from "./core/memory-bridge.js";
+import { handleChatWorkspaceMemory, readChatWorkspaceMemoryContext } from "./core/chat-workspace-memory.js";
 import { prepareChatSessionWriteFence } from "./core/chat-session-write.js";
 import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
 import { handleCoreChatAttemptStatus } from "./core/chat-attempt-status-route.js";
@@ -1931,6 +1932,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       } });
     }
     if (url.pathname === "/api/core/chat/attempt-status") return handleCoreChatAttemptStatus(request, env, { getSession });
+    if (url.pathname === "/api/core/workspace/memory") return handleChatWorkspaceMemory(request, env, {getSession,readJsonRequest,sameOrigin});
     if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
     if (url.pathname === "/api/core/tasks/detail") return handleCoreTaskDetail(request, env, { getSession });
     if (url.pathname === "/api/core/tasks/recovery-pilot") {
@@ -2284,6 +2286,18 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           memoryNote = localizedChatNotice(language, "memoryGuest");
         }
       } catch (error) { console.error("Memory handling failed:", safeError(error)); memoryNote = ""; memoryContext = ""; pendingRememberText = null; }
+      // Workspace memories require independent explicit consent and a current
+      // owned chat workspace. They never enter a different conversation or
+      // a guest request. Legacy account memory remains unchanged.
+      if (env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && user && body.conversationId && env.DB) {
+        try {
+          const local = await readChatWorkspaceMemoryContext({
+            db:env.DB,userId:user.id,conversationId:body.conversationId,
+            reauthorize:async()=>Boolean(await activeChatSessionHash(request,env,user.id))
+          });
+          if(local.enabled && local.context)memoryContext=[memoryContext,local.context].filter(Boolean).join("\n\n");
+        } catch(error) { console.error("Workspace memory unavailable:",safeError(error)); }
+      }
       const modelTrace = [];
       // Classification is derived from validated server-side route state, not
       // a request-supplied plan or tier. Special workloads use the other pool.
