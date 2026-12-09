@@ -79,7 +79,7 @@ test("shared provider budget remains opt-in until the production D1 migration is
   const result = await searchExternal("legacy-compatible search", "web", {
     BRAVE_SEARCH_API_KEY: "test-key",
     SEARCH_FETCHER: async () => { calls += 1; return successResponse(); }
-  }, { circuitBreaker: createSearchCircuitBreaker() });
+  }, { now: Date.parse("2026-11-09T12:00:00Z"), circuitBreaker: createSearchCircuitBreaker() });
   assert.equal(result.results[0].ok, true);
   assert.equal(calls, 1);
 });
@@ -134,4 +134,15 @@ test("pure URL search input is rejected before any provider request or billing r
   }, { circuitBreaker: createSearchCircuitBreaker() });
   assert.equal(result.reason, "query_without_search_terms");
   assert.equal(calls, 0);
+});
+
+test("legacy opt-in search still excludes sources beyond the 30-day freshness boundary", async () => {
+  let calls = 0;
+  const result = await searchExternal("legacy-compatible search", "web", {
+    BRAVE_SEARCH_API_KEY: "test-key",
+    SEARCH_FETCHER: async () => { calls++; return successResponse(); }
+  }, { now: Date.parse("2026-12-09T00:00:01Z"), circuitBreaker: createSearchCircuitBreaker() });
+  assert.equal(calls, 1);
+  assert.equal(result.results[0].ok, false);
+  assert.equal(result.results[0].stale, true);
 });
