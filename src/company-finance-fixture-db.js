@@ -19,13 +19,15 @@ export async function readOwnPaymentFixtures(db,owner,now){
  if(records.some(r=>r?.quote?.userId!==owner))throw Error('owner mismatch');
  return records;
 }
-export async function readFinanceFixtureReport(db,now){
+function reportStatements(db,now){
  if(!Number.isSafeInteger(now)||now<0)throw Error('invalid clock');
  // D1 batch: one consistent read transaction across receipt and expense tables.
- const results=await db.batch([
+ return [
   db.prepare('SELECT record_json FROM company_subscription_receipt_fixture WHERE paid_ms<=? ORDER BY paid_ms,order_id LIMIT 10001').bind(now),
   db.prepare('SELECT bucket,CAST(SUM(cost_micro_usd) AS TEXT) AS total FROM company_expense_receipts WHERE incurred_ms<=? GROUP BY bucket').bind(now)
- ]);
+ ];
+}
+function decodeReport(results,now){
  if(!Array.isArray(results)||results.length!==2||results.some(r=>r?.success!==true)||!Array.isArray(results[1]?.results))throw Error('invalid report');
  const p=projectSubscriptionFinance({records:parseRows(results[0],10000),asOfMs:now});
  const totals={free:'0',basic:'0',pro:'0'},seen=new Set();
@@ -34,6 +36,68 @@ export async function readFinanceFixtureReport(db,now){
   seen.add(row.bucket);totals[row.bucket]=row.total;
  }
  return {mode:p.mode,asOfMs:now,freeMicroUsd:totals.free,basicMicroUsd:totals.basic,proMicroUsd:totals.pro,collectedMicroUsd:p.collectedQuoteMicroUsd,earnedMicroUsd:p.earnedMicroUsd,deferredMicroUsd:p.deferredMicroUsd};
+}
+
+export async function readFinanceFixtureReport(db,now){
+ return decodeReport(await db.batch(reportStatements(db,now)),now);
+}
+
+// Prior completed Jakarta calendar month. Read immutable checkpoint boundaries,
+// daily journal and source totals in ONE D1 transaction. This is a partial
+// synthetic monthly report, not a statutory close or provider attestation.
+const DAY=86400000,OFFSET=25200000;
+const metrics=['collectedMicroUsd','earnedMicroUsd','freeMicroUsd','basicMicroUsd','proMicroUsd'];
+const amount=v=>{if(typeof v!=='string'||!/^(0|[1-9]\d{0,15})$/.test(v)||BigInt(v)>1000000000000000n)throw Error('invalid monthly amount');return BigInt(v)};
+export async function readFixtureMonthlyStatement(db,now){
+ if(!Number.isSafeInteger(now)||now<0||now>253402300799999)throw Error('invalid clock');
+ const end=new Date(now+OFFSET);end.setUTCDate(1);end.setUTCHours(0,0,0,0);
+ const close=end.getTime()-OFFSET;end.setUTCMonth(end.getUTCMonth()-1);
+ const open=end.getTime()-OFFSET,days=(close-open)/DAY;
+ if(open<1||!Number.isInteger(days)||days<28||days>31)throw Error('invalid month');
+ const result=await db.batch([
+  db.prepare('SELECT cutoff_ms,snapshot_json FROM company_finance_daily_checkpoint WHERE cutoff_ms>=? AND cutoff_ms<=? ORDER BY cutoff_ms LIMIT 33').bind(open,close),
+  db.prepare('SELECT cutoff_ms,metric,debit_account,credit_account,CAST(micro_usd AS TEXT) AS amount FROM company_checkpoint_journal WHERE cutoff_ms>? AND cutoff_ms<=? ORDER BY cutoff_ms,metric LIMIT 156').bind(open,close),
+  ...reportStatements(db,open-1),...reportStatements(db,close-1)
+ ]);
+ if(!Array.isArray(result)||result.length!==6||result.some(r=>r?.success!==true||!Array.isArray(r.results)))throw Error('monthly read unconfirmed');
+ const checkpoints=result[0].results,journal=result[1].results;
+ if(checkpoints.length!==days+1||journal.length>days*metrics.length)throw Error('incomplete monthly checkpoints');
+ const parsed=checkpoints.map((r,i)=>{
+  const cutoff=open+i*DAY;
+  if(r.cutoff_ms!==cutoff||typeof r.snapshot_json!=='string'||r.snapshot_json.length>4096)throw Error('invalid monthly checkpoint');
+  const s=JSON.parse(r.snapshot_json);
+  if(s?.mode!=='synthetic_projection_only'||s.asOfMs!==cutoff||s.dataThroughMs!==cutoff-1)throw Error('invalid monthly checkpoint');
+  const values=Object.fromEntries([...metrics,'deferredMicroUsd'].map(k=>[k,amount(s[k])]));
+  if(values.collectedMicroUsd!==values.earnedMicroUsd+values.deferredMicroUsd)throw Error('unbalanced checkpoint');
+  return values;
+ });
+ const opening=parsed[0],closing=parsed[days];
+ // Reject late source arrivals affecting the opening or closing cumulative
+ // totals. A match is boundary reconciliation only, not an invoice audit.
+ for(const [source,stored] of [[decodeReport(result.slice(2,4),open-1),opening],[decodeReport(result.slice(4,6),close-1),closing]]){
+  if([...metrics,'deferredMicroUsd'].some(k=>amount(source[k])!==stored[k]))throw Error('monthly reconciliation required');
+ }
+ const expected=new Map();
+ for(let i=1;i<=days;i++)for(const k of metrics){
+  const delta=parsed[i][k]-parsed[i-1][k];if(delta<0n)throw Error('monthly reconciliation required');
+  if(delta===0n)continue;
+  const debit=k==='collectedMicroUsd'?'payment_clearing':k==='earnedMicroUsd'?'deferred_subscription_revenue':'provider_expense_'+k.slice(0,-8);
+  const credit=k==='collectedMicroUsd'?'deferred_subscription_revenue':k==='earnedMicroUsd'?'subscription_revenue':'provider_payable';
+  expected.set(JSON.stringify([open+i*DAY,k]),[String(delta),debit,credit]);
+ }
+ for(const r of journal){
+  const key=JSON.stringify([r.cutoff_ms,r.metric]),entry=expected.get(key);
+  if(!entry||r.amount!==entry[0]||r.debit_account!==entry[1]||r.credit_account!==entry[2])throw Error('monthly journal mismatch');
+  expected.delete(key);
+ }
+ if(expected.size)throw Error('monthly journal incomplete');
+ const delta=k=>closing[k]-opening[k],expenses=delta('freeMicroUsd')+delta('basicMicroUsd')+delta('proMicroUsd');
+ return {mode:'synthetic_partial_monthly',periodStartMs:open,periodEndExclusiveMs:close,days,
+  collectedMicroUsd:String(delta('collectedMicroUsd')),earnedMicroUsd:String(delta('earnedMicroUsd')),
+  freeMicroUsd:String(delta('freeMicroUsd')),basicMicroUsd:String(delta('basicMicroUsd')),proMicroUsd:String(delta('proMicroUsd')),
+  providerExpenseMicroUsd:String(expenses),contributionBeforeOtherCostsMicroUsd:String(delta('earnedMicroUsd')-expenses),
+  openingDeferredMicroUsd:String(opening.deferredMicroUsd),closingDeferredMicroUsd:String(closing.deferredMicroUsd),
+  providerInvoiceVerified:false,cashFlowMicroUsd:null,netProfitMicroUsd:null};
 }
 
 export async function readFixtureTrialBalance(db){
