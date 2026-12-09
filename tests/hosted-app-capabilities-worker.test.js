@@ -26,7 +26,7 @@ test('private actual-app capability runner completes one synthetic scenario and 
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_occurrences').get().n,1);
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_schedules WHERE revoked=0').get().n,0);
  assert.ok(e.cases.includes('actual_tick_owner_review'));
- assert.deepEqual(e.capabilities,['Chat','Memory','Research','Studio','Automations','Agent']);assert.deepEqual(e.unproven,['BOR Forge']);
+ assert.deepEqual(e.capabilities,['Chat','Memory','Research','Studio','Automations','Agent']);assert.deepEqual(e.unproven,['BOR Forge','Durable Agent runtime']);
  assert.equal(e.agentScope,'multi-agent-chat-not-durable-agent-runtime');
  assert.ok(e.cases.includes('actual_agent_distinct_completed_steps'));
  assert.ok(e.cases.includes('actual_agent_workspace_context_no_search'));
@@ -49,4 +49,14 @@ test('private QA runner records failure and preserves preexisting identities wit
  const r=row();assert.equal(r.mode,'failed');assert.equal(r.expires_at,0);assert.equal(JSON.parse(r.evidence_json).reason,'nonempty_fixture_users');
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM users').get().n,before);
  await runPrivateTick(cron,{DB});assert.deepEqual(row(),r);
+});
+
+test('private QA rejects pre-existing usage even when user and workspace tables are empty',async t=>{
+ const {DB,row}=fixture(t);
+ DB.sqlite.prepare('INSERT INTO daily_usage(day,subject,units,updated_at) VALUES(?,?,?,?)').run('2026-12-09','synthetic-prior',1,1);
+ await runPrivateTick(cron,{DB});
+ const r=row();assert.equal(r.mode,'failed');assert.equal(r.expires_at,0);
+ assert.equal(JSON.parse(r.evidence_json).reason,'nonempty_fixture_daily_usage');
+ assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM users').get().n,0);
+ assert.equal(DB.sqlite.prepare('SELECT units FROM daily_usage').get().units,1);
 });
