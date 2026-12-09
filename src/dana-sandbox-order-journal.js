@@ -22,7 +22,7 @@ export function createDanaOrderJournal({db,merchantId,clientId}){
    const o=structuredClone(order);
    check(o&&o.merchantId===merchantId&&o.clientId===clientId&&o.providerReference===undefined&&id(invoiceId)&&id(ownerId)&&id(externalId,36)&&id(channelId,5)&&validTime(nowMs));
    // Persist only the allowed order fields; never arbitrary caller metadata or secrets.
-   const snapshot={provider:o.provider,environment:o.environment,mode:o.mode,orderId:o.orderId,merchantId,clientId,amountIdr:o.amountIdr,currency:o.currency,expiresAtMs:o.expiresAtMs,...(o.mode==='hosted'?{mcc:o.mcc}:{storeId:o.storeId})};
+   const snapshot={provider:o.provider,environment:o.environment,mode:o.mode,orderId:o.orderId,merchantId,clientId,amountIdr:o.amountIdr,currency:o.currency,expiresAtMs:o.expiresAtMs,...(o.mode==='hosted'?{mcc:o.mcc,...(o.storeId!==undefined?{storeId:o.storeId}:{})}:{storeId:o.storeId})};
    const d=buildDanaOrder(snapshot,nowMs);
    const body=JSON.stringify(snapshot),day=new Date(nowMs+25200000).toISOString().slice(0,10);
    const s={attemptId:snapshot.orderId,invoiceId,ownerId};
