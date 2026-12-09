@@ -13,12 +13,14 @@ const origin = 'https://bor.example';
 const question = 'Cari berita terbaru tentang penelitian AI';
 const requestId = 'f42b341b-ffc1-4228-b098-d74e2142978d';
 
-function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false, journalList = false, automation = false } = {}) {
+function fixture(t, { enabled = true, migrated = true, sources = true, tiered = false, inspect = false, report = false, reportStore = false, journalList = false, automation = false, cleanup = false, cleanupSchema = cleanup } = {}) {
   const DB = createD1();
   t.after(() => DB.sqlite.close());
   if (migrated) DB.sqlite.exec(loadCoreResearchStagingMigration().sql);
   if (reportStore) DB.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
   if (automation) for (const name of ['core-automation-schedule.sql','core-automation-consent.sql']) DB.sqlite.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+  if (cleanup) DB.sqlite.exec(readFileSync(new URL('../staging/core-chat-workspace-memory.sql',import.meta.url),'utf8'));
+  if (cleanupSchema) DB.sqlite.exec(readFileSync(new URL('../staging/core-studio-cleanup-queue.sql',import.meta.url),'utf8'));
   const seed = user => {
     const token = seedSession(DB,user);
     if(!reportStore&&!inspect&&!automation)return token;
@@ -32,7 +34,7 @@ function fixture(t, { enabled = true, migrated = true, sources = true, tiered = 
   const other = seed({ id: 'other', email: 'other@example.invalid' });
   let searchCalls = 0;
   const env = {
-    DB, BOR_CORE_AUTOMATIONS_ENABLED: automation?'true':undefined, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_JOURNAL_LIST_ENABLED: journalList?'true':undefined, BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
+    DB, BOR_CORE_STUDIO_CLEANUP_QUEUE_ENABLED:cleanup?'true':undefined, BOR_CORE_AUTOMATIONS_ENABLED: automation?'true':undefined, BOR_CORE_STUDIO_REPORT_STORE_ENABLED:reportStore?'true':undefined, BOR_CORE_STUDIO_REPORT_ENABLED:report?'true':undefined, BOR_CORE_STUDIO_INSPECT_ENABLED:inspect?'true':undefined, BOR_CORE_TASKS_READ_ENABLED: 'true', BOR_CORE_JOURNAL_READ_ENABLED: 'true', BOR_CORE_JOURNAL_LIST_ENABLED: journalList?'true':undefined, BOR_CORE_RESEARCH_HANDOFF_ENABLED: enabled ? 'true' : undefined,
     BOR_WEB_SEARCH_MODE: tiered ? 'tiered' : 'legacy', SEARCH_PROVIDER: 'tavily',
     BOR_TIERED_SEARCH_ENABLED: 'true', BOR_SEPARATE_WEB_SEARCH_QUOTA: tiered ? 'true' : 'false', BOR_EXA_SEARCH_ENABLED: 'true',
     SEARCH_SHARED_BUDGET_ENABLED: tiered ? 'true' : 'false', SEARCH_DAILY_ATTEMPT_LIMIT_EXA: '30',
@@ -544,4 +546,49 @@ test('actual chat, memory, research, Studio and Automation routes share owner co
  assert.equal(aiCalls,priorCalls);assert.equal(searchCalls(),1);
  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM core_automation_schedules').get().n,1);
  assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+// Queue candidate: actual app router on deterministic providers and local SQLite.
+const cleanupReportPath=saved=>'/api/core/studio/saved-report?'+new URLSearchParams({conversationId:saved.conversationId,responseId:saved.responseId});
+const cleanupChatPath=saved=>'/api/conversations/'+saved.conversationId;
+async function seedCleanupReport(f,id,token=f.owner){
+ const sent=await f.chat({requestId:id},token),saved=await sent.json();
+ assert.equal(sent.status,200,JSON.stringify(saved));assert.equal(saved.saved,true);assert.equal(saved.researchEvidenceAvailable,true);
+ const r=await f.fetch(cleanupReportPath(saved),token,{method:'POST'});assert.equal(r.status,200,await r.clone().text());
+ return saved;
+}
+const cleanupScope=(f,saved,owner='owner')=>Object.fromEntries(['core_workspaces','core_tasks','core_task_journals','core_task_events','core_artifacts','core_artifact_versions','core_research_evidence','core_chat_research','core_studio_reports','core_chat_workspace_memory_settings','core_chat_workspace_memories','core_studio_cleanup_pending'].filter(n=>n!=='core_studio_cleanup_pending'||f.env.BOR_CORE_STUDIO_CLEANUP_QUEUE_ENABLED==='true').map(n=>[n,f.DB.sqlite.prepare('SELECT count(*) n FROM '+n+' WHERE user_id=? AND '+(n==='core_workspaces'?'id':'workspace_id')+'=?').get(owner,'chat:'+saved.conversationId).n]));
+const cleanupZero=(f,saved)=>{for(const [n,k] of Object.entries(cleanupScope(f,saved)))assert.equal(k,0,n);assert.deepEqual(f.DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[])};
+const cleanupId=n=>'11111111-2222-4333-8444-'+String(n).padStart(12,'0');
+test('cleanup queue actual router single and bulk DELETE isolate owners and drain derived rows',async t=>{
+ const f=fixture(t,{reportStore:true,cleanup:true});const a=await seedCleanupReport(f,cleanupId(1)),b=await seedCleanupReport(f,cleanupId(2)),c=await seedCleanupReport(f,cleanupId(3),f.other);const before=cleanupScope(f,c,'other');
+ assert.equal((await f.fetch(cleanupChatPath(c),f.owner,{method:'DELETE'})).status,404);
+ assert.equal((await f.fetch(cleanupChatPath(a),f.other,{method:'DELETE'})).status,404);
+ assert.equal((await f.fetch(cleanupChatPath(a),f.owner,{method:'DELETE'})).status,200);cleanupZero(f,a);assert.equal((await f.fetch(cleanupReportPath(a))).status,404);
+ assert.equal((await f.fetch(cleanupReportPath(b))).status,200);
+ assert.equal((await f.fetch('/api/conversations',f.owner,{method:'DELETE'})).status,200);cleanupZero(f,b);
+ assert.equal((await f.fetch('/api/conversations',f.owner,{method:'DELETE'})).status,200);
+ assert.deepEqual(cleanupScope(f,c,'other'),before);assert.equal((await f.fetch(cleanupReportPath(c),f.other)).status,200);assert.equal(f.searchCalls(),3);
+});
+test('cleanup queue actual router regenerate erases old report and preserves explicit memory',async t=>{
+ const f=fixture(t,{reportStore:true,cleanup:true});const a=await seedCleanupReport(f,cleanupId(4)),w='chat:'+a.conversationId;
+ f.DB.sqlite.prepare('INSERT INTO core_chat_workspace_memory_settings VALUES(?,?,?,1,1)').run('owner',w,a.conversationId);
+ f.DB.sqlite.prepare('INSERT INTO core_chat_workspace_memories VALUES(?,?,?,?,1)').run('memory-fixture','owner',w,'synthetic preference');
+ const r=await f.chat({requestId:cleanupId(5),conversationId:a.conversationId,replaceLastTurn:true});const b=await r.json();assert.equal(r.status,200,JSON.stringify(b));assert.equal(b.saved,true);assert.equal(b.conversationId,a.conversationId);assert.notEqual(b.responseId,a.responseId);
+ assert.equal((await f.fetch(cleanupReportPath(a))).status,404);assert.equal(f.DB.sqlite.prepare('SELECT count(*) n FROM core_tasks WHERE id=?').get('chat-report:'+a.responseId).n,0);
+ assert.equal(f.DB.sqlite.prepare('SELECT count(*) n FROM core_studio_cleanup_pending').get().n,0);assert.equal(f.DB.sqlite.prepare('SELECT count(*) n FROM core_chat_workspace_memories WHERE user_id=? AND workspace_id=?').get('owner',w).n,1);assert.deepEqual(f.DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('cleanup queue actual router revocation before batch rejects delete and preserves rows',async t=>{
+ const f=fixture(t,{reportStore:true,cleanup:true});const a=await seedCleanupReport(f,cleanupId(6)),before=cleanupScope(f,a),batch=f.DB.batch;
+ f.DB.batch=async statements=>{f.DB.sqlite.prepare('DELETE FROM sessions WHERE user_id=?').run('owner');return batch(statements)};
+ assert.equal((await f.fetch(cleanupChatPath(a),f.owner,{method:'DELETE'})).status,503);assert.deepEqual(cleanupScope(f,a),before);assert.equal(f.DB.sqlite.prepare('SELECT count(*) n FROM conversations WHERE id=?').get(a.conversationId).n,1);
+});
+test('cleanup queue actual router rollback when drain aborts, and retry is safe',async t=>{
+ const f=fixture(t,{reportStore:true,cleanup:true});const a=await seedCleanupReport(f,cleanupId(7)),before=cleanupScope(f,a);
+ f.DB.sqlite.exec("CREATE TRIGGER synthetic_cleanup_failure BEFORE DELETE ON core_studio_cleanup_pending BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;");
+ assert.equal((await f.fetch(cleanupChatPath(a),f.owner,{method:'DELETE'})).status,503);assert.deepEqual(cleanupScope(f,a),before);assert.equal((await f.fetch(cleanupReportPath(a))).status,200);
+ f.DB.sqlite.exec('DROP TRIGGER synthetic_cleanup_failure');assert.equal((await f.fetch(cleanupChatPath(a),f.owner,{method:'DELETE'})).status,200);cleanupZero(f,a);
+});
+test('cleanup queue actual router flag enabled without schema fails closed',async t=>{
+ const f=fixture(t,{reportStore:true,cleanup:true,cleanupSchema:false});const a=await seedCleanupReport(f,cleanupId(8));assert.equal((await f.fetch(cleanupChatPath(a),f.owner,{method:'DELETE'})).status,503);assert.equal((await f.fetch(cleanupReportPath(a))).status,200);assert.equal(f.DB.sqlite.prepare('SELECT count(*) n FROM conversations WHERE id=?').get(a.conversationId).n,1);
 });
