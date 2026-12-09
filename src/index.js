@@ -1791,7 +1791,7 @@ async function persistConversation(env, user, conversationId, message, response,
     );
     batchResults = await env.DB.batch(legacyStatements);
   }
-  if(workspaceMemorySnapshot&&(!Array.isArray(batchResults)||!batchResults.every(x=>x?.success===true)))throw Error("workspace_chat_write_unconfirmed");
+  if(workspaceMemorySnapshot&&(!Array.isArray(batchResults)||batchResults.length!==statements.length||!batchResults.every(x=>x?.success===true)))throw Error("workspace_chat_write_unconfirmed");
   // Use the receipt from this write. A concurrent turn may already have appended another reply.
   const responseId = batchResults.at(-1)?.meta?.last_row_id;
   if (!Number.isSafeInteger(responseId) || responseId <= 0) {
