@@ -1,3 +1,4 @@
+import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
 import { handleExaOwnerSmoke } from "./exa-owner-smoke.js";
 import { equivalentUnitsIntent, equivalentUnitsOnly, extractEquivalentUnitFacts, calculateEquivalentUnits, renderEquivalentUnits } from "./equivalent-units.js";
 import { routeArithmetic, inspectArithmeticClaims } from "./arithmetic-verifier.js";
@@ -1788,6 +1789,7 @@ export default {
 };
 
 async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) {
+    if(isCompanyFinanceRoute(new URL(request.url).pathname)) return dispatchCompanyFinance(request,env,{getSession});
     const rawTextEnv = env;
     const searchClassifierAI = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
       ? withTextInferenceBudget(env,"other").AI : env.AI;
