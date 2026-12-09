@@ -78,3 +78,26 @@ test('free typed usage shares text quota and global cap; paid credits are not de
  assert.equal((await typedRun(f,a,{...free,jobId:'other'},{BOR_COMPANY_FUNDED_FREE_ENABLED:'true'})).status,'blocked');
  assert.equal(f.raw.prepare('SELECT debit_microcredits FROM company_expense_receipts').get().debit_microcredits,0);
 });
+test('task budget combines text and typed expenses, enforces step identity and ownership',async t=>{
+ const f=fixture(t,1500000);f.raw.exec("INSERT INTO company_task_budget_fixture VALUES('task','user','term',900,250000)");
+ const scope={taskId:'task',stepId:'text'},flags={BOR_COMPANY_FUNDED_TASK_REQUIRED:'true'};
+ assert.equal((await f.run({},flags)).status,'blocked');assert.equal((await f.run({...scope,userId:'other'},flags)).status,'blocked');
+ assert.equal((await f.run(scope,flags)).status,'settled');
+ const image=typedAdapter('image','images',2,1,40000n);
+ assert.equal((await typedRun(f,image,{taskId:'task',stepId:'image'},flags)).status,'settled');
+ const remain=()=>f.raw.prepare("SELECT remaining FROM company_task_budget_remaining_fixture WHERE task_id='task'").get().remaining;
+ assert.equal(remain(),135000);assert.equal((await f.run({...scope,jobId:'different'},flags)).status,'blocked');
+ assert.equal((await f.run({taskId:'task',stepId:'third',jobId:'third'},flags)).status,'blocked');assert.equal(remain(),135000);
+ assert.throws(()=>f.raw.exec("UPDATE company_task_budget_fixture SET cap_micro_usd=1000000"),/immutable/);
+});
+test('concurrent task steps cannot exceed task cap even when company headroom is available',async t=>{
+ const f=fixture(t,1500000);f.raw.exec("INSERT INTO company_task_budget_fixture VALUES('task','user','term',900,250000)");
+ const flags={BOR_COMPANY_FUNDED_TASK_REQUIRED:'true'};let release;const wait=new Promise(r=>release=r);
+ const slow=f.adapter('cheap',1000000000n,async()=>{await wait;throw Error('uncertain')});
+ const first=f.run({taskId:'task',stepId:'first',adapters:[slow]},flags);
+ for(let i=0;i<100&&!f.calls();i++)await new Promise(r=>setImmediate(r));
+ assert.equal(f.calls(),1);assert.equal((await f.run({taskId:'task',stepId:'second',jobId:'second'},flags)).status,'blocked');release();assert.equal((await first).status,'reconciliation_required');
+ assert.equal(f.raw.prepare("SELECT remaining FROM company_task_budget_remaining_fixture WHERE task_id='task'").get().remaining,50000);
+ assert.equal(f.raw.prepare('SELECT count(*) n FROM company_credit_holds').get().n,1);
+ assert.equal((await f.run({taskId:'task',stepId:'first',jobId:'retry',adapters:[f.adapter('low',100000000n)]},flags)).status,'blocked');assert.equal(f.calls(),1);
+});

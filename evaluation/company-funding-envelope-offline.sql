@@ -86,3 +86,37 @@ CREATE TRIGGER company_funding_hold_guard BEFORE INSERT ON company_credit_holds 
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_funding_exposure_fixture WHERE committed_micro_usd<=cap_micro_usd AND NEW.max_units<=headroom_micro_usd)
  THEN RAISE(ABORT,'company funding unavailable') END;
 END;
+
+-- Optional synthetic task budget. Each covered step consumes one immutable slot.
+-- Global and customer holds already account for these costs; do not count twice.
+CREATE TABLE company_task_budget_fixture (
+ task_id TEXT PRIMARY KEY NOT NULL CHECK(length(task_id) BETWEEN 1 AND 128),
+ user_id TEXT NOT NULL CHECK(length(user_id) BETWEEN 1 AND 128),
+ term_id TEXT,
+ deadline_ms INTEGER NOT NULL CHECK(deadline_ms BETWEEN 1 AND 253402300799999),
+ cap_micro_usd INTEGER NOT NULL CHECK(cap_micro_usd BETWEEN 1 AND 1000000000)
+) STRICT;
+CREATE TRIGGER company_task_budget_insert BEFORE INSERT ON company_task_budget_fixture BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_task_budget_fixture WHERE task_id=NEW.task_id)
+ OR (NEW.term_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM company_credit_terms WHERE term_id=NEW.term_id AND user_id=NEW.user_id)) THEN RAISE(ABORT,'invalid task budget') END;
+END;
+CREATE TRIGGER company_task_budget_update BEFORE UPDATE ON company_task_budget_fixture BEGIN SELECT RAISE(ABORT,'immutable task budget'); END;
+CREATE TRIGGER company_task_budget_delete BEFORE DELETE ON company_task_budget_fixture BEGIN SELECT RAISE(ABORT,'immutable task budget'); END;
+CREATE TABLE company_task_step_fixture (
+ task_id TEXT NOT NULL,step_id TEXT NOT NULL CHECK(length(step_id) BETWEEN 1 AND 128),job_id TEXT NOT NULL UNIQUE,
+ max_units INTEGER NOT NULL CHECK(max_units BETWEEN 1 AND 2000000),
+ PRIMARY KEY(task_id,step_id)
+) STRICT;
+CREATE VIEW company_task_budget_remaining_fixture AS
+SELECT t.*,t.cap_micro_usd-COALESCE((SELECT sum(COALESCE(r.cost_micro_usd,s.max_units)) FROM company_task_step_fixture s LEFT JOIN company_expense_receipts r ON r.job_id=s.job_id WHERE s.task_id=t.task_id),0) AS remaining
+FROM company_task_budget_fixture t;
+CREATE TRIGGER company_task_step_insert BEFORE INSERT ON company_task_step_fixture BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_task_step_fixture WHERE job_id=NEW.job_id OR (task_id=NEW.task_id AND step_id=NEW.step_id))
+ OR EXISTS(SELECT 1 FROM company_expense_receipts WHERE job_id=NEW.job_id)
+ OR NOT EXISTS(SELECT 1 FROM company_task_budget_remaining_fixture t WHERE t.task_id=NEW.task_id AND t.remaining>=NEW.max_units AND (
+  (t.term_id IS NULL AND EXISTS(SELECT 1 FROM company_free_holds_fixture h WHERE h.job_id=NEW.job_id AND h.user_id=t.user_id AND h.max_units=NEW.max_units AND h.held_ms<t.deadline_ms)) OR
+  (t.term_id IS NOT NULL AND EXISTS(SELECT 1 FROM company_credit_holds h WHERE h.job_id=NEW.job_id AND h.term_id=t.term_id AND h.user_id=t.user_id AND h.max_units=NEW.max_units AND h.held_ms<t.deadline_ms))))
+ THEN RAISE(ABORT,'task budget unavailable') END;
+END;
+CREATE TRIGGER company_task_step_update BEFORE UPDATE ON company_task_step_fixture BEGIN SELECT RAISE(ABORT,'immutable task step'); END;
+CREATE TRIGGER company_task_step_delete BEFORE DELETE ON company_task_step_fixture BEGIN SELECT RAISE(ABORT,'immutable task step'); END;

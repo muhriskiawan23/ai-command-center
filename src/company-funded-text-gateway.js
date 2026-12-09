@@ -12,9 +12,11 @@ const fundingSql='SELECT CAST(cap_micro_usd AS TEXT) cap,CAST(credit_liability A
 export function runFundedTextFixture(env,args){return runFundedFixture(env,args,false);}
 // Trusted synthetic single-modality adapter only; no real provider dispatch.
 export function runFundedTypedFixture(env,args){return runFundedFixture(env,args,true);}
-async function runFundedFixture(env,{jobId,userId,termId,requirements,adapters,clock,free=false},typed){
+async function runFundedFixture(env,{jobId,userId,termId,requirements,adapters,clock,free=false,taskId,stepId},typed){
  if(env?.BOR_COMPANY_FINANCE_RUNTIME_MODE!=='isolated_synthetic_v1'||env?.[typed?'BOR_COMPANY_FUNDED_TYPED_ENABLED':'BOR_COMPANY_FUNDED_TEXT_ENABLED']!=='true')return status('disabled');
  if(free===true&&env.BOR_COMPANY_FUNDED_FREE_ENABLED!=='true')return status('disabled');
+ const task=env.BOR_COMPANY_FUNDED_TASK_REQUIRED==='true';
+ if(task?(!id(taskId)||!id(stepId)):(taskId!==undefined||stepId!==undefined))return status('blocked');
  if(typeof free!=='boolean'||(free?termId!==undefined:!id(termId))||![jobId,userId].every(id)||typeof clock!=='function'||!Array.isArray(adapters)||adapters.length>64)throw Error('invalid fixture scope');
  const now=clock(),r={...requirements,now};
  if(!Number.isSafeInteger(now)||now<0||now>253402300799998)throw Error('invalid clock');
@@ -34,6 +36,11 @@ async function runFundedFixture(env,{jobId,userId,termId,requirements,adapters,c
  });
  const db=await openCompanyFinanceFixture(env);
  const fund=await db.prepare(fundingSql).first();
+ if(task){
+  const t=await db.prepare('SELECT user_id,term_id,deadline_ms,remaining FROM company_task_budget_remaining_fixture WHERE task_id=?').bind(taskId).first();
+  if(!t||t.user_id!==userId||t.term_id!==(free?null:termId)||!Number.isSafeInteger(t.remaining)||t.remaining<=0||!Number.isSafeInteger(t.deadline_ms)||t.deadline_ms<=now||!Number.isSafeInteger(r.remainingMicroUsd)||r.remainingMicroUsd<0||!Number.isSafeInteger(r.deadlineAt))return status('blocked');
+  r.remainingMicroUsd=Math.min(r.remainingMicroUsd,t.remaining);r.deadlineAt=Math.min(r.deadlineAt,t.deadline_ms);
+ }
  let a;
  if(typed){
   // Explicit single server-selected adapter. No cross-modality fallback or
@@ -52,7 +59,7 @@ async function runFundedFixture(env,{jobId,userId,termId,requirements,adapters,c
  const term=free?{sku:'free'}:await db.prepare('SELECT sku FROM company_credit_terms WHERE term_id=? AND user_id=? AND starts_ms<=? AND ends_ms>?').bind(termId,userId,now,now).first();
  if(!['free','basic','pro'].includes(term?.sku))return status('blocked');
  try{
-  const batch=await db.batch(free?[
+  const stmts=free?[
    db.prepare("SELECT json(CASE WHEN EXISTS(SELECT 1 FROM company_funding_exposure_fixture WHERE headroom_micro_usd>=? AND overrun_micro_usd=0) AND NOT EXISTS(SELECT 1 FROM company_free_holds_fixture WHERE job_id=?) AND NOT EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=?) AND NOT EXISTS(SELECT 1 FROM company_expense_receipts WHERE job_id=?) THEN 'true' ELSE 'free reservation rejected' END) confirmed").bind(max,jobId,jobId,jobId),
    db.prepare('INSERT INTO company_free_holds_fixture VALUES(?,?,?,?,?,?)').bind(jobId,userId,now,max,a.kind,q.rateVersion),
    db.prepare("SELECT json(CASE WHEN EXISTS(SELECT 1 FROM company_free_holds_fixture WHERE job_id=? AND user_id=? AND held_ms=? AND max_units=? AND provider=? AND rate_version=?) AND EXISTS(SELECT 1 FROM company_funding_exposure_fixture WHERE overrun_micro_usd=0) THEN 'true' ELSE 'free reservation unconfirmed' END) confirmed").bind(jobId,userId,now,max,a.kind,q.rateVersion)
@@ -60,8 +67,10 @@ async function runFundedFixture(env,{jobId,userId,termId,requirements,adapters,c
    db.prepare("SELECT json(CASE WHEN EXISTS(SELECT 1 FROM company_funding_exposure_fixture WHERE headroom_micro_usd>=? AND overrun_micro_usd=0) AND NOT EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=?) AND NOT EXISTS(SELECT 1 FROM company_expense_receipts WHERE job_id=?) THEN 'true' ELSE 'reservation rejected' END) confirmed").bind(max,jobId,jobId),
    db.prepare('INSERT INTO company_credit_holds VALUES(?,?,?,?,?,?,?)').bind(jobId,termId,userId,now,max,a.kind,q.rateVersion),
    db.prepare("SELECT json(CASE WHEN EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=? AND term_id=? AND user_id=? AND held_ms=? AND max_units=? AND provider=? AND rate_version=?) AND EXISTS(SELECT 1 FROM company_funding_exposure_fixture WHERE overrun_micro_usd=0) AND EXISTS(SELECT 1 FROM company_credit_balance WHERE term_id=? AND remaining_units>=0) THEN 'true' ELSE 'reservation unconfirmed' END) confirmed").bind(jobId,termId,userId,now,max,a.kind,q.rateVersion,termId)
-  ]);
-  if(!confirmed(batch,3)||batch[0].results?.[0]?.confirmed!=='true')return status('reservation_unconfirmed');
+  ];
+  if(task)stmts.push(db.prepare('INSERT INTO company_task_step_fixture VALUES(?,?,?,?)').bind(taskId,stepId,jobId,max),db.prepare("SELECT json(CASE WHEN EXISTS(SELECT 1 FROM company_task_step_fixture WHERE task_id=? AND step_id=? AND job_id=? AND max_units=?) AND EXISTS(SELECT 1 FROM company_task_budget_remaining_fixture WHERE task_id=? AND remaining>=0) THEN 'true' ELSE 'task reservation unconfirmed' END) confirmed").bind(taskId,stepId,jobId,max,taskId));
+  const batch=await db.batch(stmts);
+  if(!confirmed(batch,task?5:3)||batch[2].results?.[0]?.confirmed!=='true'||batch[0].results?.[0]?.confirmed!=='true')return status('reservation_unconfirmed');
  }catch{return status('blocked');}
  // Once a hold exists no retry may call again, even after an ambiguous commit.
  // If deadline/clock fails here keep the hold for reconciliation, never release it blindly.
