@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,randomBytes} from 'node:crypto';
+import worker from '../src/index.js';
+import {createD1,seedSession} from './e2e/harness.js';
+const origin='https://bor.example',owner='github-agent-owner',marker='Synthetic private repository documentation.';
+const hash=x=>createHash('sha256').update(x).digest('hex');
+async function fixture(t,phase){
+ const DB=createD1();t.after(()=>DB.sqlite.close());
+ const token=seedSession(DB,{id:owner,email:'owner@example.invalid',sessionBytes:32});
+ const now=Math.floor(Date.now()/1000),replacement=randomBytes(32).toString('base64url');
+ DB.sqlite.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').run(hash(replacement),owner,now+3600,now);
+ const key=await crypto.subtle.importKey('raw',new Uint8Array(32),'AES-GCM',false,['encrypt']);
+ const iv=new Uint8Array(12),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode('synthetic-token'));
+ const encrypted=Buffer.from(iv).toString('base64url')+'.'+Buffer.from(cipher).toString('base64url');
+ DB.sqlite.prepare('INSERT INTO github_connections(user_id,github_user_id,github_login,encrypted_access_token,access_token_expires_at,connected_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(owner,101,'fixture',encrypted,now+(phase==='expiry'?30:600),now,now);
+ let revocations=0,toolRequests=0,followups=0;
+ const revoke=()=>{assert.equal(Number(DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=? AND user_id=?').run(hash(token),owner).changes),1);revocations++;};
+ const network=[];
+ const originalFetch=globalThis.fetch;t.after(()=>{globalThis.fetch=originalFetch});
+ globalThis.fetch=async (url,init)=>{
+  const u=new URL(url);assert.equal(u.origin,'https://api.github.com');
+  assert.equal(init.method,'GET');assert.equal(init.redirect,'error');
+  assert.equal(new Headers(init.headers).get('authorization'),'Bearer synthetic-token');network.push(u.pathname);
+  if(u.pathname==='/repos/fixture/repo'){
+   if(phase==='metadata')revoke();
+   return Response.json({id:42,full_name:'fixture/repo'});
+  }
+  if(u.pathname==='/repos/fixture/repo/contents/README.md'){
+   if(phase==='content')revoke();
+   return Response.json({type:'file',encoding:'base64',content:Buffer.from(marker).toString('base64')});
+  }
+  throw Error('unexpected provider call');
+ };
+ const env={DB,BOR_GITHUB_CHAT_TOOLS_ENABLED:'true',BOR_PLUGIN_TOOL_DAILY_USD_LIMIT:'0.10',
+  GITHUB_TOKEN_ENCRYPTION_KEY:'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  BOR_WEB_SEARCH_MODE:'off',URL_READER_ENABLED:'false',USAGE_SALT:'synthetic-fixture',
+  CHAT_LIMITER:{limit:async()=>({success:true})},
+  AI:{async run(_model,payload){
+   if(payload.messages.some(m=>m.role==='tool')){
+    followups++;
+    if(phase==='expiry')assert.doesNotMatch(JSON.stringify(payload.messages),/Synthetic private repository documentation/);
+    else assert.ok(JSON.stringify(payload.messages).includes(marker));
+    if(phase==='followup')revoke();
+    return {response:phase==='expiry'?'The connection requires reconnection before reading the file.':marker+' This is a bounded synthetic test response.'};
+   }
+   if(payload.tools?.length){
+    toolRequests++;
+    if(phase==='model')revoke();
+    return {tool_calls:[{id:'fixture-tool',name:'read_github_file',arguments:{repository:'fixture/repo',path:'README.md'}}]};
+   }
+   return {response:'A deterministic synthetic response with no tool request.'};
+  }}
+ };
+ const call=()=>worker.fetch(new Request(origin+'/api/chat',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'__Host-borai_session='+token},body:JSON.stringify({message:'Read my GitHub repository README.md',language:'en',agent:'coder'})}),env);
+ return {DB,call,network,counts:()=>({revocations,toolRequests,followups})};
+}
+for(const [phase,expected] of [['model',0],['metadata',1],['content',2],['followup',2]]){
+ test('actual GitHub chat agent stops on session revocation: '+phase,async t=>{
+  const f=await fixture(t,phase),r=await f.call();
+  assert.equal(r.status,401);assert.doesNotMatch(await r.text(),/Synthetic private repository documentation|synthetic-token/);
+  assert.deepEqual(f.counts(),{revocations:1,toolRequests:1,followups:phase==='followup'?1:0});
+  assert.equal(f.network.length,expected);
+  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM sessions WHERE user_id=?').get(owner).n,1);
+ });
+}
+test('authorized GitHub agent uses actual connector GETs, bounded tool context and saved answer',async t=>{
+ const f=await fixture(t,'stable'),r=await f.call();const body=await r.json();
+ assert.equal(r.status,200,JSON.stringify(body));assert.equal(body.saved,true);
+ assert.ok(body.response.includes(marker));assert.deepEqual(f.counts(),{revocations:0,toolRequests:1,followups:1});
+ assert.deepEqual(f.network,['/repos/fixture/repo','/repos/fixture/repo/contents/README.md']);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,2);
+});
+test('expiring connection does not perform implicit token refresh or repository request',async t=>{
+ const f=await fixture(t,'expiry'),r=await f.call();assert.equal(r.status,200);
+ assert.equal(f.network.length,0);assert.deepEqual(f.counts(),{revocations:0,toolRequests:1,followups:1});
+ assert.doesNotMatch(await r.text(),/synthetic-token|Synthetic private repository documentation/);
+});
