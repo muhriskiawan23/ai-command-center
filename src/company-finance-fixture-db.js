@@ -2,7 +2,7 @@ import {projectSubscriptionFinance} from './company-finance-projection-offline.j
 // Dedicated, synthetic database only. Never use this adapter for real customer data.
 export async function openCompanyFinanceFixture(env){
  const db=env?.COMPANY_FINANCE_FIXTURE_DB;
- if(env?.BOR_COMPANY_FINANCE_FIXTURE_NAME!=='bor-ai-company-finance-fixture'||!db?.prepare||!db?.batch||db===env.DB||db===env.BILLING_DB||db===env.BILLING_SHADOW_DB)throw Error('isolated binding required');
+ if(env?.BOR_COMPANY_FINANCE_FIXTURE_NAME!=='bor-ai-company-finance-fixture'||!db?.prepare||!db?.batch||db===env.DB||db===env.BILLING_DB||db===env.BILLING_SHADOW_DB||db===env.DANA_SANDBOX_DB)throw Error('isolated binding required');
  const a=await db.prepare('SELECT service,schema_version FROM company_finance_attestation WHERE id=1').first();
  if(a?.service!=='bor-company-finance-synthetic'||a.schema_version!==1)throw Error('invalid attestation');
  return db;

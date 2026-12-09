@@ -52,3 +52,12 @@ test('review routes keep authorization and account isolation; turning both flags
  assert.equal((await f.call('/admin/finance/report.csv','999999')).status,503);
  assert.equal(f.db.prepare('SELECT count(*) n FROM company_checkpoint_journal').get().n,0);
 });
+
+test('finance and DANA bindings must not alias even before attestation reads',async t=>{
+ const f=setup(t);
+ await assert.rejects(()=>openCompanyFinanceReportFixture({...f.env,DANA_SANDBOX_DB:f.adapter},'legacy'),/isolated binding required/);
+ assert.equal(f.reads(),0);
+ assert.equal((await f.call('/admin/finance','999999',{DANA_SANDBOX_DB:f.adapter})).status,503);
+ assert.equal(f.reads(),0);
+ assert.equal(await openCompanyFinanceReportFixture({...f.env,DANA_SANDBOX_DB:{}},'legacy'),f.adapter);
+});
