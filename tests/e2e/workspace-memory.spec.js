@@ -8,7 +8,11 @@ function schema(app){
  app.db.sqlite.exec(readFileSync(new URL('../../staging/core-chat-workspace-memory.sql',import.meta.url),'utf8'));
 }
 async function openMemory(page){
- if(drawerMode(page)&&!await page.locator('#sidebar').isVisible())await page.locator('#menuBtn').click();
+ if(drawerMode(page)){
+  const menu=page.locator('#menuBtn');
+  if(await menu.getAttribute('aria-expanded')!=='true')await menu.click();
+  await expect(menu).toHaveAttribute('aria-expanded','true');
+ }
  await page.locator('#sidebarMemory').click();
  await expect(page.locator('#memoryPanel')).toBeVisible();
 }
@@ -37,8 +41,14 @@ test('workspace memory UI creates an ordinary chat workspace and supports export
  await page.locator('#prompt').fill('Second greeting in same project');await page.locator('#send').click();
  await expect(page.locator('.message.assistant:not(#typing):not(.failed)')).toHaveCount(2);
  expect(JSON.stringify(app.aiCalls.at(-1))).toContain(marker);
- if(drawerMode(page))await page.locator('#menuBtn').click();
- await page.locator('#newChat').click();await openMemory(page);
+ if(drawerMode(page)){
+  const menu=page.locator('#menuBtn');
+  if(await menu.getAttribute('aria-expanded')!=='true')await menu.click();
+  await expect(menu).toHaveAttribute('aria-expanded','true');
+ }
+ await page.locator('#newChat').click();
+ if(drawerMode(page))await expect(page.locator('#menuBtn')).toHaveAttribute('aria-expanded','false');
+ await openMemory(page);
  await expect(page.locator('#workspaceMemoryStatus')).toContainText('Buka percakapan yang tersimpan');
  await expect(page.locator('#workspaceMemoryControls')).toBeHidden();await expect(page.locator('#workspaceMemoryList')).toBeEmpty();
 });
