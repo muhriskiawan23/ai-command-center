@@ -1,3 +1,4 @@
+import {projectCompanyStatements} from './company-finance-statements.js';
 // Separate, OFF-by-default admin finance candidate. Not wired to production Worker.
 // getSession MUST be the existing server-verified Google session resolver, never headers.
 // readProjection MUST be an independently attested isolated synthetic data adapter.
@@ -11,12 +12,14 @@ export function authorizeFinance({enabled,configuredOrigin,requestOrigin,path,qu
  return typeof userId==="string"&&adminIds.split(",").includes(userId)?200:403;
 }
 
-export function renderFinance(snapshot){
+export function renderFinance(snapshot,statements=null){
  const amount=(v)=>{if(typeof v!=="string"||!/^(0|[1-9]\d{0,17})$/.test(v))throw Error("invalid finance total");const n=BigInt(v);return "$"+(n/1000000n)+"."+(n%1000000n).toString().padStart(6,"0");};
  if(snapshot?.mode!=="synthetic_projection_only")throw Error("invalid projection");
+ const signedAmount=v=>v.startsWith('-')?'-'+amount(v.slice(1)):amount(v);
+ const statementHtml=statements?'<h2>Laba rugi dan posisi keuangan (jurnal uji kumulatif)</h2><section>'+[['Pendapatan diakui',statements.revenueMicroUsd],['Biaya provider',statements.providerExpenseMicroUsd],['Kontribusi sebelum biaya lain',statements.contributionBeforeOtherCostsMicroUsd],['Dana dalam clearing (bukan kas bank)',statements.paymentClearingMicroUsd],['Pendapatan diterima di muka',statements.deferredRevenueMicroUsd],['Utang provider (model uji)',statements.providerPayableMicroUsd]].map(([label,v])=>'<article>'+label+'<strong>'+signedAmount(v)+'</strong></article>').join('')+'</section><p>Arus kas dan laba bersih: belum tersedia. Tidak termasuk top-up, pajak, refund, biaya pembayaran, biaya operasional lain atau modal pemilik.</p>':'<p>Jurnal uji belum tersedia; laba rugi, posisi keuangan dan arus kas tidak dapat disimpulkan.</p>';
  const rows=[["Biaya provider Free",snapshot.freeMicroUsd],["Biaya provider Basic",snapshot.basicMicroUsd],["Biaya provider Pro",snapshot.proMicroUsd],["Dana langganan diterima (proyeksi)",snapshot.collectedMicroUsd],["Pendapatan diakui (proyeksi)",snapshot.earnedMicroUsd],["Pendapatan diterima di muka (proyeksi)",snapshot.deferredMicroUsd]];
  if(BigInt(snapshot.collectedMicroUsd)!==BigInt(snapshot.earnedMicroUsd)+BigInt(snapshot.deferredMicroUsd))throw Error("unbalanced projection");
- return '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOR AI | Admin Keuangan</title><style>body{font:16px system-ui,sans-serif;background:#101319;color:#eef2f6;max-width:1000px;margin:0 auto;padding:28px}header{border-bottom:1px solid #384252;padding-bottom:20px}small,p{color:#b9c3d1}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}article{border:1px solid #384252;border-radius:12px;padding:18px}strong{display:block;font-size:1.55rem;margin-top:12px}h2{margin-top:28px}footer{margin-top:30px}</style></head><body><header><small>BOR AI / ADMIN ONLY</small><h1>Keuangan perusahaan</h1><p>Mode pengujian — data sintetis, bukan laporan aktual. USD.</p></header><p><a style="color:#b9c3d1" href="/admin/finance/report.csv">Unduh ringkasan CSV</a> · <a style="color:#b9c3d1" href="/admin/finance/trial-balance.csv">Unduh neraca saldo jurnal uji</a></p><h2>Ringkasan</h2><section>'+rows.map(([label,v])=>'<article>'+label+'<strong>'+amount(v)+'</strong></article>').join("")+'</section><h2>Paket langganan — kandidat</h2><section><article>Basic<strong>$3.99 / 30 hari</strong><p>500 kredit</p></article><article>Pro<strong>$9.99 / 30 hari</strong><p>2.000 kredit</p></article></section><footer><p>Read-only. Belum mencakup saldo kas, pajak, refund, invoice aktual, atau laba bersih. Perubahan harga dan pembayaran tidak diaktifkan.</p></footer></body></html>';
+ return '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOR AI | Admin Keuangan</title><style>body{font:16px system-ui,sans-serif;background:#101319;color:#eef2f6;max-width:1000px;margin:0 auto;padding:28px}header{border-bottom:1px solid #384252;padding-bottom:20px}small,p{color:#b9c3d1}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}article{border:1px solid #384252;border-radius:12px;padding:18px}strong{display:block;font-size:1.55rem;margin-top:12px}h2{margin-top:28px}footer{margin-top:30px}</style></head><body><header><small>BOR AI / ADMIN ONLY</small><h1>Keuangan perusahaan</h1><p>Mode pengujian — data sintetis, bukan laporan aktual. USD.</p></header><p><a style="color:#b9c3d1" href="/admin/finance/report.csv">Unduh ringkasan CSV</a> · <a style="color:#b9c3d1" href="/admin/finance/trial-balance.csv">Unduh neraca saldo jurnal uji</a></p><h2>Ringkasan</h2><section>'+rows.map(([label,v])=>'<article>'+label+'<strong>'+amount(v)+'</strong></article>').join("")+'</section>'+statementHtml+'<h2>Paket langganan — kandidat</h2><section><article>Basic<strong>$3.99 / 30 hari</strong><p>500 kredit</p></article><article>Pro<strong>$9.99 / 30 hari</strong><p>2.000 kredit</p></article></section><footer><p>Read-only. Belum mencakup saldo kas, pajak, refund, invoice aktual, atau laba bersih. Perubahan harga dan pembayaran tidak diaktifkan.</p></footer></body></html>';
 }
 
 export async function handleCompanyFinanceAdmin(request,env,{getSession,readProjection,readTrialBalance,limitAdmin}={}){
@@ -45,7 +48,12 @@ export async function handleCompanyFinanceAdmin(request,env,{getSession,readProj
    return new Response(csv,{status:200,headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=bor-trial-balance-synthetic.csv"}});
   }
   const snapshot=await readProjection();
-  const html=renderFinance(snapshot);
+  let statements=null;
+  if(url.pathname==='/admin/finance' && typeof readTrialBalance==='function'){
+   const rows=await readTrialBalance();
+   if(rows.length) statements=projectCompanyStatements(rows);
+  }
+  const html=renderFinance(snapshot,statements);
   if(url.pathname==="/admin/finance/report.csv"){
    const fields=["freeMicroUsd","basicMicroUsd","proMicroUsd","collectedMicroUsd","earnedMicroUsd","deferredMicroUsd"];
    const csv="mode,metric,amount_micro_usd\r\n"+fields.map(k=>"synthetic_projection_only,"+k+","+snapshot[k]).join("\r\n")+"\r\n";
