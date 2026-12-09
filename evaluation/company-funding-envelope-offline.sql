@@ -11,12 +11,44 @@ CREATE TRIGGER company_funding_seed_guard BEFORE INSERT ON company_funding_envel
  OR EXISTS(SELECT 1 FROM company_credit_terms)
  OR EXISTS(SELECT 1 FROM company_topup_grant_fixture)
  OR EXISTS(SELECT 1 FROM company_credit_holds)
+ OR EXISTS(SELECT 1 FROM company_free_holds_fixture)
  OR EXISTS(SELECT 1 FROM company_expense_receipts)
  OR EXISTS(SELECT 1 FROM company_subscription_receipt_fixture)
  THEN RAISE(ABORT,'funding envelope requires fresh synthetic fixture') END;
 END;
 CREATE TRIGGER company_funding_no_update BEFORE UPDATE ON company_funding_envelope_fixture BEGIN SELECT RAISE(ABORT,'immutable funding envelope'); END;
 CREATE TRIGGER company_funding_no_delete BEFORE DELETE ON company_funding_envelope_fixture BEGIN SELECT RAISE(ABORT,'immutable funding envelope'); END;
+-- Explicit synthetic free-user daily allowance; no commercial quota activation.
+CREATE TABLE company_free_policy_fixture (
+ id INTEGER PRIMARY KEY CHECK(id=1), daily_micro_usd INTEGER NOT NULL CHECK(daily_micro_usd BETWEEN 1 AND 2000000)
+) STRICT;
+CREATE TRIGGER company_free_policy_insert BEFORE INSERT ON company_free_policy_fixture WHEN EXISTS(SELECT 1 FROM company_free_policy_fixture) BEGIN SELECT RAISE(ABORT,'immutable free policy'); END;
+CREATE TRIGGER company_free_policy_update BEFORE UPDATE ON company_free_policy_fixture BEGIN SELECT RAISE(ABORT,'immutable free policy'); END;
+CREATE TRIGGER company_free_policy_delete BEFORE DELETE ON company_free_policy_fixture BEGIN SELECT RAISE(ABORT,'immutable free policy'); END;
+CREATE TABLE company_free_holds_fixture (
+ job_id TEXT PRIMARY KEY NOT NULL CHECK(length(job_id) BETWEEN 1 AND 128),
+ user_id TEXT NOT NULL CHECK(length(user_id) BETWEEN 1 AND 128),
+ held_ms INTEGER NOT NULL CHECK(held_ms BETWEEN 0 AND 253402300799999),
+ max_units INTEGER NOT NULL CHECK(max_units BETWEEN 1 AND 2000000),
+ provider TEXT NOT NULL,rate_version TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER company_free_hold_update BEFORE UPDATE ON company_free_holds_fixture BEGIN SELECT RAISE(ABORT,'immutable free hold'); END;
+CREATE TRIGGER company_free_hold_delete BEFORE DELETE ON company_free_holds_fixture BEGIN SELECT RAISE(ABORT,'immutable free hold'); END;
+CREATE TRIGGER company_free_hold_guard BEFORE INSERT ON company_free_holds_fixture BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM company_free_holds_fixture WHERE job_id=NEW.job_id OR (user_id=NEW.user_id AND held_ms>NEW.held_ms))
+ OR EXISTS(SELECT 1 FROM company_credit_holds WHERE job_id=NEW.job_id)
+ OR EXISTS(SELECT 1 FROM company_expense_receipts WHERE job_id=NEW.job_id)
+ THEN RAISE(ABORT,'free job conflict') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_funding_exposure_fixture WHERE overrun_micro_usd=0 AND headroom_micro_usd>=NEW.max_units)
+ OR NOT EXISTS(SELECT 1 FROM company_free_policy_fixture p WHERE p.daily_micro_usd>=NEW.max_units+COALESCE((SELECT sum(COALESCE(r.cost_micro_usd,h.max_units)) FROM company_free_holds_fixture h LEFT JOIN company_expense_receipts r ON r.job_id=h.job_id WHERE h.user_id=NEW.user_id AND (h.held_ms+25200000)/86400000=(NEW.held_ms+25200000)/86400000),0))
+ THEN RAISE(ABORT,'free funding unavailable') END;
+END;
+CREATE TRIGGER company_paid_free_conflict BEFORE INSERT ON company_credit_holds WHEN EXISTS(SELECT 1 FROM company_free_holds_fixture WHERE job_id=NEW.job_id) BEGIN SELECT RAISE(ABORT,'free job conflict'); END;
+CREATE TRIGGER company_free_settlement_guard BEFORE INSERT ON company_expense_receipts
+WHEN EXISTS(SELECT 1 FROM company_free_holds_fixture WHERE job_id=NEW.job_id) BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_free_holds_fixture h WHERE h.job_id=NEW.job_id AND NEW.bucket='free' AND NEW.debit_microcredits=0 AND NEW.incurred_ms>=h.held_ms AND NEW.provider=h.provider AND NEW.rate_version=h.rate_version AND NEW.cost_micro_usd<=h.max_units)
+ THEN RAISE(ABORT,'invalid free settlement') END;
+END;
 -- Conservatively retain every issued but unconsumed credit, even expired ones.
 -- A pending paid call reserves additional exposure: its cost can be incurred
 -- without charging the customer. Actual settlement replaces that extra hold.
@@ -24,7 +56,7 @@ CREATE TRIGGER company_funding_no_delete BEFORE DELETE ON company_funding_envelo
 CREATE VIEW company_funding_exposure_fixture AS
 WITH totals AS (
  SELECT COALESCE((SELECT sum(grant_units) FROM company_credit_terms),0)+COALESCE((SELECT sum(units) FROM company_topup_grant_fixture),0)-COALESCE((SELECT sum(debit_microcredits) FROM company_expense_receipts),0) AS credit_liability,
- COALESCE((SELECT sum(h.max_units) FROM company_credit_holds h WHERE NOT EXISTS(SELECT 1 FROM company_expense_receipts r WHERE r.job_id=h.job_id)),0) AS pending_exposure,
+ COALESCE((SELECT sum(h.max_units) FROM company_credit_holds h WHERE NOT EXISTS(SELECT 1 FROM company_expense_receipts r WHERE r.job_id=h.job_id)),0)+COALESCE((SELECT sum(h.max_units) FROM company_free_holds_fixture h WHERE NOT EXISTS(SELECT 1 FROM company_expense_receipts r WHERE r.job_id=h.job_id)),0) AS pending_exposure,
  COALESCE((SELECT sum(cost_micro_usd) FROM company_expense_receipts),0) AS recorded_cost
 ), exposure AS (
  SELECT *,credit_liability+pending_exposure+recorded_cost AS committed_micro_usd FROM totals

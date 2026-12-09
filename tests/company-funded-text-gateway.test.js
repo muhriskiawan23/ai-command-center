@@ -28,3 +28,25 @@ test('ambiguous reserve response and competing jobs cannot dispatch without conf
  const f=fixture(t),orig=f.db.batch;f.db.batch=async items=>{const r=await orig(items);r[1].success=false;return r};assert.equal((await f.run()).status,'reservation_unconfirmed');assert.equal(f.exposure().pending_exposure,200000);assert.equal(f.calls(),0);f.db.batch=orig;assert.equal((await f.run()).providerInvoked,false);
  const g=fixture(t);let release;const wait=new Promise(r=>release=r);const slow=g.adapter('cheap',1000000000n,async()=>{await wait;return {id:'chatcmpl-cheap000000',model:'cheap',object:'chat.completion',usage:{prompt_tokens:50,completion_tokens:25,total_tokens:75}}});const first=g.run({adapters:[slow]});for(let i=0;i<100&&!g.calls();i++)await new Promise(r=>setImmediate(r));assert.equal(g.calls(),1);assert.equal((await g.run({jobId:'second'})).status,'blocked');release();assert.equal((await first).status,'settled');assert.equal(g.calls(),1);
 });
+test('free text shares global funding, charges zero credits and enforces per-user Jakarta day allowance',async t=>{
+ const f=fixture(t,1000000);f.raw.exec('INSERT INTO company_free_policy_fixture VALUES(1,250000)');
+ const run=(patch={},envPatch={})=>f.run({free:true,termId:undefined,userId:'free-user',...patch},{BOR_COMPANY_FUNDED_FREE_ENABLED:'true',...envPatch});
+ const cheap=f.adapter('cheap',1000000000n,()=>{assert.equal(f.exposure().pending_exposure,200000);return {id:'chatcmpl-cheap000000',model:'cheap',object:'chat.completion',usage:{prompt_tokens:50,completion_tokens:25,total_tokens:75}}});
+ assert.equal((await run({adapters:[cheap]})).status,'settled');assert.equal(f.exposure().credit_liability,500000);assert.equal(f.exposure().recorded_cost,75000);assert.equal(f.exposure().pending_exposure,0);
+ assert.equal(f.raw.prepare('SELECT debit_microcredits FROM company_expense_receipts').get().debit_microcredits,0);
+ assert.equal((await run({jobId:'second'})).status,'blocked');assert.equal((await f.run()).providerInvoked,false);
+ const boundary=61200000;const newer=f.adapter('next');newer.candidate.evidenceExpiresAt=boundary+1000;
+ assert.equal((await run({jobId:'next',clock:()=>boundary,requirements:{capability:'fast_chat',minQuality:90,remainingMicroUsd:500000,deadlineAt:boundary+900,allowAlternative:false},adapters:[newer]})).status,'settled');
+ assert.equal(f.calls(),2);assert.equal(f.exposure().recorded_cost,150000);
+});
+test('free policy is opt-in; uncertain calls reserve global and daily headroom across tiers',async t=>{
+ const f=fixture(t,800000);const free={free:true,termId:undefined,userId:'free-user'};
+ assert.equal((await f.run(free)).status,'disabled');assert.equal((await f.run(free,{BOR_COMPANY_FUNDED_FREE_ENABLED:'true'})).status,'blocked');
+ f.raw.exec('INSERT INTO company_free_policy_fixture VALUES(1,250000)');assert.throws(()=>f.raw.exec('INSERT OR REPLACE INTO company_free_policy_fixture VALUES(1,500000)'),/immutable/);
+ const a=f.adapter('cheap',1000000000n,()=>{throw Error('unknown')});assert.equal((await f.run({...free,adapters:[a]},{BOR_COMPANY_FUNDED_FREE_ENABLED:'true'})).status,'reconciliation_required');
+ assert.equal(f.exposure().pending_exposure,200000);assert.equal((await f.run({jobId:'paid'})).status,'blocked');
+ assert.equal((await f.run({...free,jobId:'another'},{BOR_COMPANY_FUNDED_FREE_ENABLED:'true'})).status,'blocked');
+ assert.throws(()=>f.raw.exec("INSERT INTO company_credit_holds VALUES('job','term','user',100,1,'openai-chat-completions','v1')"),/free job conflict/);
+ assert.throws(()=>f.raw.exec("INSERT INTO company_expense_receipts VALUES('wrong','receipt','job','free','v1',101,1,0)"),/invalid free settlement/);
+ assert.equal(f.calls(),1);
+});
