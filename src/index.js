@@ -36,7 +36,7 @@ import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
 import { readCoreMemory } from "./core/memory-bridge.js";
-import { handleChatWorkspaceMemory, readChatWorkspaceMemoryContext } from "./core/chat-workspace-memory.js";
+import { handleChatWorkspaceMemory, readChatWorkspaceMemoryContext, prepareWorkspaceMemoryWriteFence } from "./core/chat-workspace-memory.js";
 import { prepareChatSessionWriteFence } from "./core/chat-session-write.js";
 import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
 import { handleCoreChatAttemptStatus } from "./core/chat-attempt-status-route.js";
@@ -1749,11 +1749,12 @@ async function activeChatSessionHash(request, env, ownerId) {
   return token ? sessionTokenHash(env, token) : null;
 }
 
-async function persistConversation(env, user, conversationId, message, response, replaceRows = [], requestId = null, links = [], sessionHash) {
+async function persistConversation(env, user, conversationId, message, response, replaceRows = [], requestId = null, links = [], sessionHash, workspaceMemorySnapshot) {
   const now = Math.floor(Date.now() / 1000);
   const id = conversationId || crypto.randomUUID();
   const title = message.replace(/\s+/g, " ").slice(0, 72) || "Percakapan baru";
   const statements = [prepareChatSessionWriteFence(env.DB, user.id, sessionHash)];
+  if(workspaceMemorySnapshot)statements.push(prepareWorkspaceMemoryWriteFence(env.DB,user.id,conversationId,workspaceMemorySnapshot));
   const persistedLinks = redactPersistedLinks(links);
   if (replaceRows.length) {
     const latest = await env.DB.prepare("SELECT id AS rid, role FROM messages WHERE conversation_id = ? AND user_id = ? ORDER BY id DESC LIMIT 2").bind(id, user.id).all();
@@ -2295,7 +2296,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Workspace memories require independent explicit consent and a current
       // owned chat workspace. They never enter a different conversation or
       // a guest request. Legacy account memory remains unchanged.
-      let workspaceFence;
+      let workspaceFence, workspaceMemorySnapshot;
       if (env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && user && body.conversationId && env.DB) {
         try {
           const readLocal=()=>readChatWorkspaceMemoryContext({
@@ -2304,11 +2305,12 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           });
           const local=await readLocal();
           if(local.enabled && local.context){
+            workspaceMemorySnapshot=local.snapshot;
             memoryContext=[memoryContext,local.context].filter(Boolean).join("\n\n");
             workspaceFence=async()=>{
               let current;
               try{current=await readLocal();}catch{}
-              if(!current?.enabled||current.context!==local.context)throw new WorkspaceMemoryChanged();
+              if(!current?.enabled||current.context!==local.context||JSON.stringify(current.snapshot)!==JSON.stringify(workspaceMemorySnapshot))throw new WorkspaceMemoryChanged();
             };
           }
         } catch(error) { console.error("Workspace memory unavailable:",safeError(error)); }
@@ -2642,11 +2644,14 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           try {
             const sessionHash = await activeChatSessionHash(request, env, user.id);
             if (!sessionHash) throw new Error("chat_session_changed");
-            const persisted = await persistConversation(env, user, body.conversationId || null, message, result.response, replaceRows, body.requestId || null, links, sessionHash);
+            const persisted = await persistConversation(env, user, body.conversationId || null, message, result.response, replaceRows, body.requestId || null, links, sessionHash,workspaceMemorySnapshot);
             result.conversationId = persisted.conversationId;
             result.responseId = persisted.responseId;
             result.saved = true;
           } catch (error) {
+            // A failed private-context persistence batch cannot downgrade to an
+            // unguarded unsaved answer or idempotent replay.
+            if(workspaceFence)throw new WorkspaceMemoryChanged();
             if (body.requestId) {
               try {
                 const saved = await activeChatSessionHash(request, env, user.id) ? await findSavedChatRequest(env, user, body.requestId, message) : null;
