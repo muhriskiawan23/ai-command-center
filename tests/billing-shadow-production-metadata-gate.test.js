@@ -9,7 +9,7 @@ import {
 // No remote Cloudflare API, D1 SQL or deploy is invoked by this test.
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const production=JSON.parse(read('wrangler.jsonc'));
-const proof=JSON.parse(read('wrangler.duitku-sandbox.jsonc'));
+const proof=JSON.parse(read('tests/fixtures/retired-payment-proof-d1.json'));
 const stage='11111111-1111-4111-8111-111111111111';
 const shadow='22222222-2222-4222-8222-222222222222';
 const accountId='f'.repeat(32);

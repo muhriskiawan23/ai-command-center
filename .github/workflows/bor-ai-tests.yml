@@ -44,10 +44,8 @@ jobs:
       - name: Build Worker preview (no deployment)
         run: npm run preview
 
-      - name: Build isolated Duitku sandbox preview (no deployment)
-        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.duitku-sandbox.jsonc
-      - name: Build isolated billing staging preview (no deployment, disabled template)
-        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.billing-staging.jsonc
+      - name: Build isolated DANA sandbox preview (no deployment)
+        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.dana-sandbox.jsonc
 
   synthetic_chat_recovery:
     name: Synthetic journal rollback and replay (offline, no Cloudflare)

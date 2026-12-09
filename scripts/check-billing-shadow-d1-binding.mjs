@@ -106,8 +106,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const read=p=>JSON.parse(readFileSync(p,'utf8'));
     const report=auditBillingShadowBinding({
       production:read('wrangler.jsonc'),
-      stagingTemplate:read('wrangler.billing-staging.jsonc'),
-      proof:read('wrangler.duitku-sandbox.jsonc'),
+      stagingTemplate:read('tests/fixtures/retired-payment-staging-d1.json'),
+      proof:read('tests/fixtures/retired-payment-proof-d1.json'),
       candidate:read(path),
       liveStagingD1Id:process.env.BOR_BILLING_STAGING_D1_ID
     });
