@@ -2,6 +2,7 @@
 // This records a limited observation, not a receipt authorizing fulfillment.
 import {verifyDanaNotify} from './dana-snap-signature.js';
 import {buildDanaQuery} from './dana-payment-contracts.js';
+import {matchesDanaQueryClaim} from './dana-query-claim-proof.js';
 const id=(x,n=64)=>typeof x==='string'&&x.length>0&&x.length<=n&&/^[A-Za-z0-9._-]+$/.test(x);
 const validTime=x=>Number.isSafeInteger(x)&&x>=0&&x<253402275600000;
 const result=(name)=>Object.freeze({result:name,authorization:'not_granted',sandbox:true});
@@ -29,6 +30,9 @@ export function createDanaNotifyReconciler({db,transport,providerKey,merchantId,
    const claim=await db.prepare("INSERT INTO dana_sandbox_notify_queries(attempt_id,merchant_id,client_id,external_day,external_id,notice_status,provider_reference,amount_idr,claimed_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id) DO NOTHING")
      .bind(a.id,merchantId,clientId,day,externalId,notice.status,a.provider_reference,a.invoice_amount,nowMs).run();
    if(claim?.meta?.changes!==1)return result('already_claimed_review_required');
+   const savedClaim=await db.prepare("SELECT attempt_id,merchant_id,client_id,external_day,external_id,notice_status,provider_reference,amount_idr,claimed_at,state,completed_at,paid_at_ms FROM dana_sandbox_notify_queries WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=?")
+     .bind(a.id,merchantId,clientId,externalId).first();
+   if(!matchesDanaQueryClaim(savedClaim,{attempt_id:a.id,merchant_id:merchantId,client_id:clientId,external_day:day,external_id:externalId,notice_status:notice.status,provider_reference:a.provider_reference,amount_idr:a.invoice_amount,claimed_at:nowMs}))return result('claim_unverified');
   }catch{return result('claim_unverified');}
   // One automatic query per attempt in this conservative proof. Later or
   // contradictory callbacks must be reviewed, not silently accepted or reissued.

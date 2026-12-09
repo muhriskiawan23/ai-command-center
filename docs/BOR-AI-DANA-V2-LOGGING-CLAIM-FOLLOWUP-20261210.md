@@ -1,0 +1,5 @@
+# DANA V2 logging readback and query-claim follow-up
+
+Sandbox-only multipart PATCH /settings returned explicit disabled observability and redaction in the mutation response, but both subsequent GET settings and script-settings returned null or omitted observability. Version 41f41ae4-2e8f-4c69-953d-d8fc63c94fd0 retained exact script etag and V2 binding. Rolled back to pinned version 8ee59d16-8a13-45b9-bd18-b71099896346, confirmed by a subsequent deployment list. No secret installed, previews disabled, one V2 D1 binding. Do not waive logging gate. HTTP health access failed DNS resolution in current container and was inaccessible via web retrieval. No native HTTP pass claimed.
+
+Added exact durable query-claim readback before provider query, including all identity fields, amount, timestamp and initial state. Any missing or mismatching readback returns claim_unverified and sends no provider request. Full reconciliation tests added for missing readback and fabricated successful INSERT metadata; not executed in this session. Standalone exact helper test on Node v22.16.0: 3 passed, 0 failed. No provider calls or production change.

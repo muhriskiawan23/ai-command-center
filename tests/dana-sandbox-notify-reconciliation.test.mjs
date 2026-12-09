@@ -106,3 +106,16 @@ test('unverified final readback holds review even if write reports success',asyn
  assert.equal((await f.r.reconcile(request())).result,'already_claimed_review_required');
  assert.equal(f.calls(),1);
 });
+
+test('missing durable claim readback prevents provider query despite successful INSERT metadata',async t=>{
+ const f=await setup(t,{wrapDb:db=>({prepare(sql){if(sql.startsWith('SELECT attempt_id,merchant_id,client_id,external_day'))return{bind(){return{first:async()=>null};}};return db.prepare(sql);}})});
+ assert.equal((await f.r.reconcile(request())).result,'claim_unverified');
+ assert.equal(f.calls(),0);
+ assert.equal(f.sqlite.prepare('SELECT state FROM dana_sandbox_notify_queries').get().state,'claimed');
+ assert.equal((await f.r.reconcile(request())).result,'already_claimed_review_required');assert.equal(f.calls(),0);
+});
+test('fabricated successful INSERT metadata without persisted claim cannot query provider',async t=>{
+ const f=await setup(t,{wrapDb:db=>({prepare(sql){if(sql.startsWith('INSERT INTO dana_sandbox_notify_queries'))return{bind(){return{run:async()=>({meta:{changes:1}})};}};return db.prepare(sql);}})});
+ assert.equal((await f.r.reconcile(request())).result,'claim_unverified');assert.equal(f.calls(),0);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM dana_sandbox_notify_queries').get().n,0);
+});
