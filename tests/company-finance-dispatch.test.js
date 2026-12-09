@@ -21,7 +21,7 @@ test('integrated database, admin CSV and own account boundaries',async()=>{
   }
   db.prepare('INSERT INTO company_expense_receipts VALUES(?,?,?,?,?,?,?,?)').run('test','free1','job1','free','v1',60,1234,0);
   let queries=0;
-  const adapter={prepare(sql){const exec=(args)=>({async first(){queries++;return db.prepare(sql).get(...args)},async all(){queries++;return {results:db.prepare(sql).all(...args)}},async run(){queries++;return db.prepare(sql).run(...args)}});return {...exec([]),bind(...args){return exec(args)}}},async batch(stmts){db.exec('BEGIN');try{const out=[];for(const stmt of stmts)out.push(await stmt.all());db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}}};
+  const adapter={prepare(sql){const exec=(args)=>({async first(){queries++;return db.prepare(sql).get(...args)},async all(){queries++;return {success:true,results:db.prepare(sql).all(...args)}},async run(){queries++;return db.prepare(sql).run(...args)}});return {...exec([]),bind(...args){return exec(args)}}},async batch(stmts){db.exec('BEGIN');try{const out=[];for(const stmt of stmts)out.push(await stmt.all());db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}}};
   const env={BOR_COMPANY_FINANCE_RUNTIME_MODE:'isolated_synthetic_v1',BOR_COMPANY_FINANCE_FIXTURE_NAME:'bor-ai-company-finance-fixture',COMPANY_FINANCE_FIXTURE_DB:adapter,BOR_COMPANY_FINANCE_ADMIN_ENABLED:'true',BOR_COMPANY_FINANCE_ADMIN_ORIGIN:origin,BOR_COMPANY_FINANCE_ADMIN_IDS:'999999',BOR_COMPANY_CUSTOMER_OFFLINE_ENABLED:'true',BOR_COMPANY_CUSTOMER_ORIGIN:origin,CHAT_LIMITER:{limit:async()=>({success:true})}};
   const call=(path,id,patch={},headers={})=>dispatchCompanyFinance(new Request(origin+path,{headers}),{...env,...patch},{getSession:async()=>id?{id}:null,clock:()=>100});
   assert.equal((await call('/admin/finance','999999',{BOR_COMPANY_FINANCE_RUNTIME_MODE:'off'})).status,404);
@@ -46,6 +46,28 @@ test('integrated database, admin CSV and own account boundaries',async()=>{
   assert.deepEqual(await runCompanyFinanceDailyCheckpoint(env,scheduled),{enabled:false});
   assert.equal((await runCompanyFinanceDailyCheckpoint(jobEnv,scheduled)).cutoffMs,cutoff);
   await runCompanyFinanceDailyCheckpoint(jobEnv,scheduled+1);
+  // A missing trigger must roll back the next checkpoint, not certify a partial journal.
+  db.exec('DROP TRIGGER company_checkpoint_post');
+  await assert.rejects(()=>runCompanyFinanceDailyCheckpoint(jobEnv,scheduled+86400000));
+  assert.equal(db.prepare('SELECT count(*) n FROM company_finance_daily_checkpoint').get().n,1);
+  const originalBatch=adapter.batch;
+  adapter.batch=async stmts=>{
+   const result=await originalBatch(stmts);
+   result[1].success=false;
+   return result;
+  };
+  await assert.rejects(()=>runCompanyFinanceDailyCheckpoint(jobEnv,scheduled),/invalid report/);
+  assert.equal((await call('/admin/finance/report.csv','999999')).status,503);
+  adapter.batch=originalBatch;
+  // Even a successful SQL transaction must not report success on an unconfirmed transport response.
+  adapter.batch=async stmts=>{
+   const result=await originalBatch(stmts);
+   if(stmts.length===2&&result[1]?.results?.[0]?.confirmed==='true')result[0].success=false;
+   return result;
+  };
+  await assert.rejects(()=>runCompanyFinanceDailyCheckpoint(jobEnv,scheduled),/checkpoint unconfirmed/);
+  adapter.batch=originalBatch;
+  assert.equal((await runCompanyFinanceDailyCheckpoint(jobEnv,scheduled)).cutoffMs,cutoff);
   assert.equal(db.prepare('SELECT count(*) n FROM company_finance_daily_checkpoint').get().n,1);
   const checkpoint=JSON.parse(db.prepare('SELECT snapshot_json FROM company_finance_daily_checkpoint').get().snapshot_json);
   assert.equal(checkpoint.collectedMicroUsd,'13980000');assert.equal(checkpoint.dataThroughMs,cutoff-1);

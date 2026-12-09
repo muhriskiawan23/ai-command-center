@@ -26,7 +26,7 @@ export async function readFinanceFixtureReport(db,now){
   db.prepare('SELECT record_json FROM company_subscription_receipt_fixture WHERE paid_ms<=? ORDER BY paid_ms,order_id LIMIT 10001').bind(now),
   db.prepare('SELECT bucket,CAST(SUM(cost_micro_usd) AS TEXT) AS total FROM company_expense_receipts WHERE incurred_ms<=? GROUP BY bucket').bind(now)
  ]);
- if(!Array.isArray(results)||results.length!==2||!Array.isArray(results[1]?.results))throw Error('invalid report');
+ if(!Array.isArray(results)||results.length!==2||results.some(r=>r?.success!==true)||!Array.isArray(results[1]?.results))throw Error('invalid report');
  const p=projectSubscriptionFinance({records:parseRows(results[0],10000),asOfMs:now});
  const totals={free:'0',basic:'0',pro:'0'},seen=new Set();
  for(const row of results[1].results){
