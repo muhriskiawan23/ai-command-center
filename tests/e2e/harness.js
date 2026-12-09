@@ -75,7 +75,7 @@ export function seedConversation(db, { id, userId, title, updatedAt, messages = 
   for (const m of messages) db.sqlite.prepare("INSERT INTO messages (conversation_id,user_id,role,content,created_at) VALUES (?,?,?,?,?)").run(id, userId, m.role, m.content, updatedAt);
 }
 
-export async function startHarness({ port = 0, googleClientId = "test-client.apps.googleusercontent.com", aiDelayMs = 0, chatLimit = Number.MAX_SAFE_INTEGER, extraEnv = {}, studioInspectionHttps = false } = {}) {
+export async function startHarness({ port = 0, googleClientId = "test-client.apps.googleusercontent.com", aiDelayMs = 0, chatLimit = Number.MAX_SAFE_INTEGER, extraEnv = {}, studioInspectionHttps = false, workspaceMemoryHttps = false } = {}) {
   const db = createD1();
   const aiCalls = [];
   const aiModelCalls = [];
@@ -115,7 +115,8 @@ export async function startHarness({ port = 0, googleClientId = "test-client.app
       res.on("close", () => { if (!res.writableEnded) requestController.abort(); });
       // Test-only TLS termination simulation for the Studio inspection route.
       // Preserve foreign/missing Origin and never alter production Worker code.
-      const simulateTls = studioInspectionHttps && req.method === "POST" && new URL(base + req.url).pathname === "/api/core/studio/chat-evidence";
+      const tlsPath=new URL(base+req.url).pathname;
+      const simulateTls = req.method === "POST" && ((studioInspectionHttps&&tlsPath==="/api/core/studio/chat-evidence")||(workspaceMemoryHttps&&tlsPath==="/api/core/workspace/memory"));
       const workerBase = simulateTls ? base.replace(/^http:/, "https:") : base;
       const workerHeaders = new Headers(req.headers);
       if (simulateTls && workerHeaders.get("Origin") === base) workerHeaders.set("Origin", workerBase);
