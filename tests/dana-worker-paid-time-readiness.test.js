@@ -37,6 +37,11 @@ test('current schema requires a matched, in-window paid timestamp',async t=>{
  assert.throws(()=>complete.run(at+1000,expiry));
  assert.throws(()=>complete.run(at+1000,at-1));
  complete.run(at+1000,at+500);
+ assert.equal((await f.call()).status,503);
+ f.db.exec('CREATE INDEX dana_one_dispatched_attempt_per_invoice ON dana_sandbox_attempts(invoice_id)');
+ assert.equal((await f.call()).status,503);
+ f.db.exec('DROP INDEX dana_one_dispatched_attempt_per_invoice');
+ f.load('0004_single_dispatched_attempt.sql');
  const r=await f.call();assert.equal(r.status,200);assert.deepEqual(await r.json(),{ready:true,synthetic:true,paymentEnabled:false});
  assert.equal(f.db.prepare('SELECT count(*) n FROM dana_sandbox_notify_queries').get().n,1);
 });
