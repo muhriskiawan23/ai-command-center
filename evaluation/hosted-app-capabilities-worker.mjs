@@ -22,14 +22,14 @@ const token=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Arra
 const fixtureTables=['users','sessions','conversations','messages','core_workspaces','core_tasks','core_chat_workspace_memories','core_studio_reports','core_automation_schedules','daily_usage','core_chat_workspace_memory_settings','core_research_evidence','core_automation_consents','core_automation_occurrences','core_automation_consent_receipts','core_automation_consent_proposals'];
 const count=async(db,table)=>{assert(fixtureTables.includes(table),'invalid_table');return (await stmt(db,'SELECT COUNT(*) n FROM '+table).first()).n};
 function confirmed(r,n){return r?.success===true&&r.meta?.changes===n}
-export async function runScenario(db,{localContinuation=null}={}){
+export async function runScenario(db,{localContinuation=null,batchMemoryFence=false}={}){
  if(localContinuation!==null&&typeof localContinuation!=='function')throw Error('invalid_local_continuation');
  const cases=[];const pass=(ok,name)=>{assert(ok,name);cases.push(name)};
  const at=Math.floor(Date.now()/1000),keys=[token(),token()],hashes=await Promise.all(keys.map(sha256Hex));
  // Refuse any previous users/history; dedicated fresh fixture only.
  for(const t of fixtureTables)assert(await count(db,t)===0,'nonempty_fixture_'+t);
  let aiCalls=0,searchCalls=0,memorySeen=false;
- const env={DB:db,BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED:'true',BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',BOR_CORE_STUDIO_REPORT_ENABLED:'true',BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_WEB_SEARCH_MODE:'legacy',SEARCH_PROVIDER:'tavily',TAVILY_API_KEY:'synthetic-fixture-not-a-real-key',URL_READER_ENABLED:'false',USAGE_SALT:'hosted-synthetic-fixture',
+ const env={DB:db,BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED:batchMemoryFence?'true':undefined,BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED:'true',BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',BOR_CORE_STUDIO_INSPECT_ENABLED:'true',BOR_CORE_STUDIO_REPORT_ENABLED:'true',BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_WEB_SEARCH_MODE:'legacy',SEARCH_PROVIDER:'tavily',TAVILY_API_KEY:'synthetic-fixture-not-a-real-key',URL_READER_ENABLED:'false',USAGE_SALT:'hosted-synthetic-fixture',
  CHAT_LIMITER:{limit:async()=>({success:true})},SEARCH_FETCHER:async()=>{searchCalls++;return Response.json({results:[{title:'Synthetic public study',url:'https://publisher.example/research',content:'Synthetic research excerpt.',published_date:new Date().toISOString()}]})},
  AI:{async run(_model,payload){aiCalls++;if(payload.messages?.some(m=>m.role==='user'&&String(m.content).includes(marker)))memorySeen=true;
  if(payload.messages?.[0]?.content?.includes('Decide if the latest message needs a public web lookup'))return {response:JSON.stringify({search:true,category:'technology',query:question})};

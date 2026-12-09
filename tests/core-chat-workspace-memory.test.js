@@ -328,3 +328,27 @@ test('ordinary chat revocation after committed write withholds final response wi
  assert.equal(storedTurns(f).length,2);assert.equal(f.calls.length,1);
  assert.equal((await f.memory(a,undefined,replacement)).status,200);
 });
+
+// Candidate optimization: preserve every existing fence, batch its exact SQL
+// proof and original session atomically instead of rereading private content.
+test('batch memory fence prevents dispatch after consent changes at first fence',async t=>{
+ const f=fixture(t);await f.enable();await f.add();f.env.BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED='true';
+ const batch=f.DB.batch;let called=0;
+ f.DB.batch=async items=>{if(!called++)f.DB.sqlite.prepare('UPDATE core_chat_workspace_memory_settings SET enabled=0').run();return batch(items)};
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');assert.equal(f.calls.length,0);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+test('batch memory fence preserves privacy when the exact session is revoked during inference',async t=>{
+ const f=fixture(t);await f.enable();await f.add();f.env.BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED='true';
+ const run=f.env.AI.run;f.env.AI.run=async(...args)=>{const r=await run(...args);f.DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(f.token));return r};
+ const r=await f.chat(a);assert.equal(r.status,401);assert.doesNotMatch(await r.text(),/synthetic response|Prefer concise/);assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+test('batch memory fence denies stale input after item changes during inference',async t=>{
+ const f=fixture(t);await f.enable();await f.add();f.env.BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED='true';
+ const run=f.env.AI.run;f.env.AI.run=async(...args)=>{const r=await run(...args);f.DB.sqlite.prepare('UPDATE core_chat_workspace_memories SET content=?').run('A changed synthetic preference');return r};
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+test('batch memory fence fails closed on unconfirmed read result',async t=>{
+ const f=fixture(t);await f.enable();await f.add();f.env.BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED='true';
+ const batch=f.DB.batch;f.DB.batch=async items=>{const r=await batch(items);return r.map((x,i)=>i===1?{...x,success:false}:x)};
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');assert.equal(f.calls.length,0);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});

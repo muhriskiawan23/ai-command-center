@@ -40,7 +40,7 @@ import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
 import { MEMORY_MAX_ITEMS, MEMORY_MAX_CHARS, getMemoryState, setMemoryEnabled, addMemory, deleteMemory, deleteAllMemories, parseRememberCommand, buildMemoryBlock } from "./memory.js";
 import { readCoreMemory } from "./core/memory-bridge.js";
-import { handleChatWorkspaceMemory, readChatWorkspaceMemoryContext, prepareWorkspaceMemoryWriteFence } from "./core/chat-workspace-memory.js";
+import { handleChatWorkspaceMemory, readChatWorkspaceMemoryContext, prepareWorkspaceMemoryWriteFence, verifyWorkspaceMemorySnapshot } from "./core/chat-workspace-memory.js";
 import { prepareChatSessionWriteFence } from "./core/chat-session-write.js";
 import { deleteConversationWithStudioCleanup, prepareStudioCleanup } from "./core/studio-cleanup.js";
 import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
@@ -2317,15 +2317,24 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       let workspaceFence, workspaceMemorySnapshot;
       if (env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && user && body.conversationId && env.DB) {
         try {
+          let admittedMemorySessionHash;
           const readLocal=()=>readChatWorkspaceMemoryContext({
             db:env.DB,userId:user.id,conversationId:body.conversationId,
-            reauthorize:async()=>Boolean(await activeChatSessionHash(request,env,user.id))
+            reauthorize:async()=>{
+              const hash=await activeChatSessionHash(request,env,user.id);
+              if(!hash||(admittedMemorySessionHash&&hash!==admittedMemorySessionHash))return false;
+              admittedMemorySessionHash=hash;
+              return true;
+            }
           });
           const local=await readLocal();
           if(local.enabled && local.context){
             workspaceMemorySnapshot=local.snapshot;
             memoryContext=[memoryContext,local.context].filter(Boolean).join("\n\n");
             workspaceFence=async()=>{
+              if(env.BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED==='true'){
+                try{await verifyWorkspaceMemorySnapshot(env.DB,user.id,body.conversationId,admittedMemorySessionHash,workspaceMemorySnapshot);return;}catch{throw new WorkspaceMemoryChanged();}
+              }
               let current;
               try{current=await readLocal();}catch{}
               if(!current?.enabled||current.context!==local.context||JSON.stringify(current.snapshot)!==JSON.stringify(workspaceMemorySnapshot))throw new WorkspaceMemoryChanged();

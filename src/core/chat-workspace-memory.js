@@ -3,6 +3,7 @@
 import {json} from '../http.js';
 import {validateMemoryContent,buildMemoryBlock} from '../memory.js';
 import {createAutomationSessionWriteBoundary} from './automation-session.js';
+import {prepareChatSessionWriteFence} from './chat-session-write.js';
 const validId=x=>typeof x==='string'&&/^[a-zA-Z0-9-]{8,80}$/.test(x);
 const itemId=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
 const limit=30,accountLimit=300;
@@ -59,6 +60,13 @@ export function prepareWorkspaceMemoryWriteFence(db,userId,conversationId,snapsh
    AND m.created_at=json_extract(j.value,'$.created_at')))
  THEN 'null' ELSE 'workspace memory changed' END)`)
  .bind(conversationId,userId,wid,userId,userId,wid,conversationId,userId,wid,snapshot.length,encoded,userId,wid);
+}
+// Recheck the exact approved input and original session in one D1 round trip.
+// No cached authorization: this is a fresh atomic read at every existing fence.
+export async function verifyWorkspaceMemorySnapshot(db,userId,conversationId,sessionHash,snapshot){
+ const fence=()=>prepareChatSessionWriteFence(db,userId,sessionHash);
+ const result=await db.batch([fence(),prepareWorkspaceMemoryWriteFence(db,userId,conversationId,snapshot),fence()]);
+ if(!Array.isArray(result)||result.length!==3||!result.every(x=>x?.success===true&&Array.isArray(x.results)&&x.results.length===1))throw Error('workspace_memory_snapshot_unconfirmed');
 }
 function confirmed(result,max=accountLimit){
  const n=result?.meta?.changes;
