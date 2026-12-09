@@ -32,19 +32,19 @@ export function createDanaNotifyReconciler({db,transport,providerKey,merchantId,
   }catch{return result('claim_unverified');}
   // One automatic query per attempt in this conservative proof. Later or
   // contradictory callbacks must be reviewed, not silently accepted or reissued.
-  let state='review';
+  let state='review',paidAtMs=null;
   try{
    const q=await transport.execute({order,operation:'query',externalId,channelId,nowMs});
    if(q?.result==='query_candidate'&&q.authorization==='not_granted'&&q.requiresAtomicSettlement===true&&q.orderId===a.id&&q.providerReference===a.provider_reference&&q.mode===a.mode){
-    if(notice.status==='00'&&q.status==='paid_candidate')state='matched_paid_candidate';
+    if(notice.status==='00'&&q.status==='paid_candidate'&&validTime(q.paidAtMs)&&q.paidAtMs>=a.created_at&&q.paidAtMs<a.expires_at&&q.paidAtMs<=nowMs){state='matched_paid_candidate';paidAtMs=q.paidAtMs;}
     if(notice.status==='05'&&q.status==='cancelled')state='matched_cancelled';
    }
   }catch{}
   try{
    const completedAt=clock();
    if(!validTime(completedAt)||completedAt<nowMs)return result('review_required');
-   const write=await db.prepare("UPDATE dana_sandbox_notify_queries SET state=?,completed_at=? WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=? AND state='claimed'")
-     .bind(state,completedAt,a.id,merchantId,clientId,externalId).run();
+   const write=await db.prepare("UPDATE dana_sandbox_notify_queries SET state=?,completed_at=?,paid_at_ms=? WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=? AND state='claimed'")
+     .bind(state,completedAt,paidAtMs,a.id,merchantId,clientId,externalId).run();
    if(write?.meta?.changes!==1)return result('review_required');
    return result(state==='review'?'review_required':state);
   }catch{return result('review_required');}
