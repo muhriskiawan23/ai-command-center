@@ -46,6 +46,11 @@ export function createDanaNotifyReconciler({db,transport,providerKey,merchantId,
    const write=await db.prepare("UPDATE dana_sandbox_notify_queries SET state=?,completed_at=?,paid_at_ms=? WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=? AND state='claimed'")
      .bind(state,completedAt,paidAtMs,a.id,merchantId,clientId,externalId).run();
    if(write?.meta?.changes!==1)return result('review_required');
+   // Never report a matched observation from write metadata alone. Read back
+   // the exact immutable claim, scope and result before returning a candidate.
+   const saved=await db.prepare("SELECT state,notice_status,provider_reference,amount_idr,claimed_at,completed_at,paid_at_ms FROM dana_sandbox_notify_queries WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=?")
+     .bind(a.id,merchantId,clientId,externalId).first();
+   if(!saved||saved.state!==state||saved.notice_status!==notice.status||saved.provider_reference!==a.provider_reference||saved.amount_idr!==a.invoice_amount||saved.claimed_at!==nowMs||saved.completed_at!==completedAt||saved.paid_at_ms!==paidAtMs)return result('review_required');
    return result(state==='review'?'review_required':state);
   }catch{return result('review_required');}
  }});

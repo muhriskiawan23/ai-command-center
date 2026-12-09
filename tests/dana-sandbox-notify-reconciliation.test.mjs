@@ -24,16 +24,16 @@ function request(o=base,patch={},badSignature=false){
 }
 async function setup(t,{patch={},fail=false,skipBind=false,wrapDb=x=>x,externalId}={}){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec('PRAGMA foreign_keys=ON;');
- for(const f of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql'])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0004_single_dispatched_attempt.sql'])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+f,import.meta.url),'utf8'));
  t.after(()=>sqlite.close());
  const db={prepare(q){return{bind(...a){return{first:async()=>sqlite.prepare(q).get(...a)??null,run:async()=>({meta:{changes:Number(sqlite.prepare(q).run(...a).changes)}})};}};}};
  const j=createDanaOrderJournal({db,merchantId,clientId});
- await j.registerInvoice({invoiceId:'INV-A',ownerId:'OWNER-A',amountIdr:10000,expiresAtMs,nowMs});
  for(const o of [base,qr]){
-  const s={attemptId:o.orderId,invoiceId:'INV-A',ownerId:'OWNER-A',nowMs};
+  const s={attemptId:o.orderId,invoiceId:'INV-'+o.mode,ownerId:'OWNER-A',nowMs};
+  assert.equal((await j.registerInvoice({...s,amountIdr:10000,expiresAtMs})).result,'invoice_recorded');
   await j.admit({...s,order:o,externalId:'CREATE-'+o.mode,channelId});
-  await j.claimDispatch(s);
-  if(!skipBind)await j.recordCreateCandidate({...s,candidate:{result:'order_reference_candidate',orderId:o.orderId,mode:o.mode,providerReference:reference(o),requiresDurableBinding:true,authorization:'not_granted'}});
+  assert.equal((await j.claimDispatch(s)).result,'dispatch_claimed');
+  if(!skipBind)assert.equal((await j.recordCreateCandidate({...s,candidate:{result:'order_reference_candidate',orderId:o.orderId,mode:o.mode,providerReference:reference(o),requiresDurableBinding:true,authorization:'not_granted'}})).result,'reference_bound');
  }
  let calls=0,seq=0;
  const transport=createDanaSandboxTransport({merchantId,clientId,key,fetchImpl:async(url,init)=>{
@@ -96,4 +96,13 @@ test('paid timestamp before attempt or at expiry cannot become a matched observa
   const f=await setup(t,{patch:{paidTime}});assert.equal((await f.r.reconcile(request())).result,'review_required');
   assert.equal(f.sqlite.prepare('SELECT paid_at_ms FROM dana_sandbox_notify_queries').get().paid_at_ms,null);
  }
+});
+
+test('unverified final readback holds review even if write reports success',async t=>{
+ const f=await setup(t,{wrapDb:db=>({prepare(sql){if(sql.startsWith('SELECT state,notice_status'))return{bind(){return{first:async()=>null};}};return db.prepare(sql);}})});
+ assert.equal((await f.r.reconcile(request())).result,'review_required');
+ assert.equal(f.calls(),1);
+ assert.equal(f.sqlite.prepare('SELECT state FROM dana_sandbox_notify_queries').get().state,'matched_paid_candidate');
+ assert.equal((await f.r.reconcile(request())).result,'already_claimed_review_required');
+ assert.equal(f.calls(),1);
 });
