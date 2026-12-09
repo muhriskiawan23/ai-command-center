@@ -1329,6 +1329,9 @@ async function mutateWorkspaceMemory(body){
   if(!snap||workspaceMemoryBusy||!workspaceMemoryCurrent(snap.target,snap.seq))return;
   const {target,seq,data}=snap;
   workspaceMemoryBusy=true;renderWorkspaceMemory(data,target,seq);
+  // Keep the user's pending checkbox intent visible while the server verifies it.
+  if(body.action==="enable"||body.action==="disable")$("workspaceMemoryToggle").checked=body.action==="enable";
+  $("workspaceMemoryStatus").textContent="Memverifikasi perubahan…";
   const controller=new AbortController();workspaceMemoryController=controller;
   try{
     const d=await workspaceMemoryRequest(target,seq,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:controller.signal});
