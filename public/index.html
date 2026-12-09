@@ -342,7 +342,25 @@
     <div class="memory-meta"><span>Tersimpan</span><span id="memoryCount">0 / 30</span></div>
     <ul class="memory-list" id="memoryList"></ul>
     <p class="memory-empty" id="memoryEmpty">Belum ada yang tersimpan. Kamu juga bisa mengetik di chat: "Ingat bahwa aku suka kopi tanpa gula".</p>
-    <button class="memory-clear" id="memoryClearAll" type="button" hidden>Hapus semua memori</button>
+    <button class="memory-clear" id="memoryClearAll" type="button" hidden>Hapus semua memori personal</button>
+    <section id="workspaceMemorySection" hidden aria-labelledby="workspaceMemoryTitle">
+      <hr>
+      <h3 id="workspaceMemoryTitle">Memori workspace</h3>
+      <p class="memory-copy">Khusus percakapan aktif yang tersimpan. Tidak dipakai di chat lain. Memerlukan memori akun aktif dan persetujuan terpisah. Nonaktifkan untuk menghentikan penggunaan; hapus untuk menghilangkan isi dari penyimpanan memori aktif.</p>
+      <p id="workspaceMemoryStatus" class="memory-copy" role="status" aria-live="polite"></p>
+      <div id="workspaceMemoryControls" hidden>
+        <label class="memory-switch"><input type="checkbox" id="workspaceMemoryToggle"> <span>Aktifkan memori untuk chat ini</span></label>
+        <div class="memory-add"><input id="workspaceMemoryInput" type="text" maxlength="200" aria-label="Isi memori workspace" placeholder="Preferensi atau konteks proyek"><button id="workspaceMemoryAdd" type="button">Simpan</button></div>
+        <div class="memory-meta"><span>Tersimpan dalam workspace</span><span id="workspaceMemoryCount">0 / 30</span></div>
+        <ul class="memory-list" id="workspaceMemoryList"></ul>
+        <button class="memory-clear" id="workspaceMemoryClear" type="button">Hapus semua memori chat ini</button>
+        <button class="memory-clear" id="workspaceMemoryExport" type="button">Unduh salinan JSON</button>
+        <button class="memory-clear" id="workspaceMemoryRestore" type="button">Pulihkan salinan JSON ke chat ini</button>
+        <input id="workspaceMemoryFile" type="file" accept=".json,application/json" hidden>
+        <p class="memory-copy">Pemulihan hanya menambahkan isi yang belum ada. Tidak mengganti data atau mengaktifkan memori otomatis. Salinan unduhan dapat berisi informasi pribadi; simpan di tempat aman.</p>
+      </div>
+      <button class="memory-clear" id="workspaceMemoryRefresh" type="button">Muat ulang memori workspace</button>
+    </section>
   </div>
 </section>
 <script src="/checklist.js" defer></script>

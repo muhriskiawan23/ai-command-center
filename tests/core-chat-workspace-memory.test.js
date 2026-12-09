@@ -11,7 +11,7 @@ const origin='https://bor.example';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 function fixture(t,{migrate=true}={}){
  const DB=createD1();t.after(()=>DB.sqlite.close());
- DB.sqlite.exec(readFileSync(new URL('../evaluation/core-workspace-schema.sql',import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-artifact-handoff.sql','core-research-evidence.sql','core-chat-research.sql'])DB.sqlite.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
  if(migrate)DB.sqlite.exec(readFileSync(new URL('../staging/core-chat-workspace-memory.sql',import.meta.url),'utf8'));
  const token=seedSession(DB,{id:owner,email:'workspace-owner@example.invalid',sessionBytes:32});
  const otherToken=seedSession(DB,{id:other,email:'workspace-other@example.invalid',sessionBytes:32});
@@ -122,4 +122,139 @@ test('workspace memory revoked during inference withholds output and prevents sa
  f.env.AI.run=async(...args)=>{const r=await run(...args);f.DB.sqlite.prepare('UPDATE core_chat_workspace_memory_settings SET enabled=0').run();return r};
  const r=await f.chat(a);assert.equal(r.status,409);const b=await r.json();assert.equal(b.code,'workspace_memory_changed');assert.equal(b.retryable,false);
  assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+
+test('ordinary saved chat provisions workspace only on explicit opted-in enable',async t=>{
+ const f=fixture(t);f.DB.sqlite.prepare('DELETE FROM core_workspaces WHERE id=?').run('chat:'+a);
+ assert.equal((await f.memory()).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_workspaces WHERE id=?').get('chat:'+a).n,0);
+ assert.equal((await f.memory(a,{action:'enable'})).status,409);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_workspaces WHERE id=?').get('chat:'+a).n,0);
+ await f.enableAccount();assert.equal((await f.memory(a,{action:'enable'})).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT user_id FROM core_workspaces WHERE id=?').get('chat:'+a).user_id,owner);
+ assert.equal((await f.add()).status,201);
+ assert.equal((await f.request('/api/conversations/'+a,{method:'DELETE'})).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_workspaces WHERE id=?').get('chat:'+a).n,0);
+});
+test('research-response cleanup preserves opted-in workspace memory until chat deletion',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const w='chat:'+a,at=Math.floor(Date.now()/1000);
+ const mid=Number(f.DB.sqlite.prepare('INSERT INTO messages(conversation_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)').run(a,owner,'assistant','Synthetic research',at).lastInsertRowid);
+ for(const id of ['research-fixture','studio-fixture'])f.DB.sqlite.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(id,owner,w,id,at);
+ f.DB.sqlite.prepare('INSERT INTO core_chat_research VALUES(?,?,?,?,?,?,?,?)').run(mid,owner,a,w,'research-fixture','studio-fixture','artifact-fixture','a'.repeat(64));
+ f.DB.sqlite.prepare('DELETE FROM messages WHERE id=?').run(mid);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_tasks').get().n,0);
+ assert.equal((await (await f.memory()).json()).items[0].content,marker);
+ assert.equal((await f.request('/api/conversations/'+a,{method:'DELETE'})).status,200);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,0);
+ assert.deepEqual(f.DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('restore is explicit, bounded, all-or-nothing, never enables or overwrites',async t=>{
+ const f=fixture(t),items=[{content:'Project preference alpha'},{content:'Project preference beta'}];
+ const restore=(items,id=a,session=f.token)=>f.memory(id,{action:'restore',items},session);
+ assert.equal((await restore(items)).status,409);
+ await f.enable();assert.equal((await restore(items)).status,200);
+ assert.equal((await restore([{content:'New item'},items[0]])).status,409);
+ assert.equal((await restore([{content:'Valid item'},{content:'password fixture'}])).status,400);
+ assert.equal((await restore([{content:'Same item'},{content:'same item'}])).status,400);
+ assert.equal((await restore([{content:'Valid item',owner:'other'}])).status,400);
+ assert.equal((await restore(items,b)).status,409);
+ assert.equal((await restore(items,a,f.otherToken)).status,404);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,2);
+ assert.equal((await f.memory(a,{action:'disable'})).status,200);
+ assert.equal((await restore([{content:'Another preference'}])).status,409);
+ assert.equal((await f.memory(a,{action:'clear'})).status,200);
+ assert.equal((await f.memory(a,{action:'enable'})).status,200);
+ assert.equal((await restore(Array.from({length:30},(_,i)=>({content:'Restored preference '+i})))).status,200);
+ assert.equal((await restore([{content:'Over capacity'}])).status,409);
+ assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories').get().n,30);
+});
+
+test('workspace consent changes at atomic chat persistence roll back both messages',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{
+  if(!intercepted++)f.DB.sqlite.prepare('UPDATE core_chat_workspace_memory_settings SET enabled=0').run();
+  return batch(statements);
+ };
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');
+ assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+test('workspace item deletion at atomic chat persistence denies stale output',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{
+  if(!intercepted++)f.DB.sqlite.prepare('DELETE FROM core_chat_workspace_memories').run();
+  return batch(statements);
+ };
+ const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');
+ assert.equal(f.calls.length,1);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
+});
+
+test('unconfirmed private-context write envelope never discloses or automatically retries an answer',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ let batches=0;const batch=f.DB.batch;
+ f.DB.batch=async statements=>{const result=await batch(statements);batches++;return result.map((x,i)=>i===1?{...x,success:false}:x)};
+ const r=await f.chat(a);assert.equal(r.status,503);const body=await r.json();
+ assert.equal(body.code,'workspace_memory_save_unconfirmed');assert.equal(body.retryable,false);assert.equal(body.response,undefined);
+ assert.equal(f.calls.length,1);assert.equal(batches,1);
+});
+
+test('account-wide workspace capacity rejects whole restore across distinct owned chats',async t=>{
+ const f=fixture(t);await f.enable();
+ const at=Math.floor(Date.now()/1000);
+ // Fill nine other workspaces to 30 items and a tenth to 29.
+ // Seed the durable limit fixture directly, then exercise actual HTTP admission.
+ for(let i=0;i<10;i++){
+  const id='capacity-chat-'+i,wid='chat:'+id;
+  seedConversation(f.DB,{id,userId:owner,title:'Capacity fixture',updatedAt:at});
+  f.DB.sqlite.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run(wid,owner,'Capacity fixture',at);
+  f.DB.sqlite.prepare('INSERT INTO core_chat_workspace_memory_settings VALUES(?,?,?,?,?)').run(owner,wid,id,1,at);
+  for(let j=0;j<(i===9?29:30);j++)f.DB.sqlite.prepare('INSERT INTO core_chat_workspace_memories VALUES(?,?,?,?,?)').run(crypto.randomUUID(),owner,wid,'Capacity preference '+j,at);
+ }
+ const count=()=>f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_chat_workspace_memories WHERE user_id=?').get(owner).n;
+ assert.equal(count(),299);
+ const rejected=await f.memory(a,{action:'restore',items:[{content:'Restore first item'},{content:'Restore second item'}]});
+ assert.equal(rejected.status,409);assert.equal(count(),299);
+ assert.deepEqual((await (await f.memory(a)).json()).items,[]);
+ assert.equal((await f.add('Last allowed account item')).status,201);assert.equal(count(),300);
+ assert.equal((await f.memory(b,{action:'enable'})).status,200);
+ assert.equal((await f.add('Account overflow item',b)).status,409);assert.equal(count(),300);
+ assert.equal((await f.request('/api/memory/settings',{method:'PUT',body:{enabled:true},session:f.otherToken})).status,200);
+ assert.equal((await f.memory(c,{action:'enable'},f.otherToken)).status,200);
+ assert.equal((await f.memory(c,{action:'add',content:'Independent owner item'},f.otherToken)).status,201);
+ assert.equal(count(),300);
+ assert.deepEqual(f.DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('restore rechecks original session at batch execution and never partly imports',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const now=Math.floor(Date.now()/1000),replacement=randomBytes(32).toString('base64url');
+ f.DB.sqlite.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').run(hash(replacement),owner,now+3600,now);
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{if(!intercepted++)f.DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(f.token));return batch(statements)};
+ const items=[{content:'Restore fixture first item'},{content:'Restore fixture second item'}];
+ const r=await f.memory(a,{action:'restore',items});
+ assert.equal(r.status,401);assert.equal(intercepted,1);assert.doesNotMatch(await r.text(),/Restore fixture|Prefer concise/);
+ const state=await (await f.memory(a,undefined,replacement)).json();
+ assert.deepEqual(state.items.map(item=>item.content),[marker]);
+ assert.equal((await f.memory(a,{action:'restore',items},replacement)).status,200);
+ assert.equal((await (await f.memory(a,undefined,replacement)).json()).items.length,3);
+ assert.equal(f.calls.length,0);
+});
+
+test('truncated private-context receipt never reports a saved or retryable answer',async t=>{
+ const f=fixture(t);await f.enable();await f.add();
+ const batch=f.DB.batch;let calls=0;
+ f.DB.batch=async statements=>{
+  const result=await batch(statements);calls++;
+  // Simulate loss of one successful statement receipt, preserving the
+  // final assistant INSERT's apparently valid last_row_id.
+  return result.slice(1);
+ };
+ const r=await f.chat(a);assert.equal(r.status,503);const body=await r.json();
+ assert.equal(body.code,'workspace_memory_save_unconfirmed');assert.equal(body.retryable,false);
+ assert.equal(body.response,undefined);assert.equal(body.saved,undefined);
+ assert.equal(calls,1);assert.equal(f.calls.length,1);
 });
