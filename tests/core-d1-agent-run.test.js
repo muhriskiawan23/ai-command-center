@@ -363,3 +363,27 @@ test('external observation rolls back when acceptance changes during independent
  mutate=()=>f.db.prepare('UPDATE core_agent_external_claims SET acceptance_digest=?').run('f'.repeat(64));
  assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');assert.equal(evidenceCount(f),0);noFinish(f);
 });
+
+test('Agent cancellation rejects same-revision journal and outbox changes during commit',async t=>{
+ for(const sql of ["UPDATE core_task_events SET event_id='changed' WHERE revision=1","UPDATE core_task_outbox SET receipt_ref='ack' WHERE revision=1"]){
+  const f=fixture(t);f.onWrite(()=>f.db.exec(sql));
+  await assert.rejects(f.run().cancel(f.auth,{...f.target,eventId:'cancel1',expectedRevision:2}));
+  assert.equal(f.journal.read(scope).revision,2);assert.equal(f.consumed(),null);
+ }
+});
+test('interrupted Agent recovery rechecks exact approval and history before committing uncertainty',async t=>{
+ for(const sql of ["UPDATE core_task_events SET event_id='changed' WHERE revision=1","UPDATE core_action_approvals SET consumed_at=consumed_at+1"]){
+  const f=fixture(t);await f.run().start(f.auth,f.target);f.setNow(62000);
+  f.onWrite(()=>f.db.exec(sql));
+  await assert.rejects(f.run().recoverInterrupted(scope));
+  assert.equal(f.journal.read(scope).revision,3);assert.equal(f.journal.read(scope).status,'running');
+ }
+});
+test('Agent cancel or recovery rolls back when outbox publication is missing',async t=>{
+ const f=fixture(t);f.db.exec('DROP TRIGGER core_task_event_outbox');
+ await assert.rejects(f.run().cancel(f.auth,{...f.target,eventId:'cancel1',expectedRevision:2}));
+ assert.equal(f.journal.read(scope).revision,2);
+ const g=fixture(t);await g.run().start(g.auth,g.target);g.setNow(62000);g.db.exec('DROP TRIGGER core_task_event_outbox');
+ await assert.rejects(g.run().recoverInterrupted(scope));
+ assert.equal(g.journal.read(scope).revision,3);assert.equal(g.journal.read(scope).status,'running');
+});

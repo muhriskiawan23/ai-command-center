@@ -9,6 +9,7 @@ import {assertGenericJournalTask,assertSerialTaskStart} from '../src/core/task-a
 import {prepareChatSessionWriteFence} from '../src/core/chat-session-write.js';
 import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from './core-approval.js';
 import {deriveAgentEffectProof} from './core-agent-effect-proof.js';
+import {createAgentTransitionFence} from './core-d1-agent-transition-fence.js';
 import {createD1AgentMetered,agentMeteredAcceptanceDigest} from './core-d1-agent-metered.js';
 
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
@@ -53,7 +54,11 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   const allEvents=history.results.map(({revision,event_id,event_json})=>({revision,event_id,event_json}));
   return {state,head:row,allEvents,additional};
  }
- const load=async keys=>(await snapshot(keys)).state;
+ async function transitionSnapshot(keys){
+  const s=await snapshot(keys,[db.prepare('SELECT revision,receipt_ref FROM core_task_outbox WHERE '+where+' ORDER BY revision').bind(...keys)]);
+  const guard=createAgentTransitionFence(db,keys,s.head,s.allEvents,s.additional[0].results);
+  return {...s,guard};
+ }
  const fence=(sql,...args)=>db.prepare(`SELECT json(CASE WHEN EXISTS (${sql}) THEN 'null' ELSE 'agent run changed' END)`).bind(...args);
  async function commit(keys,state,eventId,event,fences=[],writes=[],afterWrites=[]){
   if(!id(eventId))throw Error('invalid_event_id');
@@ -361,27 +366,33 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   async cancel({session,sessionHash}={},target){
    const keys=keysOf(session?.id,target);
    const sessionFence=prepareChatSessionWriteFence(db,session.id,sessionHash);
-   const state=await load(keys);
+   const {state,guard}=await transitionSnapshot(keys);
    if(state.revision!==target.expectedRevision)throw Error('stale_revision');
-   const next=await commit(keys,state,target.eventId,
-    {taskId:keys[2],expectedRevision:state.revision,type:'cancel_requested'},[sessionFence]);
+   if(!state.steps.some(s=>s.capability==='agent'&&s.approvalRef!==null)||state.steps.some(s=>s.status==='running'&&s.capability!=='agent'))
+    throw Error('agent_cancel_not_admitted');
+   const event={taskId:keys[2],expectedRevision:state.revision,type:'cancel_requested'},eventId=target.eventId;
+   const next=await commit(keys,state,eventId,event,[sessionFence,...guard.before()],[],
+    [prepareChatSessionWriteFence(db,keys[0],sessionHash),...guard.after(eventId,event)]);
    return result('cancel_recorded',next);
   },
   // Trusted scheduler only, after a restart. A run past its lease has an unknown
   // external outcome: hold it for reconciliation and never start it again.
   async recoverInterrupted(scope){
    const keys=keysOf(scope?.userId,scope);
-   const state=await load(keys);
+   const {state,guard,allEvents}=await transitionSnapshot(keys);
    const step=state.steps.find(s=>s.status==='running'&&s.capability==='agent'&&s.approvalRef!==null);
    if(!step)return result('nothing_to_recover',state);
-   const {results}=await db.prepare('SELECT consumed_at FROM core_action_approvals WHERE '+where+' AND approval_id=?')
+   const {results}=await db.prepare('SELECT proposal_digest,issued_at,expires_at,consumed_at FROM core_action_approvals WHERE '+where+' AND approval_id=?')
     .bind(...keys,step.approvalRef).all();
-   const startedAt=results[0]?.consumed_at,now=clock();
-   if(!time(startedAt)||!time(now))throw Error('agent_run_evidence_unavailable');
+   const a=results[0],startedAt=a?.consumed_at,now=clock();
+   const starts=allEvents.map(e=>JSON.parse(e.event_json)).filter(e=>e.type==='start'&&e.stepId===step.id&&e.runId===step.runId&&e.admissionRef===step.admissionRef);
+   if(!hex(a?.proposal_digest)||![a.issued_at,a.expires_at,startedAt,now].every(time)||startedAt<a.issued_at||startedAt>=a.expires_at||now<startedAt||starts.length!==1)
+    throw Error('agent_run_evidence_unavailable');
    if(now-startedAt<leaseMs)return result('lease_active',state);
    const receiptRef='interrupted:'+createHash('sha256').update(JSON.stringify([...keys,step.runId])).digest('hex');
-   const next=await commit(keys,state,receiptRef,{taskId:keys[2],expectedRevision:state.revision,type:'finish',
-    stepId:step.id,runId:step.runId,receiptRef,outcome:'uncertain'});
+   const approvalGuard=()=>fence('SELECT 1 FROM core_action_approvals WHERE '+where+' AND approval_id=? AND proposal_digest=? AND issued_at=? AND expires_at=? AND consumed_at=?',...keys,step.approvalRef,a.proposal_digest,a.issued_at,a.expires_at,startedAt);
+   const event={taskId:keys[2],expectedRevision:state.revision,type:'finish',stepId:step.id,runId:step.runId,receiptRef,outcome:'uncertain'};
+   const next=await commit(keys,state,receiptRef,event,[...guard.before(),approvalGuard()],[],[...guard.after(receiptRef,event),approvalGuard()]);
    return Object.freeze({...result('reconciliation_required',next),receiptRef});
   }
  });
