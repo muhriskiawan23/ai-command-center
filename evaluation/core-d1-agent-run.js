@@ -145,9 +145,10 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    if(!time(now))throw Error('invalid_agent_run_clock');
    const approval=[...keys,approvalId,digest,now,now];
    const usable='user_id=? AND workspace_id=? AND task_id=? AND approval_id=? AND proposal_digest=? AND consumed_at IS NULL AND issued_at<=? AND expires_at>?';
-   if(externalAction(proposal.action)&&(!adapters.has(proposal.action)||proposal.admissionRef.startsWith('task-budget:')))throw Error('agent_external_not_admitted');
+   if(proposal.admissionRef.startsWith('task-budget:'))throw Error('reserved_budget_adapter_required');
+   if(externalAction(proposal.action)&&!adapters.has(proposal.action))throw Error('agent_external_not_admitted');
    const next=await commit(keys,state,target.eventId,event,
-    [sessionFence,...(externalAction(proposal.action)?[budgetFence(keys)]:[]),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
+    [sessionFence,budgetFence(keys),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
     [db.prepare('UPDATE core_action_approvals SET consumed_at=? WHERE '+usable).bind(now,...approval)]);
    return result('start_recorded',next);
   },
