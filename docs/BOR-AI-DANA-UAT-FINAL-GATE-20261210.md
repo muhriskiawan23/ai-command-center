@@ -1,0 +1,7 @@
+# UAT release-critical journal hardening — 10 Dec 2026
+
+Base ae3b49b3a18c00d34ea443daad4a6de33d875c26. Local Node 22.16.0 SQLite tests 5/5 PASS, recursive_triggers explicitly OFF. Original migration blob 165b4fa20f9547034df38d85364fd9349c2e1bf6. New SQL blob 39799080d41405ac0de51528ac983f8c9a0a1be9, test blob 5cc2b30df866248b513d99f7d8cecbf12ded2b2f. Reproduce: node --test sandbox/dana/uat/evidence-guard.test.mjs.
+
+Run singleton cannot be replaced; sequential, distinct cases require a live claimed run; successful result must match expected HTTP and response code, completion requires all five passed. SQL invariants do NOT authenticate provider responses; DB writers remain trusted. No production deployment or provider traffic.
+
+DO NOT apply this staged migration to current hosted runner: it requires the newer runner with five distinct case references (d6809d9c1d8023d51ccdb768b98e13926ea2a6a9), previously blocked deployment. Require exact runtime verification, no schedules or arm flags, empty journal, verified logging settings, and separately authorized sandbox schema update before actual UAT. Do not bypass tool security checks. No full CI for current candidate, no independently attested payment evidence, no actual UAT, no release approval. Commercial gate #606 remains OPEN/HOLD. Prior native D1 evidence in PR comment 7567449287 covers SQL-layer synthetic fixtures only. Owner need not re-enter credentials.
