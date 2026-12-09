@@ -297,3 +297,34 @@ test('unconfirmed last-turn replacement receipt never reports success or resends
  assert.equal(body.code,'chat_turn_replacement_unconfirmed');assert.equal(body.retryable,false);assert.equal(body.response,undefined);
  assert.equal(calls,1);assert.equal(f.calls.length,1);
 });
+
+function replacementSession(f){
+ const now=Math.floor(Date.now()/1000),token=randomBytes(32).toString('base64url');
+ f.DB.sqlite.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').run(hash(token),owner,now+3600,now);
+ return token;
+}
+function revokeOriginal(f){f.DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(f.token));}
+test('ordinary signed-in chat cannot disclose unsaved response after original session revoked during inference',async t=>{
+ const f=fixture(t);seedTurn(f,'Prior private prompt','Prior private answer');const replacement=replacementSession(f);
+ const run=f.env.AI.run;f.env.AI.run=async(...args)=>{const out=await run(...args);revokeOriginal(f);return out};
+ const before=storedTurns(f),r=await f.chat(a);assert.equal(r.status,401,await r.clone().text());
+ const body=await r.json();assert.equal(body.response,undefined);assert.equal(body.saved,undefined);
+ assert.deepEqual(storedTurns(f),before);assert.equal(f.calls.length,1);
+ assert.equal((await f.memory(a,undefined,replacement)).status,200);
+});
+test('ordinary chat revocation at atomic persistence refuses response despite another active session',async t=>{
+ const f=fixture(t);const replacement=replacementSession(f);const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{if(!intercepted++)revokeOriginal(f);return batch(statements)};
+ const r=await f.chat(a);assert.equal(r.status,401,await r.clone().text());
+ const body=await r.json();assert.equal(body.response,undefined);assert.equal(intercepted,1);
+ assert.equal(storedTurns(f).length,0);assert.equal(f.calls.length,1);
+ assert.equal((await f.memory(a,undefined,replacement)).status,200);
+});
+test('ordinary chat revocation after committed write withholds final response without deleting committed history',async t=>{
+ const f=fixture(t);const replacement=replacementSession(f);const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{const out=await batch(statements);if(!intercepted++)revokeOriginal(f);return out};
+ const r=await f.chat(a);assert.equal(r.status,401,await r.clone().text());
+ assert.equal((await r.json()).response,undefined);assert.equal(intercepted,1);
+ assert.equal(storedTurns(f).length,2);assert.equal(f.calls.length,1);
+ assert.equal((await f.memory(a,undefined,replacement)).status,200);
+});
