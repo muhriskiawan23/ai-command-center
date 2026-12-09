@@ -42,6 +42,12 @@ test('native scheduled probe receipt contract verifies all stages and rejects am
  const {checkScheduledEvents}=await import('./fixtures/probe-core-free-tier-native-worker.mjs');
  const f=fixture(t);let dispatches=0;
  const local={async scheduled({cron}){let noRetry=false;dispatches++;await worker.scheduled({cron,noRetry(){noRetry=true}},{DB:f.binding});return {outcome:'ok',noRetry}},fetch:()=>worker.fetch()};
- const receipts=await checkScheduledEvents(f.binding,local);assert.equal(receipts.length,8);assert.equal(dispatches,9);
+ const receipts=await checkScheduledEvents(f.binding,local);assert.equal(receipts.length,9);assert.equal(dispatches,10);
  const g=fixture(t);let failed=0;await assert.rejects(checkScheduledEvents(g.binding,{async scheduled(){failed++;return {outcome:'exceededCpu',noRetry:true}}}),/scheduled_runtime_failure/);assert.equal(failed,1);assert.equal(g.progress().stage,0);
+});
+
+test('Forge stage fails closed when prior verified Agent observation is removed',async t=>{
+ const f=fixture(t);for(let i=0;i<7;i++)assert.equal((await runFreeTierTick(cron,{DB:f.binding})).passed,true);
+ f.db.sqlite.prepare("DELETE FROM core_agent_effect_observations WHERE task_id='integrated-agent-success'").run();
+ const r=await runFreeTierTick(cron,{DB:f.binding});assert.equal(r.stage,'forge_proof');assert.equal(r.passed,false);assert.equal(r.reason,'forge_verified_agent_prerequisite');assert.equal(f.row().mode,'failed');assert.equal(f.progress().stage,7);assert.equal(await runFreeTierTick(cron,{DB:f.binding}),undefined);assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM sessions WHERE expires_at>unixepoch()').get().n,0);
 });

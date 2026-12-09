@@ -4,16 +4,17 @@ import worker from '../src/index.js';
 import {sha256Hex} from '../src/http.js';
 import {AUTOMATION_REVIEW_CRON} from '../src/core/automation-runtime.js';
 import {runHostedDurableAgentContinuation} from './hosted-durable-agent-continuation.mjs';
+import {runHostedForgeProof} from './hosted-forge-proof-continuation.mjs';
 import {CONTROL_SQL} from './hosted-app-capabilities-worker.mjs';
 export {CONTROL_SQL};
 // Complete deployed bundle identity must additionally be attested by manifest.
-export const SOURCE_ANCHOR='a381cd8df5dee7cec0209466b807d4604deab2ff';
+export const SOURCE_ANCHOR='1199cd15ad54ee1b409063db10ec69d9057c3b9b';
 export const STAGE_SQL=`CREATE TABLE hosted_app_qa_stage_progress (
  id INTEGER PRIMARY KEY CHECK(id=1), candidate TEXT NOT NULL,
- stage INTEGER NOT NULL CHECK(stage BETWEEN 0 AND 8),
+ stage INTEGER NOT NULL CHECK(stage BETWEEN 0 AND 9),
  response_id INTEGER, receipts_json TEXT NOT NULL
 );`;
-export const STAGES=Object.freeze(['memory_setup','chat_research','studio','multi_agent','automation_consent','automation_tick','durable_agent','cleanup']);
+export const STAGES=Object.freeze(['memory_setup','chat_research','studio','multi_agent','automation_consent','automation_tick','durable_agent','forge_proof','cleanup']);
 export const MAX_D1_CALLS=50;
 const origin='https://hosted-app-qa.invalid',owner='hosted-app-qa-owner',other='hosted-app-qa-other',chatId='hosted-app-qa-conversation';
 const marker='Prefer concise hosted workspace summaries';
@@ -155,6 +156,9 @@ export async function runFreeTierTick(controller,env,now=Date.now()){
     const result=await runHostedDurableAgentContinuation({db,scope:Object.freeze({userId:owner,workspaceId:stageScope}),sessionHash:hashes[0],request});
     assert(result.cases.length===12&&result.externalDispatch===false&&aiCalls===0&&searchCalls===0,'qa_agent_unconfirmed');cases.push(...result.cases);break;}
    case 7:{
+    const proof=await runHostedForgeProof({db,scope:Object.freeze({userId:owner,workspaceId:stageScope}),sessionHash:hashes[0],request});
+    assert(proof.cases.length===11&&proof.externalDispatch===false&&aiCalls===0&&searchCalls===0,'qa_forge_unconfirmed');cases.push(...proof.cases);break;}
+   case 8:{
     appEnv.BOR_CORE_STUDIO_CLEANUP_QUEUE_ENABLED='true';
     pass((await request('/api/conversations/'+chatId,'DELETE',undefined,1)).status===404,'foreign_delete_denied');
     const removed=await request('/api/conversations', 'DELETE');pass(removed.status===200,'actual_bulk_conversation_delete');
