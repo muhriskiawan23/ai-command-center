@@ -1,5 +1,6 @@
 // Offline D1 rehearsal of the approved Agent step lifecycle: start, cancel and
-// interrupted-run recovery, verified evidence, and synthetic local execution. No external dispatch, retry or runtime
+// interrupted-run recovery, verified evidence, synthetic execution and guarded
+// server-adapter dispatch rehearsal. No production adapters, automatic retry or runtime
 // wiring. D1 batch is one transaction: each fence below aborts every write when
 // its precondition changed after the snapshot was read.
 import {createHash} from 'node:crypto';
@@ -15,8 +16,18 @@ const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const digestOf=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const where='user_id=? AND workspace_id=? AND task_id=?';
 
-export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=null}={}){
+export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=null,externalAdapters=[],registry=null,authorizeExternal=null}={}){
  if(typeof clock!=='function'||!Number.isSafeInteger(leaseMs)||leaseMs<1000||(verifyEffect!==null&&typeof verifyEffect!=='function'))throw Error('invalid_agent_run_config');
+ const adapters=new Map();
+ if(!Array.isArray(externalAdapters)||externalAdapters.length>32)throw Error('invalid_agent_external_config');
+ for(const a of externalAdapters){
+  const descriptor=registry?.get?.(a?.action);
+  if(!id(a?.adapterId)||!externalAction(a?.action)||adapters.has(a.action)||typeof a?.invoke!=='function'||
+     typeof a?.verify!=='function'||typeof authorizeExternal!=='function'||descriptor?.key!==a.action||
+     descriptor.effect!=='write'||descriptor.dataClass!=='public'||descriptor.requiresApproval!==true||
+     descriptor.maxCostMicroUsd!==0||!id(descriptor.permission))throw Error('invalid_agent_external_config');
+  adapters.set(a.action,Object.freeze({adapterId:a.adapterId,permission:descriptor.permission,invoke:a.invoke,verify:a.verify}));
+ }
  function keysOf(userId,target){
   const keys=[userId,target?.workspaceId,target?.taskId];
   if(!keys.every(id))throw Error('invalid_agent_run_target');
@@ -108,7 +119,7 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   const binding=Object.freeze({scope:Object.freeze({userId:keys[0],workspaceId:keys[1],taskId:keys[2]}),
    stepId:p.stepId,action:p.action,runId:p.runId,admissionRef:p.admissionRef,approvalId,proposalDigest,targetDigest:p.targetDigest,
    actionDigest:p.actionDigest,receiptRef,expectedRevision,bindingDigest:proof.bindingDigest});
-  return {keys,p,approvalId,receiptRef,expectedRevision,owner,proof,started,binding,guards};
+  return {keys,p,approvalId,receiptRef,expectedRevision,owner,sessionHash,proof,started,binding,guards,expiresAt:row.expires_at};
  }
  const result=(status,state)=>Object.freeze({status,taskId:state.taskId,revision:state.revision,
   authorization:'not_granted',retryAllowed:false});
@@ -134,8 +145,9 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    if(!time(now))throw Error('invalid_agent_run_clock');
    const approval=[...keys,approvalId,digest,now,now];
    const usable='user_id=? AND workspace_id=? AND task_id=? AND approval_id=? AND proposal_digest=? AND consumed_at IS NULL AND issued_at<=? AND expires_at>?';
+   if(externalAction(proposal.action)&&(!adapters.has(proposal.action)||proposal.admissionRef.startsWith('task-budget:')))throw Error('agent_external_not_admitted');
    const next=await commit(keys,state,target.eventId,event,
-    [sessionFence,fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
+    [sessionFence,...(externalAction(proposal.action)?[budgetFence(keys)]:[]),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
     [db.prepare('UPDATE core_action_approvals SET consumed_at=? WHERE '+usable).bind(now,...approval)]);
    return result('start_recorded',next);
   },
@@ -143,11 +155,19 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
   // Server-configured independent read-only verifier. No caller-supplied
   // success boolean or effect bytes can enter the observation store.
   async recordVerifiedEvidence(auth,target){
-   if(!verifyEffect)throw Error('agent_effect_verifier_required');
+   if(!verifyEffect&&!externalAction(target?.proposal?.action))throw Error('agent_effect_verifier_required');
    const unavailable=()=>Object.freeze({status:'evidence_unavailable',authorization:'not_granted',retryAllowed:false});
    try{
     const s=await liveProof(auth,target);
-    const raw=await verifyEffect(s.binding);
+    const adapter=externalAction(s.p.action)?adapters.get(s.p.action):null;
+    let acceptance=null;
+    if(externalAction(s.p.action)){
+     if(!adapter||s.receiptRef!==agentExternalReceiptRef(s.p,adapter.adapterId))return unavailable();
+     const {results}=await db.prepare('SELECT acceptance_digest FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND accepted_at IS NOT NULL').bind(...s.keys,s.p.runId,s.binding.proposalDigest,adapter.adapterId,s.receiptRef).all();
+     acceptance=results[0]?.acceptance_digest;
+     if(!hex(acceptance))return unavailable();
+    }
+    const raw=adapter?await adapter.verify(Object.freeze({...s.binding,adapterId:adapter.adapterId,acceptanceDigest:acceptance})):await verifyEffect(s.binding);
     const e={verified:raw?.verified,bindingDigest:raw?.bindingDigest,receiptRef:raw?.receiptRef,
      effectDigest:raw?.effectDigest,observedAt:raw?.observedAt};
     const now=clock();
@@ -161,14 +181,55 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
     const d=agentFixtureDigests(s.p);
     const fixture=s.p.action==='agent.fixture_write'&&s.p.targetDigest===d.targetDigest&&s.p.actionDigest===d.actionDigest;
     const fixtureGuard=()=>fixture?[fence('SELECT 1 FROM core_agent_fixture_effects WHERE '+where+' AND run_id=? AND proposal_digest=? AND receipt_ref=? AND effect_digest=? AND executed_at<=?',...s.keys,s.p.runId,s.binding.proposalDigest,s.receiptRef,e.effectDigest,e.observedAt)]:[];
+    const externalGuard=()=>adapter?[fence('SELECT 1 FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND acceptance_digest=? AND accepted_at IS NOT NULL',...s.keys,s.p.runId,s.binding.proposalDigest,adapter.adapterId,s.receiptRef,acceptance)]:[];
     // No overwrite or implicit replay: even an identical duplicate is denied.
-    await db.batch([...s.guards(),...fixtureGuard(),
+    await db.batch([...s.guards(),...fixtureGuard(),...externalGuard(),
      db.prepare('INSERT INTO core_agent_effect_observations(user_id,workspace_id,task_id,run_id,approval_id,observed_revision,receipt_ref,binding_digest,effect_digest,observed_at,observation_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
       .bind(...s.keys,s.p.runId,...values),
-     ...s.guards(),...fixtureGuard(),fence('SELECT 1 FROM core_agent_effect_observations WHERE '+match,...s.keys,s.p.runId,...values)]);
+     ...(adapter?[db.prepare('UPDATE core_agent_external_claims SET observation_digest=?,observed_acceptance_digest=? WHERE '+where+' AND run_id=? AND acceptance_digest=? AND observation_digest IS NULL').bind(observationDigest,acceptance,...s.keys,s.p.runId,acceptance),
+      fence('SELECT 1 FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND observation_digest=? AND observed_acceptance_digest=? AND acceptance_digest=?',...s.keys,s.p.runId,observationDigest,acceptance,acceptance)]:[]),
+     ...s.guards(),...fixtureGuard(),...externalGuard(),fence('SELECT 1 FROM core_agent_effect_observations WHERE '+match,...s.keys,s.p.runId,...values)]);
     return Object.freeze({status:'effect_recorded',taskId:s.keys[2],revision:s.expectedRevision,stepId:s.p.stepId,
      receiptRef:s.receiptRef,observationDigest,authorization:'not_granted',retryAllowed:false});
    }catch{return unavailable();}
+  },
+  // Only an injected, server-owned, zero-cost public write adapter can run.
+  // The persistent claim is the dispatch boundary: once written, never retry,
+  // even when the process dies before calling the adapter or receiving a reply.
+  async executeExternal(auth,target){
+   const s=await liveProof(auth,target);
+   const a=adapters.get(s.p.action);
+   const targetBytes=target?.targetBytes,actionBytes=target?.actionBytes;
+   if(!a||s.receiptRef!==agentExternalReceiptRef(s.p,a.adapterId))throw Error('agent_external_not_admitted');
+   const digests=agentExternalDigests(s.p.action,a.adapterId,targetBytes,actionBytes);
+   if(digests.targetDigest!==s.p.targetDigest||digests.actionDigest!==s.p.actionDigest)throw Error('agent_external_bytes_mismatch');
+   const request=Object.freeze({...s.binding,adapterId:a.adapterId,permission:a.permission,targetBytes,actionBytes});
+   if(await authorizeExternal(request)!==true)throw Error('agent_external_permission_denied');
+   const now=clock(),deadlineAt=Math.min(s.expiresAt,s.proof.consumedAt+leaseMs,Number.MAX_SAFE_INTEGER);
+   const current=()=>{const at=clock();return auth?.session?.id===s.owner&&auth?.sessionHash===s.sessionHash&&time(at)&&at>=now&&at<deadlineAt;};
+   if(!time(now)||now<s.started||!current())throw Error('agent_external_not_admitted');
+   const claimWhere=where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND claimed_at=?';
+   const claimArgs=[...s.keys,s.p.runId,s.binding.proposalDigest,a.adapterId,s.receiptRef,now];
+   const noEvidence=()=>fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_agent_effect_observations WHERE '+where+' AND run_id=?)',...s.keys,s.p.runId);
+   const pending=()=>fence('SELECT 1 FROM core_agent_external_claims WHERE '+claimWhere+' AND acceptance_digest IS NULL AND accepted_at IS NULL',...claimArgs);
+   await db.batch([...s.guards(),noEvidence(),
+    db.prepare('INSERT INTO core_agent_external_claims(user_id,workspace_id,task_id,run_id,proposal_digest,adapter_id,receipt_ref,claimed_at) VALUES(?,?,?,?,?,?,?,?)').bind(...claimArgs),
+    ...s.guards(),noEvidence(),pending()]);
+   const unknown=()=>Object.freeze({status:'dispatch_outcome_unknown',authorization:'not_granted',retryAllowed:false});
+   try{
+    // Recheck the durable claim and session immediately before invocation.
+    // A provider cannot share the D1 transaction; cancellation after this
+    // boundary cannot guarantee revocation of a request already in flight.
+    await db.batch([...s.guards(),noEvidence(),pending()]);
+    if(!current())return unknown();
+    const raw=await a.invoke(Object.freeze({...request,idempotencyKey:s.receiptRef,deadlineAt}));
+    const acceptedAt=clock(),acceptanceDigest=raw?.acceptanceDigest;
+    if(!current()||raw?.accepted!==true||raw?.receiptRef!==s.receiptRef||!hex(acceptanceDigest)||!time(acceptedAt)||acceptedAt<now)return unknown();
+    await db.batch([...s.guards(),noEvidence(),pending(),
+     db.prepare('UPDATE core_agent_external_claims SET acceptance_digest=?,accepted_at=? WHERE '+claimWhere+' AND acceptance_digest IS NULL AND accepted_at IS NULL').bind(acceptanceDigest,acceptedAt,...claimArgs),
+     ...s.guards(),noEvidence(),fence('SELECT 1 FROM core_agent_external_claims WHERE '+claimWhere+' AND acceptance_digest=? AND accepted_at=?',...claimArgs,acceptanceDigest,acceptedAt)]);
+    return Object.freeze({status:'dispatch_acceptance_recorded',receiptRef:s.receiptRef,authorization:'not_granted',retryAllowed:false});
+   }catch{return unknown();}
   },
   // Explicit synthetic-only executor. Its sole effect is inserting a bounded
   // metadata row in the offline fixture table, in the same transaction as all
@@ -235,17 +296,20 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const evidenceValues=[approvalId,expectedRevision,receiptRef,o.binding_digest,o.effect_digest,o.observed_at,observationDigest];
    const evidencePredicate=effectWhere+' AND approval_id=? AND observed_revision=? AND receipt_ref=? AND binding_digest=? AND effect_digest=? AND observed_at=? AND observation_digest=? AND finalized_revision IS ?';
    const evidenceGuard=revision=>fence('SELECT 1 FROM core_agent_effect_observations WHERE '+evidencePredicate,...keys,p.runId,...evidenceValues,revision);
+   const adapter=externalAction(p.action)?adapters.get(p.action):null;
+   if(externalAction(p.action)&&(!adapter||receiptRef!==agentExternalReceiptRef(p,adapter.adapterId)))throw Error('agent_external_not_admitted');
+   const externalFinishGuard=()=>adapter?[fence('SELECT 1 FROM core_agent_external_claims WHERE '+where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND acceptance_digest IS NOT NULL AND accepted_at IS NOT NULL AND observation_digest=? AND observed_acceptance_digest=acceptance_digest',...keys,p.runId,agentApprovalProposalDigest(p),adapter.adapterId,receiptRef,observationDigest)]:[];
    const journalGuard=revision=>fence('SELECT 1 FROM core_task_journals WHERE '+where+' AND revision=? AND plan_json=?',...keys,revision,head.plan_json);
    const eventsGuard=rows=>historyFence(keys,'core_task_events',['revision','event_id','event_json'],rows);
    const outboxGuard=rows=>historyFence(keys,'core_task_outbox',['revision','receipt_ref'],rows);
    const event={taskId:keys[2],expectedRevision,type:'finish',stepId:p.stepId,runId:p.runId,receiptRef,outcome:'succeeded'};
    const nextRevision=expectedRevision+1;
    const next=await commit(keys,state,eventId,event,
-    [sessionFence,budgetGuard(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null)],[],
+    [sessionFence,budgetGuard(),approvalGuard(),journalGuard(expectedRevision),eventsGuard(allEvents),outboxGuard(outbox),evidenceGuard(null),...externalFinishGuard()],[],
     // Insert the finish event before updating the FK-bound observation. Check
     // both postconditions and the exact old history inside the same D1 batch.
     [db.prepare('UPDATE core_agent_effect_observations SET finalized_revision=? WHERE '+evidencePredicate).bind(nextRevision,...keys,p.runId,...evidenceValues,null),
-     prepareChatSessionWriteFence(db,keys[0],sessionHash),budgetGuard(),approvalGuard(),journalGuard(nextRevision),evidenceGuard(nextRevision),
+     prepareChatSessionWriteFence(db,keys[0],sessionHash),budgetGuard(),approvalGuard(),journalGuard(nextRevision),evidenceGuard(nextRevision),...externalFinishGuard(),
      eventsGuard([...allEvents,{revision:nextRevision,event_id:eventId,event_json:JSON.stringify(event)}]),
      outboxGuard([...outbox,{revision:nextRevision,receipt_ref:null}])]);
    return result('finish_recorded',next);
@@ -308,4 +372,19 @@ export function createD1AgentFixtureVerifier(db,{clock=Date.now}={}){
   return Object.freeze({verified:true,bindingDigest:binding.bindingDigest,receiptRef:binding.receiptRef,
    effectDigest:row.effect_digest,observedAt});
  };
+}
+
+// Only canonical, bounded byte strings supplied by a trusted server adapter.
+// No raw action/target bytes, credentials or response bodies enter D1.
+function externalAction(action){return id(action)&&action.startsWith('agent.external.')&&action.length>15;}
+export function agentExternalDigests(action,adapterId,targetBytes,actionBytes){
+ if(!externalAction(action)||!id(adapterId)||typeof targetBytes!=='string'||typeof actionBytes!=='string'||
+    !targetBytes.length||!actionBytes.length||new TextEncoder().encode(targetBytes).length>4096||new TextEncoder().encode(actionBytes).length>4096)
+  throw Error('invalid_agent_external_bytes');
+ return Object.freeze({targetDigest:digestOf(['agent-external-target-v1',adapterId,targetBytes]),
+  actionDigest:digestOf(['agent-external-action-v1',action,adapterId,actionBytes])});
+}
+export function agentExternalReceiptRef(p,adapterId){
+ if(!id(adapterId))throw Error('invalid_agent_external_adapter');
+ return 'external:'+digestOf(['agent-external-receipt-v1',agentApprovalProposalDigest(p),adapterId]);
 }

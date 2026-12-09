@@ -6,14 +6,16 @@ import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
 import {createAgentEffectInspector} from '../evaluation/core-agent-effect.js';
 import {createAgentRecoveryAudit} from '../evaluation/core-agent-recovery-audit.js';
-import {createD1AgentRun,agentFixtureDigests,agentFixtureReceiptRef,createD1AgentFixtureVerifier} from '../evaluation/core-d1-agent-run.js';
+import {createD1AgentRun,agentFixtureDigests,agentFixtureReceiptRef,createD1AgentFixtureVerifier,agentExternalDigests,agentExternalReceiptRef} from '../evaluation/core-d1-agent-run.js';
 
+import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},hash='d'.repeat(64);
-const step={id:'a',capability:'agent',action:'agent.fixture_write',dependsOn:[]};
-function fixture(t,{synthetic=false}={}){
+const globalStep={id:'a',capability:'agent',action:'agent.fixture_write',dependsOn:[]};
+function fixture(t,{synthetic=false,external=false}={}){
+ const step=external?{id:'a',capability:'agent',action:'agent.external.fixture_write',dependsOn:[]}:globalStep;
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql','core-agent-effect.sql','core-agent-fixture-effect.sql'])
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql','core-agent-effect.sql','core-agent-fixture-effect.sql','core-agent-external-claims.sql'])
   db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
  db.prepare("INSERT INTO sessions VALUES(?,'u1',4102444800)").run(hash);
  db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1);");
@@ -23,6 +25,7 @@ function fixture(t,{synthetic=false}={}){
  const proposal={...scope,stepId:'a',action:step.action,expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(journal.read(scope)),
   targetDigest:'a'.repeat(64),actionDigest:'b'.repeat(64),runId:'run1',admissionRef:'admit1'};
  if(synthetic)Object.assign(proposal,agentFixtureDigests(proposal));
+ if(external)Object.assign(proposal,agentExternalDigests(proposal.action,'fixture-adapter','target','write-marker'));
  createAgentApprovalStore(db).recordVerifiedApproval(proposal,'ap1',1000,900000);
  // Minimal D1 stand-in: a batch is one transaction.
  const statement=(sql,args=[])=>({sql,args,bind:(...a)=>statement(sql,a),all:async()=>({results:db.prepare(sql).all(...args)})});
@@ -35,7 +38,7 @@ function fixture(t,{synthetic=false}={}){
   catch(error){db.exec('ROLLBACK');throw error;}
  }};
  let now=2000;
- const run=(leaseMs=60000,verifyEffect=null)=>createD1AgentRun(d1,{clock:()=>now,leaseMs,verifyEffect});
+ const run=(leaseMs=60000,verifyEffect=null,options={})=>createD1AgentRun(d1,{clock:()=>now,leaseMs,verifyEffect,...options});
  const fixtureVerifier=createD1AgentFixtureVerifier(d1,{clock:()=>now});
  const auth={session:{id:'u1'},sessionHash:hash};
  const target={workspaceId:'w1',taskId:'t1',eventId:'start1',approvalId:'ap1',proposal};
@@ -281,5 +284,82 @@ test('concurrent synthetic D1 executions produce at most one durable effect',asy
 test('synthetic effect deletion after verification blocks D1 evidence recording',async t=>{
  const {f,target}=await syntheticRun(t);await f.run().executeFixture(f.auth,target);
  const run=f.run(60000,async b=>{const proof=await f.fixtureVerifier(b);f.db.exec('DELETE FROM core_agent_fixture_effects');return proof;});
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');assert.equal(evidenceCount(f),0);noFinish(f);
+});
+
+const externalAction='agent.external.fixture_write';
+const externalDescriptor={key:externalAction,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'fixture.in',outputSchemaId:'fixture.out',maxCostMicroUsd:0};
+function externalConfig(invoke,verify,authorizeExternal=()=>true,descriptor=externalDescriptor){
+ return {registry:createCoreRegistry([descriptor]),authorizeExternal,externalAdapters:[{action:externalAction,adapterId:'fixture-adapter',invoke,verify}]};
+}
+const claimCount=f=>f.db.prepare('SELECT count(*) n FROM core_agent_external_claims').get().n;
+async function externalRun(t,{invoke,verify,authorize,descriptor}={}){
+ const f=fixture(t,{external:true});let calls=0,observed=null;
+ const config=externalConfig(invoke??(async b=>{calls++;observed=b;return {accepted:true,receiptRef:b.receiptRef,acceptanceDigest:'c'.repeat(64)};}),
+  verify??(async b=>observed&&b.acceptanceDigest==='c'.repeat(64)?verified(b):null),authorize,descriptor);
+ const run=f.run(60000,null,config);
+ await run.start(f.auth,f.target);f.setNow(3000);
+ return {f,run,config,calls:()=>calls,target:{...writerTarget(f),receiptRef:agentExternalReceiptRef(f.proposal,'fixture-adapter'),targetBytes:'target',actionBytes:'write-marker'}};
+}
+test('external adapter is disabled by default and rejects paid or restricted descriptors',async t=>{
+ const f=fixture(t,{external:true});
+ await assert.rejects(f.run().start(f.auth,f.target),/not_admitted/);f.untouched();
+ for(const descriptor of [{...externalDescriptor,maxCostMicroUsd:1},{...externalDescriptor,dataClass:'restricted'},{...externalDescriptor,effect:'financial'}]){
+  assert.throws(()=>f.run(60000,null,externalConfig(()=>{},()=>{},()=>true,descriptor)),/invalid_agent_external_config/);
+ }
+});
+test('external claim binds exact bytes, permission, adapter and receipt before invoking',async t=>{
+ const {f,run,target,calls}=await externalRun(t);
+ await assert.rejects(run.executeExternal(f.auth,{...target,actionBytes:'changed'}),/bytes_mismatch/);
+ await assert.rejects(run.executeExternal(f.auth,{...target,receiptRef:'wrong'}),/not_admitted/);
+ assert.equal(calls(),0);assert.equal(claimCount(f),0);
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ assert.equal((await run.executeExternal(f.auth,target)).status,'dispatch_acceptance_recorded');
+ assert.equal(calls(),1);assert.equal(claimCount(f),1);assert.equal(evidenceCount(f),0);noFinish(f);
+ const proof=await run.recordVerifiedEvidence(f.auth,target);assert.equal(proof.status,'effect_recorded');
+ assert.equal((await run.finishVerified(f.auth,{...target,observationDigest:proof.observationDigest})).status,'finish_recorded');
+ assert.equal(f.journal.read(scope).status,'succeeded');
+});
+test('external permission denial or session revocation creates no claim and invokes nothing',async t=>{
+ const a=await externalRun(t,{authorize:()=>false});
+ await assert.rejects(a.run.executeExternal(a.f.auth,a.target),/permission_denied/);
+ assert.equal(claimCount(a.f),0);assert.equal(a.calls(),0);
+ const b=await externalRun(t);
+ b.f.onWrite(()=>b.f.db.exec('DELETE FROM sessions'));
+ await assert.rejects(b.run.executeExternal(b.f.auth,b.target));assert.equal(claimCount(b.f),0);assert.equal(b.calls(),0);
+});
+test('concurrent external execution claims allow at most one adapter call',async t=>{
+ const {f,run,target,calls}=await externalRun(t);
+ const out=await Promise.allSettled([run.executeExternal(f.auth,target),run.executeExternal(f.auth,target)]);
+ assert.equal(out.filter(x=>x.status==='fulfilled').length,1);assert.equal(calls(),1);assert.equal(claimCount(f),1);
+ await assert.rejects(run.executeExternal(f.auth,target));assert.equal(calls(),1);
+});
+test('lost external response never retries and lease recovery stays uncertain',async t=>{
+ let calls=0;const {f,run,target}=await externalRun(t,{invoke:async()=>{calls++;throw Error('private response lost');}});
+ const result=await run.executeExternal(f.auth,target);
+ assert.deepEqual(result,{status:'dispatch_outcome_unknown',authorization:'not_granted',retryAllowed:false});
+ assert.equal(claimCount(f),1);assert.equal(f.db.prepare('SELECT accepted_at FROM core_agent_external_claims').get().accepted_at,null);
+ await assert.rejects(run.executeExternal(f.auth,target));assert.equal(calls,1);
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ f.setNow(62000);assert.equal((await run.recoverInterrupted(scope)).status,'reconciliation_required');
+ assert.equal(f.journal.read(scope).status,'reconciliation_required');
+});
+test('external cancellation during invocation cannot record acceptance or success',async t=>{
+ let cancel;const {f,run,target}=await externalRun(t,{invoke:async b=>{await cancel();return {accepted:true,receiptRef:b.receiptRef,acceptanceDigest:'c'.repeat(64)};}});
+ cancel=()=>run.cancel(f.auth,{...f.target,eventId:'cancel1',expectedRevision:3});
+ assert.equal((await run.executeExternal(f.auth,target)).status,'dispatch_outcome_unknown');
+ assert.equal(claimCount(f),1);assert.equal(evidenceCount(f),0);assert.equal(f.journal.read(scope).status,'stopping');
+});
+test('external acceptance is not evidence and cannot bypass independent verifier',async t=>{
+ const {f,run,target}=await externalRun(t,{verify:async()=>({verified:false})});
+ assert.equal((await run.executeExternal(f.auth,target)).status,'dispatch_acceptance_recorded');
+ assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');
+ await assert.rejects(run.finishVerified(f.auth,{...target,observationDigest:'e'.repeat(64)}));
+ assert.equal(evidenceCount(f),0);noFinish(f);
+});
+test('external observation rolls back when acceptance changes during independent verification',async t=>{
+ let mutate;const {f,run,target}=await externalRun(t,{verify:async b=>{mutate();return verified(b);}});
+ await run.executeExternal(f.auth,target);
+ mutate=()=>f.db.prepare('UPDATE core_agent_external_claims SET acceptance_digest=?').run('f'.repeat(64));
  assert.equal((await run.recordVerifiedEvidence(f.auth,target)).status,'evidence_unavailable');assert.equal(evidenceCount(f),0);noFinish(f);
 });
