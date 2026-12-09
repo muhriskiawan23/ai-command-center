@@ -36,6 +36,7 @@ export async function runScenario(db){
  const request=(path,method='GET',body,actor=0)=>worker.fetch(new Request(origin+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...(actor===null?{}:{Cookie:'__Host-borai_session='+keys[actor]})},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
  const memory='/api/core/workspace/memory?conversationId='+chatId;
  const call=(action,body,actor=0)=>request('/api/core/automations/'+action,'POST',body,actor);
+ let seedConfirmed=false;
  try{
  const seeded=await db.batch([
  ...[owner,other].map(u=>stmt(db,'INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)',u,u+'@example.invalid',at,at)),
@@ -43,6 +44,7 @@ export async function runScenario(db){
  stmt(db,'INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)',chatId,owner,'Synthetic hosted application',at,at)
  ]);
  pass(seeded.length===5&&seeded.every(r=>confirmed(r,1)),'synthetic_scope_seeded');
+ seedConfirmed=true;
  pass((await request('/api/memory/settings','PUT',{enabled:true})).status===200,'account_opt_in');
  pass((await request(memory,'POST',{action:'enable'})).status===200,'workspace_opt_in');
  pass((await request(memory,'POST',{action:'add',content:marker})).status===201,'workspace_memory_written');
@@ -98,8 +100,22 @@ export async function runScenario(db){
  pass((await occurrences()).n===1&&aiCalls===prior&&searchCalls===1,'actual_tick_no_external_dispatch');
  const end=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[0],owner).run();
  pass(confirmed(end,1)&&(await request(memory)).status===401,'revoked_session_denied');
- return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations','Agent'],unproven:['BOR Forge','Durable Agent runtime'],agentScope:'multi-agent-chat-not-durable-agent-runtime',automationTickExecuted:true,automationTickScope:'synthetic-due-consent-owner-review'};
- }finally{for(let i=0;i<2;i++){const r=await stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hashes[i],[owner,other][i]).run();assert(r?.success===true,'session_cleanup_unconfirmed');}}
+ // The returned evidence is only delivered if finally verifies the cleanup.
+ return {cases,aiCalls,searchCalls,syntheticProviders:true,capabilities:['Chat','Memory','Research','Studio','Automations','Agent'],unproven:['BOR Forge','Durable Agent runtime'],agentScope:'multi-agent-chat-not-durable-agent-runtime',automationTickExecuted:true,automationTickScope:'synthetic-due-consent-owner-review',sessionCleanupVerified:true,activeScheduleCleanupVerified:true};
+ }finally{
+  // One D1 transaction: expire both exact fixture sessions, then read back their
+  // state and ensure the synthetic workspace cannot have a pending schedule.
+  // No success evidence may escape an unconfirmed cleanup or residual state.
+  const cleanup=await db.batch([
+   ...hashes.map((hash,i)=>stmt(db,'UPDATE sessions SET expires_at=? WHERE token_hash=? AND user_id=?',at-1,hash,[owner,other][i])),
+   stmt(db,'SELECT COUNT(*) n FROM sessions WHERE token_hash IN (?,?) AND expires_at>?',...hashes,at-1),
+   stmt(db,'SELECT COUNT(*) n FROM core_automation_schedules WHERE user_id=? AND workspace_id=? AND revoked=0',owner,'chat:'+chatId)
+  ]);
+  assert(Array.isArray(cleanup)&&cleanup.length===4&&cleanup.every(r=>r?.success===true),'session_cleanup_unconfirmed');
+  assert(cleanup.slice(0,2).every(r=>seedConfirmed?confirmed(r,1):[0,1].includes(r.meta?.changes)),'session_cleanup_unconfirmed');
+  assert(cleanup[2].results?.length===1&&cleanup[2].results[0].n===0,'session_cleanup_residual');
+  assert(cleanup[3].results?.length===1&&cleanup[3].results[0].n===0,'schedule_cleanup_residual');
+ }
 }
 export async function runPrivateTick(controller,env,now=Date.now()){
  // Fail closed for unexpected bindings, noncanonical cron, wrong candidate,
