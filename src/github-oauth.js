@@ -179,12 +179,33 @@ async function accessToken(connection, env) {
 // Chat tools use only the current BOR AI user's GitHub authorization. They are
 // deliberately read-only and validate every repository against the user's
 // GitHub App installations before reading its content.
+async function chatSessionIsActive(env) {
+  if (typeof env?.BOR_GITHUB_SESSION_CHECK !== "function") return true;
+  try { return (await env.BOR_GITHUB_SESSION_CHECK()) === true; } catch { return false; }
+}
+const chatSessionDenied = () => ({ error: "The GitHub chat session is no longer authorized." });
+async function chatGitHubRead(url, token, env) {
+  if (!(await chatSessionIsActive(env))) return chatSessionDenied();
+  const result = await githubJson(url, token, { method: "GET", redirect: "error" });
+  return await chatSessionIsActive(env) ? result : chatSessionDenied();
+}
 async function chatGitHubToken(user, env) {
   if (!user?.id || !env?.DB?.prepare) return { error: "Sign in to BOR AI and connect GitHub first." };
+  if (!(await chatSessionIsActive(env))) return chatSessionDenied();
   const connection = await loadConnection(user, env);
+  if (!(await chatSessionIsActive(env))) return chatSessionDenied();
   if (!connection) return { error: "Connect GitHub in BOR AI before using GitHub tools." };
   try {
-    return { token: await accessToken(connection, env) };
+    // A chat read never rotates an expiring credential when session fencing
+    // is active. Reconnect via the explicit account flow instead.
+    if (typeof env.BOR_GITHUB_SESSION_CHECK === "function" &&
+        !(connection.access_token_expires_at > Math.floor(Date.now()/1000) + 60)) {
+      return { error: "GitHub access is expiring. Reconnect GitHub before using chat tools." };
+    }
+    const token = typeof env.BOR_GITHUB_SESSION_CHECK === "function"
+      ? await decryptToken(connection.encrypted_access_token, env)
+      : await accessToken(connection, env);
+    return await chatSessionIsActive(env) ? { token } : chatSessionDenied();
   } catch {
     return { error: "GitHub access expired or could not be verified. Reconnect GitHub and try again." };
   }
@@ -194,12 +215,12 @@ async function chatGitHubContext(user, env) {
   const authenticated = await chatGitHubToken(user, env);
   if (authenticated.error) return authenticated;
   try {
-    const installations = await githubJson(GITHUB_API + "/user/installations?per_page=100", authenticated.token);
+    const installations = await chatGitHubRead(GITHUB_API + "/user/installations?per_page=100", authenticated.token, env);
     if (installations.error) return { error: installations.error };
     const repositoryPages = await Promise.all((installations.data.installations || []).slice(0, 10).map((installation) =>
-      githubJson(
+      chatGitHubRead(
         GITHUB_API + "/user/installations/" + encodeURIComponent(String(installation.id)) + "/repositories?per_page=100",
-        authenticated.token
+        authenticated.token, env
       )
     ));
     const failedPage = repositoryPages.find((result) => result.error);
@@ -355,7 +376,9 @@ export async function withForgeDraftEvidenceReader(user, env, admission, receipt
 
 export async function hasGitHubChatConnection(user, env) {
   if (!user?.id || !env?.DB?.prepare) return false;
-  return Boolean(await loadConnection(user, env));
+  if (!(await chatSessionIsActive(env))) return false;
+  const connection = await loadConnection(user, env);
+  return Boolean(connection) && await chatSessionIsActive(env);
 }
 
 export async function listGitHubRepositoriesForChat(user, env) {
@@ -378,7 +401,7 @@ async function authorizedChatRepository(user, env, fullName) {
   const context = await chatGitHubToken(user, env);
   if (context.error) return { error: context.error };
   const repoPath = fullName.split("/").map(encodeURIComponent).join("/");
-  const result = await githubJson(GITHUB_API + "/repos/" + repoPath, context.token);
+  const result = await chatGitHubRead(GITHUB_API + "/repos/" + repoPath, context.token, env);
   if (result.error || typeof result.data?.full_name !== "string") return { error: result.error || "That repository is not available to the connected GitHub App." };
   return { token: context.token, repository: result.data };
 }
@@ -396,7 +419,7 @@ export async function readGitHubFileForChat(user, env, fullName, path) {
   if (context.error) return { error: context.error };
   const repoPath = fullName.split("/").map(encodeURIComponent).join("/");
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-  const result = await githubJson(GITHUB_API + "/repos/" + repoPath + "/contents/" + encodedPath, context.token);
+  const result = await chatGitHubRead(GITHUB_API + "/repos/" + repoPath + "/contents/" + encodedPath, context.token, env);
   if (result.error) return { error: result.error };
   const file = result.data;
   if (file?.type !== "file" || typeof file.content !== "string" || file.encoding !== "base64") {
@@ -417,7 +440,7 @@ export async function listGitHubIssuesForChat(user, env, fullName) {
   const context = await authorizedChatRepository(user, env, fullName);
   if (context.error) return { error: context.error };
   const repoPath = fullName.split("/").map(encodeURIComponent).join("/");
-  const result = await githubJson(GITHUB_API + "/repos/" + repoPath + "/issues?state=open&per_page=20", context.token);
+  const result = await chatGitHubRead(GITHUB_API + "/repos/" + repoPath + "/issues?state=open&per_page=20", context.token, env);
   if (result.error) return { error: result.error };
   return {
     repository: fullName,
