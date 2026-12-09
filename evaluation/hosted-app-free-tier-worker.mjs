@@ -198,4 +198,10 @@ export async function runFreeTierTick(controller,env,now=Date.now()){
  const saved=await db.batch(writes);assert(batchOk(saved,writes.length)&&saved.slice(1).every(x=>confirmed(x,1)),'qa_stage_evidence_unconfirmed');
  return receipt;
 }
-export default {async fetch(){return new Response(null,{status:404})},async scheduled(controller,env){await runFreeTierTick(controller,env)}};
+export default {async fetch(){return new Response(null,{status:404})},async scheduled(controller,env){
+ // Require the scheduler's explicit no-retry signal before any database access.
+ // If the invocation dies after a claim, the running stage stays held.
+ if(typeof controller?.noRetry!=='function')return;
+ controller.noRetry();
+ await runFreeTierTick(controller,env);
+}};

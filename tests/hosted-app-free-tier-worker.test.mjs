@@ -30,3 +30,18 @@ test('D1 budget is enforced before exhaustion; cleanup and terminal evidence hav
  app.fetch=async function(_req,env){for(let i=0;i<60;i++)await env.DB.prepare('SELECT 1 n').first();throw Error('unreachable')};
  try{const r=await runFreeTierTick(cron,{DB:f.binding});assert.equal(r.passed,false);assert.equal(r.reason,'qa_d1_budget_exhausted');assert.ok(r.d1Calls<=50);assert.equal(f.row().mode,'failed');assert.equal(f.progress().stage,0);assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM sessions WHERE expires_at>unixepoch()').get().n,0);assert.equal(await runFreeTierTick(cron,{DB:f.binding}),undefined);}finally{app.fetch=original;}
 });
+
+test('actual scheduled handler requires noRetry before any DB access',async t=>{
+ const f=fixture(t),before=f.row();let calls=0;
+ await worker.scheduled(cron,{DB:f.binding});assert.deepEqual(f.row(),before);
+ await assert.rejects(worker.scheduled({...cron,noRetry(){throw Error('no retry unavailable')}},{DB:f.binding}),/no retry unavailable/);assert.deepEqual(f.row(),before);
+ const guarded={prepare(...args){assert.equal(calls,1);return f.binding.prepare(...args)},batch(...args){assert.equal(calls,1);return f.binding.batch(...args)}};
+ await worker.scheduled({...cron,noRetry(){calls++}},{DB:guarded});assert.equal(calls,1);assert.equal(f.progress().stage,1);assert.equal(f.row().mode,'armed');
+});
+test('native scheduled probe receipt contract verifies all stages and rejects ambiguous outcome',async t=>{
+ const {checkScheduledEvents}=await import('./fixtures/probe-core-free-tier-native-worker.mjs');
+ const f=fixture(t);let dispatches=0;
+ const local={async scheduled({cron}){let noRetry=false;dispatches++;await worker.scheduled({cron,noRetry(){noRetry=true}},{DB:f.binding});return {outcome:'ok',noRetry}},fetch:()=>worker.fetch()};
+ const receipts=await checkScheduledEvents(f.binding,local);assert.equal(receipts.length,8);assert.equal(dispatches,9);
+ const g=fixture(t);let failed=0;await assert.rejects(checkScheduledEvents(g.binding,{async scheduled(){failed++;return {outcome:'exceededCpu',noRetry:true}}}),/scheduled_runtime_failure/);assert.equal(failed,1);assert.equal(g.progress().stage,0);
+});
