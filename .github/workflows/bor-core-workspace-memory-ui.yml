@@ -1,0 +1,47 @@
+name: BOR workspace memory UI and lifecycle (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-workspace-memory-ui-20261209]
+    paths: [.github/workflows/bor-core-workspace-memory-ui.yml, src/index.js, src/core/chat-workspace-memory.js, staging/core-chat-workspace-memory.sql, public/app.js, public/index.html, tests/core-chat-workspace-memory.test.js, tests/e2e/workspace-memory.spec.js, tests/e2e/harness.js]
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: |
+          set -euo pipefail
+          git diff --exit-code d8293db5eaddb1bb6b9f8f7389d8d9fffc7e86dc HEAD -- migrations tools package.json wrangler.jsonc
+          node --check src/index.js
+          node --check public/app.js
+          node --test tests/core-chat-workspace-memory.test.js tests/core-memory-session-race.test.js tests/core-chat-research.test.js tests/core-release-isolation.test.js
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e -- workspace-memory.spec.js
