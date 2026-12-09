@@ -42,3 +42,7 @@ jobs:
       - name: Full repository regression
         if: ${{ !cancelled() }}
         run: npm test
+      - name: Install Chromium for local Agent UI regression
+        run: npx playwright install --with-deps chromium
+      - name: Agent journal to real Tasks UI (all configured viewports)
+        run: npm run test:e2e -- agent-journal.spec.js
