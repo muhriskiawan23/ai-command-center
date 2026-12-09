@@ -20,7 +20,7 @@ export async function loadPacket(directory){
  assert.equal(sha(JSON.stringify(m.modules)),m.moduleDigest);
  const seen=new Set(),modules=[];
  for(const item of m.modules){
-  assert.match(item.path,/^(src|evaluation)\/[A-Za-z0-9_./-]+\.m?js$/);assert.ok(!item.path.split('/').some(p=>p==='.'||p==='..'||p===''));assert.ok(!seen.has(item.path));seen.add(item.path);
+  assert.ok(/^(src|evaluation)\/[A-Za-z0-9_./-]+\.m?js$/.test(item.path)||['public/image-intent.js','public/media-validation.js'].includes(item.path),'module_path_denied');assert.ok(!item.path.split('/').some(p=>p==='.'||p==='..'||p===''));assert.ok(!seen.has(item.path));seen.add(item.path);
   const path=resolve(root,'modules',item.path),actual=await realpath(path);assert.equal(actual,path);assert.ok(actual.startsWith(root+sep+'modules'+sep));
   const data=await readFile(actual);assert.equal(data.length,item.bytes);assert.equal(sha(data),item.sha256);
   modules.push({type:'ESModule',path:actual,contents:data.toString('utf8')});
