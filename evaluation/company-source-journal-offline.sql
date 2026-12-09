@@ -18,8 +18,8 @@ CREATE TRIGGER company_source_journal_version_delete BEFORE DELETE ON company_so
 CREATE TABLE company_source_journal (
  source_key TEXT PRIMARY KEY NOT NULL,
  occurred_ms INTEGER NOT NULL CHECK(occurred_ms BETWEEN 0 AND 253402300799999),
- debit_account TEXT NOT NULL CHECK(debit_account IN ('1100','1120','2200','3100','5100')),
- credit_account TEXT NOT NULL CHECK(credit_account IN ('1100','1120','2200','3100','5100')),
+ debit_account TEXT NOT NULL CHECK(debit_account IN ('1100','1120','2100','2200','3100','4100','5100')),
+ credit_account TEXT NOT NULL CHECK(credit_account IN ('1100','1120','2100','2200','3100','4100','5100')),
  micro_usd INTEGER NOT NULL CHECK(micro_usd BETWEEN 1 AND 1000000000000),
  CHECK(debit_account<>credit_account)
 ) STRICT;
