@@ -1763,6 +1763,16 @@ async function persistConversation(env, user, conversationId, message, response,
         !replaceRows.includes(rows[0].rid) || !replaceRows.includes(rows[1].rid)) {
       throw new Error("Percakapan berubah. Muat ulang chat sebelum mengedit atau membuat ulang jawaban.");
     }
+    // The last-turn read above is only advisory: another tab may append or
+    // replace a turn before D1 executes this batch. Abort the whole atomic
+    // write if the exact ordered pair is no longer the latest owned pair.
+    statements.push(env.DB.prepare(`SELECT json(CASE WHEN
+      EXISTS (SELECT 1 FROM (SELECT id, role FROM messages WHERE conversation_id=? AND user_id=? ORDER BY id DESC LIMIT 1)
+        WHERE id=? AND role='assistant')
+      AND EXISTS (SELECT 1 FROM (SELECT id, role FROM messages WHERE conversation_id=? AND user_id=? ORDER BY id DESC LIMIT 1 OFFSET 1)
+        WHERE id=? AND role='user')
+      THEN 'null' ELSE 'chat turn changed' END) AS turn_fence`)
+      .bind(id,user.id,rows[0].rid,id,user.id,rows[1].rid));
     statements.push(env.DB.prepare("DELETE FROM messages WHERE id IN (?, ?) AND conversation_id = ? AND user_id = ?")
       .bind(replaceRows[0], replaceRows[1], id, user.id));
   }
@@ -1791,7 +1801,7 @@ async function persistConversation(env, user, conversationId, message, response,
     );
     batchResults = await env.DB.batch(legacyStatements);
   }
-  if(workspaceMemorySnapshot&&(!Array.isArray(batchResults)||batchResults.length!==statements.length||!batchResults.every(x=>x?.success===true)))throw Error("workspace_chat_write_unconfirmed");
+  if((workspaceMemorySnapshot||replaceRows.length)&&(!Array.isArray(batchResults)||batchResults.length!==statements.length||!batchResults.every(x=>x?.success===true)))throw Error("guarded_chat_write_unconfirmed");
   // Use the receipt from this write. A concurrent turn may already have appended another reply.
   const responseId = batchResults.at(-1)?.meta?.last_row_id;
   if (!Number.isSafeInteger(responseId) || responseId <= 0) {
@@ -2655,6 +2665,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             if(workspaceFence){
               await workspaceFence();
               return json({error:language==="id"?"Penyimpanan jawaban dengan memori workspace belum dapat dipastikan. Jangan kirim ulang otomatis.":"Workspace-memory answer persistence could not be confirmed. Do not retry automatically.",code:"workspace_memory_save_unconfirmed",retryable:false},503);
+            }
+            if(replaceRows.length){
+              if(!(await activeChatSessionHash(request,env,user.id)))return authRequiredResponse();
+              return json({error:language==="id"?"Perubahan giliran terakhir belum dapat dipastikan. Muat ulang percakapan; jangan kirim ulang otomatis.":"Last-turn replacement could not be confirmed. Reload the conversation; do not retry automatically.",code:"chat_turn_replacement_unconfirmed",retryable:false},503);
             }
             if (body.requestId) {
               try {
