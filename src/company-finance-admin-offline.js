@@ -3,7 +3,7 @@
 // readProjection MUST be an independently attested isolated synthetic data adapter.
 // This handler does not authenticate payments, mutate prices, grant credits or expose customer IDs.
 export function authorizeFinance({enabled,configuredOrigin,requestOrigin,path,query,method,origin,site,adminIds,userId}){
- if(enabled!=="true"||path!=="/admin/finance")return 404;
+ if(enabled!=="true"||!["/admin/finance","/admin/finance/report.csv"].includes(path))return 404;
  if(method!=="GET")return 405;
  if(typeof configuredOrigin!=="string"||!configuredOrigin.startsWith("https://")||requestOrigin!==configuredOrigin||query||(origin&&origin!==configuredOrigin)||(site&&site!=="same-origin"&&site!=="none"))return 403;
  if(typeof adminIds!=="string"||!/^\d{6,255}(,\d{6,255})*$/.test(adminIds))return 503;
@@ -16,7 +16,7 @@ export function renderFinance(snapshot){
  if(snapshot?.mode!=="synthetic_projection_only")throw Error("invalid projection");
  const rows=[["Biaya provider Free",snapshot.freeMicroUsd],["Biaya provider Basic",snapshot.basicMicroUsd],["Biaya provider Pro",snapshot.proMicroUsd],["Dana langganan diterima (proyeksi)",snapshot.collectedMicroUsd],["Pendapatan diakui (proyeksi)",snapshot.earnedMicroUsd],["Pendapatan diterima di muka (proyeksi)",snapshot.deferredMicroUsd]];
  if(BigInt(snapshot.collectedMicroUsd)!==BigInt(snapshot.earnedMicroUsd)+BigInt(snapshot.deferredMicroUsd))throw Error("unbalanced projection");
- return '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOR AI | Admin Keuangan</title><style>body{font:16px system-ui,sans-serif;background:#101319;color:#eef2f6;max-width:1000px;margin:0 auto;padding:28px}header{border-bottom:1px solid #384252;padding-bottom:20px}small,p{color:#b9c3d1}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}article{border:1px solid #384252;border-radius:12px;padding:18px}strong{display:block;font-size:1.55rem;margin-top:12px}h2{margin-top:28px}footer{margin-top:30px}</style></head><body><header><small>BOR AI / ADMIN ONLY</small><h1>Keuangan perusahaan</h1><p>Mode pengujian — data sintetis, bukan laporan aktual. USD.</p></header><h2>Ringkasan</h2><section>'+rows.map(([label,v])=>'<article>'+label+'<strong>'+amount(v)+'</strong></article>').join("")+'</section><h2>Paket langganan — kandidat</h2><section><article>Basic<strong>$3.99 / 30 hari</strong><p>500 kredit</p></article><article>Pro<strong>$9.99 / 30 hari</strong><p>2.000 kredit</p></article></section><footer><p>Read-only. Belum mencakup saldo kas, pajak, refund, invoice aktual, atau laba bersih. Perubahan harga dan pembayaran tidak diaktifkan.</p></footer></body></html>';
+ return '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOR AI | Admin Keuangan</title><style>body{font:16px system-ui,sans-serif;background:#101319;color:#eef2f6;max-width:1000px;margin:0 auto;padding:28px}header{border-bottom:1px solid #384252;padding-bottom:20px}small,p{color:#b9c3d1}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}article{border:1px solid #384252;border-radius:12px;padding:18px}strong{display:block;font-size:1.55rem;margin-top:12px}h2{margin-top:28px}footer{margin-top:30px}</style></head><body><header><small>BOR AI / ADMIN ONLY</small><h1>Keuangan perusahaan</h1><p>Mode pengujian — data sintetis, bukan laporan aktual. USD.</p></header><p><a style="color:#b9c3d1" href="/admin/finance/report.csv">Unduh ringkasan CSV</a></p><h2>Ringkasan</h2><section>'+rows.map(([label,v])=>'<article>'+label+'<strong>'+amount(v)+'</strong></article>').join("")+'</section><h2>Paket langganan — kandidat</h2><section><article>Basic<strong>$3.99 / 30 hari</strong><p>500 kredit</p></article><article>Pro<strong>$9.99 / 30 hari</strong><p>2.000 kredit</p></article></section><footer><p>Read-only. Belum mencakup saldo kas, pajak, refund, invoice aktual, atau laba bersih. Perubahan harga dan pembayaran tidak diaktifkan.</p></footer></body></html>';
 }
 
 export async function handleCompanyFinanceAdmin(request,env,{getSession,readProjection,limitAdmin}={}){
@@ -30,7 +30,13 @@ export async function handleCompanyFinanceAdmin(request,env,{getSession,readProj
   const user=await getSession(request,env);
   const status=authorizeFinance({...input,userId:user?.id});if(status!==200)return deny(status);
   const quota=await limitAdmin(user.id);if(quota!==true)return deny(quota===false?429:503);
-  const html=renderFinance(await readProjection());
+  const snapshot=await readProjection();
+  const html=renderFinance(snapshot);
+  if(url.pathname==="/admin/finance/report.csv"){
+   const fields=["freeMicroUsd","basicMicroUsd","proMicroUsd","collectedMicroUsd","earnedMicroUsd","deferredMicroUsd"];
+   const csv="mode,metric,amount_micro_usd\r\n"+fields.map(k=>"synthetic_projection_only,"+k+","+snapshot[k]).join("\r\n")+"\r\n";
+   return new Response(csv,{status:200,headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=bor-finance-synthetic.csv"}});
+  }
   return new Response(html,{status:200,headers:{...headers,"Content-Type":"text/html; charset=utf-8"}});
  }catch{return deny(503)}
 }
