@@ -56,15 +56,21 @@ test("controlled DNS wire regression pins public answers and blocks unsafe chang
   });
   const bound = once(socket, "listening");
   socket.bind(0, "127.0.0.1");
-  const resolver = new dns.Resolver({ timeout: 500, tries: 1 });
+  const resolvers = [];
   try {
     await bound;
-    resolver.setServers(["127.0.0.1:" + socket.address().port]);
     const request = async ({ peerIp }) => {
       peers.push(peerIp);
       return { status: 204, headers: {}, body: Buffer.alloc(0) };
     };
-    const attempt = () => fetchPinned("http://" + host + "/", { resolver, request, timeoutMs: 3000 });
+    // A fresh resolver per phase avoids c-ares negative-cache reuse across
+    // deliberately different DNS answers. Each assertion must exercise the wire.
+    const attempt = () => {
+      const resolver = new dns.Resolver({ timeout: 500, tries: 1 });
+      resolvers.push(resolver);
+      resolver.setServers(["127.0.0.1:" + socket.address().port]);
+      return fetchPinned("http://" + host + "/", { resolver, request, timeoutMs: 3000 });
+    };
     const result = await attempt();
     assert.equal(result.peerIp, "1.1.1.1");
     assert.deepEqual(peers, ["1.1.1.1"]);
@@ -85,7 +91,7 @@ test("controlled DNS wire regression pins public answers and blocks unsafe chang
     assert.ifError(fixtureError);
     console.log("Controlled loopback DNS wire evidence: public pinned; private and mixed rejected; SERVFAIL fail-closed; no target HTTP connection.");
   } finally {
-    resolver.cancel();
+    for (const resolver of resolvers) resolver.cancel();
     await new Promise((resolve) => socket.close(resolve));
   }
 });
