@@ -1,10 +1,10 @@
 // Opt-in isolated synthetic TEXT gateway. No real provider client or production authorization.
-import {openCompanyFinanceFixture} from './company-finance-fixture-db.js';
-import {createSyntheticUsageMeter} from './core/usage-cost-contract.js';
-import {planFundedModel,projectFunding} from './company-management-report.js';
-import {estimateSyntheticCreditHold} from './billing-synthetic-usage-reservations.js';
-import {parseProviderTextTokenReceipt} from './billing-provider-metering-offline.js';
-import {calculateProviderCostMicroUsd} from './credit-metering.js';
+import {openCompanyFinanceFixture} from '../src/company-finance-fixture-db.js';
+import {createSyntheticUsageMeter} from '../src/core/usage-cost-contract.js';
+import {planFundedModel,projectFunding} from '../src/company-management-report.js';
+import {estimateSyntheticCreditHold} from '../src/billing-synthetic-usage-reservations.js';
+import {parseProviderTextTokenReceipt} from '../src/billing-provider-metering-offline.js';
+import {calculateProviderCostMicroUsd} from '../src/credit-metering.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9:_-]{1,128}$/.test(x);
 const status=(s,invoked=false,extra={})=>({status:s,providerInvoked:invoked,synthetic:true,invoiceVerified:false,...extra});
 const confirmed=(r,n)=>Array.isArray(r)&&r.length===n&&r.every(x=>x?.success===true)&&r[n-1].results?.length===1&&r[n-1].results[0].confirmed==='true';

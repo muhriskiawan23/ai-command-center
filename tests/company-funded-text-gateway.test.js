@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {runFundedTextFixture,runFundedTypedFixture} from '../src/company-funded-text-gateway.js';
+import {runFundedTextFixture,runFundedTypedFixture} from '../evaluation/company-funded-text-gateway.js';
 function fixture(t,cap=800000){
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());for(const file of ['company-expense-ledger-offline.sql','company-funding-envelope-offline.sql'])raw.exec(readFileSync(new URL('../evaluation/'+file,import.meta.url),'utf8'));
  raw.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,?)').run(cap);raw.exec("INSERT INTO company_credit_terms VALUES('term','order','user','basic',0,2592000000,500000)");

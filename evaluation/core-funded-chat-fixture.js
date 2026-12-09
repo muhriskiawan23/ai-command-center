@@ -1,7 +1,7 @@
 // Isolated local QA integration of the actual chat router. No real provider binding.
 import worker from '../src/index.js';
 import {sha256Hex} from '../src/http.js';
-import {runFundedTextFixture} from '../src/company-funded-text-gateway.js';
+import {runFundedTextFixture} from './company-funded-text-gateway.js';
 const model='@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const origin='https://funded-chat-fixture.invalid';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9:_-]{1,60}$/.test(x);
