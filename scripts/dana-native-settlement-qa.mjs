@@ -34,8 +34,8 @@ const sqliteOnly=args[0]==='--sqlite-scenario-only';
 let runtime;
 if(sqliteOnly)runtime=sqliteScenario();
 else{
- const {Miniflare}=await import('miniflare');
- const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response("local QA only")}}',compatibilityDate:'2026-01-01',d1Databases:{QA:randomUUID()},d1Persist:false});
+ const {Miniflare,convertV4MiniflareOptions}=await import('miniflare');
+ const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:'export default {fetch(){return new Response("local QA only")}}',compatibilityDate:'2026-01-01',d1Databases:{QA:randomUUID()},d1Persist:false}));
  try{runtime={db:await mf.getD1Database('QA'),close:()=>mf.dispose()}}catch(e){await mf.dispose();throw e}
 }
 try{
