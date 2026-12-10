@@ -58,7 +58,10 @@ export async function openCompanyFinanceReportFixture(env,mode){
  if(env?.BOR_COMPANY_FINANCE_RUNTIME_MODE!=='isolated_synthetic_v1'||(!review&&!legacy)||(review?(!a||!b):(a||b)))throw Error('report mode mismatch');
  const db=await openCompanyFinanceFixture(env);
  const expected=new Map([['company_official_reversal_fixture','table'],['company_reversal_correction_register','table'],['company_official_reversal_review','view'],['company_reversal_expected_correction','view'],['company_reversal_proposed_journal','view']]);
- const result=await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN (?,?,?,?,?)').bind(...expected.keys()).all();
+ // DANA posting evaluation has no customer/report adapter yet. Reject even a partial installation.
+ const blocked=['company_dana_offline_posting','company_dana_offline_posting_status'];
+ const result=await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN (?,?,?,?,?,?,?)').bind(...expected.keys(),...blocked).all();
+ if(Array.isArray(result?.results)&&result.results.some(r=>blocked.includes(r.name)))throw Error('DANA posting evaluation schema unavailable for reports');
  if(!Array.isArray(result?.results)||result.results.length>expected.size)throw Error('invalid report schema');
  const seen=new Set();
  for(const row of result.results){if(!expected.has(row.name)||expected.get(row.name)!==row.type||seen.has(row.name))throw Error('invalid report schema');seen.add(row.name)}
