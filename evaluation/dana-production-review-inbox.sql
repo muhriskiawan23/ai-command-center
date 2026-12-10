@@ -28,3 +28,5 @@ CREATE TRIGGER dana_review_claim_no_update BEFORE UPDATE ON dana_production_revi
 CREATE TRIGGER dana_review_claim_no_delete BEFORE DELETE ON dana_production_review_claim BEGIN SELECT RAISE(ABORT,'immutable claim'); END;
 CREATE TRIGGER dana_review_candidate_no_update BEFORE UPDATE ON dana_production_review_candidate BEGIN SELECT RAISE(ABORT,'immutable evidence'); END;
 CREATE TRIGGER dana_review_candidate_no_delete BEFORE DELETE ON dana_production_review_candidate BEGIN SELECT RAISE(ABORT,'immutable evidence'); END;
+
+CREATE TABLE dana_review_recovery (invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_production_review_claim(invoice_id),attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 6),lease_until_ms INTEGER NOT NULL,next_ms INTEGER NOT NULL CHECK(next_ms>=lease_until_ms),token TEXT NOT NULL) STRICT;

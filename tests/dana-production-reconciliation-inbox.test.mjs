@@ -8,7 +8,7 @@ const sql=readFileSync(new URL('../evaluation/dana-production-review-inbox.sql',
 const issuedMs=Date.parse('2026-12-10T12:00:00+07:00');
 function setup(t,{failQuery=false,wrongAmount=false}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('PRAGMA foreign_keys=ON;');sqlite.exec(sql);
- const db={prepare(s){return {bind(...args){return {async run(){return {meta:{changes:Number(sqlite.prepare(s).run(...args).changes)}}},async first(){return sqlite.prepare(s).get(...args)??null}}}}}};
+ const db={prepare(s){return {bind(...args){if(/\?\d+/.test(s))args=[Object.fromEntries(args.map((v,i)=>['?'+(i+1),v]))];return {async run(){return {meta:{changes:Number(sqlite.prepare(s).run(...args).changes)}}},async first(){return sqlite.prepare(s).get(...args)??null}}}}}};
  const inbox=createDanaProductionReviewInbox({db,mode:'isolated-review'});
  const invoice={environment:'production',provider:'dana',catalogVersion:'official-20261209-v1',mode:'hosted',state:'pending',refundHold:false,invoiceId:'invoice',ownerId:'owner',attemptId:'attempt',merchantId:'merchant',clientId:'client',providerReference:'ref',sku:'basic',amountIdr:73381,priceMicroUsd:3990000,grantUnits:500000,issuedMs,expiresMs:issuedMs+900000};
  const notice={authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,status:'00',currency:'IDR',orderId:'attempt',merchantId:'merchant',providerReference:'ref',amount:'73381.00'};
