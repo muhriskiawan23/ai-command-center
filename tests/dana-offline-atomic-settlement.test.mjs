@@ -1,12 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 const root=new URL('../',import.meta.url);
 const start=1796817257245;
 const files=['0001_order_journal','0002_notify_reconciliation','0003_paid_observation','0004_single_dispatched_attempt','0005_refund_claim','0006_refund_observation'];
-function fixture(){
- const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');
+function fixture(path=':memory:'){
+ const db=new DatabaseSync(path);db.exec('PRAGMA foreign_keys=ON');
  for(const f of files)db.exec(readFileSync(new URL('sandbox/dana/migrations/'+f+'.sql',root),'utf8'));
  db.exec(readFileSync(new URL('evaluation/dana-offline-atomic-settlement.sql',root),'utf8'));
  return db;
@@ -38,3 +40,9 @@ test('same owner overlapping second invoice blocked; different owner allowed',()
 test('nonoverlapping term boundary allowed',()=>{const db=fixture();try{insert(db,seed(db));insert(db,seed(db,'two','owner','pro',2592000000));assert.equal(read(db,'two').sku,'pro')}finally{db.close()}});
 test('update delete and replacement cannot alter committed evidence',()=>{const db=fixture();try{const v=seed(db);insert(db,v);assert.throws(()=>db.exec("UPDATE dana_offline_settlement_candidate SET owner_id='other'"));assert.throws(()=>db.exec('DELETE FROM dana_offline_settlement_candidate'));assert.throws(()=>insert(db,change(v,13,v[13]-1),'OR REPLACE'));assert.equal(insert(db,change(v,13,v[13]+1),'OR REPLACE').changes,0);assert.equal(read(db).committed_ms,v[13]);}finally{db.close()}});
 test('transaction rollback leaves neither receipt nor simulated term',()=>{const db=fixture();try{const v=seed(db);db.exec('BEGIN');insert(db,v);db.exec('ROLLBACK');assert.equal(read(db),undefined);assert.equal(insert(db,v).changes,1)}finally{db.close()}});
+test('source invoice replacement must be blocked',()=>{const db=fixture();try{const v=seed(db);insert(db,v);db.exec('PRAGMA recursive_triggers=OFF');assert.throws(()=>db.prepare('INSERT OR REPLACE INTO dana_sandbox_invoices VALUES(?,?,?,?,?)').run(v[0],'different-owner',v[8],v[10],v[9]));}finally{db.close()}});
+test('source query replacement must be blocked',()=>{const db=fixture();try{const v=seed(db);insert(db,v);db.exec('PRAGMA recursive_triggers=OFF');assert.throws(()=>db.prepare('INSERT OR REPLACE INTO dana_sandbox_notify_queries(attempt_id,merchant_id,client_id,external_day,external_id,notice_status,provider_reference,amount_idr,claimed_at) VALUES(?,?,?,?,?,?,?,?,?)').run(v[4],v[5],v[6],'day','query-one','00',v[7],v[8],v[12]));}finally{db.close()}});
+test('source attempt replacement must be blocked',()=>{const db=fixture();try{const v=seed(db);insert(db,v);db.exec('PRAGMA recursive_triggers=OFF');assert.throws(()=>db.prepare("INSERT OR REPLACE INTO dana_sandbox_attempts(id,invoice_id,merchant_id,client_id,mode,external_day,external_id,channel_id,order_snapshot,request_body,request_path,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(v[4],v[0],v[5],v[6],'hosted','day','create-one','95221','{}','{}','/sandbox',v[10],v[9],v[9]));}finally{db.close()}});
+test('direct bound attempt insert cannot bypass state machine',()=>{const db=fixture();try{const v=seed(db);db.prepare('INSERT INTO dana_sandbox_invoices VALUES(?,?,?,?,?)').run('new','owner',v[8],v[10],v[9]);assert.throws(()=>db.prepare("INSERT INTO dana_sandbox_attempts(id,invoice_id,merchant_id,client_id,mode,external_day,external_id,channel_id,order_snapshot,request_body,request_path,expires_at,created_at,updated_at,state,provider_reference) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run('new-a','new','m','c','hosted','day','new-create','95221','{}','{}','/sandbox',v[10],v[9],v[9],'reference_bound','new-r'));}finally{db.close()}});
+test('two connections: locked writer retries after commit without duplicate grant',()=>{const dir=mkdtempSync(join(tmpdir(),'bor-settlement-'));const path=join(dir,'test.sqlite');const a=fixture(path);const b=new DatabaseSync(path);try{b.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0');const v=seed(a);a.exec('BEGIN IMMEDIATE');insert(a,v);assert.throws(()=>insert(b,v),/locked/);assert.equal(read(b),undefined);a.exec('COMMIT');assert.equal(insert(b,change(v,13,v[13]+1)).changes,0);assert.equal(read(b).committed_ms,v[13]);assert.equal(b.prepare('SELECT COUNT(*) AS n FROM dana_offline_settlement_projection').get().n,1);}finally{b.close();a.close();rmSync(dir,{recursive:true,force:true})}});
+test('two connections: abandoned write rolls back and retry commits once',()=>{const dir=mkdtempSync(join(tmpdir(),'bor-settlement-'));const path=join(dir,'test.sqlite');let a=fixture(path);const b=new DatabaseSync(path);try{b.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0');const v=seed(a);a.exec('BEGIN IMMEDIATE');insert(a,v);assert.throws(()=>insert(b,v),/locked/);a.close();a=null;assert.equal(read(b),undefined);assert.equal(insert(b,v).changes,1);assert.equal(insert(b,v).changes,0);assert.equal(read(b).commercial_entitlement,0);}finally{b.close();if(a)a.close();rmSync(dir,{recursive:true,force:true})}});

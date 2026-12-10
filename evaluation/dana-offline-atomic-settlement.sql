@@ -72,3 +72,23 @@ CREATE VIEW dana_offline_settlement_projection AS
  THEN 'refund_hold' ELSE 'review_required' END AS disposition,
  0 AS commercial_entitlement
  FROM dana_offline_settlement_candidate s;
+
+-- Evaluation-only source fences: REPLACE can bypass delete triggers when recursive_triggers is OFF.
+-- Reject all conflicting inserts before SQLite applies any conflict resolution strategy.
+CREATE TRIGGER dana_eval_invoice_insert_fence BEFORE INSERT ON dana_sandbox_invoices
+WHEN NEW.id IS NULL OR EXISTS(SELECT 1 FROM dana_sandbox_invoices i WHERE i.id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'sandbox invoice insert conflict'); END;
+CREATE TRIGGER dana_eval_attempt_insert_fence BEFORE INSERT ON dana_sandbox_attempts
+WHEN NEW.id IS NULL OR NEW.state<>'prepared' OR EXISTS(
+ SELECT 1 FROM dana_sandbox_attempts a WHERE a.id=NEW.id
+ OR (a.invoice_id=NEW.invoice_id AND a.mode=NEW.mode)
+ OR (a.merchant_id=NEW.merchant_id AND a.client_id=NEW.client_id AND a.external_day=NEW.external_day AND a.external_id=NEW.external_id)
+ OR (a.merchant_id=NEW.merchant_id AND a.provider_reference=NEW.provider_reference)
+)
+BEGIN SELECT RAISE(ABORT,'sandbox attempt insert conflict'); END;
+CREATE TRIGGER dana_eval_query_insert_fence BEFORE INSERT ON dana_sandbox_notify_queries
+WHEN NEW.attempt_id IS NULL OR EXISTS(
+ SELECT 1 FROM dana_sandbox_notify_queries q WHERE q.attempt_id=NEW.attempt_id
+ OR (q.merchant_id=NEW.merchant_id AND q.client_id=NEW.client_id AND q.external_day=NEW.external_day AND q.external_id=NEW.external_id)
+)
+BEGIN SELECT RAISE(ABORT,'sandbox query insert conflict'); END;
