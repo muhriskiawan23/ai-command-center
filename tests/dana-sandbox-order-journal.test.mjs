@@ -61,3 +61,17 @@ test('ambiguous network result stays uncertain; no new dispatch or direct refere
  assert.equal((await j.claimDispatch(scope)).result,'blocked');
  assert.equal((await j.recordCreateCandidate({...scope,candidate})).result,'blocked');
 });
+
+test('hosted and QRIS may be prepared but only one dispatch per invoice, including after uncertainty',async t=>{
+ const {j,sqlite}=await ready(t);
+ sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/0004_single_dispatched_attempt.sql',import.meta.url),'utf8'));
+ const qr={...base,mode:'qris',orderId:'SYNTH-Q',storeId:'SYNTH-SHOP'};
+ const qs={...scope,attemptId:qr.orderId};
+ assert.equal((await j.admit({...admission,order:qr,externalId:'MSG-Q'})).result,'attempt_recorded');
+ const out=await Promise.all([j.claimDispatch(scope),j.claimDispatch(qs)]);
+ assert.equal(out.filter(r=>r.result==='dispatch_claimed').length,1);
+ const win=out[0].result==='dispatch_claimed'?scope:qs,lose=win===scope?qs:scope;
+ assert.equal((await j.markUncertain(win)).result,'manual_reconciliation_required');
+ assert.equal((await j.claimDispatch(lose)).result,'blocked');
+ assert.throws(()=>sqlite.prepare("UPDATE dana_sandbox_attempts SET state='dispatched' WHERE id=?").run(lose.attemptId));
+});

@@ -2,6 +2,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {verifyDanaNotify} from '../src/dana-snap-signature.js';
 import {buildDanaOrder,screenDanaQuery} from '../src/dana-payment-contracts.js';
+import {parseDanaPaidTime} from '../src/dana-paid-time-policy.js';
 const requireValue=ok=>{if(!ok)throw new Error('Invalid synthetic settlement input');};
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
 const denied=()=>Object.freeze({result:'unverified',authorization:'not_granted',synthetic:true});
@@ -40,10 +41,8 @@ export function createDanaSettlementProof({providerKey,merchantId,clientId,nowMs
   const match=screenDanaQuery(order,query);
   if(!match.matched||match.status!=='paid_candidate')return denied();
   // Late/ambiguous paid timestamp needs human review, never automatic grant.
-  const paidTime=query.paidTime;
-  if(typeof paidTime!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+07:00$/.test(paidTime))return denied();
-  const paidAt=Date.parse(paidTime);
-  if(!Number.isFinite(paidAt)||new Date(paidAt+25200000).toISOString().slice(0,19)!==paidTime.slice(0,19)||paidAt>order.expiresAtMs||paidAt>nowMs)return denied();
+  const paidAt=parseDanaPaidTime(query.paidTime,{notBeforeMs:nowMs,expiresAtMs:order.expiresAtMs,observedAtMs:nowMs});
+  if(paidAt===null)return denied();
   db.exec('BEGIN IMMEDIATE');
   try{
    const existing=db.prepare('SELECT outcome FROM receipts WHERE attempt=?').get(a.id);

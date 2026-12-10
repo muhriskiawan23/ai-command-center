@@ -5,7 +5,7 @@ import worker from '../src/dana-sandbox-worker.js';
 import { verifyHosted, verifyDisabledCallbacks } from '../scripts/prove-dana-worker-d1-hosted.mjs';
 
 const token=randomBytes(32).toString('hex');
-const env={DANA_SANDBOX_QA_TOKEN_SHA256:createHash('sha256').update(token).digest('hex'),DANA_SANDBOX_DB:{prepare(){return{bind(){return{first:async()=>({invoice_ok:1,attempt_ok:1,evidence_ok:1})}}}}}};
+const env={DANA_SANDBOX_QA_TOKEN_SHA256:createHash('sha256').update(token).digest('hex'),DANA_SANDBOX_DB:{prepare(){return{bind(){return{first:async()=>({invoice_ok:1,attempt_ok:1,evidence_ok:1,dispatch_fence_ok:1})}}}}}};
 function fixture(bindings={}){
   let calls=0;
   return {count:()=>calls,fetcher:async(url,init)=>{
@@ -52,4 +52,10 @@ test('disabled callbacks remain fail closed using local Worker fixture',async()=
 });
 test('callback verifier rejects unexpected acceptance',async()=>{
   await assert.rejects(verifyDisabledCallbacks({fetcher:async()=>new Response('OK',{status:200,headers:{'cache-control':'no-store'}})}),/Callback status/);
+});
+test('missing or invalid dispatch fence cannot pass authenticated verification',async()=>{
+  for(const fence of [undefined,0,'1']){
+    const f=fixture({...env,DANA_SANDBOX_DB:{prepare(){return{bind(){return{first:async()=>({invoice_ok:1,attempt_ok:1,evidence_ok:1,dispatch_fence_ok:fence})}}}}}});
+    await assert.rejects(verifyHosted({fetcher:f.fetcher,token,authenticated:true}),/Authenticated QA status/);
+  }
 });

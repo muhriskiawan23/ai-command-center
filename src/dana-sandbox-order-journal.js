@@ -22,7 +22,7 @@ export function createDanaOrderJournal({db,merchantId,clientId}){
    const o=structuredClone(order);
    check(o&&o.merchantId===merchantId&&o.clientId===clientId&&o.providerReference===undefined&&id(invoiceId)&&id(ownerId)&&id(externalId,36)&&id(channelId,5)&&validTime(nowMs));
    // Persist only the allowed order fields; never arbitrary caller metadata or secrets.
-   const snapshot={provider:o.provider,environment:o.environment,mode:o.mode,orderId:o.orderId,merchantId,clientId,amountIdr:o.amountIdr,currency:o.currency,expiresAtMs:o.expiresAtMs,...(o.mode==='hosted'?{mcc:o.mcc}:{storeId:o.storeId})};
+   const snapshot={provider:o.provider,environment:o.environment,mode:o.mode,orderId:o.orderId,merchantId,clientId,amountIdr:o.amountIdr,currency:o.currency,expiresAtMs:o.expiresAtMs,...(o.mode==='hosted'?{mcc:o.mcc,...(o.storeId!==undefined?{storeId:o.storeId}:{})}:{storeId:o.storeId})};
    const d=buildDanaOrder(snapshot,nowMs);
    const body=JSON.stringify(snapshot),day=new Date(nowMs+25200000).toISOString().slice(0,10);
    const s={attemptId:snapshot.orderId,invoiceId,ownerId};
@@ -37,8 +37,8 @@ export function createDanaOrderJournal({db,merchantId,clientId}){
   async claimDispatch({attemptId,invoiceId,ownerId,nowMs}){
    check(validTime(nowMs));const s={attemptId,invoiceId,ownerId};const args=scope(s);
    // Compare-and-set before any network activity. No second dispatch claim even on crash.
-   const r=await db.prepare("UPDATE dana_sandbox_attempts SET state='dispatched',updated_at=? WHERE id=? AND invoice_id=? AND merchant_id=? AND client_id=? AND state='prepared' AND created_at<=? AND expires_at>? AND EXISTS(SELECT 1 FROM dana_sandbox_invoices WHERE id=? AND owner_id=?)")
-     .bind(nowMs,args[0],args[1],merchantId,clientId,nowMs,nowMs,invoiceId,ownerId).run();
+   const r=await db.prepare("UPDATE dana_sandbox_attempts SET state='dispatched',updated_at=? WHERE id=? AND invoice_id=? AND merchant_id=? AND client_id=? AND state='prepared' AND created_at<=? AND expires_at>? AND EXISTS(SELECT 1 FROM dana_sandbox_invoices WHERE id=? AND owner_id=?) AND NOT EXISTS(SELECT 1 FROM dana_sandbox_attempts other WHERE other.invoice_id=? AND other.id<>? AND other.state<>'prepared')")
+     .bind(nowMs,args[0],args[1],merchantId,clientId,nowMs,nowMs,invoiceId,ownerId,invoiceId,attemptId).run();
    if(!changed(r))return blocked();
    const a=await read(s);
    if(!a||a.state!=='dispatched')return blocked();

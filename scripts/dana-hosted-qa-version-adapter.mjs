@@ -6,8 +6,8 @@ import {inspectDANA} from './dana-hosted-qa-preflight.mjs';
 
 const check=(ok,label)=>{if(!ok)throw Error(label)};
 const uuid=s=>typeof s==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s);
-const pinnedBlob='7f25a28d418cdad60eafad5f81e3b463bd282a60';
-const pinnedEtag='68aa332b661dda84db487a4ca1aae9fe6956d5c6df3c76c0d1fc7651b964b2a4';
+const pinnedBlob='3cbd28bb14bde409420b1a80cb96ef2a6af5bee9';
+const pinnedEtag='05d0a77f76ac14dcdba6021fd65016dee228dc0bb81e5668d600695a8190e413';
 const blobHash=s=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
 export function buildExpiringQaSource(source,expiresAt){
   check(typeof source==='string'&&blobHash(source)===pinnedBlob,'Unverified Worker source');

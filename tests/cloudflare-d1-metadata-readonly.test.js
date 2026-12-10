@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {expectedD1Identities,inspectCloudflareD1Metadata} from '../scripts/audit-cloudflare-d1-metadata-readonly.mjs';
 const read=p=>JSON.parse(readFileSync(new URL('../'+p,import.meta.url),'utf8'));
 const accountId='0'.repeat(32);
@@ -9,7 +10,7 @@ const stage='11111111-1111-4111-8111-111111111111';
 const shadow='22222222-2222-4222-8222-222222222222';
 const base=()=>expectedD1Identities({
   production:read('wrangler.jsonc'),
-  sandbox:read('wrangler.duitku-sandbox.jsonc'),
+  sandbox:read('tests/fixtures/retired-payment-proof-d1.json'),
   stagingId:stage,shadowId:shadow
 });
 test('four named DBs require unique IDs and shadow remains disabled',()=>{
@@ -18,11 +19,11 @@ test('four named DBs require unique IDs and shadow remains disabled',()=>{
   assert.equal(new Set(ids.map(x=>x.uuid)).size,4);
   assert.equal(ids[3].name,'bor-ai-billing-shadow');
   assert.throws(()=>expectedD1Identities({
-    production:read('wrangler.jsonc'),sandbox:read('wrangler.duitku-sandbox.jsonc'),
+    production:read('wrangler.jsonc'),sandbox:read('tests/fixtures/retired-payment-proof-d1.json'),
     stagingId:stage,shadowId:stage
   }),/d1_identifier_reuse_blocked/);
   assert.throws(()=>expectedD1Identities({
-    production:read('wrangler.jsonc'),sandbox:read('wrangler.duitku-sandbox.jsonc'),
+    production:read('wrangler.jsonc'),sandbox:read('tests/fixtures/retired-payment-proof-d1.json'),
     stagingId:stage
   }),/dedicated_d1_identifiers_required/);
 });
@@ -79,4 +80,10 @@ test('bad metadata, denied access and remote failures do not log secret or upstr
         return true;
       });
   }
+});
+
+test('metadata CLI loads retired identity but refuses absent read credentials',()=>{
+  const r=spawnSync(process.execPath,['scripts/audit-cloudflare-d1-metadata-readonly.mjs'],{encoding:'utf8',env:{BOR_BILLING_STAGING_D1_ID:stage,BOR_BILLING_SHADOW_D1_ID:shadow}});
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/read_only_d1_probe_inputs_missing/);
 });

@@ -1,6 +1,7 @@
 // Offline request construction and response shape screening, not a network adapter.
 // Inputs must come from a trusted persisted server order, never browser values.
 import {signDanaSnap} from './dana-snap-signature.js';
+import {hostedOrderFields} from './dana-hosted-order-policy.js';
 const API='https://api.sandbox.dana.id';
 const ORIGIN='https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev';
 const CONTRACTS=Object.freeze({
@@ -24,7 +25,7 @@ export function buildDanaOrder(o,nowMs){
  const body={partnerReferenceNo:o.orderId,merchantId:o.merchantId,amount};
  if(o.mode==='hosted'){
   check(typeof o.mcc==='string'&&/^\d{4}$/.test(o.mcc));
-  Object.assign(body,{validUpTo:expiry,urlParams:[{url:ORIGIN+'/checkout/return',type:'PAY_RETURN',isDeeplink:'N'},{url:ORIGIN+'/v1.0/debit/notify',type:'NOTIFICATION',isDeeplink:'N'}],additionalInfo:{order:{orderTitle:'BOR AI sandbox order',scenario:'REDIRECT'},mcc:o.mcc,envInfo:{sourcePlatform:'IPG',terminalType:'SYSTEM'}}});
+  Object.assign(body,hostedOrderFields(o,nowMs),{validUpTo:expiry,urlParams:[{url:ORIGIN+'/checkout/return',type:'PAY_RETURN',isDeeplink:'N'},{url:ORIGIN+'/v1.0/debit/notify',type:'NOTIFICATION',isDeeplink:'N'}],additionalInfo:{order:{orderTitle:'BOR AI sandbox order',scenario:'REDIRECT'},mcc:o.mcc,envInfo:{sourcePlatform:'IPG',terminalType:'SYSTEM',orderTerminalType:'WEB'}}});
  }else{
   Object.assign(body,{storeId:o.storeId,validityPeriod:expiry,additionalInfo:{terminalSource:'MER',envInfo:{sourcePlatform:'IPG',terminalType:'SYSTEM',orderTerminalType:'WEB'}}});
  }

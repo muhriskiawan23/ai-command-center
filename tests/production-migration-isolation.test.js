@@ -77,3 +77,21 @@ test('merging isolated migrations triggers read-only inventory and never applies
  assert.doesNotMatch(wf,/^\s*(?:npx|wrangler)\b[^\n]*d1 migrations apply\b/m);
  assert.doesNotMatch(wf,/^\s*(?:npx|wrangler)\b[^\n]*deploy\b/m);
 });
+
+test('DANA sandbox SQL and filename are blocked from production chat migrations',()=>{
+  const root=mkdtempSync(join(tmpdir(),'bor-dana-mig-'));try{
+    const name='0001_opaque.sql',file=join(root,name);
+    for(const sql of [
+      'CREATE TABLE dana_sandbox_invoices(id TEXT);',
+      'CREATE UNIQUE INDEX dana_one_dispatched_attempt_per_invoice ON orders(id);',
+      'CREATE TABLE "DANA_SANDBOX_NOTIFY_QUERIES"(id TEXT);',
+      "INSERT INTO orders(provider) VALUES('dana');"
+    ]){
+      writeFileSync(file,sql);
+      assert.equal(inspectProductionMigrations(root).blockedFiles,1);
+    }
+    rmSync(file);
+    writeFileSync(join(root,'0001_dana.sql'),'SELECT 1;');
+    assert.equal(inspectProductionMigrations(root).safe,false);
+  }finally{rmSync(root,{recursive:true,force:true})}
+});

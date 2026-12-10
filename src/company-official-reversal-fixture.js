@@ -12,6 +12,6 @@ export async function recordOfficialReversalFixture(env,{owner,orderId,proof,now
  if(![0,1].includes(w?.meta?.changes))throw Error('unknown reversal write outcome');
  const saved=await db.prepare('SELECT * FROM company_official_reversal_fixture WHERE order_id=? AND user_id=?').bind(orderId,owner).first();
  const review=await db.prepare('SELECT * FROM company_official_reversal_review WHERE order_id=? AND user_id=?').bind(orderId,owner).first();
- if(!saved||cols.some((k,i)=>saved[k]!==values[i])||!review||review.spendable_units!==0||review.disposition!=='review_required')throw Error('reversal readback mismatch');
+ if(!saved||cols.some((k,i)=>saved[k]!==values[i])||!review||review.order_id!==orderId||review.user_id!==owner||review.kind!==proof.kind||review.amount_idr!==Number(proof.amountIdr)||review.observed_ms!==proof.observedAtMs||review.term_id!=='official:'+orderId||review.spendable_units!==0||review.disposition!=='review_required'||![review.grant_units,review.held_units,review.spent_units,review.remaining_units].every(x=>Number.isSafeInteger(x)&&x>=0)||review.grant_units<=0||review.held_units+review.spent_units+review.remaining_units!==review.grant_units)throw Error('reversal readback mismatch');
  return Object.freeze({orderId,kind:proof.kind,duplicate:w.meta.changes===0,reviewRequired:true,newUsageBlocked:true,synthetic:true,moneyRefundExecuted:false,commercialEntitlement:false});
 }

@@ -14,7 +14,7 @@ const auth={authorization:'Bearer '+token};
 try{
  const db=await mf.getD1Database('DANA_SANDBOX_DB','dana-local-qa');
  // Split only at top-level CREATE lines. Keep each trigger body intact.
- for(const file of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql']){
+ for(const file of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0004_single_dispatched_attempt.sql']){
   const sql=readFileSync(resolve('sandbox/dana/migrations',file),'utf8').replace(/^--[^\n]*(?:\n|$)/gm,'');
   const statements=sql.trim().split(/\n(?=CREATE )/);
   await db.batch(statements.map(s=>db.prepare(s)));
@@ -34,5 +34,10 @@ try{
  r=await mf.dispatchFetch(origin+'/v1.0/debit/notify',{method:'POST',body:'{}',headers:auth});assert.equal(r.status,503);
  const n=await db.prepare('SELECT COUNT(*) n FROM dana_sandbox_notify_queries').first();
  assert.equal(n.n,1);
- console.log('Native local workerd D1 binding: 5 checks PASS (synthetic only)');
+ // Prove the database itself rejects a second sent attempt across both modes.
+ await db.prepare("INSERT INTO dana_sandbox_attempts(id,invoice_id,merchant_id,client_id,mode,external_day,external_id,channel_id,order_snapshot,request_body,request_path,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind('SYNTH-QA-QRIS-A','SYNTH-QA-INVOICE-A','SYNTH-MERCHANT','SYNTH-CLIENT','qris','2026-12-07','CREATE-2','12345','{}','{}','/synthetic',e,t,t).run();
+ await assert.rejects(()=>db.prepare("UPDATE dana_sandbox_attempts SET state='dispatched' WHERE id=?").bind('SYNTH-QA-QRIS-A').run());
+ const alternate=await db.prepare('SELECT state FROM dana_sandbox_attempts WHERE id=?').bind('SYNTH-QA-QRIS-A').first();
+ assert.equal(alternate.state,'prepared');
+ console.log('Native local workerd D1 binding and single-dispatch fence: 7 checks PASS (synthetic only)');
 }finally{await mf.dispose();}

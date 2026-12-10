@@ -1,0 +1,10 @@
+{
+  "name": "bor-ai-duitku-sandbox",
+  "d1_databases": [
+    {
+      "binding": "SANDBOX_DB",
+      "database_name": "bor-ai-duitku-sandbox",
+      "database_id": "0744f4c0-7980-4de1-977d-d8bbd51fe395"
+    }
+  ]
+}

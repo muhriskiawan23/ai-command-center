@@ -49,3 +49,8 @@ test('nonfinal query, mismatches, wrong status, invalid paidTime and unmatched r
 test('receipt and synthetic credit grant roll back together; retry is safe',async t=>{
  const f=setup(t);await assert.rejects(f.reconcile({request:req(hosted),queryResponse:query(hosted),simulateFailure:true}));assert.equal(f.inspect().receipts.length,0);assert.equal(f.inspect().grants.length,0);assert.equal((await apply(f)).result,'granted');
 });
+
+test('payment before registered attempt time cannot grant synthetic credits',async t=>{
+ const f=setup(t);const r=await apply(f,hosted,{paidTime:'2026-12-07T11:34:59+07:00'});
+ assert.equal(r.result,'unverified');assert.equal(f.inspect().receipts.length,0);assert.equal(f.inspect().grants.length,0);
+});

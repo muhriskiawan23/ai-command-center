@@ -2,6 +2,7 @@
 // A source marker is not real merchant authentication.
 import {openCompanyFinanceFixture} from './company-finance-fixture-db.js';
 import {quoteOfficialSubscription} from './company-finance-projection-offline.js';
+import {BOR_OFFICIAL_CATALOG_VERSION} from './official-plan-catalog.js';
 import {previewOfficialSubscriptionQuote} from './billing-quote-core.js';
 const identity=x=>typeof x==='string'&&/^[A-Za-z0-9:_-]{1,128}$/.test(x);
 const ownerId=x=>typeof x==='string'&&/^\d{6,128}$/.test(x);
@@ -29,7 +30,16 @@ export async function settleOfficialInvoiceFixture(env,{owner,orderId,payment,no
  const values=[orderId,owner,payment.reference,Number(payment.amountIdr),payment.paidAtMs,payment.source];
  const w=await db.prepare('INSERT INTO company_official_settlement_fixture VALUES(?,?,?,?,?,?)').bind(...values).run();
  if(![0,1].includes(w?.meta?.changes))throw Error('unknown settlement outcome');
- const row=await db.prepare('SELECT s.*,t.grant_units,t.starts_ms,t.ends_ms,r.receipt_ref AS finance_ref FROM company_official_settlement_fixture s JOIN company_credit_terms t ON t.order_id=s.order_id AND t.user_id=s.user_id JOIN company_subscription_receipt_fixture r ON r.order_id=s.order_id AND r.user_id=s.user_id WHERE s.order_id=? AND s.user_id=?').bind(orderId,owner).first();
+ const row=await db.prepare('SELECT s.*,i.sku AS invoice_sku,i.catalog_version,i.issued_ms,i.expires_ms,i.price_micro_usd,i.grant_units AS invoice_units,t.term_id,t.sku AS term_sku,t.grant_units,t.starts_ms,t.ends_ms,r.receipt_ref AS finance_ref,r.paid_ms AS finance_paid_ms,r.record_json FROM company_official_settlement_fixture s JOIN company_official_invoice_fixture i ON i.order_id=s.order_id AND i.user_id=s.user_id AND i.amount_idr=s.amount_idr JOIN company_credit_terms t ON t.order_id=s.order_id AND t.user_id=s.user_id JOIN company_subscription_receipt_fixture r ON r.order_id=s.order_id AND r.user_id=s.user_id WHERE s.order_id=? AND s.user_id=?').bind(orderId,owner).first();
  if(!row||['order_id','user_id','receipt_ref','amount_idr','paid_ms','source'].some((k,i)=>row[k]!==values[i])||row.finance_ref!==payment.reference||row.starts_ms!==payment.paidAtMs||row.ends_ms!==payment.paidAtMs+2592000000)throw Error('settlement readback mismatch');
+ // Reconstruct the approved quote and prove the entire atomic settlement, not just a receipt ID.
+ const quote=quoteOfficialSubscription({sku:row.invoice_sku,orderId,userId:owner,issuedAtMs:row.issued_ms,expiresAtMs:row.expires_ms});
+ const units=Number(quote.plan.credits)*1000;
+ if(row.catalog_version!==BOR_OFFICIAL_CATALOG_VERSION||row.price_micro_usd!==Number(quote.plan.priceMicroUsd)||quote.amountIdr!==payment.amountIdr||row.invoice_units!==units||row.grant_units!==units||row.term_id!=='official:'+orderId||row.term_sku!==row.invoice_sku||row.finance_paid_ms!==payment.paidAtMs||payment.paidAtMs<row.issued_ms||payment.paidAtMs>=row.expires_ms||typeof row.record_json!=='string'||row.record_json.length>16384)throw Error('settlement readback mismatch');
+ const record=JSON.parse(row.record_json);
+ const expected={quote,payment:{source:payment.source,status:'settled',currency:'IDR',orderId,amountIdr:payment.amountIdr,paidAtMs:payment.paidAtMs,reference:payment.reference},term:{startMs:payment.paidAtMs,endMs:payment.paidAtMs+2592000000}};
+ // Recursive structural equality accepts harmless JSON key order differences only.
+ const equal=(a,b)=>a===b||(a!==null&&b!==null&&typeof a==='object'&&typeof b==='object'&&!Array.isArray(a)&&!Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(b).every(k=>Object.hasOwn(a,k)&&equal(a[k],b[k])));
+ if(!equal(record,expected))throw Error('settlement receipt readback mismatch');
  return {orderId,duplicate:w.meta.changes===0,synthetic:true,commercialEntitlement:false};
 }

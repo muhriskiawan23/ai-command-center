@@ -6,8 +6,8 @@ import {readdirSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const sensitiveFilename=/(?:billing|duitku|payment|wallet|subscription|credit[-_]?ledger)/i;
-const sensitiveSql=/\b(?:billing_[a-z0-9_]*|duitku|synthetic_test|sandbox_payment_url|payment_verified|chargeback_verified)\b/i;
+const sensitiveFilename=/(?:billing|dana|duitku|payment|wallet|subscription|credit[-_]?ledger)/i;
+const sensitiveSql=/\b(?:billing_[a-z0-9_]*|dana(?:_[a-z0-9_]*)?|duitku(?:_[a-z0-9_]*)?|synthetic_test|sandbox_payment_url|payment_verified|chargeback_verified)\b/i;
 export function inspectProductionMigrations(directory){
   if(typeof directory!=='string'||!directory.trim())
     throw new Error('production_migration_directory_required');

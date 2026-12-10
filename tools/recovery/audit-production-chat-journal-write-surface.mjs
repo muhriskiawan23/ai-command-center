@@ -12,8 +12,8 @@ const MUTATION=/(INSERT(?:\s+OR\s+(?:IGNORE|REPLACE|ABORT|FAIL|ROLLBACK))?\s+INT
 const KEY=(path,verb,table)=>path+'|'+verb.toUpperCase().replace(/\s+/g,' ')+'|'+table.toLowerCase();
 
 // Sources listed here are exactly the live, production-linked SQL writers
-// examined on 23 Nov 2026. billing-staging-worker is specifically EXCLUDED
-// because it has a separate isolated Worker DB, not app.getborai.com D1.
+// examined on 23 Nov 2026. Retired payment staging writers were removed
+// on 9 Dec 2026; no change to production SQL inventory.
 // expected count means number of DISTINCT source SQL literals (not requests).
 const MATRIX=Object.freeze([
   ['src/index.js','INSERT INTO','users',1,'identity'],
@@ -55,10 +55,6 @@ const MATRIX=Object.freeze([
   ['src/daily-limits.js','DELETE FROM','daily_usage',1,'usage_budget'],
   ['src/research.js','INSERT INTO','search_provider_usage',1,'usage_budget'],
   ['src/research.js','UPDATE','search_provider_usage',1,'usage_budget'],
-  // Isolated billing staging has its own D1 and is NOT connected to BOR AI
-  // production's DB binding. Explicitly listed to avoid accidental counts.
-  ['src/billing-staging-worker.js','INSERT INTO','users',1,'isolated_billing_staging'],
-  ['src/billing-staging-worker.js','INSERT INTO','sessions',1,'isolated_billing_staging'],
   // New closed recovery Worker binds only a disposable run-ID D1. It is NOT a
   // production chat writer. Pin all SQL sites rather than skipping source files.
   ['src/chat-journal-staging-d1-recovery-drill.js','INSERT INTO','users',1,'isolated_d1_recovery_staging'],

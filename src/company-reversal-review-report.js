@@ -1,3 +1,4 @@
+import {payoutCountLabels,payoutIdrLabels} from './company-dana-payout-report-offline.js';
 // Isolated synthetic review only; no posting or money transfer.
 import {openCompanyFinanceFixture,openCompanyFinanceReportFixture} from './company-finance-fixture-db.js';
 import {proposeOfficialReversalCorrection,readOwnReversalAwareCredits} from './company-reversal-correction-offline.js';
@@ -70,7 +71,7 @@ export async function readReversalTransactions(db,owner,now){
 }
 const labels={grossReceiptsMicroUsd:'Penerimaan bruto historis',reversedGrossMicroUsd:'Nilai reversal dalam review',earnedReversalAtEventMicroUsd:'Koreksi pendapatan saat reversal',deferredReversalAtEventMicroUsd:'Koreksi pendapatan diterima di muka',adjustedRevenueMicroUsd:'Pendapatan setelah simulasi koreksi',adjustedDeferredMicroUsd:'Pendapatan diterima di muka setelah simulasi',providerExpenseMicroUsd:'Biaya provider',adjustedContributionMicroUsd:'Kontribusi setelah simulasi'};
 function usd(v){if(typeof v!=='string'||!/^-?(0|[1-9]\d{0,17})$/.test(v))throw Error('invalid display amount');const n=BigInt(v),a=n<0n?-n:n;return (n<0n?'-':'')+'$'+a/1000000n+'.'+String(a%1000000n).padStart(6,'0')}
-export async function handleReversalReviewAdmin(request,env,{getSession,limitAdmin,clock=Date.now}={}){
+export async function handleReversalReviewAdmin(request,env,{getSession,limitAdmin,clock=Date.now,readReport}={}){
  const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",'X-Robots-Tag':'noindex, nofollow'};
  const deny=status=>new Response('Reversal review unavailable',{status,headers});
  try{
@@ -81,12 +82,21 @@ export async function handleReversalReviewAdmin(request,env,{getSession,limitAdm
   const user=await getSession(request,env);const status=authorizeFinance({...input,userId:user?.id});if(status!==200)return deny(status);
   const limit=await limitAdmin(user.id);if(limit!==true)return deny(limit===false?429:503);
   if(u.pathname==='/admin/finance/trial-balance.csv')return deny(503);
-  const p=await readReversalReview(await openCompanyFinanceReportFixture(env,'review'),clock());
+  const p=readReport?await readReport(clock()):await readReversalReview(await openCompanyFinanceReportFixture(env,'review'),clock());
+  const dana=p.mode==='synthetic_dana_refund_review_only';
+  if(dana!== (env.BOR_COMPANY_DANA_REFUND_REPORT_ENABLED==='true'))throw Error('report mode mismatch');
+  const dispute=dana&&env.BOR_COMPANY_DANA_DISPUTE_REPORT_ENABLED==='true';
+  if(dispute&&(typeof p.disputeClaimAmountIdr!=='string'||!/^(0|[1-9]\d{0,17})$/.test(p.disputeClaimAmountIdr)))throw Error('invalid dispute report');
+  const countKeys=['correctionCount','retainedProposalCount','pendingProposalCount',...(dana?['pendingRefundHoldCount','unpostedPaymentReviewCount']:[]),...(dispute?['partialRefundReviewCount','chargebackReviewCount','overlappingDisputeCount']:[])];
+  if(countKeys.some(k=>!Number.isSafeInteger(p[k])||p[k]<0)||(dana&&(typeof p.refundClaimAmountIdr!=='string'||!/^(0|[1-9]\d{0,17})$/.test(p.refundClaimAmountIdr))))throw Error('invalid report counts');
+  const payout=dana&&env.BOR_COMPANY_DANA_PAYOUT_REPORT_ENABLED==='true';
+  const payoutKeys=payout?[...Object.keys(payoutCountLabels),...Object.keys(payoutIdrLabels)]:[];
+  if(payout&&(Object.keys(payoutCountLabels).some(k=>!Number.isSafeInteger(p[k])||p[k]<0)||Object.keys(payoutIdrLabels).some(k=>typeof p[k]!=='string'||!/^(0|[1-9]\d{0,17})$/.test(p[k]))))throw Error('invalid payout report');
   if(u.pathname==='/admin/finance/report.csv'){
-   const csv='mode,metric,value\r\n'+Object.keys(labels).map(k=>p.mode+','+k+','+p[k]).join('\r\n')+'\r\n'+['correctionCount','retainedProposalCount','pendingProposalCount'].map(k=>p.mode+','+k+','+p[k]).join('\r\n')+'\r\n'+p.mode+',cashFlowMicroUsd,unavailable\r\n';
+   const csv='mode,metric,value\r\n'+Object.keys(labels).map(k=>p.mode+','+k+','+p[k]).join('\r\n')+'\r\n'+countKeys.map(k=>p.mode+','+k+','+p[k]).join('\r\n')+'\r\n'+(dana?p.mode+',refundClaimAmountIdr,'+p.refundClaimAmountIdr+'\r\n':'')+(payout?payoutKeys.map(k=>p.mode+','+k+','+p[k]).join('\r\n')+'\r\n':'')+(dispute?p.mode+',disputeClaimAmountIdr,'+p.disputeClaimAmountIdr+'\r\n':'')+p.mode+',cashFlowMicroUsd,unavailable\r\n';
    return new Response(csv,{headers:{...headers,'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename=bor-reversal-review-synthetic.csv'}});
   }
-  return new Response('<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BOR AI — Rekonsiliasi refund</title><style>body{font:16px system-ui;max-width:850px;margin:auto;padding:24px}table{border-collapse:collapse;width:100%}td{padding:10px;border-bottom:1px solid #999}td+td{text-align:right}</style><h1>Rekonsiliasi refund &amp; chargeback</h1><p>SIMULASI — bukan pembukuan aktual. Jurnal koreksi belum diposting.</p><p>Usulan tersimpan: '+p.retainedProposalCount+' dari '+p.correctionCount+'.</p><table>'+Object.entries(labels).map(([k,v])=>'<tr><td>'+v+'</td><td>'+usd(p[k])+'</td></tr>').join('')+'</table><p>Arus kas, laba bersih, dan neraca saldo final: belum tersedia. Tidak ada bukti bank atau jurnal koreksi disahkan.</p><a href="/admin/finance/report.csv">Unduh ringkasan CSV</a></html>',{headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
+  return new Response('<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BOR AI — Rekonsiliasi refund</title><style>body{font:16px system-ui;max-width:850px;margin:auto;padding:24px}table{border-collapse:collapse;width:100%}td{padding:10px;border-bottom:1px solid #999}td+td{text-align:right}</style><h1>Rekonsiliasi refund &amp; chargeback</h1><p>SIMULASI — bukan pembukuan aktual. Jurnal koreksi belum diposting.</p><p>Usulan tersimpan: '+p.retainedProposalCount+' dari '+p.correctionCount+'.</p>'+(dana?'<p>Refund ditahan: '+p.pendingRefundHoldCount+'; pembayaran belum diposting: '+p.unpostedPaymentReviewCount+'. Nilai klaim IDR: '+p.refundClaimAmountIdr+'. Klaim belum membuktikan refund aktual.</p>':'')+'<table>'+Object.entries(labels).map(([k,v])=>'<tr><td>'+v+'</td><td>'+usd(p[k])+'</td></tr>').join('')+'</table>'+(dispute?'<h2>Review dispute sintetis</h2><p>Partial refund: '+p.partialRefundReviewCount+'; chargeback: '+p.chargebackReviewCount+'; overlap: '+p.overlappingDisputeCount+'. Nilai klaim IDR: '+p.disputeClaimAmountIdr+'. Tidak dijumlahkan dengan klaim refund dan bukan koreksi aktual.</p>':'')+(payout?'<h2>Rekonsiliasi payout sintetis</h2><p>Transfer batch dihitung satu kali. Bukan bukti kas.</p><table>'+payoutKeys.map(k=>'<tr><td>'+ (payoutCountLabels[k]??payoutIdrLabels[k])+'</td><td>'+(Object.hasOwn(payoutIdrLabels,k)?'Rp ':'')+p[k]+'</td></tr>').join('')+'</table>':'')+'<p>Arus kas, laba bersih, dan neraca saldo final: belum tersedia. Tidak ada bukti bank atau jurnal koreksi disahkan.</p><a href="/admin/finance/report.csv">Unduh ringkasan CSV</a></html>',{headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
  }catch{return deny(503)}
 }
 export {readOwnReversalAwareCredits};

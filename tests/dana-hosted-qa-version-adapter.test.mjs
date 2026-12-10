@@ -21,7 +21,7 @@ function fixture({badScope=false,ambiguous=false,loggingNull=false,concurrent=fa
    if(path==='/deployments')return ok({deployments:[{versions:[{version_id:active,percentage:100}]}]});
    if(path==='/secrets')return ok(active===temp?[secret]:[]);
    if(path==='/subdomain')return ok({enabled:true,previews_enabled:false});
-   if(path==='/versions/'+baseline.version)return ok({id:baseline.version,resources:{bindings:[binding],script:{etag:'68aa332b661dda84db487a4ca1aae9fe6956d5c6df3c76c0d1fc7651b964b2a4'},script_runtime:{compatibility_date:'2026-11-25',usage_model:'standard'}}});
+   if(path==='/versions/'+baseline.version)return ok({id:baseline.version,resources:{bindings:[binding],script:{etag:'05d0a77f76ac14dcdba6021fd65016dee228dc0bb81e5668d600695a8190e413'},script_runtime:{compatibility_date:'2026-11-25',usage_model:'standard'}}});
    if(path==='/versions/'+temp&&uploaded)return ok({id:temp,annotations:{'workers/tag':tag},resources:{bindings:badScope?[binding,secret,{name:'unexpected'}]:[binding,secret],script_runtime:{compatibility_date:'2026-11-25',usage_model:'standard'}}});
    throw Error('Unexpected fixture read');
   }

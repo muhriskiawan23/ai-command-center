@@ -6,7 +6,7 @@ const DANA_SANDBOX_ORIGIN='https://bor-ai-dana-sandbox.muhriskiawan23.workers.de
 const token=randomBytes(32).toString('hex');
 const hash=createHash('sha256').update(token).digest('hex');
 const path='/internal/d1-readiness';
-function fixture(row={invoice_ok:1,attempt_ok:1,evidence_ok:1},fail=false){
+function fixture(row={invoice_ok:1,attempt_ok:1,evidence_ok:1,dispatch_fence_ok:1},fail=false){
  let reads=0;
  const env={DANA_SANDBOX_QA_TOKEN_SHA256:hash,DANA_SANDBOX_DB:{prepare(sql){
   reads++;assert.match(sql,/^SELECT EXISTS/);assert.doesNotMatch(sql,/\b(UPDATE|DELETE|INSERT)\b/i);
@@ -27,7 +27,7 @@ test('authorized read-only fixed probe returns only redacted boolean status',asy
  assert.deepEqual(await r.json(),{ready:true,synthetic:true,paymentEnabled:false});assert.equal(f.reads(),1);
 });
 test('wrong schema or missing evidence fails closed without raw DB data',async()=>{
- for(const f of [fixture({invoice_ok:1,attempt_ok:0,evidence_ok:1}),fixture(undefined,true)]){
+ for(const f of [fixture({invoice_ok:1,attempt_ok:0,evidence_ok:1,dispatch_fence_ok:1}),fixture({invoice_ok:1,attempt_ok:1,evidence_ok:1,dispatch_fence_ok:0}),fixture(undefined,true)]){
   const r=await request(f.env);assert.equal(r.status,503);assert.deepEqual(await r.json(),{ready:false,synthetic:true,paymentEnabled:false});assert.equal(f.reads(),1);
  }
  const r=await request({DANA_SANDBOX_QA_TOKEN_SHA256:hash});assert.equal(r.status,503);

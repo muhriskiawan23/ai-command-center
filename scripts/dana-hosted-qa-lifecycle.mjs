@@ -5,8 +5,8 @@ import { verifyHosted, verifyDisabledCallbacks } from './prove-dana-worker-d1-ho
 
 export const baseline = Object.freeze({
   worker:'bor-ai-dana-sandbox',
-  version:'f1cbdccd-3d1b-418f-8a95-655de205573b',
-  database:'6b728314-85e8-40a8-9cc7-bc858ba8cef3',
+  version:'8ee59d16-8a13-45b9-bd18-b71099896346',
+  database:'ed5c502e-41dd-4273-89a6-89ccbe615521',
   secret:'DANA_SANDBOX_QA_TOKEN_SHA256'
 });
 const requireCheck=(ok,label)=>{if(!ok)throw new Error(label)};

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {
   SHADOW_CONFIRMATION,reviewBillingShadowDispatch
 } from '../scripts/review-billing-shadow-dispatch.mjs';
 
 const production=JSON.parse(readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8'));
-const sandbox=JSON.parse(readFileSync(new URL('../wrangler.duitku-sandbox.jsonc',import.meta.url),'utf8'));
+const sandbox=JSON.parse(readFileSync(new URL('../tests/fixtures/retired-payment-proof-d1.json',import.meta.url),'utf8'));
 const ID='99999999-9999-4999-8999-999999999999';
 function inputs(extra={}){
   return {
@@ -71,4 +72,15 @@ test('production workflow runs consent gate before any D1 write or deployment',(
   assert.ok(input>0&&gate>input&&credentials>gate&&mutation>credentials);
   assert.match(workflow,/BOR_BILLING_SHADOW_CONFIRMATION: \$\{\{ inputs\.billing_shadow_confirmation \}\}/);
   assert.match(workflow,/BOR_APPLY_DB_MIGRATIONS: \$\{\{ inputs\.apply_db_migrations/);
+});
+
+test('CLI normal dispatch reads retired metadata and remains disabled',()=>{
+  const r=spawnSync(process.execPath,['scripts/review-billing-shadow-dispatch.mjs'],{encoding:'utf8',env:{BOR_BILLING_SHADOW_ENABLED:'false'}});
+  assert.equal(r.status,0,r.stderr);
+  assert.match(r.stdout,/Billing shadow remains disabled/);
+});
+test('CLI rejects retired proof D1 reuse with explicit shadow consent',()=>{
+  const r=spawnSync(process.execPath,['scripts/review-billing-shadow-dispatch.mjs'],{encoding:'utf8',env:{BOR_BILLING_SHADOW_ENABLED:'true',BOR_BILLING_SHADOW_CONFIRMATION:SHADOW_CONFIRMATION,BOR_BILLING_SHADOW_D1_ID:sandbox.d1_databases[0].database_id}});
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/billing_shadow_distinct_d1_id_required/);
 });

@@ -52,3 +52,14 @@ test('malformed raw JSON cannot become valid through whitespace deletion',async(
 test('old provisional payment paths cannot be signed',async()=>{
  for(const path of ['/v1.0/debit/status.htm','/v1.0/qr/qr-mpm-query.htm'])await assert.rejects(signDanaSnap({key,path,rawBody:'{}',timestamp:'2026-12-07T11:35:00+07:00'}));
 });
+
+test('hosted sandbox uses provider maximum expiry and includes registered shop when supplied',()=>{
+ const order={...base,storeId:'registered-shop',expiresAtMs:now+1800000};
+ const body=JSON.parse(buildDanaOrder(order,now).rawBody);
+ assert.equal(body.externalStoreId,order.storeId);
+ assert.equal(body.additionalInfo.envInfo.orderTerminalType,'WEB');
+ assert.equal(buildDanaOrder(order,now+1000).rawBody,JSON.stringify(body));
+ assert.throws(()=>buildDanaOrder({...order,expiresAtMs:now+1800001},now));
+ assert.throws(()=>buildDanaOrder({...order,storeId:'bad/store'},now));
+ assert.equal(Object.hasOwn(JSON.parse(buildDanaOrder(base,now).rawBody),'externalStoreId'),false);
+});

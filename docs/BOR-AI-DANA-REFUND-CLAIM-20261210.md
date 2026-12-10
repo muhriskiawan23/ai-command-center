@@ -1,0 +1,5 @@
+# Durable sandbox refund claim — 10 Dec 2026
+
+Base 81b943ddb3430b3e2dcaa6c3551abb4142f6a927. Internal claim reservation derives owner-scoped amount, merchant/client and original references from persisted matched-paid candidate, not browser data. Separate opt-in flag and sandbox binding. One immutable full refund claim per invoice; one partner refund number per merchant; SQL rejects replacement even through INSERT OR REPLACE. No release of dispatch authority, retry, provider transport, real refund, or entitlement change. A claim with uncertain readback stays blocked for reconciliation.
+
+Node 22.16.0, native SQLite: node --test tests/dana-refund-claim.test.mjs tests/dana-refund-contracts.test.mjs — 11/11 pass, including four new tests. Concurrent promise calls in single local SQLite process, not distributed D1 stress testing. Exact changed blobs verified before commit. Migration 0005 remains offline; existing hosted schema/readiness is not updated. Actual refund result persistence, authenticated dispatch and reconciliation remain open. No cloud mutation or bypass of previous deployment denial.

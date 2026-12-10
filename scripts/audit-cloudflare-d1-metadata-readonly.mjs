@@ -70,7 +70,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const read=p=>JSON.parse(readFileSync(p,'utf8'));
     const identities=expectedD1Identities({
       production:read('wrangler.jsonc'),
-      sandbox:read('wrangler.duitku-sandbox.jsonc'),
+      sandbox:read('tests/fixtures/retired-payment-proof-d1.json'),
       stagingId:process.env.BOR_BILLING_STAGING_D1_ID,
       shadowId:process.env.BOR_BILLING_SHADOW_D1_ID
     });
