@@ -32,16 +32,32 @@ async function readBounded(r){
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
  return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)).parsed;
 }
+// Optional metadata may be absent, but explicitly malformed reversal fields
+// are ambiguous evidence and must not produce a paid candidate.
+const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 function reversalAmbiguous(p){
- const detail=p.additionalInfo?.amountDetail;
- for(const name of ['refundAmount','chargebackAmount','voidAmount']){
-  if(detail&&Object.hasOwn(detail,name)){
-   const amount=detail[name];
-   if(amount?.currency!=='IDR'||amount.value!=='0.00')return true;
+ if(!Object.hasOwn(p,'additionalInfo'))return false;
+ const info=p.additionalInfo;
+ if(!record(info))return true;
+ if(Object.hasOwn(info,'amountDetail')){
+  const detail=info.amountDetail;
+  if(!record(detail))return true;
+  for(const name of ['refundAmount','chargebackAmount','voidAmount']){
+   if(Object.hasOwn(detail,name)){
+    const amount=detail[name];
+    if(!record(amount)||amount.currency!=='IDR'||amount.value!=='0.00')return true;
+   }
   }
  }
- const status=p.additionalInfo?.statusDetail;
- return !!status&&(status.frozen===true||status.cancelled===true||(status.acquirementStatus!==undefined&&status.acquirementStatus!=='SUCCESS'));
+ if(Object.hasOwn(info,'statusDetail')){
+  const status=info.statusDetail;
+  if(!record(status))return true;
+  for(const name of ['frozen','cancelled']){
+   if(Object.hasOwn(status,name)&&status[name]!==false)return true;
+  }
+  if(Object.hasOwn(status,'acquirementStatus')&&status.acquirementStatus!=='SUCCESS')return true;
+ }
+ return false;
 }
 // Only a trusted server may supply credentials, persisted order and fetch implementation.
 // No automatic retries: callers must persist exact attempt + request payload and
