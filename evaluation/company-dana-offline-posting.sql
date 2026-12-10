@@ -37,6 +37,19 @@ BEGIN
  AND NOT EXISTS(SELECT 1 FROM dana_sandbox_refund_claims r WHERE r.invoice_id=s.invoice_id))
  THEN RAISE(ABORT,'DANA posting lacks matched quote or is held') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM company_dana_offline_posting WHERE invoice_id=NEW.invoice_id AND posted_ms<=NEW.posted_ms) THEN RAISE(IGNORE) END;
+ -- A later service term may not leapfrog an earlier unposted paid order.
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_offline_service_schedule p JOIN dana_offline_settlement_candidate s ON s.invoice_id=p.invoice_id
+ WHERE p.invoice_id=NEW.invoice_id AND p.owner_id=s.owner_id AND p.sku=s.sku
+ AND p.starts_ms=MAX(s.paid_ms,COALESCE((SELECT MAX(t.ends_ms) FROM company_credit_terms t WHERE t.user_id=s.owner_id),0)))
+ OR EXISTS(SELECT 1 FROM dana_offline_service_schedule earlier JOIN dana_offline_service_schedule current ON current.invoice_id=NEW.invoice_id
+ WHERE earlier.owner_id=current.owner_id AND earlier.starts_ms<current.starts_ms AND earlier.ends_ms> (SELECT paid_ms FROM dana_offline_settlement_candidate WHERE invoice_id=current.invoice_id)
+ AND NOT EXISTS(SELECT 1 FROM company_dana_offline_posting x WHERE x.invoice_id=earlier.invoice_id))
+ THEN RAISE(ABORT,'DANA service schedule reconciliation required') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_offline_service_schedule current JOIN dana_offline_service_schedule prior ON prior.owner_id=current.owner_id AND prior.starts_ms<current.starts_ms
+ JOIN dana_sandbox_refund_claims r ON r.invoice_id=prior.invoice_id
+ JOIN dana_offline_settlement_candidate s ON s.invoice_id=current.invoice_id
+ WHERE current.invoice_id=NEW.invoice_id AND prior.ends_ms>s.paid_ms)
+ THEN RAISE(ABORT,'earlier refund-held period requires reconciliation') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM company_dana_offline_posting WHERE invoice_id=NEW.invoice_id)
  OR EXISTS(SELECT 1 FROM company_official_settlement_fixture WHERE order_id=NEW.invoice_id OR receipt_ref='dana-offline:'||NEW.invoice_id)
  OR EXISTS(SELECT 1 FROM company_credit_terms WHERE order_id=NEW.invoice_id)
@@ -60,8 +73,8 @@ BEGIN
 END;
 CREATE TRIGGER company_dana_term_scope BEFORE INSERT ON company_credit_terms
 WHEN EXISTS(SELECT 1 FROM dana_sandbox_invoices WHERE id=NEW.order_id)
-BEGIN SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_dana_offline_posting p JOIN dana_offline_settlement_candidate s ON s.invoice_id=p.invoice_id JOIN company_official_invoice_fixture q ON q.order_id=p.invoice_id
- WHERE p.invoice_id=NEW.order_id AND NEW.term_id='official:'||p.invoice_id AND NEW.user_id=q.user_id AND NEW.sku=q.sku AND NEW.grant_units=q.grant_units AND NEW.starts_ms=s.paid_ms AND NEW.ends_ms=s.paid_ms+2592000000)
+BEGIN SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_dana_offline_posting p JOIN dana_offline_settlement_candidate s ON s.invoice_id=p.invoice_id JOIN company_official_invoice_fixture q ON q.order_id=p.invoice_id JOIN dana_offline_service_schedule schedule ON schedule.invoice_id=p.invoice_id
+ WHERE p.invoice_id=NEW.order_id AND NEW.term_id='official:'||p.invoice_id AND NEW.user_id=q.user_id AND NEW.sku=q.sku AND NEW.grant_units=q.grant_units AND NEW.starts_ms=schedule.starts_ms AND NEW.ends_ms=schedule.ends_ms)
  THEN RAISE(ABORT,'DANA term bridge required') END; END;
 CREATE TRIGGER company_dana_receipt_scope BEFORE INSERT ON company_subscription_receipt_fixture
 WHEN EXISTS(SELECT 1 FROM dana_sandbox_invoices WHERE id=NEW.order_id) OR substr(NEW.receipt_ref,1,13)='dana-offline:'
@@ -76,10 +89,10 @@ BEGIN
  INSERT INTO company_official_settlement_fixture(order_id,user_id,receipt_ref,amount_idr,paid_ms,source)
  SELECT s.invoice_id,s.owner_id,'dana-offline:'||s.invoice_id,s.amount_idr,s.paid_ms,'synthetic_merchant_fixture'
  FROM dana_offline_settlement_candidate s WHERE s.invoice_id=NEW.invoice_id;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_official_settlement_fixture f JOIN company_credit_terms t ON t.order_id=f.order_id JOIN company_subscription_receipt_fixture r ON r.order_id=f.order_id JOIN company_official_invoice_fixture q ON q.order_id=f.order_id JOIN dana_offline_settlement_candidate s ON s.invoice_id=f.order_id
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM company_official_settlement_fixture f JOIN company_credit_terms t ON t.order_id=f.order_id JOIN company_subscription_receipt_fixture r ON r.order_id=f.order_id JOIN company_official_invoice_fixture q ON q.order_id=f.order_id JOIN dana_offline_settlement_candidate s ON s.invoice_id=f.order_id JOIN dana_offline_service_schedule schedule ON schedule.invoice_id=f.order_id
  WHERE f.order_id=NEW.invoice_id AND f.user_id=q.user_id AND f.receipt_ref='dana-offline:'||f.order_id AND f.source='synthetic_merchant_fixture' AND f.amount_idr=q.amount_idr AND f.paid_ms=s.paid_ms
- AND t.term_id='official:'||f.order_id AND t.user_id=q.user_id AND t.sku=q.sku AND t.grant_units=q.grant_units AND t.starts_ms=f.paid_ms AND t.ends_ms=f.paid_ms+2592000000
- AND r.user_id=q.user_id AND r.receipt_ref=f.receipt_ref AND r.paid_ms=f.paid_ms AND json_extract(r.record_json,'$.payment.source')='synthetic_merchant_fixture')
+ AND t.term_id='official:'||f.order_id AND t.user_id=q.user_id AND t.sku=q.sku AND t.grant_units=q.grant_units AND t.starts_ms=schedule.starts_ms AND t.ends_ms=schedule.ends_ms
+ AND r.user_id=q.user_id AND r.receipt_ref=f.receipt_ref AND r.paid_ms=f.paid_ms AND json_extract(r.record_json,'$.payment.source')='synthetic_merchant_fixture' AND json_extract(r.record_json,'$.term.startMs')=t.starts_ms AND json_extract(r.record_json,'$.term.endMs')=t.ends_ms)
  THEN RAISE(ABORT,'DANA atomic posting readback mismatch') END;
 END;
 

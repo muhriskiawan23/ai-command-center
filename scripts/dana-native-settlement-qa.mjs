@@ -90,6 +90,30 @@ try{
  const credit=await readDanaCredits(db,'222222',t+12000,{dispute:true});assert.equal(credit.status,'dispute_review');assert.equal(credit.credits.available,0);
  const report=await readDanaRefundReport(db,t+12000,{payout:true,dispute:true});assert.equal(report.payoutDisputeReviewCount,1);assert.equal(report.payoutMatchedNetIdr,'0');assert.equal(report.payoutObservedBankIdr,'145222');assert.equal(report.partialRefundReviewCount,1);assert.equal(report.disputeClaimAmountIdr,'10000');assert.equal(report.bankCashMovementVerified,false);
  assert.equal((await first('SELECT count(*) n FROM company_reversal_correction_register')).n,1);
+ // Separate owner: exact same-plan renewals through the DANA bridge.
+ const renewalOwner='444444',TERM=2592000000;
+ await seed('renewal-one',renewalOwner,'a-renewal-one','r-renewal-one');
+ await seed('renewal-two',renewalOwner,'a-renewal-two','r-renewal-two');
+ await seed('renewal-three',renewalOwner,'a-renewal-three','r-renewal-three');
+ const renewPost=id=>run('INSERT INTO company_dana_offline_posting VALUES(?,?)',id,t+4000);
+ await assert.rejects(()=>renewPost('renewal-two'));
+ assert.equal((await first('SELECT count(*) n FROM company_credit_terms WHERE user_id=?',renewalOwner)).n,0);
+ await renewPost('renewal-one');
+ const second=sqliteOnly?[await renewPost('renewal-two'),await renewPost('renewal-two')]:await Promise.all([renewPost('renewal-two'),renewPost('renewal-two')]);
+ assert.ok(second.every(r=>r.success===true));
+ await renewPost('renewal-three');
+ const scheduled=await db.prepare('SELECT p.invoice_id,p.starts_ms,p.ends_ms,s.paid_ms,t.starts_ms AS term_start,t.ends_ms AS term_end FROM dana_offline_service_schedule p JOIN dana_offline_settlement_candidate s ON s.invoice_id=p.invoice_id JOIN company_credit_terms t ON t.order_id=p.invoice_id WHERE p.owner_id=? ORDER BY p.starts_ms').bind(renewalOwner).all();
+ assert.equal(scheduled.success,true);assert.equal(scheduled.results.length,3);
+ for(let i=0;i<3;i++){const r=scheduled.results[i];assert.equal(r.paid_ms,t+1000);assert.equal(r.starts_ms,t+1000+i*TERM);assert.equal(r.ends_ms,t+1000+(i+1)*TERM);assert.equal(r.term_start,r.starts_ms);assert.equal(r.term_end,r.ends_ms)}
+ const active=await readDanaCredits(db,renewalOwner,t+4500,{dispute:true});assert.equal(active.credits.available,500000);assert.equal(active.commercialEntitlement,false);
+ await assert.rejects(()=>run('INSERT INTO company_credit_holds VALUES(?,?,?,?,?,?,?)','future-dana-hold','official:renewal-two',renewalOwner,t+4500,1000,'p','r'));
+ await run('INSERT INTO company_credit_holds VALUES(?,?,?,?,?,?,?)','active-dana-hold','official:renewal-one',renewalOwner,t+4500,500000,'p','r');
+ assert.equal((await readDanaCredits(db,renewalOwner,t+4500,{dispute:true})).credits.available,0);
+ assert.equal((await readDanaCredits(db,renewalOwner,t+1000+TERM,{dispute:true})).credits.available,500000);
+ await run('INSERT INTO dana_sandbox_refund_claims VALUES(?,?,?,?,?,?,?,?)','renewal-two','a-renewal-two','m','c','r-renewal-two','refund-renewal-two',73381,t+5000);
+ await assert.rejects(()=>run('INSERT INTO company_credit_holds VALUES(?,?,?,?,?,?,?)','future-refund-hold','official:renewal-two',renewalOwner,t+1000+TERM,1000,'p','r'));
+ assert.equal((await readDanaCredits(db,renewalOwner,t+1000+TERM,{dispute:true})).credits.available,0);
+ console.log('DANA renewal bridge proof PASS: ordered posting, exact replay, contiguous periods, future credit fence, no rollover, refund hold');
  console.log(sqliteOnly?'SQLite scenario PASS (serial replay; native D1 NOT RUN)':'Native LOCAL D1 QA PASS (concurrent replay)');
  console.log('Margin, rollback, replay, batch payout, refund freeze, dispute report, balanced proposal');
 }finally{await runtime.close()}

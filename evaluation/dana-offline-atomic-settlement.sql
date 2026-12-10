@@ -20,6 +20,28 @@ CREATE TABLE dana_offline_settlement_candidate (
  CHECK((sku='basic' AND amount_idr=73381) OR (sku='pro' AND amount_idr=183727))
 ) STRICT;
 
+-- Derived immutable service schedule, separate from provider payment timestamps.
+CREATE TABLE dana_offline_service_schedule (
+ invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_offline_settlement_candidate(invoice_id),
+ owner_id TEXT NOT NULL,
+ sku TEXT NOT NULL CHECK(sku IN ('basic','pro')),
+ starts_ms INTEGER NOT NULL CHECK(starts_ms BETWEEN 0 AND 253399708799999),
+ ends_ms INTEGER NOT NULL CHECK(ends_ms=starts_ms+2592000000)
+) STRICT;
+CREATE INDEX dana_offline_schedule_owner ON dana_offline_service_schedule(owner_id,ends_ms);
+CREATE TRIGGER dana_offline_schedule_guard BEFORE INSERT ON dana_offline_service_schedule
+BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_offline_service_schedule WHERE invoice_id=NEW.invoice_id)
+ OR NOT EXISTS(SELECT 1 FROM dana_offline_settlement_candidate s WHERE s.invoice_id=NEW.invoice_id
+ AND s.owner_id=NEW.owner_id AND s.sku=NEW.sku
+ AND NEW.starts_ms=MAX(s.paid_ms,COALESCE((SELECT MAX(p.ends_ms) FROM dana_offline_service_schedule p WHERE p.owner_id=s.owner_id),0)))
+ THEN RAISE(ABORT,'invalid immutable service schedule') END;
+END;
+CREATE TRIGGER dana_offline_schedule_no_update BEFORE UPDATE ON dana_offline_service_schedule
+BEGIN SELECT RAISE(ABORT,'service schedule immutable'); END;
+CREATE TRIGGER dana_offline_schedule_no_delete BEFORE DELETE ON dana_offline_service_schedule
+BEGIN SELECT RAISE(ABORT,'service schedule retained'); END;
+
 CREATE TRIGGER dana_offline_settlement_guard BEFORE INSERT ON dana_offline_settlement_candidate
 BEGIN
  SELECT CASE WHEN NOT EXISTS (
@@ -47,31 +69,46 @@ BEGIN
  AND s.issued_ms=NEW.issued_ms AND s.expires_ms=NEW.expires_ms AND s.paid_ms=NEW.paid_ms
  AND s.completed_ms=NEW.completed_ms AND NEW.committed_ms>=s.committed_ms
  ) THEN RAISE(IGNORE) END;
- -- Prevent replacement (including INSERT OR REPLACE) and overlapping simulated terms.
+ -- Reject identity conflicts, backdated evidence, mixed active plans or a refund-held remaining period.
  SELECT CASE WHEN EXISTS (
  SELECT 1 FROM dana_offline_settlement_candidate s
  WHERE s.invoice_id=NEW.invoice_id OR s.attempt_id=NEW.attempt_id
  OR (s.merchant_id=NEW.merchant_id AND s.provider_reference=NEW.provider_reference)
- OR (s.owner_id=NEW.owner_id AND s.paid_ms<NEW.paid_ms+2592000000 AND NEW.paid_ms<s.paid_ms+2592000000)
+ OR (s.owner_id=NEW.owner_id AND s.paid_ms>NEW.paid_ms)
  ) THEN RAISE(ABORT,'sandbox settlement conflict') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_offline_service_schedule p
+ WHERE p.owner_id=NEW.owner_id AND p.ends_ms>NEW.paid_ms
+ AND (p.sku<>NEW.sku OR EXISTS(SELECT 1 FROM dana_sandbox_refund_claims r WHERE r.invoice_id=p.invoice_id)))
+ THEN RAISE(ABORT,'phase one schedule requires review') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_offline_settlement_candidate s
+ WHERE s.owner_id=NEW.owner_id AND NOT EXISTS(SELECT 1 FROM dana_offline_service_schedule p WHERE p.invoice_id=s.invoice_id))
+ THEN RAISE(ABORT,'missing prior schedule') END;
+END;
+CREATE TRIGGER dana_offline_schedule_apply AFTER INSERT ON dana_offline_settlement_candidate
+BEGIN
+ INSERT INTO dana_offline_service_schedule(invoice_id,owner_id,sku,starts_ms,ends_ms)
+ SELECT NEW.invoice_id,NEW.owner_id,NEW.sku,MAX(NEW.paid_ms,COALESCE(MAX(p.ends_ms),0)),MAX(NEW.paid_ms,COALESCE(MAX(p.ends_ms),0))+2592000000
+ FROM dana_offline_service_schedule p WHERE p.owner_id=NEW.owner_id;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_offline_service_schedule p WHERE p.invoice_id=NEW.invoice_id AND p.owner_id=NEW.owner_id AND p.sku=NEW.sku)
+ THEN RAISE(ABORT,'service schedule write suppressed') END;
 END;
 CREATE TRIGGER dana_offline_settlement_no_update BEFORE UPDATE ON dana_offline_settlement_candidate
 BEGIN SELECT RAISE(ABORT,'sandbox settlement immutable'); END;
 CREATE TRIGGER dana_offline_settlement_no_delete BEFORE DELETE ON dana_offline_settlement_candidate
 BEGIN SELECT RAISE(ABORT,'sandbox settlement retained'); END;
 
--- Both projections derive from exactly one immutable row: no partial term or receipt.
+-- Both projections derive from the immutable evidence row and its atomic schedule.
 -- A later refund claim holds the projection immediately, but never erases its audit history.
 -- This view MUST NOT be consumed as authorization to spend, an invoice or a financial ledger.
 CREATE VIEW dana_offline_settlement_projection AS
  SELECT s.*, 'sandbox:'||s.invoice_id AS simulated_receipt_id,
- CASE sku WHEN 'basic' THEN 3990000 ELSE 9990000 END AS list_price_micro_usd,
- CASE sku WHEN 'basic' THEN 500000 ELSE 2000000 END AS simulated_grant_units,
- s.paid_ms AS simulated_start_ms, s.paid_ms+2592000000 AS simulated_end_ms,
+ CASE s.sku WHEN 'basic' THEN 3990000 ELSE 9990000 END AS list_price_micro_usd,
+ CASE s.sku WHEN 'basic' THEN 500000 ELSE 2000000 END AS simulated_grant_units,
+ p.starts_ms AS simulated_start_ms, p.ends_ms AS simulated_end_ms,
  CASE WHEN EXISTS(SELECT 1 FROM dana_sandbox_refund_claims r WHERE r.invoice_id=s.invoice_id)
  THEN 'refund_hold' ELSE 'review_required' END AS disposition,
  0 AS commercial_entitlement
- FROM dana_offline_settlement_candidate s;
+ FROM dana_offline_settlement_candidate s JOIN dana_offline_service_schedule p ON p.invoice_id=s.invoice_id;
 
 -- Evaluation-only source fences: REPLACE can bypass delete triggers when recursive_triggers is OFF.
 -- Reject all conflicting inserts before SQLite applies any conflict resolution strategy.

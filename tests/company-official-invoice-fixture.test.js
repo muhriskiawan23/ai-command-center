@@ -11,7 +11,8 @@ test('official fixture persists invoice and atomically grants term plus finance 
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');db.exec(schema('company-expense-ledger-offline.sql'));db.exec(schema('company-official-invoice-offline.sql'));
- const adapter={prepare(sql){const ex=args=>({async first(){return db.prepare(sql).get(...args)},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return {meta:db.prepare(sql).run(...args)}}});return {...ex([]),bind(...args){return ex(args)}}},async batch(){throw Error('unused')}};
+ let settlementResult=r=>r;
+ const adapter={prepare(sql){const ex=args=>({async first(){return db.prepare(sql).get(...args)},async all(){return {results:db.prepare(sql).all(...args)}},async run(){const r={meta:db.prepare(sql).run(...args)};return sql.startsWith('INSERT INTO company_official_settlement_fixture')?settlementResult(r):r}});return {...ex([]),bind(...args){return ex(args)}}},async batch(){throw Error('unused')}};
  const env={BOR_COMPANY_FINANCE_RUNTIME_MODE:'isolated_synthetic_v1',BOR_COMPANY_OFFICIAL_INVOICE_FIXTURE_ENABLED:'true',BOR_COMPANY_FINANCE_FIXTURE_NAME:'bor-ai-company-finance-fixture',COMPANY_FINANCE_FIXTURE_DB:adapter};
  const marginInputs={fxIdrPerUsd:'20000',fxSource:'fixture',gatewayMethod:'fixture',gatewayFeeIdr:500,gatewayFeeSource:'fixture',gatewayFeeTaxIdr:0,fxReserveIdr:1000,refundReserveIdr:1000,otherVariableCostsIdr:1000,minimumContributionBps:1000};
  const input={owner:'111111',orderId:'order1',sku:'basic',now:at,expiresAtMs:at+900000,marginInputs};
@@ -20,10 +21,18 @@ test('official fixture persists invoice and atomically grants term plus finance 
  assert.equal((await createOfficialInvoiceFixture(env,input)).amountIdr,'73381');
  assert.equal((await createOfficialInvoiceFixture(env,input)).duplicate,true);
  await assert.rejects(()=>createOfficialInvoiceFixture(env,{...input,sku:'pro'}));
+ await assert.rejects(()=>createOfficialInvoiceFixture(env,{...input,sku:'pro',orderId:'conflicting-open'}),/incompatible open invoice/);
+ assert.equal(db.prepare('SELECT count(*) n FROM company_official_invoice_fixture WHERE order_id=?').get('conflicting-open').n,0);
  const payment={source:'synthetic_merchant_fixture',status:'settled',currency:'IDR',orderId:'order1',amountIdr:'73381',paidAtMs:at+1,reference:'ref1'};
  const s={owner:input.owner,orderId:input.orderId,payment,now:at+2};
  for(const patch of [{owner:'222222'},{payment:{...payment,source:'browser'}},{payment:{...payment,amountIdr:'1'}},{payment:{...payment,paidAtMs:at+900000},now:at+900000}])await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,...patch}));
+ settlementResult=r=>({success:true,meta:{changes:r.meta.changes===1?3:0}});
  assert.equal((await settleOfficialInvoiceFixture(env,s)).commercialEntitlement,false);
+ for(const invalid of [{success:false,meta:{changes:0}},{success:true,meta:{changes:2}},{meta:{changes:3}}]){
+  settlementResult=()=>invalid;
+  await assert.rejects(()=>settleOfficialInvoiceFixture(env,s),/unknown settlement outcome/);
+ }
+ settlementResult=r=>r;
  assert.equal((await settleOfficialInvoiceFixture(env,s)).duplicate,true);
  await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,payment:{...payment,reference:'ref2'}}));
  assert.equal((await readOwnCreditTerms(adapter,'111111',at+2)).credits.available,500000);
@@ -32,10 +41,39 @@ test('official fixture persists invoice and atomically grants term plus finance 
  const records=db.prepare('SELECT record_json FROM company_subscription_receipt_fixture').all().map(r=>JSON.parse(r.record_json));
  const report=projectSubscriptionFinance({records,asOfMs:at+2});
  assert.equal(report.collectedQuoteMicroUsd,'3990000');assert.equal(report.uniqueOrders,1);
+ const TERM=2592000000;
  await createOfficialInvoiceFixture(env,{...input,orderId:'order2'});
- await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,orderId:'order2',payment:{...payment,orderId:'order2',reference:'ref3'}}));
- assert.equal(db.prepare('SELECT count(*) n FROM company_official_settlement_fixture').get().n,1);
- assert.equal(db.prepare('SELECT count(*) n FROM company_subscription_receipt_fixture').get().n,1);
+ const renewal={...s,orderId:'order2',payment:{...payment,orderId:'order2',reference:'ref3'}};
+ assert.equal((await settleOfficialInvoiceFixture(env,renewal)).duplicate,false);
+ assert.equal((await settleOfficialInvoiceFixture(env,renewal)).duplicate,true);
+ const t2=db.prepare('SELECT starts_ms,ends_ms FROM company_credit_terms WHERE order_id=?').get('order2');
+ assert.equal(t2.starts_ms,payment.paidAtMs+TERM);
+ assert.equal(t2.ends_ms,payment.paidAtMs+2*TERM);
+ assert.equal((await readOwnCreditTerms(adapter,'111111',at+2)).credits.available,500000);
+ assert.equal((await readOwnCreditTerms(adapter,'111111',t2.starts_ms)).credits.available,500000);
+ const receipt2=JSON.parse(db.prepare('SELECT record_json FROM company_subscription_receipt_fixture WHERE order_id=?').get('order2').record_json);
+ assert.equal(receipt2.term.startMs,t2.starts_ms);
+ assert.equal(receipt2.payment.paidAtMs,payment.paidAtMs);
+ const before=projectSubscriptionFinance({records:[...records,receipt2],asOfMs:at+2});
+ assert.equal(before.collectedQuoteMicroUsd,'7980000');
+ assert.equal(before.earnedMicroUsd,'0');
+ await createOfficialInvoiceFixture(env,{...input,orderId:'order3'});
+ const third={...s,orderId:'order3',payment:{...payment,orderId:'order3',reference:'ref4'}};
+ await settleOfficialInvoiceFixture(env,third);
+ assert.equal(db.prepare('SELECT starts_ms FROM company_credit_terms WHERE order_id=?').get('order3').starts_ms,t2.ends_ms);
+ assert.equal((await settleOfficialInvoiceFixture(env,s)).duplicate,true);
+ assert.equal((await settleOfficialInvoiceFixture(env,renewal)).duplicate,true);
+ await assert.rejects(()=>createOfficialInvoiceFixture(env,{...input,sku:'pro',orderId:'upgrade'}),/phase two plan change unavailable before invoice/);
+ assert.equal(db.prepare('SELECT count(*) n FROM company_official_invoice_fixture WHERE order_id=?').get('upgrade').n,0);
+ await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,orderId:'upgrade',payment:{...payment,orderId:'upgrade',amountIdr:'183727',reference:'ref5'}}));
+ await createOfficialInvoiceFixture(env,{...input,orderId:'reused'});
+ await assert.rejects(()=>settleOfficialInvoiceFixture(env,{...s,orderId:'reused',payment:{...payment,orderId:'reused',reference:'ref3'}}));
+ assert.equal(db.prepare('SELECT count(*) n FROM company_official_settlement_fixture').get().n,3);
+ assert.equal(db.prepare('SELECT count(*) n FROM company_subscription_receipt_fixture').get().n,3);
+ assert.equal(db.prepare('SELECT count(*) n FROM company_credit_terms').get().n,3);
+ const expiredAt=payment.paidAtMs+3*TERM;
+ const expired=await createOfficialInvoiceFixture(env,{...input,sku:'pro',orderId:'after-expiry',now:expiredAt,expiresAtMs:expiredAt+900000});
+ assert.equal(expired.checkoutEnabled,false);assert.equal(expired.amountIdr,'183727');
  assert.throws(()=>db.exec('DELETE FROM company_official_invoice_fixture'));
  assert.throws(()=>db.exec('DELETE FROM company_official_settlement_fixture'));
  }finally{db.close()}
