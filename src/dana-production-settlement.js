@@ -30,15 +30,18 @@ export function createDanaProductionSettlement({db,mode,clock=Date.now}={}){
 }
 export async function recoverDanaStuckClaims({db,mode,findInvoice,queryPayment,retainCandidate,acquireLease,clock=Date.now,limit=20}){
  if(mode!=='isolated-review'||!Number.isInteger(limit)||limit<1||limit>100)throw new TypeError('Isolated review database required');
- const {results}=await db.prepare('SELECT c.* FROM dana_production_review_claim c LEFT JOIN dana_production_review_candidate k ON k.invoice_id=c.invoice_id LEFT JOIN dana_review_recovery l ON l.invoice_id=c.invoice_id WHERE k.invoice_id IS NULL AND (l.invoice_id IS NULL OR (l.next_ms<=? AND l.attempts<6)) ORDER BY COALESCE(l.next_ms,0),c.invoice_id LIMIT ?').bind(clock(),limit).all();
+ const {results}=await db.prepare('SELECT c.* FROM dana_production_review_claim c LEFT JOIN dana_production_review_candidate k ON k.invoice_id=c.invoice_id LEFT JOIN dana_review_recovery l ON l.invoice_id=c.invoice_id WHERE k.invoice_id IS NULL AND NOT EXISTS(SELECT 1 FROM dana_review_hold h WHERE h.invoice_id=c.invoice_id) AND (l.invoice_id IS NULL OR (l.next_ms<=? AND l.attempts<6)) ORDER BY COALESCE(l.next_ms,0),c.invoice_id LIMIT ?').bind(clock(),limit).all();
  const report=[];
  for(const r of results){
   let result='review_required';
   try{
-   const lease=await acquireLease(r.invoice_id,clock());if(!lease)continue;
    const key={attemptId:r.attempt_id,merchantId:r.merchant_id,providerReference:r.provider_reference};
    const invoice=await findInvoice(key);
-   if(invoice?.invoiceId===r.invoice_id&&invoice.amountIdr===r.amount_idr){
+   if(invoice?.invoiceId===r.invoice_id&&invoice.amountIdr===r.amount_idr&&
+      invoice.environment==='production'&&invoice.provider==='dana'&&invoice.state==='pending'&&
+      invoice.refundHold===false&&invoice.attemptId===key.attemptId&&invoice.merchantId===key.merchantId&&
+      invoice.providerReference===key.providerReference){
+    const lease=await acquireLease(r.invoice_id,clock());if(!lease)continue;
     const claim={result:'claimed',...key};
     const query=await queryPayment({invoice,claim});
     const notice={authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,status:'00',currency:'IDR',orderId:r.attempt_id,merchantId:r.merchant_id,providerReference:r.provider_reference,amount:r.amount_idr+'.00'};

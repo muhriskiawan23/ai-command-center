@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createDanaProductionReviewInbox} from '../src/dana-production-review-inbox.js';
 import {createDanaProductionReconciliation} from '../src/dana-production-reconciliation.js';
-import {createDanaProductionSettlement} from '../src/dana-production-settlement.js';
+import {createDanaProductionSettlement,listDanaRetryExhausted,recoverDanaStuckClaims} from '../src/dana-production-settlement.js';
 const sql=readFileSync(new URL('../evaluation/dana-production-review-inbox.sql',import.meta.url),'utf8');
 const settlementSql=readFileSync(new URL('../evaluation/dana-production-settlement.sql',import.meta.url),'utf8');
 const issuedMs=Date.parse('2026-12-10T12:00:00+07:00');
@@ -37,6 +37,7 @@ function setup(t,{failQuery=false,wrongAmount=false}={}){
     return {
      run:()=>({success:true,meta:{changes:Number(sqlite.prepare(s).run(...args).changes)}}),
      first:()=>sqlite.prepare(s).get(...args)??null,
+     all:()=>({results:sqlite.prepare(s).all(...args)}),
     };
    }};
   },
@@ -80,6 +81,42 @@ test('refund hold rolls back the settlement record along with the grant',async t
  assert.equal(x.count('dana_review_settlement'),0);
  assert.equal(x.count('dana_review_grant'),0);
  assert.equal(x.count('dana_production_review_candidate'),1);
+});
+test('recovery skips held or mismatched invoices without consuming a lease or querying',async t=>{
+ const x=setup(t);
+ await x.inbox.claimNotice({invoice:x.invoice,notice:x.notice});
+ const forbidden=()=>assert.fail('Recovery must not dispatch for an ineligible invoice');
+ let dispatched=0;
+ for(const change of [{refundHold:true},{merchantId:'other'},{providerReference:'other'},{attemptId:'other'},{state:'cancelled'}]){
+  assert.deepEqual(await recoverDanaStuckClaims({
+   db:x.db,mode:'isolated-review',clock:()=>issuedMs,
+   findInvoice:async()=>({...x.invoice,...change}),acquireLease:async()=>{dispatched++;forbidden();},
+   queryPayment:async()=>{dispatched++;forbidden();},retainCandidate:forbidden,
+  }),[{invoiceId:x.invoice.invoiceId,result:'review_required'}]);
+ }
+ assert.equal(dispatched,0);
+ assert.equal(x.count('dana_review_recovery'),0);
+});
+test('one initial query plus five recovery queries exhausts the durable retry budget',async t=>{
+ const x=setup(t,{failQuery:true});
+ await x.reconciler.reconcile(x.notice);
+ let now=issuedMs+4000;
+ let queries=0;
+ const recover=()=>recoverDanaStuckClaims({
+  db:x.db,mode:'isolated-review',clock:()=>now,findInvoice:async()=>x.invoice,
+  acquireLease:x.inbox.acquireLease,retainCandidate:x.inbox.retainCandidate,
+  queryPayment:async()=>{queries++;throw Error('mock network failure');},
+ });
+ assert.deepEqual(await recover(),[]);
+ for(let i=0;i<5;i++){
+  now=x.sqlite.prepare('SELECT next_ms FROM dana_review_recovery').get().next_ms;
+  assert.equal((await recover()).length,1);
+ }
+ now=x.sqlite.prepare('SELECT next_ms FROM dana_review_recovery').get().next_ms;
+ assert.deepEqual(await recover(),[]);
+ assert.deepEqual((await listDanaRetryExhausted(x.db,now)).map(row=>row.invoice_id),[x.invoice.invoiceId]);
+ assert.equal(queries,5);
+ assert.equal(x.queries(),1);
 });
 test('concurrent duplicate notices produce one query and one review record, no grants',async t=>{
  const x=setup(t);const results=await Promise.all(Array.from({length:20},()=>x.reconciler.reconcile(x.notice)));
