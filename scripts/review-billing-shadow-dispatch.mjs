@@ -66,7 +66,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
       imagesEnabled:process.env.BOR_IMAGES_ENABLED,
       lunaPrimary:process.env.BOR_TEXT_LUNA_PRIMARY,
       production:read('wrangler.jsonc'),
-      sandbox:read('wrangler.duitku-sandbox.jsonc')
+      sandbox:read('tests/fixtures/retired-payment-proof-d1.json')
     });
     console.log(result.billingShadowAuthorized
       ? 'Shadow dispatch consent and isolated release invariants verified. This does NOT authorize customer money, credits or a commercial GO.'
