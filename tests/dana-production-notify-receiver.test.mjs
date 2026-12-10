@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createDanaProductionNotifyReceiver} from '../src/dana-production-notify-receiver.js';
+const url='https://app.getborai.com/v1.0/debit/notify';
+const enabled={DANA_PRODUCTION_NOTIFY_MODE:'verify-only',DANA_ENVIRONMENT:'production'};
+const request=(target=url,method='POST')=>new Request(target,{method});
+const receiver=createDanaProductionNotifyReceiver({clock:()=>Date.parse('2026-12-10T12:00:00+07:00')});
+for(const [name,target,method] of [['GET',url,'GET'],['other path',url+'/other','POST'],['query',url+'?x=1','POST'],['sandbox','https://bor-ai-dana-sandbox.muhriskiawan23.workers.dev/v1.0/debit/notify','POST']])test('reject '+name,async()=>assert.equal((await receiver.fetch(request(target,method),enabled)).status,404));
+for(const env of [{},{...enabled,DANA_ENVIRONMENT:'sandbox'},{...enabled,DANA_PRODUCTION_NOTIFY_MODE:'enabled'}])test('disabled or wrong environment',async()=>assert.equal((await receiver.fetch(request(),env)).status,503));
+test('no acknowledgement without settlement',async()=>{const r=await receiver.fetch(request(),enabled);assert.equal(r.status,500);assert.equal((await r.json()).responseCode,'5005601');assert.equal(r.headers.get('x-timestamp'),'2026-12-10T12:00:00+07:00');assert.equal(r.headers.get('cache-control'),'no-store');});
+test('invalid clock fails closed',async()=>assert.equal((await createDanaProductionNotifyReceiver({clock:()=>NaN}).fetch(request(),enabled)).status,503));
