@@ -63,3 +63,16 @@ test('provider response remains bound to initial snapshot even if caller mutates
  const order={...base};const t=transport(async url=>{order.providerReference='new-reference';return response(url,{...paid,originalReferenceNo:'new-reference'});});
  assert.equal((await execute(t,order)).result,'unverified');
 });
+
+test('malformed optional reversal metadata fails closed instead of yielding paid candidate',async()=>{
+ for(const additionalInfo of [null,[],false,'invalid', {amountDetail:null},{amountDetail:[]},{amountDetail:'invalid'},{statusDetail:null},{statusDetail:[]},{statusDetail:'invalid'},{statusDetail:{frozen:'true'}},{statusDetail:{cancelled:1}},{statusDetail:{frozen:null}},{statusDetail:{acquirementStatus:null}}]){
+  const r=await execute(transport(async url=>response(url,{...paid,additionalInfo})));
+  assert.equal(r.reason,'paid_response_requires_review',JSON.stringify(additionalInfo));
+  assert.equal(r.authorization,'not_granted');
+ }
+});
+test('valid optional reversal metadata remains a non-authoritative paid candidate',async()=>{
+ const additionalInfo={amountDetail:{refundAmount:{value:'0.00',currency:'IDR'},chargebackAmount:{value:'0.00',currency:'IDR'},voidAmount:{value:'0.00',currency:'IDR'}},statusDetail:{frozen:false,cancelled:false,acquirementStatus:'SUCCESS'}};
+ const r=await execute(transport(async url=>response(url,{...paid,additionalInfo})));
+ assert.equal(r.status,'paid_candidate');assert.equal(r.authorization,'not_granted');assert.equal(r.requiresAtomicSettlement,true);
+});
