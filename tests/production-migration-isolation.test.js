@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {inspectProductionMigrations} from '../scripts/check-production-migration-isolation.mjs';
 import {createD1} from './e2e/harness.js';
 
 test('production D1 migration folder has only account/chat/image SQL, never synthetic billing',()=>{
-  const directory=new URL('../migrations/',import.meta.url).pathname;
+  const directory=fileURLToPath(new URL('../migrations/',import.meta.url));
   const report=inspectProductionMigrations(directory);
   assert.equal(report.safe,true);
   assert.equal(report.blockedFiles,0);

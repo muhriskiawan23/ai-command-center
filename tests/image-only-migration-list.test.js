@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { prepareImageOnlyMigrationList } from '../scripts/prepare-image-only-migration-list.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
-const originalRoot=path.resolve(new URL('..',import.meta.url).pathname);
+const originalRoot=fileURLToPath(new URL('..',import.meta.url));
 function testRoot(action){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'bor-images-only-'));
   try {
