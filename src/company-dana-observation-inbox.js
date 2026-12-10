@@ -10,15 +10,15 @@ const hold=()=>Object.freeze({result:'review_required',authorization:'not_grante
 const cols=['order_id','user_id','catalog_version','merchant_id','client_id','attempt_id','provider_reference','mode','amount_idr','issued_ms','expires_ms','paid_ms','completed_ms'];
 export async function captureOfficialDanaObservation(env,{owner,orderId,now}={}){
  try{
-  if(env?.BOR_COMPANY_FINANCE_RUNTIME_MODE!=='isolated_synthetic_v1'||env?.BOR_COMPANY_DANA_INBOX_ENABLED!=='true'||env?.DANA_SANDBOX_ENVIRONMENT!=='sandbox'||typeof owner!=='string'||!/^\d{6,64}$/.test(owner)||!id(orderId)||!time(now))return hold();
+  if(env?.BOR_COMPANY_FINANCE_RUNTIME_MODE!=='isolated_synthetic_v1'||env?.BOR_COMPANY_OFFICIAL_INVOICE_FIXTURE_ENABLED!=='true'||env?.BOR_COMPANY_DANA_INBOX_ENABLED!=='true'||env?.DANA_SANDBOX_ENVIRONMENT!=='sandbox'||typeof owner!=='string'||!/^\d{6,64}$/.test(owner)||!id(orderId)||!time(now))return hold();
   const merchantId=env.DANA_SANDBOX_MERCHANT_ID,clientId=env.DANA_SANDBOX_CLIENT_ID;
   const dana=env.DANA_SANDBOX_DB;
   if(!id(merchantId)||!id(clientId,36)||!dana?.prepare||dana===env.DB||dana===env.BILLING_DB||dana===env.BILLING_SHADOW_DB||dana===env.COMPANY_FINANCE_FIXTURE_DB)return hold();
   const finance=await openCompanyFinanceFixture(env);
   const i=await finance.prepare('SELECT * FROM company_official_invoice_fixture WHERE order_id=? AND user_id=?').bind(orderId,owner).first();
-  if(!i||i.order_id!==orderId||i.user_id!==owner||i.catalog_version!==BOR_OFFICIAL_CATALOG_VERSION||!time(i.issued_ms)||!time(i.expires_ms)||i.expires_ms<=i.issued_ms||i.expires_ms-i.issued_ms>900000)return hold();
+  if(!i||i.order_id!==orderId||i.user_id!==owner||i.catalog_version!==BOR_OFFICIAL_CATALOG_VERSION||!time(i.issued_ms)||!time(i.expires_ms)||i.issued_ms<BOR_OFFICIAL_EFFECTIVE_AT_MS||now<i.issued_ms||i.expires_ms<=i.issued_ms||i.expires_ms-i.issued_ms>900000)return hold();
   const plan=officialPlan(i.sku);
-  if(i.amount_idr!==Number(plan.priceIdr)||i.grant_units!==plan.credits*1000)return hold();
+  if(i.amount_idr!==Number(plan.priceIdr)||i.price_micro_usd!==Math.round(Number(plan.priceUsd)*1000000)||i.grant_units!==plan.credits*1000)return hold();
   const o=await readOfficialDanaObservation(dana,{sku:i.sku,catalogVersion:i.catalog_version,invoiceId:orderId,ownerId:owner,merchantId,clientId});
   if(o.result!=='official_invoice_observation'||o.authorization!=='not_granted'||o.sandbox!==true||o.invoiceIssuedAtMs!==i.issued_ms||o.invoiceExpiresAtMs!==i.expires_ms||o.attemptExpiresAtMs!==i.expires_ms||!time(o.paidAtMs)||!time(o.completedAtMs)||o.completedAtMs>now||o.amountIdr!==i.amount_idr)return hold();
   const values=[orderId,owner,i.catalog_version,merchantId,clientId,o.attemptId,o.providerReference,o.mode,o.amountIdr,i.issued_ms,i.expires_ms,o.paidAtMs,o.completedAtMs];
