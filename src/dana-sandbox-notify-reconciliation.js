@@ -29,6 +29,7 @@ export function createDanaNotifyReconciler({db,transport,providerKey,merchantId,
   try{
    const claim=await db.prepare("INSERT INTO dana_sandbox_notify_queries(attempt_id,merchant_id,client_id,external_day,external_id,notice_status,provider_reference,amount_idr,claimed_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id) DO NOTHING")
      .bind(a.id,merchantId,clientId,day,externalId,notice.status,a.provider_reference,a.invoice_amount,nowMs).run();
+   if(claim?.success!==true)return result('claim_unverified');
    if(claim?.meta?.changes!==1)return result('already_claimed_review_required');
    const savedClaim=await db.prepare("SELECT attempt_id,merchant_id,client_id,external_day,external_id,notice_status,provider_reference,amount_idr,claimed_at,state,completed_at,paid_at_ms FROM dana_sandbox_notify_queries WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=?")
      .bind(a.id,merchantId,clientId,externalId).first();
@@ -49,7 +50,7 @@ export function createDanaNotifyReconciler({db,transport,providerKey,merchantId,
    if(!validTime(completedAt)||completedAt<nowMs)return result('review_required');
    const write=await db.prepare("UPDATE dana_sandbox_notify_queries SET state=?,completed_at=?,paid_at_ms=? WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=? AND state='claimed'")
      .bind(state,completedAt,paidAtMs,a.id,merchantId,clientId,externalId).run();
-   if(write?.meta?.changes!==1)return result('review_required');
+   if(write?.success!==true||write.meta?.changes!==1)return result('review_required');
    // Never report a matched observation from write metadata alone. Read back
    // the exact immutable claim, scope and result before returning a candidate.
    const saved=await db.prepare("SELECT state,notice_status,provider_reference,amount_idr,claimed_at,completed_at,paid_at_ms FROM dana_sandbox_notify_queries WHERE attempt_id=? AND merchant_id=? AND client_id=? AND external_id=?")

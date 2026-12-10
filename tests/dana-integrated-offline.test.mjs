@@ -27,7 +27,7 @@ function callback(o,patch={}){
 function setup(t,{failCreate=false,failQuery=false,queryPatch={},legacySchema=false}={}){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('PRAGMA foreign_keys=ON');
  for(const file of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0004_single_dispatched_attempt.sql',...(legacySchema?[]:['0005_refund_claim.sql','0006_refund_observation.sql'])])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+file,import.meta.url),'utf8'));
- const db={prepare(sql){return {bind(...args){return {first:async()=>sqlite.prepare(sql).get(...args)??null,run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}})};}};}};
+ const db={prepare(sql){return {bind(...args){return {first:async()=>sqlite.prepare(sql).get(...args)??null,run:async()=>({success:true,meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}})};}};}};
  const journal=createDanaOrderJournal({db,merchantId,clientId});const calls=[];
  const transport=createDanaSandboxTransport({merchantId,clientId,key,fetchImpl:async(url,init)=>{
   const b=JSON.parse(init.body),query=!!b.originalPartnerReferenceNo;calls.push(query?'query':'create');

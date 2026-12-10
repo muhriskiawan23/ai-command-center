@@ -26,7 +26,7 @@ async function setup(t,{patch={},fail=false,skipBind=false,wrapDb=x=>x,externalI
  const sqlite=new DatabaseSync(':memory:');sqlite.exec('PRAGMA foreign_keys=ON;');
  for(const f of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0004_single_dispatched_attempt.sql'])sqlite.exec(readFileSync(new URL('../sandbox/dana/migrations/'+f,import.meta.url),'utf8'));
  t.after(()=>sqlite.close());
- const db={prepare(q){return{bind(...a){return{first:async()=>sqlite.prepare(q).get(...a)??null,run:async()=>({meta:{changes:Number(sqlite.prepare(q).run(...a).changes)}})};}};}};
+ const db={prepare(q){return{bind(...a){return{first:async()=>sqlite.prepare(q).get(...a)??null,run:async()=>({success:true,meta:{changes:Number(sqlite.prepare(q).run(...a).changes)}})};}};}};
  const j=createDanaOrderJournal({db,merchantId,clientId});
  for(const o of [base,qr]){
   const s={attemptId:o.orderId,invoiceId:'INV-'+o.mode,ownerId:'OWNER-A',nowMs};
@@ -115,7 +115,36 @@ test('missing durable claim readback prevents provider query despite successful 
  assert.equal((await f.r.reconcile(request())).result,'already_claimed_review_required');assert.equal(f.calls(),0);
 });
 test('fabricated successful INSERT metadata without persisted claim cannot query provider',async t=>{
- const f=await setup(t,{wrapDb:db=>({prepare(sql){if(sql.startsWith('INSERT INTO dana_sandbox_notify_queries'))return{bind(){return{run:async()=>({meta:{changes:1}})};}};return db.prepare(sql);}})});
+ const f=await setup(t,{wrapDb:db=>({prepare(sql){if(sql.startsWith('INSERT INTO dana_sandbox_notify_queries'))return{bind(){return{run:async()=>({success:true,meta:{changes:1}})};}};return db.prepare(sql);}})});
  assert.equal((await f.r.reconcile(request())).result,'claim_unverified');assert.equal(f.calls(),0);
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM dana_sandbox_notify_queries').get().n,0);
+});
+
+test('failed D1 result with a durable row and positive change count requires review', async t => {
+ for (const [operation, expected, calls] of [
+  ['INSERT INTO', 'claim_unverified', 0],
+  ['UPDATE', 'review_required', 1],
+ ]) {
+  const f = await setup(t, {wrapDb: db => ({
+   prepare(sql) {
+    const statement = db.prepare(sql);
+    if (!sql.startsWith(operation + ' dana_sandbox_notify_queries')) return statement;
+    return {
+     bind(...values) {
+      const bound = statement.bind(...values);
+      return {
+       run: async () => {
+        const result = await bound.run();
+        return result.meta.changes === 1 ? {...result, success: false} : result;
+       },
+      };
+     },
+    };
+   },
+  })});
+  assert.equal((await f.r.reconcile(request())).result, expected);
+  assert.equal(f.calls(), calls);
+  assert.equal((await f.r.reconcile(request())).result, 'already_claimed_review_required');
+  assert.equal(f.calls(), calls);
+ }
 });
