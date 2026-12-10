@@ -7,7 +7,7 @@ export function createDanaProductionInvoices({db,mode,merchantId,clientId,clock=
  return Object.freeze({
  async create({ownerId,sku,paymentMode}){
   if(!id(ownerId)||!['hosted','qris'].includes(paymentMode))throw Error('Invalid invoice');
-  const p=officialPlan(sku),now=clock(),invoiceId=crypto.randomUUID().replaceAll('-',''),attemptId='A'+invoiceId;
+  const p=officialPlan(sku),now=clock(),invoiceId=crypto.randomUUID().replaceAll('-',''),attemptId=paymentMode==='qris'?'Q'+invoiceId.slice(0,24):'A'+invoiceId;
   if(!Number.isSafeInteger(now)||now<BOR_OFFICIAL_EFFECTIVE_AT_MS||now>253399707899999)throw Error('Invalid clock');
   const w=await db.prepare('INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)').bind(invoiceId,ownerId,sku,attemptId,merchantId,clientId,paymentMode,BOR_OFFICIAL_CATALOG_VERSION,micros(p.priceUsd),Number(p.priceIdr),p.credits*1000,BOR_OFFICIAL_LIST_FX,now,now+900000).run();
   if(w?.meta?.changes!==1)throw Error('Invoice not reserved');
