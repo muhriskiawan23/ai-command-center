@@ -1,0 +1,5 @@
+# Refund observation retention — 10 Dec 2026
+
+Base a15ff8df7e0a6ff222805e116c7da6f8392399f4. Migration 0006 and internal service retain at most one normalized sandbox refund response observation per durable claim, with merchant-scoped unique refund reference, immutable evidence, exact stored claim readback and owner-scoped review. Missing response means awaiting reconciliation; pending or invalid responses remain review-only. No raw headers/body retained, no provider authenticity asserted, no commercial entitlement, no posting or real cash movement. Terminal first response is deliberately conservative; a separate authenticated reconciliation path is still required to resolve pending/ambiguous cases.
+
+Node 22.16.0, SQLite with mocked response: refund suite 16/16 PASS; selected 14-file combined regression 63/63 PASS, 0 failed or skipped (not full CI). Exact local changed blobs verified before commit. No remote migrations, deployment, secret access or actual payment requests. Previously blocked hosted deployment remains blocked. No bypass or production approval.

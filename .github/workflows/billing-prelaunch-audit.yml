@@ -35,9 +35,10 @@ jobs:
             tests/billing-launch-audit.test.js \
             tests/billing-quote-core.test.js \
             tests/credit-metering.test.js \
-            tests/billing-staging-worker.test.js \
-            tests/billing-synthetic-gateway-bridge.test.js
+            tests/dana-payment-contracts.test.js \
+            tests/dana-sandbox-worker.test.js \
+            tests/dana-sandbox-notify-reconciliation.test.mjs
       - name: Produce deterministic NO_GO and financial stress report
         run: node scripts/report-billing-prelaunch.mjs
       - name: Assert production stays separate from staging
-        run: node --check src/index.js && node --check src/billing-staging-worker.js
+        run: node --check src/index.js && node --check src/dana-sandbox-worker.js

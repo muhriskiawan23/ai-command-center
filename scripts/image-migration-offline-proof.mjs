@@ -21,7 +21,7 @@ export function proveIsolatedImageSchema(){
       if(!/^(?:000[1-9]|001[0126])_.*\.sql$/.test(name))
         throw Error('Nonimage or synthetic billing migration is not permitted');
       const sql=readFileSync(new URL(name,root),'utf8');
-      if(/\b(?:billing_[a-z0-9_]*|duitku|synthetic_test|sandbox_payment_url|payment_verified)\b/i.test(sql))
+      if(/\b(?:billing_[a-z0-9_]*|dana(?:_[a-z0-9_]*)?|duitku(?:_[a-z0-9_]*)?|synthetic_test|sandbox_payment_url|payment_verified)\b/i.test(sql))
         throw Error('Financial or synthetic billing SQL cannot be included');
       sqlite.exec(sql);
     }
@@ -31,7 +31,7 @@ export function proveIsolatedImageSchema(){
       if(!exists(required))throw Error('Image-only schema is incomplete');
     const cols=sqlite.prepare('PRAGMA table_info(image_jobs)').all().map(r=>r.name);
     if(!cols.includes('conversation_id'))throw Error('Chat association column is missing');
-    if(names.some(name=>name.startsWith('billing_')||name.startsWith('duitku_')))
+    if(names.some(name=>name.startsWith('billing_')||name.startsWith('dana_')||name.startsWith('duitku_')))
       throw Error('Billing objects appeared in isolated image migration');
     return {offline:true,canApplyToProduction:false,baseMigrationsChecked:baseNames.length,
       isolatedMigrations:[...APPROVED_IMAGE_MIGRATIONS],imageSchemaValid:true,

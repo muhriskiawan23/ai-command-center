@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bor-ai-dana-sandbox",
+  "main": "src/dana-sandbox-notify-endpoint.js",
+  "compatibility_date": "2026-11-25",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false,
+    "logs": {"enabled": false, "invocation_logs": false},
+    "traces": {"enabled": false}
+  },
+  "vars": {
+    "DANA_SANDBOX_ENVIRONMENT": "sandbox",
+    "DANA_SANDBOX_NOTIFY_ENABLE": "disabled"
+  },
+  "triggers": {"crons": []},
+  "d1_databases": [
+    {
+      "binding": "DANA_SANDBOX_DB",
+      "database_name": "bor-ai-dana-sandbox-v2",
+      "database_id": "ed5c502e-41dd-4273-89a6-89ccbe615521",
+      "migrations_dir": "sandbox/dana/migrations"
+    }
+  ]
+}

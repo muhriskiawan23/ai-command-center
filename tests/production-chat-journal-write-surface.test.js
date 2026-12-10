@@ -16,7 +16,7 @@ test('production chat write surface is exhaustively pinned, source-only and NOT 
   assert.equal(report.productionCutoverBlocked,true);
   assert.equal(report.reviewedSqlLiterals,67);
   assert.equal(report.domains.telegram_replay_admission,1);
-  assert.equal(report.excludedIsolatedStagingSqlLiterals,6);
+  assert.equal(report.excludedIsolatedStagingSqlLiterals,4);
   assert.equal(report.productionJournalCoveredSqlLiterals,0);
   assert.ok(report.distinctReviewedSites>=30);
   assert.equal(report.customerChatRead,false);
@@ -48,7 +48,7 @@ test('new chat D1 writer module fails inventory gate rather than silently going 
   const name='unreviewed-chat-bypass.js';
   assert.throws(()=>auditProductionChatJournalWriteSurface({
     srcNames:['index.js','image-jobs.js','memory.js','widget-api.js','github-oauth.js',
-      'daily-limits.js','research.js','billing-staging-worker.js',name],
+      'daily-limits.js','research.js',name],
     sourceOverrides:{['src/'+name]:'const fake = "DELETE FROM messages WHERE id = ?";'}
   }),/journal_write_coverage_inventory_drift:.*new_unreviewed_writer:src\/unreviewed-chat-bypass\.js\/DELETE FROM\/messages/);
 });

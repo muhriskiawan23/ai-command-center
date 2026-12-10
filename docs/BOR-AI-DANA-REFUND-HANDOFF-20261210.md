@@ -1,0 +1,7 @@
+# Refund-aware paid evidence handoff — 10 Dec 2026
+
+Base 17f67d535ea8625010641de0473af48cb8eb7c42. The paid-observation query checks refund claims within the same SQL statement; any refund claim prevents a new paid candidate, even without a response. Requires migration 0005, no legacy fallback. Existing inbox observations remain immutable review-only evidence; this is not a cross-database atomic settlement or an automatic revocation of previously granted rights. A claim arriving after a read may race with a review-only inbox write, so any eventual real settlement must recheck refund state atomically at its authoritative boundary.
+
+Local SQLite and independently generated RSA test keys: 35/35 PASS, seven test files, no fail or skip. Includes full signed mock checkout/query then refund claim and observation in both modes, migration 0005/0006 upgrade preserving previous observations, historical competing attempt case, and two-database finance inbox refusing post-claim evidence. No actual refund transport, provider UAT, production migration, deployment or secret access. Previous blocked hosted deployment remains unresolved. No bypass. Exact changed blobs verified before committing.
+
+Reproduce: node --test --test-concurrency=4 tests/dana-integrated-offline.test.mjs tests/dana-refund-claim.test.mjs tests/dana-refund-observation.test.mjs tests/dana-refund-contracts.test.mjs tests/company-dana-consolidated.test.js tests/company-dana-observation-inbox.test.js tests/dana-official-invoice-observation.test.mjs

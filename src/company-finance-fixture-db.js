@@ -3,7 +3,7 @@ import {projectSubscriptionFinance} from './company-finance-projection-offline.j
 // Dedicated, synthetic database only. Never use this adapter for real customer data.
 export async function openCompanyFinanceFixture(env){
  const db=env?.COMPANY_FINANCE_FIXTURE_DB;
- if(env?.BOR_COMPANY_FINANCE_FIXTURE_NAME!=='bor-ai-company-finance-fixture'||!db?.prepare||!db?.batch||db===env.DB||db===env.BILLING_DB||db===env.BILLING_SHADOW_DB)throw Error('isolated binding required');
+ if(env?.BOR_COMPANY_FINANCE_FIXTURE_NAME!=='bor-ai-company-finance-fixture'||!db?.prepare||!db?.batch||db===env.DB||db===env.BILLING_DB||db===env.BILLING_SHADOW_DB||db===env.DANA_SANDBOX_DB)throw Error('isolated binding required');
  const a=await db.prepare('SELECT service,schema_version FROM company_finance_attestation WHERE id=1').first();
  if(a?.service!=='bor-company-finance-synthetic'||a.schema_version!==1)throw Error('invalid attestation');
  return db;
@@ -127,4 +127,23 @@ export async function readCompanyManagement(db,now){
  // Funding is a current lifetime envelope, never a historical reconstruction.
  if(BigInt(funding.cost)!==BigInt(snapshot.freeMicroUsd)+BigInt(snapshot.basicMicroUsd)+BigInt(snapshot.proMicroUsd))throw Error('funding cutoff mismatch');
  return {mode:'synthetic_management',asOfMs:now,funding,cash:projectCashStatement(snapshot,r[3].results),providerInvoiceVerified:false};
+}
+
+// Report-only schema fence. Run after session authorization; no protected reads
+// until the selected report mode agrees with the installed synthetic schema.
+export async function openCompanyFinanceReportFixture(env,mode){
+ const review=mode==='review',legacy=mode==='legacy';
+ const a=env?.BOR_COMPANY_OFFICIAL_REVERSAL_FIXTURE_ENABLED==='true',b=env?.BOR_COMPANY_REVERSAL_REPORT_ENABLED==='true';
+ if(env?.BOR_COMPANY_FINANCE_RUNTIME_MODE!=='isolated_synthetic_v1'||(!review&&!legacy)||(review?(!a||!b):(a||b)))throw Error('report mode mismatch');
+ const db=await openCompanyFinanceFixture(env);
+ const expected=new Map([['company_official_reversal_fixture','table'],['company_reversal_correction_register','table'],['company_official_reversal_review','view'],['company_reversal_expected_correction','view'],['company_reversal_proposed_journal','view']]);
+ // DANA posting evaluation has no customer/report adapter yet. Reject even a partial installation.
+ const blocked=['company_dana_offline_posting','company_dana_offline_posting_status','company_dana_refund_review_request','company_dana_refund_review_basis','company_dana_refund_review_status','company_dana_dispute_fixture','company_dana_dispute_review'];
+ const result=await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN ('+[...expected.keys(),...blocked].map(()=>'?').join(',')+')').bind(...expected.keys(),...blocked).all();
+ if(Array.isArray(result?.results)&&result.results.some(r=>blocked.includes(r.name)))throw Error('DANA posting evaluation schema unavailable for reports');
+ if(!Array.isArray(result?.results)||result.results.length>expected.size)throw Error('invalid report schema');
+ const seen=new Set();
+ for(const row of result.results){if(!expected.has(row.name)||expected.get(row.name)!==row.type||seen.has(row.name))throw Error('invalid report schema');seen.add(row.name)}
+ if(review?seen.size!==expected.size:seen.size!==0)throw Error('reversal reconciliation schema mismatch');
+ return db;
 }

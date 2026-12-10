@@ -4,6 +4,7 @@
 // an explicitly identified, dated source before they can be approved for launch.
 import {parseUsdMicro,calculateProviderCostMicroUsd} from './credit-metering.js';
 import {BOR_PLAN_PRICES} from './billing-quote-core.js';
+import {officialPlan,BOR_OFFICIAL_CATALOG_VERSION} from './official-plan-catalog.js';
 
 const MILLION=1_000_000n;
 const FX_DENOM=MILLION*MILLION;
@@ -29,7 +30,8 @@ const greater=(a,b)=>a>b?a:b;
 // to turn on production billing. A separate reviewed launch implementation is
 // required, as today no live entitlement or refund adapter exists.
 export const BILLING_RELEASE_GATES=Object.freeze([
-  'duitkuMerchantApproved',
+  'danaMerchantApproved',
+  'danaHostedAndQrisSandboxUatVerified',
   'productionPaymentChannelsApproved',
   'dedicatedLiveSecretsProvisioned',
   'liveCallbackSignatureAndFirstPaymentVerified',
@@ -55,7 +57,7 @@ export function assessBillingRelease(evidence={}){
   for(const [key,value] of Object.entries(evidence)){
     if(typeof value!=='boolean')throw new TypeError('gate '+key+' must be boolean');
   }
-  const pending=BILLING_RELEASE_GATES.filter(key=>evidence[key]!==true);
+  const pending=BILLING_RELEASE_GATES.filter(key=>!Object.hasOwn(evidence,key)||evidence[key]!==true);
   return Object.freeze({
     status:'NO_GO',
     // This diagnostic cannot create an entitlement, set an environment flag,
@@ -69,38 +71,17 @@ export function assessBillingRelease(evidence={}){
   });
 }
 
-// Separate selected-provider review from the legacy Duitku diagnostic.
-// A historical sandbox result is not a current exact-candidate review, and
-// no evidence for one gateway can satisfy another gateway's launch gate.
-// These are asserted checklist inputs, not authenticated evidence or consent.
-export const MIDTRANS_RELEASE_GATES=Object.freeze([
-  'midtransExactCandidateSandboxReviewed',
-  'midtransMerchantApproved',
-  'midtransLiveAdapterReviewed',
-  ...BILLING_RELEASE_GATES.filter(key=>key!=='duitkuMerchantApproved')
-]);
-export function assessSelectedBillingRelease({provider,evidence={}}={}){
-  const gates=provider==='midtrans'?MIDTRANS_RELEASE_GATES:
-    provider==='duitku'?BILLING_RELEASE_GATES:null;
-  if(!gates)throw new TypeError('explicit supported billing provider required');
-  if(!evidence||typeof evidence!=='object'||Array.isArray(evidence)||
-     ![Object.prototype,null].includes(Object.getPrototypeOf(evidence)))
-    throw new TypeError('provider-scoped review assertions required');
-  for(const [key,value] of Object.entries(evidence)){
-    if(!gates.includes(key)||typeof value!=='boolean')throw new TypeError('invalid provider review gate');
-  }
-  const pending=gates.filter(key=>!Object.hasOwn(evidence,key)||evidence[key]!==true);
-  return Object.freeze({provider,status:'NO_GO',productionCheckoutEnabled:false,
-    productionActivationImplemented:false,evidenceVerified:false,
-    assertedReviewedGates:gates.length-pending.length,totalGates:gates.length,
-    unresolved:Object.freeze(pending),
-    blocker:'INDEPENDENT EXACT-CANDIDATE PAYMENT REVIEW AND OWNER AUTHORIZATION REQUIRED'});
-}
-
 // Rates are explicit scenario inputs, NOT trusted production price configuration.
 // Gross is frozen USD list price translated at illustrative FX; fees are assumed
 // to be paid by merchant. Gateway public prices include VAT: no second VAT add.
-export function auditBillingEconomics({
+export function auditBillingEconomics(inputs){return auditWithPlan(inputs,null)}
+// Official DANA scenario only: derive price and credits from the approved catalog.
+export function auditOfficialDanaEconomics(inputs){
+  const plan=officialPlan(inputs?.sku);
+  if(!['DANA_HOSTED','DANA_QRIS'].includes(inputs.gatewayMethod)||Object.hasOwn(inputs,'credits')||Object.hasOwn(inputs,'creditFaceMicroUsd'))throw new TypeError('official DANA scenario requires server catalog');
+  return auditWithPlan({...inputs,credits:plan.credits,creditFaceMicroUsd:1000},plan);
+}
+function auditWithPlan({
   sku, credits, fxIdrPerUsd, fxSource,
   gatewayMethod, gatewayFixedFeeIdr, gatewayPercentBps,
   gatewayFeesIncludeTax,
@@ -110,8 +91,8 @@ export function auditBillingEconomics({
   creditFaceMicroUsd=100,
   fxReserveIdr,refundReserveIdr,otherVariableCostIdr,
   minimumContributionBps=2000
-}){
-  const plan=BOR_PLAN_PRICES[sku];
+},official){
+  const plan=official??(Object.hasOwn(BOR_PLAN_PRICES,sku)?BOR_PLAN_PRICES[sku]:null);
   if(!plan)throw new TypeError('supported monthly plan required');
   textRequired(fxSource,'fxSource');
   textRequired(gatewayMethod,'gatewayMethod');
@@ -140,7 +121,7 @@ export function auditBillingEconomics({
   const other=whole(otherVariableCostIdr,'otherVariableCostIdr');
   const bps=whole(minimumContributionBps,'minimumContributionBps');
   if(bps>10000n)throw new TypeError('minimumContributionBps out of range');
-  const gross=idrForUsd(amount(plan.priceUsd),fx);
+  const gross=official?BigInt(official.priceIdr):idrForUsd(amount(plan.priceUsd),fx);
   const gatewayFee=fixed+ceilDiv(gross*percent,10000n);
   // Bill by vendor measured token usage, not requests; reserve for tool calls.
   const modelCostPerRequest=calculateProviderCostMicroUsd({
@@ -163,6 +144,7 @@ export function auditBillingEconomics({
     status:'SCENARIO_ONLY_NOT_PRODUCTION_PRICE',
     liveCheckoutEnabled:false,realCreditsGranted:false,
     sku,priceUsd:plan.priceUsd,credits:quantity.toString(),
+    ...(official?{catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,feeContractVerified:false}:{}),
     providerBudgetUsdMicro:budgetUsd.toString(),
     aiModel,aiRateSource,tavilyRateSource,fxSource,gatewayMethod,
     quotedIdr:gross.toString(),gatewayFeeIdr:gatewayFee.toString(),

@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {claimDanaSandboxRefund} from '../src/dana-refund-claim.js';
+const at=1796817257245;
+function setup(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+ for(const f of ['0001_order_journal.sql','0002_notify_reconciliation.sql','0003_paid_observation.sql','0004_single_dispatched_attempt.sql','0005_refund_claim.sql'])db.exec(readFileSync(new URL('../sandbox/dana/migrations/'+f,import.meta.url),'utf8'));
+ const binding={prepare(q){return {bind(...a){return {first:async()=>db.prepare(q).get(...a),run:async()=>({meta:{changes:Number(db.prepare(q).run(...a).changes)}})};}};}};
+ const env={DANA_SANDBOX_ENVIRONMENT:'sandbox',BOR_DANA_REFUND_CLAIM_ENABLED:'true',DANA_SANDBOX_DB:binding,DANA_SANDBOX_MERCHANT_ID:'merchant',DANA_SANDBOX_CLIENT_ID:'client'};
+ function seed(id='1',mode='hosted',paid=true){
+ const invoice='INV-'+id,attempt='ORD-'+id,ref='REF-'+id,amount=73381,snapshot={provider:'dana',environment:'sandbox',mode,orderId:attempt,merchantId:'merchant',clientId:'client',currency:'IDR',amountIdr:amount,...(mode==='qris'?{storeId:'SHOP'}:{})};
+ db.prepare('INSERT INTO dana_sandbox_invoices VALUES(?,?,?,?,?)').run(invoice,'owner',amount,at+900000,at);
+ db.prepare('INSERT INTO dana_sandbox_attempts(id,invoice_id,merchant_id,client_id,mode,external_day,external_id,channel_id,order_snapshot,request_body,request_path,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(attempt,invoice,'merchant','client',mode,'2026-12-09','CREATE-'+id,'95221',JSON.stringify(snapshot),'{}','/fixture',at+900000,at,at);
+ db.prepare("UPDATE dana_sandbox_attempts SET state='dispatched' WHERE id=?").run(attempt);db.prepare("UPDATE dana_sandbox_attempts SET state='reference_bound',provider_reference=? WHERE id=?").run(ref,attempt);
+ if(paid){db.prepare("INSERT INTO dana_sandbox_notify_queries(attempt_id,merchant_id,client_id,external_day,external_id,notice_status,provider_reference,amount_idr,claimed_at) VALUES(?,?,?,?,?,'00',?,?,?)").run(attempt,'merchant','client','2026-12-09','QUERY-'+id,ref,amount,at+2000);db.prepare("UPDATE dana_sandbox_notify_queries SET state='matched_paid_candidate',completed_at=?,paid_at_ms=? WHERE attempt_id=?").run(at+3000,at+1000,attempt);}
+ return {invoiceId:invoice,ownerId:'owner',partnerRefundNo:'REFUND-'+id,nowMs:at+4000};}
+ return {db,binding,env,seed};
+}
+for(const mode of ['hosted','qris'])test(mode+' one durable claim under concurrent replay, no authority',async t=>{const f=setup(t),x=f.seed('1',mode);const r=await Promise.all(Array.from({length:20},()=>claimDanaSandboxRefund(f.env,x)));assert.equal(r.filter(v=>v.result==='refund_claim_retained').length,1);assert.ok(r.every(v=>v.authorization==='not_granted'&&v.refundExecuted===false));assert.equal((await claimDanaSandboxRefund(f.env,{...x,partnerRefundNo:'NEW-REF'})).result,'review_required');assert.equal(f.db.prepare('SELECT count(*) n FROM dana_sandbox_refund_claims').get().n,1);});
+test('unpaid, wrong owner, wrong merchant, disabled and aliased binding cannot claim',async t=>{const f=setup(t),x=f.seed('1','hosted',false),y=f.seed('2');for(const [env,input] of [[f.env,x],[f.env,{...y,ownerId:'other'}],[{...f.env,DANA_SANDBOX_MERCHANT_ID:'other'},y],[{...f.env,BOR_DANA_REFUND_CLAIM_ENABLED:'false'},y],[{...f.env,DB:f.binding},y],[f.env,{...y,nowMs:at+1000}]])assert.equal((await claimDanaSandboxRefund(env,input)).result,'review_required');assert.equal(f.db.prepare('SELECT count(*) n FROM dana_sandbox_refund_claims').get().n,0);});
+test('SQL directly rejects unverified or altered amount, and retains claim immutably',async t=>{const f=setup(t),x=f.seed('1','hosted',false),y=f.seed('2');const w=f.db.prepare('INSERT INTO dana_sandbox_refund_claims VALUES(?,?,?,?,?,?,?,?)');assert.throws(()=>w.run(x.invoiceId,'ORD-1','merchant','client','REF-1','R1',73381,at+4000));assert.throws(()=>w.run(y.invoiceId,'ORD-2','merchant','client','REF-2','R2',1,at+4000));assert.equal((await claimDanaSandboxRefund(f.env,y)).result,'refund_claim_retained');assert.throws(()=>f.db.prepare('INSERT OR REPLACE INTO dana_sandbox_refund_claims VALUES(?,?,?,?,?,?,?,?)').run(y.invoiceId,'ORD-2','merchant','client','REF-2','OTHER',73381,at+5000));assert.throws(()=>f.db.exec('DELETE FROM dana_sandbox_refund_claims'));assert.throws(()=>f.db.exec('UPDATE dana_sandbox_refund_claims SET amount_idr=1'));const z=f.seed('3');assert.equal((await claimDanaSandboxRefund(f.env,{...z,partnerRefundNo:y.partnerRefundNo})).result,'review_required');});

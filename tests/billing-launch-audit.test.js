@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BILLING_RELEASE_GATES,MIDTRANS_RELEASE_GATES,assessSelectedBillingRelease,assessBillingRelease,auditBillingEconomics,auditMonthlyPortfolio} from '../src/billing-launch-audit.js';
+import {BILLING_RELEASE_GATES,assessBillingRelease,auditBillingEconomics,auditOfficialDanaEconomics,auditMonthlyPortfolio} from '../src/billing-launch-audit.js';
 
 const assumptions=Object.freeze({
   sku:'basic',credits:3000,fxIdrPerUsd:'18000.25',
@@ -26,7 +26,7 @@ test('production readiness always fails closed, even when caller asserts every c
   assert.equal(reported.status,'NO_GO');
   assert.equal(reported.productionActivationImplemented,false);
   assert.equal(reported.productionCheckoutEnabled,false);
-  assert.throws(()=>assessBillingRelease({duitkuMerchantApproved:'yes'}));
+  assert.throws(()=>assessBillingRelease({danaMerchantApproved:'yes'}));
   assert.throws(()=>assessBillingRelease({allowAllPayments:true}));
 });
 test('proposed Basic economics include VAT-inclusive fee once, model tokens, Tavily and reserves',()=>{
@@ -122,25 +122,15 @@ test('portfolio analysis reports monthly fixed-cost break-even as scenario, not 
   }));
 });
 
-test('selected Midtrans readiness is independent of legacy Duitku approvals',()=>{
- const r=assessSelectedBillingRelease({provider:'midtrans'});
- assert.equal(r.status,'NO_GO');assert.equal(r.provider,'midtrans');
- assert.ok(r.unresolved.includes('midtransMerchantApproved'));
- assert.ok(r.unresolved.includes('midtransExactCandidateSandboxReviewed'));
- assert.ok(r.unresolved.includes('midtransLiveAdapterReviewed'));
- assert.ok(!r.unresolved.includes('duitkuMerchantApproved'));
- assert.throws(()=>assessSelectedBillingRelease({provider:'midtrans',evidence:{duitkuMerchantApproved:true}}));
- assert.throws(()=>assessSelectedBillingRelease({provider:'duitku',evidence:{midtransMerchantApproved:true}}));
-});
-test('even all selected provider assertions cannot prove evidence or enable payment',()=>{
- for(const [provider,gates] of [['midtrans',MIDTRANS_RELEASE_GATES],['duitku',BILLING_RELEASE_GATES]]){
-  const r=assessSelectedBillingRelease({provider,evidence:Object.fromEntries(gates.map(k=>[k,true]))});
-  assert.equal(r.assertedReviewedGates,gates.length);assert.equal(r.unresolved.length,0);
-  assert.equal(r.status,'NO_GO');assert.equal(r.evidenceVerified,false);
-  assert.equal(r.productionCheckoutEnabled,false);assert.ok(Object.isFrozen(r.unresolved));
- }
-});
-test('provider review rejects missing provider, unknown keys, malformed values and inherited assertions',()=>{
- for(const input of [{},{provider:'paddle'},{provider:'midtrans',evidence:{midtransMerchantApproved:'true'}},{provider:'midtrans',evidence:Object.create({midtransMerchantApproved:true})},{provider:'midtrans',evidence:[]}])
-  assert.throws(()=>assessSelectedBillingRelease(input));
+test('DANA audit locks official prices, credits and rejects old gateway or overridden credits',()=>{
+ const {credits,creditFaceMicroUsd,...a}=assumptions;
+ const b=auditOfficialDanaEconomics({...a,gatewayMethod:'DANA_HOSTED'});
+ const p=auditOfficialDanaEconomics({...a,sku:'pro',gatewayMethod:'DANA_QRIS'});
+ assert.deepEqual([b.priceUsd,b.quotedIdr,b.credits,b.providerBudgetUsdMicro],['3.99','73381','500','500000']);
+ assert.deepEqual([p.priceUsd,p.quotedIdr,p.credits,p.providerBudgetUsdMicro],['9.99','183727','2000','2000000']);
+ assert.equal(b.feeContractVerified,false);assert.equal(p.liveCheckoutEnabled,false);
+ assert.throws(()=>auditOfficialDanaEconomics(a));
+ assert.throws(()=>auditOfficialDanaEconomics({...a,gatewayMethod:'DANA_QRIS',credits:1}));
+ assert.throws(()=>assessBillingRelease({duitkuMerchantApproved:true}));
+ assert.equal(assessBillingRelease(Object.create({danaMerchantApproved:true})).reviewedGates,0);
 });

@@ -8,8 +8,8 @@ const STAGING='22222222-2222-4222-8222-222222222222';
 const SHADOW='33333333-3333-4333-8333-333333333333';
 const BASE=()=>{
   const production=read('wrangler.jsonc');
-  const stagingTemplate=read('wrangler.billing-staging.jsonc');
-  const proof=read('wrangler.duitku-sandbox.jsonc');
+  const stagingTemplate=read('tests/fixtures/retired-payment-staging-d1.json');
+  const proof=read('tests/fixtures/retired-payment-proof-d1.json');
   const candidate=structuredClone(production);
   candidate.d1_databases.push({
     binding:'BILLING_SHADOW_DB',
