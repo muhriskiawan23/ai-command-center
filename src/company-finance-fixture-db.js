@@ -59,7 +59,7 @@ export async function openCompanyFinanceReportFixture(env,mode){
  const db=await openCompanyFinanceFixture(env);
  const expected=new Map([['company_official_reversal_fixture','table'],['company_reversal_correction_register','table'],['company_official_reversal_review','view'],['company_reversal_expected_correction','view'],['company_reversal_proposed_journal','view']]);
  // DANA posting evaluation has no customer/report adapter yet. Reject even a partial installation.
- const blocked=['company_dana_offline_posting','company_dana_offline_posting_status','company_dana_refund_review_request','company_dana_refund_review_basis','company_dana_refund_review_status'];
+ const blocked=['company_dana_offline_posting','company_dana_offline_posting_status','company_dana_refund_review_request','company_dana_refund_review_basis','company_dana_refund_review_status','company_dana_dispute_fixture','company_dana_dispute_review'];
  const result=await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN ('+[...expected.keys(),...blocked].map(()=>'?').join(',')+')').bind(...expected.keys(),...blocked).all();
  if(Array.isArray(result?.results)&&result.results.some(r=>blocked.includes(r.name)))throw Error('DANA posting evaluation schema unavailable for reports');
  if(!Array.isArray(result?.results)||result.results.length>expected.size)throw Error('invalid report schema');

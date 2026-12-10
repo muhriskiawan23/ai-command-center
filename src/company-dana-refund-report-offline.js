@@ -14,7 +14,9 @@ export async function openDanaRefundReportFixture(env){
  if(env?.BOR_COMPANY_FINANCE_RUNTIME_MODE!=='isolated_synthetic_v1'||env.BOR_COMPANY_DANA_REFUND_REPORT_ENABLED!=='true'||env.BOR_COMPANY_OFFICIAL_REVERSAL_FIXTURE_ENABLED!=='true'||env.BOR_COMPANY_REVERSAL_REPORT_ENABLED!=='true')throw Error('DANA review disabled');
  const db=await openCompanyFinanceFixture(env);
  const expected=new Map([...tables.map(n=>[n,'table']),...views.map(n=>[n,'view']),...triggers.map(n=>[n,'trigger'])]);
- const rows=bounded(await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN ('+[...expected].map(()=>'?').join(',')+')').bind(...expected.keys()).all(),expected.size);
+ const blocked=['company_dana_dispute_fixture','company_dana_dispute_review'];
+ const rows=bounded(await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN ('+[...expected.keys(),...blocked].map(()=>'?').join(',')+')').bind(...expected.keys(),...blocked).all(),expected.size+blocked.length);
+ if(rows.some(r=>blocked.includes(r.name)))throw Error('dispute schema requires dedicated reconciliation report');
  for(const r of rows){if(!expected.has(r.name)||expected.get(r.name)!==r.type)throw Error('DANA schema mismatch');expected.delete(r.name)}
  if(expected.size)throw Error('incomplete DANA schema');
  if(env.BOR_COMPANY_DANA_PAYOUT_REPORT_ENABLED==='true')await assertPayoutSchema(db);return db;
