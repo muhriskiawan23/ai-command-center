@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createDanaProductionReviewInbox} from '../src/dana-production-review-inbox.js';
+import {createDanaProductionReconciliation} from '../src/dana-production-reconciliation.js';
+const sql=readFileSync(new URL('../evaluation/dana-production-review-inbox.sql',import.meta.url),'utf8');
+const issuedMs=Date.parse('2026-12-10T12:00:00+07:00');
+function setup(t,{failQuery=false,wrongAmount=false}={}){
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('PRAGMA foreign_keys=ON;');sqlite.exec(sql);
+ const db={prepare(s){return {bind(...args){return {async run(){return {meta:{changes:Number(sqlite.prepare(s).run(...args).changes)}}},async first(){return sqlite.prepare(s).get(...args)??null}}}}}};
+ const inbox=createDanaProductionReviewInbox({db,mode:'isolated-review'});
+ const invoice={environment:'production',provider:'dana',catalogVersion:'official-20261209-v1',mode:'hosted',state:'pending',refundHold:false,invoiceId:'invoice',ownerId:'owner',attemptId:'attempt',merchantId:'merchant',clientId:'client',providerReference:'ref',sku:'basic',amountIdr:73381,priceMicroUsd:3990000,grantUnits:500000,issuedMs,expiresMs:issuedMs+900000};
+ const notice={authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,status:'00',currency:'IDR',orderId:'attempt',merchantId:'merchant',providerReference:'ref',amount:'73381.00'};
+ let queries=0;
+ const reconciler=createDanaProductionReconciliation({...inbox,findInvoice:async()=>invoice,queryPayment:async()=>{queries++;if(failQuery)throw Error('mock network failure');return {environment:'production',status:'paid_candidate',authorization:'not_granted',requiresAtomicSettlement:true,orderId:'attempt',providerReference:'ref',merchantId:'merchant',clientId:'client',mode:'hosted',amountIdr:wrongAmount?1:73381,currency:'IDR',paidAtMs:issuedMs+1000,completedMs:issuedMs+2000}},clock:()=>issuedMs+4000});
+ return {sqlite,inbox,invoice,notice,reconciler,queries:()=>queries,count:table=>sqlite.prepare('SELECT count(*) AS n FROM '+table).get().n};
+}
+test('concurrent duplicate notices produce one query and one review record, no grants',async t=>{
+ const x=setup(t);const results=await Promise.all(Array.from({length:20},()=>x.reconciler.reconcile(x.notice)));
+ assert.equal(x.queries(),1);assert.equal(results.filter(r=>r.result==='review_candidate_retained').length,1);
+ assert.ok(results.every(r=>r.commercialEntitlement===false&&r.authorization==='not_granted'));
+ assert.equal(x.count('dana_production_review_claim'),1);assert.equal(x.count('dana_production_review_candidate'),1);
+});
+test('invalid signature evidence cannot claim or query',async t=>{const x=setup(t);assert.equal((await x.reconciler.reconcile({...x.notice,authenticated:false})).result,'review_required');assert.equal(x.queries(),0);assert.equal(x.count('dana_production_review_claim'),0)});
+test('query failure remains held and does not automatically replay',async t=>{const x=setup(t,{failQuery:true});await x.reconciler.reconcile(x.notice);await x.reconciler.reconcile(x.notice);assert.equal(x.queries(),1);assert.equal(x.count('dana_production_review_candidate'),0);assert.equal(x.count('dana_production_review_claim'),1)});
+test('amount mismatch cannot retain candidate',async t=>{const x=setup(t,{wrongAmount:true});assert.equal((await x.reconciler.reconcile(x.notice)).result,'review_required');assert.equal(x.count('dana_production_review_candidate'),0)});
+test('same merchant reference cannot claim another invoice',async t=>{const x=setup(t);await x.inbox.claimNotice({invoice:x.invoice,notice:x.notice});const r=await x.inbox.claimNotice({invoice:{...x.invoice,invoiceId:'other',attemptId:'other'},notice:{...x.notice,orderId:'other'}});assert.equal(r.result,'review_required');assert.equal(x.count('dana_production_review_claim'),1)});
+test('SQL prevents update, delete and replacement of retained evidence',async t=>{const x=setup(t);await x.reconciler.reconcile(x.notice);assert.throws(()=>x.sqlite.exec("UPDATE dana_production_review_candidate SET evidence_json='{}'"));assert.throws(()=>x.sqlite.exec('DELETE FROM dana_production_review_candidate'));assert.throws(()=>x.sqlite.exec('INSERT OR REPLACE INTO dana_production_review_candidate SELECT * FROM dana_production_review_candidate'));assert.throws(()=>x.sqlite.exec('DELETE FROM dana_production_review_claim'));});
