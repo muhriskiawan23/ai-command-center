@@ -6,6 +6,7 @@ import {createDanaProductionReviewInbox} from '../src/dana-production-review-inb
 import {createDanaProductionReconciliation} from '../src/dana-production-reconciliation.js';
 import {createDanaProductionSettlement} from '../src/dana-production-settlement.js';
 const sql=readFileSync(new URL('../evaluation/dana-production-review-inbox.sql',import.meta.url),'utf8');
+const settlementSql=readFileSync(new URL('../evaluation/dana-production-settlement.sql',import.meta.url),'utf8');
 const issuedMs=Date.parse('2026-12-10T12:00:00+07:00');
 
 test('isolated settlement requires successful D1 results and durable grant readback',async()=>{
@@ -28,15 +29,58 @@ test('isolated settlement requires successful D1 results and durable grant readb
  }
 });
 function setup(t,{failQuery=false,wrongAmount=false}={}){
- const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('PRAGMA foreign_keys=ON;');sqlite.exec(sql);
- const db={prepare(s){return {bind(...args){if(/\?\d+/.test(s))args=[Object.fromEntries(args.map((v,i)=>['?'+(i+1),v]))];return {async run(){return {meta:{changes:Number(sqlite.prepare(s).run(...args).changes)}}},async first(){return sqlite.prepare(s).get(...args)??null}}}}}};
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec('PRAGMA foreign_keys=ON;');sqlite.exec(sql);sqlite.exec(settlementSql);
+ const db={
+  prepare(s){
+   return {bind(...args){
+    if(/\?\d+/.test(s))args=[Object.fromEntries(args.map((v,i)=>['?'+(i+1),v]))];
+    return {
+     run:()=>({success:true,meta:{changes:Number(sqlite.prepare(s).run(...args).changes)}}),
+     first:()=>sqlite.prepare(s).get(...args)??null,
+    };
+   }};
+  },
+  async batch(statements){
+   sqlite.exec('BEGIN');
+   try{
+    const results=statements.map(statement=>statement.run());
+    sqlite.exec('COMMIT');
+    return results;
+   }catch(error){
+    sqlite.exec('ROLLBACK');
+    throw error;
+   }
+  },
+ };
  const inbox=createDanaProductionReviewInbox({db,mode:'isolated-review'});
  const invoice={environment:'production',provider:'dana',catalogVersion:'official-20261209-v1',mode:'hosted',state:'pending',refundHold:false,invoiceId:'invoice',ownerId:'owner',attemptId:'attempt',merchantId:'merchant',clientId:'client',providerReference:'ref',sku:'basic',amountIdr:73381,priceMicroUsd:3990000,grantUnits:500000,issuedMs,expiresMs:issuedMs+900000};
  const notice={authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,status:'00',currency:'IDR',orderId:'attempt',merchantId:'merchant',providerReference:'ref',amount:'73381.00'};
  let queries=0;
  const reconciler=createDanaProductionReconciliation({...inbox,findInvoice:async()=>invoice,queryPayment:async()=>{queries++;if(failQuery)throw Error('mock network failure');return {environment:'production',status:'paid_candidate',authorization:'not_granted',requiresAtomicSettlement:true,orderId:'attempt',providerReference:'ref',merchantId:'merchant',clientId:'client',mode:'hosted',amountIdr:wrongAmount?1:73381,currency:'IDR',paidAtMs:issuedMs+1000,completedMs:issuedMs+2000}},clock:()=>issuedMs+4000});
- return {sqlite,inbox,invoice,notice,reconciler,queries:()=>queries,count:table=>sqlite.prepare('SELECT count(*) AS n FROM '+table).get().n};
+ return {db,sqlite,inbox,invoice,notice,reconciler,queries:()=>queries,count:table=>sqlite.prepare('SELECT count(*) AS n FROM '+table).get().n};
 }
+test('review settlement writes one matching grant and is idempotent',async t=>{
+ const x=setup(t);
+ await x.reconciler.reconcile(x.notice);
+ const settlement=createDanaProductionSettlement({db:x.db,mode:'isolated-review',clock:()=>issuedMs+4000});
+ assert.equal((await settlement.settle(x.invoice.invoiceId)).result,'settled');
+ const row=x.sqlite.prepare('SELECT * FROM dana_review_grant').get();
+ assert.equal(row.owner_id,x.invoice.ownerId);
+ assert.equal(row.grant_units,x.invoice.grantUnits);
+ assert.equal(row.ends_ms-row.starts_ms,30*86400000);
+ assert.equal((await settlement.settle(x.invoice.invoiceId)).result,'already_settled');
+ assert.equal(x.count('dana_review_grant'),1);
+});
+test('refund hold rolls back the settlement record along with the grant',async t=>{
+ const x=setup(t);
+ await x.reconciler.reconcile(x.notice);
+ x.sqlite.prepare('INSERT INTO dana_review_hold VALUES (?,?)').run(x.invoice.invoiceId,'refund');
+ const settlement=createDanaProductionSettlement({db:x.db,mode:'isolated-review',clock:()=>issuedMs+4000});
+ assert.equal((await settlement.settle(x.invoice.invoiceId)).result,'review_required');
+ assert.equal(x.count('dana_review_settlement'),0);
+ assert.equal(x.count('dana_review_grant'),0);
+ assert.equal(x.count('dana_production_review_candidate'),1);
+});
 test('concurrent duplicate notices produce one query and one review record, no grants',async t=>{
  const x=setup(t);const results=await Promise.all(Array.from({length:20},()=>x.reconciler.reconcile(x.notice)));
  assert.equal(x.queries(),1);assert.equal(results.filter(r=>r.result==='review_candidate_retained').length,1);

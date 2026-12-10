@@ -11,9 +11,9 @@ export function createDanaProductionSettlement({db,mode,clock=Date.now}={}){
    const row=await db.prepare('SELECT evidence_json FROM dana_production_review_candidate WHERE invoice_id=?').bind(invoiceId).first();
    if(!row)return out('review_required');
    const c=JSON.parse(row.evidence_json),plan=officialPlan(c.sku);
-   if(c.catalogVersion!==BOR_OFFICIAL_CATALOG_VERSION||c.amountIdr!==Number(plan.priceIdr))return out('review_required');
+   if(c.invoiceId!==invoiceId||c.catalogVersion!==BOR_OFFICIAL_CATALOG_VERSION||c.amountIdr!==Number(plan.priceIdr))return out('review_required');
    const now=clock();
-   if(!Number.isSafeInteger(now)||now<c.paidAtMs)return out('review_required');
+   if(!Number.isSafeInteger(c.paidAtMs)||c.paidAtMs<0||!Number.isSafeInteger(now)||now<c.paidAtMs)return out('review_required');
    const period=plan.periodDays*86400000;
    const writes=await db.batch([
     db.prepare('INSERT INTO dana_review_settlement VALUES(?,?,?,?,?)').bind(c.invoiceId,c.merchantId,c.providerReference,c.ownerId,c.sku),
