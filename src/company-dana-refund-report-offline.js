@@ -1,3 +1,4 @@
+import {assertPayoutSchema,payoutStatements,projectPayoutReport} from './company-dana-payout-report-offline.js';
 // Read-only synthetic DANA evaluation. No merchant credentials, writes or entitlement.
 import {openCompanyFinanceFixture} from './company-finance-fixture-db.js';
 import {projectReversalReview} from './company-reversal-review-report.js';
@@ -15,7 +16,8 @@ export async function openDanaRefundReportFixture(env){
  const expected=new Map([...tables.map(n=>[n,'table']),...views.map(n=>[n,'view']),...triggers.map(n=>[n,'trigger'])]);
  const rows=bounded(await db.prepare('SELECT name,type FROM sqlite_schema WHERE name IN ('+[...expected].map(()=>'?').join(',')+')').bind(...expected.keys()).all(),expected.size);
  for(const r of rows){if(!expected.has(r.name)||expected.get(r.name)!==r.type)throw Error('DANA schema mismatch');expected.delete(r.name)}
- if(expected.size)throw Error('incomplete DANA schema');return db;
+ if(expected.size)throw Error('incomplete DANA schema');
+ if(env.BOR_COMPANY_DANA_PAYOUT_REPORT_ENABLED==='true')await assertPayoutSchema(db);return db;
 }
 export async function readDanaCredits(db,owner,now){
  if(!ownerId(owner)||!time(now))throw Error('invalid scope');
@@ -34,7 +36,7 @@ export async function readDanaTransactions(db,owner,now){
  for(const r of rows){const x=json(r);if(r.user_id!==owner||x.quote.userId!==owner||x.quote.orderId!==r.order_id||x.payment.paidAtMs!==r.paid_ms||statuses.has(r.order_id)||!time(r.posted_ms)||r.posted_ms>now||(r.claimed_at!==null&&(!time(r.claimed_at)||r.claimed_at>now))||(r.retained_ms!==null&&(!time(r.retained_ms)||r.retained_ms>now||r.claimed_at===null)))throw Error('transaction mismatch');records.push(x);statuses.set(r.order_id,r.retained_ms!==null?'correction_proposal_retained':r.claimed_at!==null?'refund_hold':'synthetic_posted')}
  return projectOwnSubscriptionTransactions({records,userId:owner,asOfMs:now}).map(t=>({...t,status:statuses.get(t.orderId),bankCashMovementVerified:false}));
 }
-export async function readDanaRefundReport(db,now){
+export async function readDanaRefundReport(db,now,{payout=false}={}){
  if(!time(now))throw Error('invalid cutoff');
  // One read snapshot. Deliberately disallow historical cutoffs before retained events.
  const results=await db.batch([
@@ -42,8 +44,8 @@ export async function readDanaRefundReport(db,now){
  db.prepare('SELECT v.*,p.retained_ms FROM company_official_reversal_fixture v LEFT JOIN company_dana_refund_review_request p ON p.invoice_id=v.order_id ORDER BY v.order_id LIMIT 10001'),
  db.prepare('SELECT * FROM company_reversal_correction_register ORDER BY order_id LIMIT 10001'),
  db.prepare('SELECT bucket,CAST(SUM(cost_micro_usd) AS TEXT) AS total FROM company_expense_receipts WHERE incurred_ms<=? GROUP BY bucket').bind(now),
- db.prepare('SELECT s.*,c.claimed_at,o.observed_at,p.posted_ms,r.retained_ms FROM company_dana_refund_review_status s JOIN dana_sandbox_refund_claims c ON c.invoice_id=s.invoice_id LEFT JOIN dana_sandbox_refund_observations o ON o.invoice_id=s.invoice_id LEFT JOIN company_dana_offline_posting p ON p.invoice_id=s.invoice_id LEFT JOIN company_dana_refund_review_request r ON r.invoice_id=s.invoice_id ORDER BY s.invoice_id LIMIT 10001')]);
- if(!Array.isArray(results)||results.length!==5)throw Error('invalid snapshot');
+ db.prepare('SELECT s.*,c.claimed_at,o.observed_at,p.posted_ms,r.retained_ms FROM company_dana_refund_review_status s JOIN dana_sandbox_refund_claims c ON c.invoice_id=s.invoice_id LEFT JOIN dana_sandbox_refund_observations o ON o.invoice_id=s.invoice_id LEFT JOIN company_dana_offline_posting p ON p.invoice_id=s.invoice_id LEFT JOIN company_dana_refund_review_request r ON r.invoice_id=s.invoice_id ORDER BY s.invoice_id LIMIT 10001'),...(payout?payoutStatements(db):[])]);
+ if(!Array.isArray(results)||results.length!==(payout?7:5))throw Error('invalid snapshot');
  const records=bounded(results[0],10000).map(r=>{const x=json(r);if(!time(r.posted_ms)||r.posted_ms>now||x.quote.orderId!==r.order_id||x.quote.userId!==r.user_id||x.payment.paidAtMs>r.posted_ms)throw Error('non-DANA or future receipt');return x});
  const reversals=bounded(results[1],10000),registered=bounded(results[2],10000);
  if(reversals.some(r=>!time(r.retained_ms)||r.retained_ms>now||r.observed_ms>r.retained_ms))throw Error('non-DANA or future reversal');
@@ -53,5 +55,5 @@ export async function readDanaRefundReport(db,now){
  else if(byOrder.has(c.invoice_id)&&byOrder.get(c.invoice_id).quote.userId===c.owner_id&&byOrder.get(c.invoice_id).quote.amountIdr===String(c.amount_idr)&&time(c.posted_ms)&&c.posted_ms<=now){if(c.disposition==='refund_hold'&&c.retained_ms===null)pending++;else if(c.disposition==='correction_proposal_retained'&&time(c.retained_ms)&&c.retained_ms<=now&&c.observation_state==='refund_response_candidate')retained.add(c.invoice_id);else throw Error('invalid disposition');}else throw Error('unmatched claim');}
  if(retained.size!==reversals.length||retained.size!==registered.length||reversals.some(r=>!retained.has(r.order_id))||registered.some(r=>!retained.has(r.order_id)))throw Error('correction coverage mismatch');
  const p=projectReversalReview({records,reversals,registered,expenses:bounded(results[3],3),asOfMs:now});
- return {...p,mode:'synthetic_dana_refund_review_only',pendingRefundHoldCount:pending,unpostedPaymentReviewCount:unposted,refundClaimAmountIdr:String(claimed)};
+ return {...p,mode:'synthetic_dana_refund_review_only',pendingRefundHoldCount:pending,unpostedPaymentReviewCount:unposted,refundClaimAmountIdr:String(claimed),...(payout?projectPayoutReport(results[5],results[6],records,now):{})};
 }
