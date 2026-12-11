@@ -1,4 +1,4 @@
-// Production commercial settlement candidate, not mounted by default.
+// Commercial settlement for the explicitly enabled DANA callback route.
 // One fresh D1 binding, one canonical grant/receipt ledger, no fixture imports.
 // Production adapter constructs its own signed network transport. Test engine
 // injection is server-side only; never expose it to a request or client.
@@ -7,6 +7,7 @@ import {importDanaMerchantPrivateKey} from './dana-snap-signature.js';
 import {createDanaCommercialQueryTransport} from './dana-production-query-transport.js';
 import {screenDanaProductionBillingHandoff} from './dana-production-billing-handoff.js';
 import {officialPlan} from './official-plan-catalog.js';
+import {createDanaInvoiceReferenceRecovery} from './dana-production-invoice-adapter.js';
 const endpoint='https://app.getborai.com/v1.0/debit/notify';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -23,6 +24,7 @@ function invoice(row){return Object.freeze({environment:'production',provider:'d
 export function createDanaCommercialSettlementEngine({db,merchantId,clientId,providerKey,queryPayment,clock=Date.now}={}){
  if(!db?.prepare||!db?.batch||!id(merchantId)||!id(clientId)||typeof queryPayment!=='function'||typeof clock!=='function')throw Error('trusted commercial engine configuration required');
  const read=async n=>db.prepare('SELECT i.*,EXISTS(SELECT 1 FROM dana_review_hold h WHERE h.invoice_id=i.invoice_id) AS held FROM dana_review_invoice i WHERE i.merchant_id=? AND i.client_id=? AND i.attempt_id=? AND i.provider_reference=?').bind(merchantId,clientId,n.orderId,n.providerReference).first();
+ const recovery=createDanaInvoiceReferenceRecovery({db,merchantId,clientId,query:queryPayment,clock});
  const exactNotice=(n,i)=>n.authenticated===true&&n.authorization==='not_granted'&&n.requiresAuthoritativeQuery===true&&n.status==='00'&&n.currency==='IDR'&&n.merchantId===merchantId&&n.orderId===i.attemptId&&n.providerReference===i.providerReference&&n.amount===i.amountIdr+'.00'&&hex(n.signedSha256);
  const committed=async i=>{
   const r=await db.prepare(`SELECT s.invoice_id,s.merchant_id,s.provider_reference,s.owner_id,s.sku,g.grant_units,g.starts_ms,g.ends_ms,g.settled_ms,p.paid_ms,p.verified_ms,p.notice_sha256,p.query_sha256,n.amount_idr,n.client_id,n.attempt_id
@@ -74,7 +76,14 @@ export function createDanaCommercialSettlementEngine({db,merchantId,clientId,pro
    await identity(db);
    const n=await verifyDanaProductionNotify({request,providerKey,partnerId:clientId,merchantId,environment:'production',nowMs:clock(),includeEvidenceDigest:true});
    if(n.authenticated!==true||n.status!=='00'||!hex(n.signedSha256))return hold();
-   const row=await read(n);if(!row)return hold();const i=invoice(row);
+   let row=await read(n);
+   if(!row){
+    const reference=await recovery.recoverCallbackReference(n);
+    if(!['reference_recovered','already_bound'].includes(reference.result))return hold();
+    row=await read(n);
+    if(!row||row.invoice_id!==reference.invoiceId)return hold();
+   }
+   const i=invoice(row);
    if(!exactNotice(n,i))return hold();
    return await settle(n,i);
   }catch{return hold();}
@@ -83,7 +92,7 @@ export function createDanaCommercialSettlementEngine({db,merchantId,clientId,pro
 async function secret(value){return typeof value?.get==='function'?await value.get():value;}
 export async function handleDanaCommercialNotify(request,env){
  if(request.url!==endpoint||request.method!=='POST')return null;
- // Remains disabled and unmounted until final founder-approved production configuration.
+ // Only the explicitly approved commercial configuration may reach the provider.
  if(env?.DANA_COMMERCIAL_MODE!=='production-authorized-v1'||env?.DANA_COMMERCIAL_NOTIFY_ENABLED!=='true')return new Response(null,{status:503,headers});
  let now=Date.now(),result=hold();
  try{

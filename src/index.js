@@ -1,4 +1,5 @@
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
+import {handleDanaCommercialNotify} from './dana-commercial-notify-runtime.js';
 import {handleDanaRegistrationPreflight} from './dana-registration-preflight-routes.js';
 import {handleDanaReviewReturn} from './dana-review-return-status.js';
 import {maybeHandleCompanyFinanceMonthlyScheduled} from './company-finance-monthly-close.js';
@@ -1922,6 +1923,10 @@ export default {
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
   async fetch(request, env) {
+    if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' && env.DANA_COMMERCIAL_NOTIFY_ENABLED === 'true') {
+      const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
+      if (danaCommercialNotify) return danaCommercialNotify;
+    }
     const danaReviewStatus = await handleDanaReviewReturn(request, env, {getSession});
     if (danaReviewStatus) return danaReviewStatus;
     const danaPreflight = handleDanaRegistrationPreflight(request, env);
