@@ -1,5 +1,8 @@
 # Stage 3 release evidence and remaining authorization — 2026-12-08
 
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
+
 Status: **HOLD / NO DEPLOY / NO PAID ACTIVATION**. This is an engineering handoff, not an independent signoff.
 
 ## Reproducible evidence (different exact candidates, not a release certification)
@@ -19,12 +22,12 @@ Requirements: [#253](https://github.com/muhriskiawan23/ai-command-center/issues/
 
 | Required control | Current evidence | Outstanding |
 |---|---|---|
-| Real model usage and provider bill | Synthetic receipts and signed aggregate matching | Provider-controlled account/project and period evidence, approved rates, per-attempt correlation where available; independent finance review |
+| Real model usage and provider bill | Synthetic receipts and signed aggregate matching | Provider-controlled account/project and period evidence, approved rates, per-attempt correlation where available; documented financial reconciliation |
 | Tariff and caps | Integer micro-USD, synthetic caps and cross-day hold | Actual model rates, multi-agent/retries, tools, FX/fees/margins, operator kill switch/alerts and approved credit conversion |
 | Durable journal/recovery | Append-only synthetic attempts and atomic settlement; native restart | Authorized operator workflow and independent evidence for unknown outcomes; do not auto-release unknown charge |
 | Every inference boundary | Existing quota/budget paths; new billing journal remains isolated | Server-derived identity/idempotency, actual provider input/output constraints and metering for every call; no production adoption |
 | Remote D1/runtime | Native local test only for this candidate | Fresh explicitly authorized disposable D1, hosted runtime proof, concurrency and failure injection |
-| Secret/tenant/payment integrity | Prior integrated and local tests | Exact release evidence, real payment sandbox when resumed, independent security/privacy acceptance |
+| Secret/tenant/payment integrity | Prior integrated and local tests | Exact release evidence, real payment sandbox when resumed, evidence-based security/privacy acceptance |
 | Launch | No activation | Reviewed rollback and explicit founder authorization; G10/UMI-012 HOLD |
 
 ## Initial integration inventory (static source inspection, not exhaustive)

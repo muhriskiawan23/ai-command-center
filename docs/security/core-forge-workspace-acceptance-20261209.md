@@ -1,5 +1,8 @@
 # BOR Core Forge + chat workspace memory acceptance — 2026-12-09 WIB
 
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
+
 Scope: owner instructed all roadmap work except payment gateway. No production merge, deployment, remote D1 migration, paid provider activation or payment gateway changes. G10/UMI-012 remains HOLD.
 
 ## Verified candidates
@@ -16,5 +19,5 @@ Scope: owner instructed all roadmap work except payment gateway. No production m
 
 ## Remaining
 
-- F2 project management UI, workspace memory controls, retention/export/restore and backup acceptance; F4/F6 durable multi-capability runtime, cancellation and recovery; F5 trusted runner and production-independent live server bridge; F7 hosted automations and connectors; F8 documents/images/voice storage and quality; UMI model entitlement, quality/cost and independent billing; P0 independent security and G10 approval. Payment gateway remains deferred, not treated as PASS.
-- Independent reviewer and invoice access remain unresolved; do not fabricate acceptance or clear uncertain reserves. No new paid calls or production changes.
+- F2 project management UI, workspace memory controls, retention/export/restore and backup acceptance; F4/F6 durable multi-capability runtime, cancellation and recovery; F5 trusted runner and production-independent live server bridge; F7 hosted automations and connectors; F8 documents/images/voice storage and quality; UMI model entitlement, quality/cost and actual billing reconciliation; P0 technical security and G10 approval. Payment gateway remains deferred, not treated as PASS.
+- Invoice access remains unresolved; internal independent reviewer requirement superseded; do not fabricate acceptance or clear uncertain reserves. No new paid calls or production changes.

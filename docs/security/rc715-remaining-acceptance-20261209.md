@@ -1,5 +1,8 @@
 # Non-payment RC #715 — release evidence and remaining gates (2026-12-09 WIB)
 
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
+
 **HOLD. Engineering evidence, not independent acceptance or authorization to deploy.**
 Application baseline: 3136ff491f9853b5d61966df6ce36798cf2fa522. Subsequent QA/test-only head dd6cbdf739cbeb1a895c67022836b1f398e61c. Source ZIP was owner-provided for cdaf0411; sampled blob comparisons and the DNS fixture correction matched GitHub. No claim of archive-wide independent attestation.
 

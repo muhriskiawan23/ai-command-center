@@ -1,5 +1,8 @@
 # BOR Core release acceptance packet — 9 December 2026 (WIB)
 
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
+
 **Disposition: HOLD / review only.** This packet is evidence prepared by the implementer, not an independent approval, payment authorization, production deployment, or assertion of complete seven-capability execution.
 
 ## Exact candidate and reproducible CI
@@ -27,7 +30,7 @@ Read-only D1 receipts from 8 Dec 2026 UTC: one first attempt unconfirmed, 89 inp
 
 Provider-side Cloudflare GraphQL independently returned `aiInferenceAdaptiveGroups` for UTC 2026-12-08, model `@cf/openai/gpt-oss-20b`, 2 requests, 177 input/101 output tokens, 5.9727213 Neurons. Sum of model rows across account: 259.9401294802368 Neurons across 3 groups in that query. Exact aggregate token/count match to both QA records; not individual invoice allocation or proof of no charge. Query: filter date_geq/date_leq = 2026-12-08, limit 30, dimensions modelId/date/requestSource, sum totalNeurons/totalInputTokens/totalOutputTokens, count. No new inference made.
 
-GET account billing history HTTP 403 (accepted scope Billing Read or Billing Write); use least privilege **Billing Read**, not write. Billable usage info previously denied. Target invoice/usage statement for 8 Dec must be verified by an independent finance reviewer, with currency, billing period, actual charged/credited cost, evidence identity, matching scope, and decision on retained uncertain attempt/reservation. Do not clear reservation, assume zero actual cost or retry. [Pricing reference](https://developers.cloudflare.com/workers-ai/platform/pricing/).
+GET account billing history HTTP 403 (accepted scope Billing Read or Billing Write); use least privilege **Billing Read**, not write. Billable usage info previously denied. Target invoice/usage statement for 8 Dec must be verified against provider-controlled financial evidence, with currency, billing period, actual charged/credited cost, evidence identity, matching scope, and decision on retained uncertain attempt/reservation. Do not clear reservation, assume zero actual cost or retry. [Pricing reference](https://developers.cloudflare.com/workers-ai/platform/pricing/).
 
 ## P0 security and acceptance handoff
 
@@ -40,7 +43,7 @@ GET account billing history HTTP 403 (accepted scope Billing Read or Billing Wri
 
 ## G10 / UMI-012
 
-Release decision requires terminal exact-candidate CI including browser matrix and justified skips, hosted actual seven-capability proof, independent provider billing and security acceptance, #606 closure or explicit scope decision consistent with mandatory policy, retention and rollback plan, founder's explicit approval of exact candidate/release scope. CI alone never grants production authorization.
+Release decision requires terminal exact-candidate CI including browser matrix and justified skips, hosted actual seven-capability proof, provider-controlled billing reconciliation and evidence-based security acceptance, #606 closure or explicit scope decision consistent with mandatory policy, retention and rollback plan, founder's explicit approval of exact candidate/release scope. CI alone never grants production authorization.
 
 **No release approval is recorded in this document.**
 

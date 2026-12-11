@@ -1,5 +1,8 @@
 # Issue #156 — production URL reader release gate
 
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
+
 Status: **BLOCKED — URL Reader OFF; bounded private-path runtime proof PASS; full release gates OPEN**. Updated 2026-11-13.
 
 This is a decision and evidence checklist, not approval to provision infrastructure or turn on the reader.
@@ -31,9 +34,9 @@ Use a dedicated non-production instance and controlled test DNS/TLS fixtures. Ke
 
 Require reviewer to link exact hosted evidence and independently check that the observed peer was captured **at the origin socket**, not inferred from DNS or a Gateway log.
 
-## Gate C — independent privacy and retention review (OPEN)
+## Gate C — evidence-based privacy and retention review (OPEN)
 
-Reviewer must be a named person other than the implementer. Record date, evidence, findings, mitigations, and explicit pass/fail for:
+Record responsible reviewer, date, evidence, findings, mitigations, and explicit pass/fail for:
 
 - Requested URL, path, query, redirects and extracted page text through Worker, proxy, AI model, error paths, metrics, and logs.
 - Chat history, citations and link metadata in D1, client storage, user exports, user deletion, backups and retention windows.
@@ -41,7 +44,7 @@ Reviewer must be a named person other than the implementer. Record date, evidenc
 - Provider region/jurisdiction, subprocessors, data transfer, incident response and user-facing disclosure.
 - Evidence that synthetic tests contain no real user content and CI artifacts redact sensitive fields.
 
-**Do not self-attest** this review; absent a named independent signoff, this gate remains open.
+Do not claim independent attestation. Gate remains open until technical evidence and applicable external obligations are satisfied.
 
 ## Gate D — controlled release (OPEN)
 

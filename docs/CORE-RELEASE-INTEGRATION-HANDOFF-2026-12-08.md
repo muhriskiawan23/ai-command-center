@@ -1,5 +1,8 @@
 # Core release integration handoff — 2026-12-08
 
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
+
 **HOLD / no deploy / no paid activation.** Engineering assessment, not independent approval.
 
 ## Evidence
@@ -38,8 +41,8 @@ App staging has DB and CHAT_LIMITER bindings, no AI binding in settings inventor
 | Actual provider integration | OPEN | Authenticated staging transport, each entrypoint, real receipt shape and bounded cost, no bypass |
 | Production workspace integration | OPEN | Actual schema/route integration and tenant/revocation/retention proof on authorized staging, migration approval |
 | Hosted E2E | BLOCKED | Fresh approved disposable target, exact version, no real user data, synthetic/no-provider hosted failure injection, cleanup plan |
-| Independent provider attestation | BLOCKED | Provider-native account/project/model/window cost export, source provenance, approved rates, independent finance review; synthetic signatures not genuine invoices |
-| Independent security review | OPEN | External reviewer accepts exact commit and deployment version, secret/tenant/payment gates #606 and Reader #156; resolve critical/high findings |
+| Provider cost reconciliation | OPEN | Provider-native account/project/model/window cost export, source provenance, approved rates, documented finance review; synthetic signatures not genuine invoices |
+| Technical security review | OPEN | Exact commit and deployment version evidence, secret/tenant/payment gates #606 and Reader #156; resolve critical/high findings and unassessed material risks |
 | Final release | HOLD | All gates reviewed, rollback/kill switch, explicit owner approval. Payment remains deferred. |
 
 Hosted preflight metadata is not a runtime validation or proof of production configuration. No payment gateway, remote migrations, deployments, paid calls or feature flags changed.
