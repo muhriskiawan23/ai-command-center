@@ -52,9 +52,9 @@ test('bad signature, wrong amount, missing query provenance and nonpaid response
  const s=setup(t),i=await s.reserve();
  assert.equal((await s.engine.accept(s.request(i,{},true))).providerAck,false);assert.equal(s.queries(),0);
  assert.equal((await s.engine.accept(s.request(i,{amount:{value:'1.00',currency:'IDR'}}))).providerAck,false);assert.equal(s.queries(),0);
- s.patch({querySha256:undefined});assert.equal((await s.engine.accept(s.request(i))).providerAck,false);
+ s.patch({querySha256:undefined});assert.equal((await s.engine.accept(s.request(i))).providerAck,false);assert.equal(s.queries(),1);assert.equal(s.count('dana_commercial_notice'),1);
  assert.equal(s.count('dana_commercial_payment_proof'),0);assert.equal(s.count('dana_review_grant'),0);
- s.advance(60000);s.patch({status:'pending'});assert.equal((await s.engine.accept(s.request(i))).providerAck,false);assert.equal(s.count('dana_review_grant'),0);
+ s.advance(60000);s.patch({status:'pending'});assert.equal((await s.engine.accept(s.request(i))).providerAck,false);assert.equal(s.queries(),2);assert.equal(s.count('dana_review_grant'),0);
 });
 test('failed atomic receipt rolls back candidate, proof, settlement and grant; retry only after lease',async t=>{
  const s=setup(t),i=await s.reserve();s.raw.exec("CREATE TRIGGER qa_fail BEFORE INSERT ON dana_ledger_receipt BEGIN SELECT RAISE(ABORT,'injected'); END;");

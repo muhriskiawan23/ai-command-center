@@ -16,7 +16,7 @@ const hold=()=>Object.freeze({result:'review_required',providerAck:false});
 const recorded=()=>Object.freeze({result:'commercial_settlement_recorded',providerAck:true});
 const good=w=>w?.success===true&&Number.isSafeInteger(w.meta?.changes)&&w.meta.changes>=1;
 const identity=async db=>{
- const r=await db.prepare('SELECT service,schema_version FROM bor_commercial_identity WHERE id=1').first();
+ const r=await db.prepare('SELECT service,schema_version FROM bor_commercial_identity WHERE id=?').bind(1).first();
  if(r?.service!=='bor-dana-commercial-v1'||r.schema_version!==1)throw Error('commercial database identity required');
 };
 function invoice(row){return Object.freeze({environment:'production',provider:'dana',mode:row.mode,storeId:row.store_id,state:'pending',refundHold:row.held!==0,invoiceId:row.invoice_id,ownerId:row.owner_id,attemptId:row.attempt_id,merchantId:row.merchant_id,clientId:row.client_id,providerReference:row.provider_reference,sku:row.sku,catalogVersion:row.catalog_version,amountIdr:row.amount_idr,priceMicroUsd:row.price_micro_usd,grantUnits:row.grant_units,issuedMs:row.issued_ms,expiresMs:row.expires_ms});}
