@@ -1,0 +1,50 @@
+// Isolated server-side composition of existing official invoice and create transport.
+// No HTTP route, commercial grants, pilot conversion or live network authorization.
+import {createDanaProductionInvoices} from './dana-production-invoice.js';
+import {createDanaProductionCreateTransport} from './dana-production-create-transport.js';
+import {previewOfficialSubscriptionQuote} from './billing-quote-core.js';
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
+const owner=x=>typeof x==='string'&&/^\d{6,64}$/.test(x);
+const out=(result,fields={})=>Object.freeze({result,...fields,authorization:'not_granted',commercialEntitlement:false,checkoutEnabled:false});
+export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,storeId,clock=Date.now,marginInputs,...transportConfig}={}){
+ if(mode!=='isolated-review'||typeof db?.prepare!=='function'||typeof marginInputs!=='function')throw Error('Isolated invoice adapter required');
+ const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,clock});
+ const transport=createDanaProductionCreateTransport({...transportConfig,mode,merchantId,clientId,storeId,clock});
+ const read=(invoiceId,ownerId)=>db.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
+ const writeOk=w=>w?.success===true&&Number.isSafeInteger(w.meta?.changes)&&w.meta.changes>=1;
+ const scoped=r=>({provider:'dana',environment:'production',invoiceId:r.invoice_id,ownerId:r.owner_id,merchantId:r.merchant_id,clientId:r.client_id,mode:r.mode,storeId:r.store_id,attemptId:r.attempt_id,sku:r.sku,catalogVersion:r.catalog_version,amountIdr:r.amount_idr,priceMicroUsd:r.price_micro_usd,grantUnits:r.grant_units,issuedMs:r.issued_ms,expiresMs:r.expires_ms,providerReference:r.provider_reference});
+ async function margin(sku,paymentMode,issuedAtMs,expiresAtMs){
+  const inputs=await marginInputs({sku,paymentMode});const q=previewOfficialSubscriptionQuote({...inputs,sku,issuedAtMs,expiresAtMs});
+  return q.passesMarginScreen===true;
+ }
+ return Object.freeze({
+ async reserve({ownerId,sku,paymentMode}={}){
+  try{if(!owner(ownerId)||!['hosted','qris'].includes(paymentMode))return out('review_required');
+   const now=clock();if(!await margin(sku,paymentMode,now,now+900000))return out('review_required');
+   const i=await invoices.create({ownerId,sku,paymentMode});const r=await read(i.invoiceId,ownerId);
+   if(!r||r.attempt_id!==i.attemptId||r.amount_idr!==i.amountIdr||r.expires_ms!==i.expiresMs)return out('review_required');
+   return out('reserved',{invoiceId:i.invoiceId,amountIdr:i.amountIdr,expiresMs:i.expiresMs});
+  }catch{return out('review_required');}
+ },
+ async dispatch({ownerId,invoiceId}={}){
+  try{if(!owner(ownerId)||!id(invoiceId))return out('review_required');
+   const r=await read(invoiceId,ownerId);if(!r)return out('review_required');
+   const prior=await db.prepare('SELECT * FROM dana_review_create_dispatch WHERE invoice_id=?').bind(invoiceId).first();
+   if(prior)return out('reconciliation_required');
+   if(r.provider_reference!==null||!await margin(r.sku,r.mode,r.issued_ms,r.expires_ms))return out('review_required');
+   const externalId=crypto.randomUUID().replaceAll('-',''),prepared=await transport.prepare({invoice:scoped(r),externalId});
+   const w=await db.prepare('INSERT INTO dana_review_create_dispatch VALUES(?,?,?,?,?,?,?)').bind(invoiceId,ownerId,merchantId,clientId,externalId,prepared.requestSha256,prepared.issuedMs).run();
+   if(!writeOk(w))return out('review_required');
+   const claim=await db.prepare('SELECT * FROM dana_review_create_dispatch WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
+   if(claim?.external_id!==externalId||claim.request_sha256!==prepared.requestSha256||claim.dispatched_ms!==prepared.issuedMs)return out('reconciliation_required');
+   const p=await transport.sendPrepared(prepared);if(p.result!=='reference_observed')return out('reconciliation_required');
+   const observed=clock();
+   const v=await db.prepare('INSERT INTO dana_review_create_observation VALUES(?,?,?,?)').bind(invoiceId,p.providerReference,p.artifactSha256,observed).run();
+   if(!writeOk(v))return out('reconciliation_required');
+   const saved=await db.prepare('SELECT * FROM dana_review_create_observation WHERE invoice_id=?').bind(invoiceId).first(),i=await read(invoiceId,ownerId);
+   if(saved?.provider_reference!==p.providerReference||saved.artifact_sha256!==p.artifactSha256||saved.observed_ms!==observed||i?.provider_reference!==p.providerReference)return out('reconciliation_required');
+   return out('reference_bound',{invoiceId,providerReference:p.providerReference});
+  }catch{return out('reconciliation_required');}
+ }
+ });
+}
