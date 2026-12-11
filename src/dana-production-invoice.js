@@ -10,7 +10,11 @@ export function createDanaProductionInvoices({db,mode,merchantId,clientId,storeI
   const p=officialPlan(sku),now=clock(),invoiceId=crypto.randomUUID().replaceAll('-',''),attemptId=paymentMode==='qris'?'Q'+invoiceId.slice(0,24):'A'+invoiceId;
   if(!Number.isSafeInteger(now)||now<BOR_OFFICIAL_EFFECTIVE_AT_MS||now>253399707899999)throw Error('Invalid clock');
   const w=await db.prepare('INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)').bind(invoiceId,ownerId,sku,attemptId,merchantId,clientId,paymentMode,BOR_OFFICIAL_CATALOG_VERSION,micros(p.priceUsd),Number(p.priceIdr),p.credits*1000,BOR_OFFICIAL_LIST_FX,now,now+900000,paymentMode==='qris'?storeId:null).run();
-  if(w?.success!==true||w.meta?.changes!==1)throw Error('Invoice not reserved');
+  if(w?.success!==true||!Number.isSafeInteger(w.meta?.changes)||w.meta.changes<1)throw Error('Invoice not reserved');
+  // Native D1 can include trigger writes in changes; verify the actual invoice.
+  const saved=await db.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
+  const expected={invoice_id:invoiceId,owner_id:ownerId,sku,attempt_id:attemptId,merchant_id:merchantId,client_id:clientId,mode:paymentMode,catalog_version:BOR_OFFICIAL_CATALOG_VERSION,price_micro_usd:micros(p.priceUsd),amount_idr:Number(p.priceIdr),grant_units:p.credits*1000,fx:BOR_OFFICIAL_LIST_FX,issued_ms:now,expires_ms:now+900000,provider_reference:null,store_id:paymentMode==='qris'?storeId:null};
+  if(!saved||Object.entries(expected).some(([k,v])=>saved[k]!==v))throw Error('Invoice readback mismatch');
   return Object.freeze({invoiceId,attemptId,amountIdr:Number(p.priceIdr),expiresMs:now+900000,authorization:'not_granted'});
  },
  async bindProviderReference(invoiceId,reference){
