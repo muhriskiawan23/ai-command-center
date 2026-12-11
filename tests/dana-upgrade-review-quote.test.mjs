@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {quoteDanaUpgradeReview as quote} from '../src/dana-upgrade-review-quote.js';
+const day=86400000,start=1796875200000;
+const input={mode:'isolated-review',term:{id:'basic-term',version:1,sku:'basic',startsMs:start,endsMs:start+30*day,paidUsdCents:399},nowMs:start+15*day,remainingBasicUnits:250000,hasFuturePaidTerm:false,hasUnresolvedOrder:false,hasUsageHolds:false,refundHold:false,fxIdrPerUsd:18391};
+test('approved half-time half-credit example rounds 7.995 to 8.00',()=>{const r=quote(input);assert.equal(r.chargeUsdCents,800);assert.equal(r.chargeIdr,147036);assert.equal(r.checkoutEnabled,false);assert.equal(r.authorization,'not_granted');});
+test('lower remaining credit ratio wins',()=>{assert.equal(quote({...input,remainingBasicUnits:100000}).chargeUsdCents,919);});
+test('lower remaining time ratio wins',()=>{assert.equal(quote({...input,nowMs:start+27*day,remainingBasicUnits:500000}).chargeUsdCents,959);});
+test('zero credits gives full Pro price and uses actual Basic paid value',()=>{assert.equal(quote({...input,remainingBasicUnits:0}).chargeUsdCents,999);assert.equal(quote({...input,term:{...input.term,paidUsdCents:200}}).chargeUsdCents,899);});
+test('future paid terms and unresolved operations require review',()=>{for(const key of ['hasFuturePaidTerm','hasUnresolvedOrder','hasUsageHolds','refundHold']){assert.equal(quote({...input,[key]:true}).result,'review_required');assert.equal(quote({...input,[key]:undefined}).result,'review_required');}});
+test('invalid or expired snapshot fails closed',()=>{for(const patch of [{mode:'production'},{nowMs:input.term.endsMs},{remainingBasicUnits:500001},{remainingBasicUnits:-1},{fxIdrPerUsd:0},{term:{...input.term,version:undefined}}])assert.equal(quote({...input,...patch}).result,'review_required');});

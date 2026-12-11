@@ -43,7 +43,7 @@ export async function prepareDanaRequest({order,operation,key,externalId,channel
  const p=operation==='create'?buildDanaOrder(order,nowMs):buildDanaQuery(order);
  const timestamp=iso(nowMs);
  const signature=await signDanaSnap({key,path:p.path,rawBody:p.rawBody,timestamp});
- return Object.freeze({url:API+p.path,method:'POST',redirect:'error',headers:Object.freeze({'Content-Type':'application/json','X-TIMESTAMP':timestamp,'X-SIGNATURE':signature,'X-PARTNER-ID':p.clientId,'X-EXTERNAL-ID':externalId,'CHANNEL-ID':channelId,'ORIGIN':ORIGIN}),body:p.rawBody});
+ return Object.freeze({url:API+p.path,method:'POST',redirect:'manual',headers:Object.freeze({'Content-Type':'application/json','X-TIMESTAMP':timestamp,'X-SIGNATURE':signature,'X-PARTNER-ID':p.clientId,'X-EXTERNAL-ID':externalId,'CHANNEL-ID':channelId,'ORIGIN':ORIGIN}),body:p.rawBody});
 }
 // This is screening, not authenticity: never grants fulfillment, even on exact match.
 // A provider reference must already be bound by a durable trusted order workflow.
@@ -59,4 +59,32 @@ export function screenDanaQuery(o,p){
   const status=final?'paid_candidate':p.latestTransactionStatus==='05'?'cancelled':p.latestTransactionStatus==='07'?'not_found':'pending';
   return Object.freeze({matched:true,status,authorization:'not_granted',requiresAuthenticatedTransport:true,requiresAtomicSettlement:true});
  }catch{return Object.freeze({matched:false,status:'unverified',authorization:'not_granted'});}
+}
+
+// Optional metadata may be absent, but explicitly malformed reversal fields
+// are ambiguous evidence and must not produce a paid candidate.
+const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+export function danaQueryHasAmbiguousReversal(p){
+ if(!Object.hasOwn(p,'additionalInfo'))return false;
+ const info=p.additionalInfo;
+ if(!record(info))return true;
+ if(Object.hasOwn(info,'amountDetail')){
+  const detail=info.amountDetail;
+  if(!record(detail))return true;
+  for(const name of ['refundAmount','chargebackAmount','voidAmount']){
+   if(Object.hasOwn(detail,name)){
+    const amount=detail[name];
+    if(!record(amount)||amount.currency!=='IDR'||amount.value!=='0.00')return true;
+   }
+  }
+ }
+ if(Object.hasOwn(info,'statusDetail')){
+  const status=info.statusDetail;
+  if(!record(status))return true;
+  for(const name of ['frozen','cancelled']){
+   if(Object.hasOwn(status,name)&&status[name]!==false)return true;
+  }
+  if(Object.hasOwn(status,'acquirementStatus')&&status.acquirementStatus!=='SUCCESS')return true;
+ }
+ return false;
 }

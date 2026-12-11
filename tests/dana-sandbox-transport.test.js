@@ -19,7 +19,7 @@ const paid={responseCode:'2005500',originalPartnerReferenceNo:base.orderId,origi
 test('both modes query through fixed sandbox origin, signed headers, no redirect and candidate only',async()=>{
  for(const order of [base,qr]){
   let calls=0;const t=transport(async(url,init)=>{
-   calls++;assert.equal(new URL(url).origin,'https://api.sandbox.dana.id');assert.equal(init.redirect,'error');assert.equal(init.method,'POST');assert.ok(init.headers['X-SIGNATURE']);assert.equal(init.headers['X-PARTNER-ID'],clientId);assert.equal(JSON.parse(init.body).merchantId,merchantId);
+   calls++;assert.equal(new URL(url).origin,'https://api.sandbox.dana.id');assert.equal(init.redirect,'manual');assert.equal(init.method,'POST');assert.ok(init.headers['X-SIGNATURE']);assert.equal(init.headers['X-PARTNER-ID'],clientId);assert.equal(JSON.parse(init.body).merchantId,merchantId);
    return response(url,{...paid,serviceCode:order.mode==='hosted'?'54':'47'});
   });
   const r=await execute(t,order);assert.equal(calls,1);assert.equal(r.status,'paid_candidate');assert.equal(r.paidAtMs,nowMs);assert.equal(r.authorization,'not_granted');
@@ -37,7 +37,7 @@ test('wrong merchant, environment, provider, unbound query or invalid signature 
  assert.equal(calls,0);
 });
 test('reject redirects, wrong response URL, status, missing/stale timestamp and content type',async()=>{
- for(const opts of [{redirected:true},{url:'https://example.invalid/'},{status:429},{headers:{'x-timestamp':''}},{headers:{'x-timestamp':'2026-12-07T16:49:00+07:00'}},{headers:{'content-type':'text/html'}}]){
+ for(const opts of [{redirected:true},{url:'https://example.invalid/'},{status:302},{status:429},{headers:{'x-timestamp':''}},{headers:{'x-timestamp':'2026-12-07T16:49:00+07:00'}},{headers:{'content-type':'text/html'}}]){
   assert.equal((await execute(transport(async url=>response(url,paid,opts)))).result,'unverified');
  }
 });

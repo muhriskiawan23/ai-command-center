@@ -1,5 +1,5 @@
 // Sandbox-only server adapter; not mounted to a route or settlement ledger.
-import {prepareDanaRequest,screenDanaQuery} from './dana-payment-contracts.js';
+import {danaQueryHasAmbiguousReversal,prepareDanaRequest,screenDanaQuery} from './dana-payment-contracts.js';
 import {strictMinify} from './dana-snap-signature.js';
 const API='https://api.sandbox.dana.id';
 const LIMIT=65536;
@@ -32,33 +32,6 @@ async function readBounded(r){
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
  return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)).parsed;
 }
-// Optional metadata may be absent, but explicitly malformed reversal fields
-// are ambiguous evidence and must not produce a paid candidate.
-const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
-function reversalAmbiguous(p){
- if(!Object.hasOwn(p,'additionalInfo'))return false;
- const info=p.additionalInfo;
- if(!record(info))return true;
- if(Object.hasOwn(info,'amountDetail')){
-  const detail=info.amountDetail;
-  if(!record(detail))return true;
-  for(const name of ['refundAmount','chargebackAmount','voidAmount']){
-   if(Object.hasOwn(detail,name)){
-    const amount=detail[name];
-    if(!record(amount)||amount.currency!=='IDR'||amount.value!=='0.00')return true;
-   }
-  }
- }
- if(Object.hasOwn(info,'statusDetail')){
-  const status=info.statusDetail;
-  if(!record(status))return true;
-  for(const name of ['frozen','cancelled']){
-   if(Object.hasOwn(status,name)&&status[name]!==false)return true;
-  }
-  if(Object.hasOwn(status,'acquirementStatus')&&status.acquirementStatus!=='SUCCESS')return true;
- }
- return false;
-}
 // Only a trusted server may supply credentials, persisted order and fetch implementation.
 // No automatic retries: callers must persist exact attempt + request payload and
 // reconcile timeouts before replaying with the same order reference.
@@ -77,7 +50,7 @@ export function createDanaSandboxTransport({merchantId,clientId,key,fetchImpl=gl
   const abort=new AbortController();
   let timer;
   const work=async()=>{
-   const r=await send(request.url,{method:'POST',headers:{...request.headers,Accept:'application/json'},body:request.body,redirect:'error',signal:abort.signal});
+   const r=await send(request.url,{method:'POST',headers:{...request.headers,Accept:'application/json'},body:request.body,redirect:request.redirect,signal:abort.signal});
    check(r instanceof Response&&!r.redirected&&r.url===request.url);
    if(r.status!==200){if(r.body)void r.body.cancel().catch(()=>{});return unresolved('provider_http_not_success');}
    const responseTime=timestamp(r.headers.get('x-timestamp'));
@@ -94,7 +67,7 @@ export function createDanaSandboxTransport({merchantId,clientId,key,fetchImpl=gl
    let paidAtMs=null;
    if(match.status==='paid_candidate'){
     const paidAt=timestamp(p.paidTime);
-    if(!Number.isFinite(paidAt)||!Number.isSafeInteger(snapshot.expiresAtMs)||paidAt>=snapshot.expiresAtMs||paidAt>nowMs||reversalAmbiguous(p))return unresolved('paid_response_requires_review');
+    if(!Number.isFinite(paidAt)||!Number.isSafeInteger(snapshot.expiresAtMs)||paidAt>=snapshot.expiresAtMs||paidAt>nowMs||danaQueryHasAmbiguousReversal(p))return unresolved('paid_response_requires_review');
     paidAtMs=paidAt;
    }
    return Object.freeze({result:'query_candidate',status:match.status,orderId:snapshot.orderId,providerReference:snapshot.providerReference,mode:snapshot.mode,paidAtMs,authorization:'not_granted',requiresAtomicSettlement:true});

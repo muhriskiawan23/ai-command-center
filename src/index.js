@@ -1,4 +1,6 @@
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
+import {handleDanaRegistrationPreflight} from './dana-registration-preflight-routes.js';
+import {handleDanaReviewReturn} from './dana-review-return-status.js';
 import {maybeHandleCompanyFinanceMonthlyScheduled} from './company-finance-monthly-close.js';
 import {runCompanyFinanceDailyCheckpoint} from './company-finance-daily-checkpoint.js';
 import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
@@ -1920,6 +1922,10 @@ export default {
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
   async fetch(request, env) {
+    const danaReviewStatus = await handleDanaReviewReturn(request, env, {getSession});
+    if (danaReviewStatus) return danaReviewStatus;
+    const danaPreflight = handleDanaRegistrationPreflight(request, env);
+    if (danaPreflight) return danaPreflight;
     const automationResponse = maybeHandleAutomationHttp(request, env, { getSession });
     if (automationResponse) return automationResponse;
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&

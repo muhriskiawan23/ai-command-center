@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createPrivateCoreForgeAdmissionService,createPrivateForgeAdmissionClient,createPrivateForgeAdmissionReceiver} from '../evaluation/core-forge-admission-transport.js';
 import {createCoreForgeAdmissionVerifier} from '../evaluation/core-forge-lab-admission.js';
 import {createForgeEvidenceJournal} from '../evaluation/core-forge-evidence-journal.js';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
@@ -86,8 +87,10 @@ async function setup(t,{cancelOnBranch=false,alterEffect=false,revokeOnBranch=fa
  const session=authority.registerSession('fixture-session-0001',2000);
  authority.recordReviewedRun(session,{runId:'run-1',baseSha:base,files,passed:true,reviewed:true,expiresAt:1800});
  authority.recordExplicitApproval(session,{approvalId:'approval-1',runId:'run-1',baseSha:base,patchDigest:digest,confirmed:true,expiresAt:1500});
- const verifyAdmission=createCoreForgeAdmissionVerifier(db,{authenticateSession:async s=>active&&(!shared||db.prepare('SELECT 1 FROM sessions WHERE token_hash=? AND user_id=? AND expires_at>unixepoch()').get(shared.sessionHash,scope.userId))?{...identity,sessionRef:s.sessionRef}:null,readArtifactBytes:reader,now:()=>1000});
- const bridge=createCoreReceiptBridge(lab,{verifyAdmission,...trust,privateKey,now:()=>1000});
+ const verifierDependencies={authenticateSession:async s=>active&&(!shared||db.prepare('SELECT 1 FROM sessions WHERE token_hash=? AND user_id=? AND expires_at>unixepoch()').get(shared.sessionHash,scope.userId))?{...identity,sessionRef:s.sessionRef}:null,readArtifactBytes:reader,now:()=>1000};
+ const verifyAdmission=createCoreForgeAdmissionVerifier(db,verifierDependencies);
+ const transport=createPrivateForgeAdmissionClient(createPrivateCoreForgeAdmissionService(db,verifierDependencies));
+ const bridge=createCoreReceiptBridge(lab,{verifyAdmission:transport,...trust,privateKey,now:()=>1000});
  const fetcher=async(url,init)=>{
   const u=new URL(url);assert.equal(u.origin,'https://api.github.com');assert.equal(init.redirect,'error');assert.equal(new Headers(init.headers).get('authorization'),'Bearer synthetic-write-token');
   const p=u.pathname.replace('/repos/'+repo,'');
@@ -232,4 +235,28 @@ test('fixed reviewed-patch Forge pilot does not fabricate AI expenses or consume
  assert.equal(await f.bind(),true);assert.equal((await f.publish()).ok,true);assert.equal((await f.finish()).status,'succeeded');
  assert.deepEqual(f.writes,['/git/refs','/graphql','/pulls']);assert.deepEqual(snapshot(),before);
  assert.equal(f.db.prepare('SELECT count(*) n FROM company_expense_receipts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM company_credit_holds').get().n,0);
+});
+
+test('private admission transport denies malformed routes, oversized bodies and failed responses', async () => {
+ const url = 'https://bor-core.internal/forge/admission';
+ let verifications = 0;
+ const receive = createPrivateForgeAdmissionReceiver(async () => { verifications++; return true; });
+ assert.equal((await receive(new Request(url))).status, 404);
+ assert.equal((await receive(new Request(url, {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: 'a'.repeat(8193),
+ }))).status, 403);
+ assert.equal(verifications, 0);
+ const verify = createPrivateForgeAdmissionClient({ fetch: async request => {
+  assert.equal(request.redirect, 'manual');
+  return receive(request);
+ } });
+ assert.equal(await verify({}, {}), true);
+ for (const fetch of [
+  async () => Response.json({ authorized: true }),
+  async () => Response.redirect('https://other.invalid/forge/admission', 307),
+  async () => ({ status: 204, body: null, redirected: true }),
+  async () => { throw Error('offline'); },
+ ]) {
+  assert.equal(await createPrivateForgeAdmissionClient({ fetch })({}, {}), false);
+ }
 });

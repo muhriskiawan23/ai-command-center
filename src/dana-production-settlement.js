@@ -19,7 +19,7 @@ export function createDanaProductionSettlement({db,mode,clock=Date.now}={}){
     db.prepare('INSERT INTO dana_review_settlement VALUES(?,?,?,?,?)').bind(c.invoiceId,c.merchantId,c.providerReference,c.ownerId,c.sku),
     db.prepare('INSERT INTO dana_review_grant SELECT ?1,?2,?3,t,t+?4,?5 FROM (SELECT max(?5,COALESCE((SELECT max(ends_ms) FROM dana_review_grant WHERE owner_id=?2),0)) AS t)').bind(c.invoiceId,c.ownerId,plan.credits*1000,period,now)
    ]);
-   if(!Array.isArray(writes)||writes.length!==2||writes.some(write=>write?.success!==true||write.meta?.changes!==1))return out('review_required');
+   if(!Array.isArray(writes)||writes.length!==2||writes.some(write=>write?.success!==true||!Number.isSafeInteger(write.meta?.changes)||write.meta.changes<1))return out('review_required');
    if(!(await settled(invoiceId)))return out('review_required');
    return out('settled');
   }catch{

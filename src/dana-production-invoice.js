@@ -10,13 +10,13 @@ export function createDanaProductionInvoices({db,mode,merchantId,clientId,storeI
   const p=officialPlan(sku),now=clock(),invoiceId=crypto.randomUUID().replaceAll('-',''),attemptId=paymentMode==='qris'?'Q'+invoiceId.slice(0,24):'A'+invoiceId;
   if(!Number.isSafeInteger(now)||now<BOR_OFFICIAL_EFFECTIVE_AT_MS||now>253399707899999)throw Error('Invalid clock');
   const w=await db.prepare('INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)').bind(invoiceId,ownerId,sku,attemptId,merchantId,clientId,paymentMode,BOR_OFFICIAL_CATALOG_VERSION,micros(p.priceUsd),Number(p.priceIdr),p.credits*1000,BOR_OFFICIAL_LIST_FX,now,now+900000,paymentMode==='qris'?storeId:null).run();
-  if(w?.meta?.changes!==1)throw Error('Invoice not reserved');
+  if(w?.success!==true||w.meta?.changes!==1)throw Error('Invoice not reserved');
   return Object.freeze({invoiceId,attemptId,amountIdr:Number(p.priceIdr),expiresMs:now+900000,authorization:'not_granted'});
  },
  async bindProviderReference(invoiceId,reference){
   if(!id(invoiceId)||!id(reference))return false;
   const w=await db.prepare('UPDATE dana_review_invoice SET provider_reference=? WHERE invoice_id=? AND merchant_id=? AND client_id=? AND provider_reference IS NULL').bind(reference,invoiceId,merchantId,clientId).run();
-  return w?.meta?.changes===1;
+  return w?.success===true&&w.meta?.changes===1;
  },
  async findInvoice({attemptId,merchantId:m,providerReference}){
   if(m!==merchantId||!id(attemptId)||!id(providerReference))return null;

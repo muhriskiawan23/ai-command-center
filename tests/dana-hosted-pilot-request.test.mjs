@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,createHash,verify} from 'node:crypto';
+import {prepareHostedPilotRequest as prepare} from '../src/dana-hosted-pilot-request.js';
+const pair=generateKeyPairSync('rsa',{modulusLength:2048});
+const key=await crypto.subtle.importKey('pkcs8',pair.privateKey.export({type:'pkcs8',format:'der'}),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
+const now=1796875200000;
+const config={mode:'isolated-review',environment:'production',paymentMode:'hosted',qrisEnabled:false,mccConfirmed:true,merchantId:'fixture-merchant',clientId:'fixture-client',channelId:'95221',mcc:'7372'};
+const reservation={purpose:'pilot_only',mode:'hosted',merchantId:config.merchantId,ownerId:'fixture-owner',approvalId:'fixture-approval',attemptId:'PILOT-fixture',amountIdr:1000,reservedMs:now};
+const args={config,reservation,key,externalId:'fixture-message',nowMs:now};
+test('hosted-only payload uses reserved amount and production return and notify URLs',async()=>{const p=await prepare(args);const b=JSON.parse(p.body);assert.equal(b.amount.value,'1000.00');assert.equal(b.additionalInfo.order.scenario,'REDIRECT');assert.equal(b.additionalInfo.mcc,'7372');assert.equal(p.headers['CHANNEL-ID'],'95221');assert.equal(b.externalStoreId,undefined);assert.equal(b.urlParams[0].url,'https://app.getborai.com/checkout/return');assert.equal(b.urlParams[1].url,'https://app.getborai.com/v1.0/debit/notify');assert.equal(p.networkEnabled,false);assert.equal(p.commercialEntitlement,false);assert.equal(p.authorization,'not_granted');assert.equal(b.clientSecret,undefined);});
+test('signature verifies independently against relative path, SHA256 body and timestamp',async()=>{const p=await prepare(args);const hash=createHash('sha256').update(p.body).digest('hex');const s=Buffer.from('POST:'+p.path+':'+hash+':'+p.headers['X-TIMESTAMP']);assert.equal(verify('RSA-SHA256',s,pair.publicKey,Buffer.from(p.headers['X-SIGNATURE'],'base64')),true);assert.equal(verify('RSA-SHA256',Buffer.concat([s,Buffer.from('changed')]),pair.publicKey,Buffer.from(p.headers['X-SIGNATURE'],'base64')),false);});
+test('reject commercial intent, absent approval and wrong merchant',async()=>{for(const patch of [{purpose:'subscription'},{approvalId:''},{merchantId:'other'},{mode:'qris'}])await assert.rejects(prepare({...args,reservation:{...reservation,...patch}}));});
+test('reject excessive amount and expired reservation',async()=>{for(const amountIdr of [50001,73381,0,-1,1.5])await assert.rejects(prepare({...args,reservation:{...reservation,amountIdr}}));await assert.rejects(prepare({...args,nowMs:now+900000}));});
+test('reject QRIS, unconfirmed MCC, mismatched channel and nonreview config',async()=>{for(const patch of [{qrisEnabled:true},{mccConfirmed:false},{channelId:'12345'},{mode:'production'},{environment:'sandbox'}])await assert.rejects(prepare({...args,config:{...config,...patch}}));});
+test('retry preparation retains same order reference, amount and expiry',async()=>{const a=await prepare(args),b=await prepare({...args,nowMs:now+1000,externalId:'fixture-message-2'});assert.equal(a.body,b.body);assert.notEqual(a.headers['X-SIGNATURE'],b.headers['X-SIGNATURE']);});

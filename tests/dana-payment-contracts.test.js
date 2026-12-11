@@ -30,7 +30,7 @@ test('strict order scope rejects production, other providers, bad amount, expiry
 test('all four request descriptors are sandbox only and independently verify full path signature',async()=>{
  for(const order of [base,qr])for(const operation of ['create','query']){
   const p=await prepareDanaRequest({order,operation,key,externalId:'synthetic-event',channelId:'12345',nowMs:now});
-  const u=new URL(p.url);assert.equal(u.origin,'https://api.sandbox.dana.id');assert.equal(p.redirect,'error');
+  const u=new URL(p.url);assert.equal(u.origin,'https://api.sandbox.dana.id');assert.equal(p.redirect,'manual');
   const hash=createHash('sha256').update(p.body).digest('hex');
   assert.equal(verify('RSA-SHA256',Buffer.from('POST:'+u.pathname+':'+hash+':'+p.headers['X-TIMESTAMP']),keys.publicKey,Buffer.from(p.headers['X-SIGNATURE'],'base64')),true);
  }

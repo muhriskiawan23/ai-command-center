@@ -21,10 +21,12 @@ END;
 CREATE TRIGGER dana_grant_guard BEFORE INSERT ON dana_review_grant
 BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_hold WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'refund hold') END;
- SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_settlement o ON o.invoice_id=g.invoice_id JOIN dana_review_settlement n ON n.invoice_id=NEW.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms AND o.sku<>n.sku) THEN RAISE(ABORT,'cross plan') END;
+ -- Downgrade is queued behind every paid period; active Basic to Pro requires a separate prorated contract.
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms) THEN RAISE(ABORT,'prior refund hold') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_settlement o ON o.invoice_id=g.invoice_id JOIN dana_review_settlement n ON n.invoice_id=NEW.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms AND o.sku='basic' AND n.sku='pro') THEN RAISE(ABORT,'cross plan') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'already granted') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.owner_id=NEW.owner_id AND NEW.grant_units=CASE s.sku WHEN 'basic' THEN 500000 WHEN 'pro' THEN 2000000 END) THEN RAISE(ABORT,'grant mismatch') END;
- SELECT CASE WHEN NEW.ends_ms-NEW.starts_ms<>2592000000 OR EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.starts_ms) THEN RAISE(ABORT,'bad period') END;
+ SELECT CASE WHEN NEW.ends_ms-NEW.starts_ms<>2592000000 OR NEW.starts_ms<>max(NEW.settled_ms,COALESCE((SELECT max(g.ends_ms) FROM dana_review_grant g WHERE g.owner_id=NEW.owner_id),0)) THEN RAISE(ABORT,'bad period') END;
 END;
 CREATE TRIGGER dana_settlement_no_update BEFORE UPDATE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END;
 CREATE TRIGGER dana_settlement_no_delete BEFORE DELETE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END;
