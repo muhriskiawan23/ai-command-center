@@ -9,9 +9,15 @@ function setup(t,custom={}){
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());raw.exec('PRAGMA foreign_keys=ON');
  for(const name of ['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering','dana-review-create-dispatch'])raw.exec(readFileSync(new URL('../evaluation/'+name+'.sql',import.meta.url),'utf8'));
  const db={prepare(sql){return {bind(...args){return {first:()=>raw.prepare(sql).get(...args),run:()=>{const before=raw.prepare('SELECT total_changes() n').get().n;raw.prepare(sql).run(...args);return {success:true,meta:{changes:raw.prepare('SELECT total_changes() n').get().n-before}}}}}}}};
- let calls=0,clock=now;const requests=[];
+ let calls=0,queries=0,clock=now;const requests=[];
  const fetchImpl=async(url,req)=>{
-  calls++;const b=JSON.parse(req.body);requests.push({url,b,redirect:req.redirect,signed:typeof req.headers['X-SIGNATURE']==='string',claimed:raw.prepare('SELECT count(*) n FROM dana_review_create_dispatch').get().n});
+  const b=JSON.parse(req.body);
+  if(url.endsWith('/status.htm')||url.endsWith('/debit/status')){
+   queries++;requests.push({url,b,query:true});
+   const p={responseCode:'2005500',originalPartnerReferenceNo:b.originalPartnerReferenceNo,originalExternalId:b.originalExternalId,originalReferenceNo:'recovered-reference',serviceCode:b.serviceCode,transAmount:b.amount,merchantId,latestTransactionStatus:'02',...custom.queryResponse};
+   const r=new Response(JSON.stringify(p),{status:200,headers:{'content-type':'application/json','x-timestamp':req.headers['X-TIMESTAMP']}});Object.defineProperty(r,'url',{value:url});return r;
+  }
+  calls++;requests.push({url,b,redirect:req.redirect,signed:typeof req.headers['X-SIGNATURE']==='string',claimed:raw.prepare('SELECT count(*) n FROM dana_review_create_dispatch').get().n});
   const qr=url.endsWith('qr-mpm-generate.htm');
   const p={responseCode:qr?'2004700':'2005400',partnerReferenceNo:b.partnerReferenceNo,referenceNo:'provider-'+calls,...(qr?{storeId,qrContent:'synthetic-qr'}:{webRedirectUrl:'https://checkout.example.test/pay'}),...custom.response};
   if(custom.throw)throw Error('uncertain transport');
@@ -21,7 +27,7 @@ function setup(t,custom={}){
  const adapter=createDanaProductionInvoiceAdapter({db,mode:'isolated-review',merchantId,clientId,storeId,mcc:'7372',channelId:'95221',checkoutOrigin:'https://checkout.example.test',key,fetchImpl,clock:()=>clock,marginInputs});
  const reserve=(paymentMode='hosted',sku='basic',ownerId=owner)=>adapter.reserve({ownerId,sku,paymentMode});
  const dispatch=(invoiceId,ownerId=owner)=>adapter.dispatch({ownerId,invoiceId});
- return {raw,adapter,reserve,dispatch,requests,calls:()=>calls,advance:n=>{clock=n;}};
+ return {raw,adapter,reserve,dispatch,requests,calls:()=>calls,queries:()=>queries,advance:n=>{clock=n;}};
 }
 for(const paymentMode of ['hosted','qris'])test(paymentMode+' exact catalog reservation and one durable signed dispatch',async t=>{
  const x=setup(t),i=await x.reserve(paymentMode);
@@ -71,4 +77,38 @@ test('expired dispatched unknown invoice cannot be replaced, even if reference w
  const x=setup(t,{throw:true}),a=await x.reserve();assert.equal((await x.dispatch(a.invoiceId)).result,'reconciliation_required');
  x.advance(a.expiresMs+1000);assert.equal((await x.reserve()).result,'review_required');
  assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_unsent_closure').get().n,0);assert.equal(x.calls(),1);
+});
+
+for(const paymentMode of ['hosted','qris'])test(paymentMode+' unknown create recovers exact reference by query without repeating create or granting credits',async t=>{
+ const x=setup(t,{throw:true}),i=await x.reserve(paymentMode);
+ assert.equal((await x.adapter.recoverReference({ownerId:owner,invoiceId:i.invoiceId})).result,'review_required');assert.equal(x.queries(),0);
+ assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');
+ const d=x.raw.prepare('SELECT * FROM dana_review_create_dispatch').get();
+ assert.equal((await x.adapter.recoverReference({ownerId:'222222',invoiceId:i.invoiceId})).result,'review_required');assert.equal(x.queries(),0);
+ const rs=await Promise.all(Array.from({length:4},()=>x.adapter.recoverReference({ownerId:owner,invoiceId:i.invoiceId})));
+ assert.equal(rs.filter(r=>r.result==='reference_recovered').length,1,JSON.stringify(rs));assert.equal(rs.filter(r=>r.result==='already_bound').length,3);
+ assert.equal(x.calls(),1);assert.ok(x.requests.filter(r=>r.query).every(r=>r.b.originalExternalId===d.external_id&&!Object.hasOwn(r.b,'originalReferenceNo')));
+ assert.equal(x.raw.prepare('SELECT provider_reference FROM dana_review_invoice').get().provider_reference,'recovered-reference');
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_recovery').get().n,1);
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_observation').get().n,0);
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_grant').get().n,0);
+ assert.throws(()=>x.raw.exec('DELETE FROM dana_review_create_recovery'),/immutable recovery/);
+ assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal(x.calls(),1);
+});
+test('unmatched or missing original identity and not-found cannot recover or release invoice',async t=>{
+ for(const patch of [{originalExternalId:'wrong'},{originalExternalId:null},{originalPartnerReferenceNo:'wrong'},{transAmount:{value:'1.00',currency:'IDR'}},{merchantId:'wrong'},{latestTransactionStatus:'07'},{originalReferenceNo:null}]){
+  const x=setup(t,{throw:true,queryResponse:patch}),i=await x.reserve();
+  await x.dispatch(i.invoiceId);x.advance(i.expiresMs+1000);
+  assert.equal((await x.adapter.recoverReference({ownerId:owner,invoiceId:i.invoiceId})).result,'reconciliation_required');
+  assert.equal((await x.reserve()).result,'review_required');assert.equal(x.calls(),1);
+  assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_recovery').get().n,0);
+ }
+});
+test('reference recovery rolls back binding failure and stays retryable by query only',async t=>{
+ const x=setup(t,{throw:true}),i=await x.reserve();await x.dispatch(i.invoiceId);
+ x.raw.exec("CREATE TRIGGER qa_recover_fail BEFORE UPDATE ON dana_review_invoice BEGIN SELECT RAISE(ABORT,'injected failure'); END;");
+ assert.equal((await x.adapter.recoverReference({ownerId:owner,invoiceId:i.invoiceId})).result,'reconciliation_required');
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_recovery').get().n,0);
+ x.raw.exec('DROP TRIGGER qa_recover_fail');
+ assert.equal((await x.adapter.recoverReference({ownerId:owner,invoiceId:i.invoiceId})).result,'reference_recovered');assert.equal(x.calls(),1);
 });
