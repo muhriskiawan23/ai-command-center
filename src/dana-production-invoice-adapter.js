@@ -77,10 +77,14 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
    if(i.provider_reference!==null)return i.provider_reference===notice.providerReference?out('already_bound',{invoiceId:i.invoice_id,providerReference:i.provider_reference}):out('reconciliation_required');
    const now=clock(),token=crypto.randomUUID();
    if(!Number.isSafeInteger(now)||now<i.issued_ms||now>253399707899999)return out('review_required');
-   const w=await db.prepare(`INSERT INTO dana_review_callback_reference_lease(invoice_id,attempts,lease_until_ms,next_ms,token)
+   // Explicit UPDATE then conditional INSERT avoids BEFORE INSERT triggers
+   // intercepting SQLite UPSERT retries. Both statements serialize on D1.
+   let w=await db.prepare(`UPDATE dana_review_callback_reference_lease SET attempts=attempts+1,lease_until_ms=?2+60000,next_ms=?2+min(60000<<attempts,900000),token=?3
+    WHERE invoice_id=?1 AND lease_until_ms<=?2 AND next_ms<=?2 AND attempts<6 AND EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=?1 AND provider_reference IS NULL)`).bind(i.invoice_id,now,token).run();
+   if(w?.success!==true||!Number.isSafeInteger(w.meta?.changes)||w.meta.changes<0)return out('reconciliation_required');
+   if(w.meta.changes===0)w=await db.prepare(`INSERT INTO dana_review_callback_reference_lease(invoice_id,attempts,lease_until_ms,next_ms,token)
     SELECT ?1,1,?2+60000,?2+60000,?3 WHERE EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=?1 AND provider_reference IS NULL)
-    ON CONFLICT(invoice_id) DO UPDATE SET attempts=attempts+1,lease_until_ms=?2+60000,next_ms=?2+min(60000<<attempts,900000),token=?3
-    WHERE lease_until_ms<=?2 AND next_ms<=?2 AND attempts<6 AND EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=?1 AND provider_reference IS NULL)`).bind(i.invoice_id,now,token).run();
+    AND NOT EXISTS(SELECT 1 FROM dana_review_callback_reference_lease WHERE invoice_id=?1)`).bind(i.invoice_id,now,token).run();
    if(!writeOk(w))return out('reconciliation_required');
    const l=await db.prepare('SELECT token,lease_until_ms FROM dana_review_callback_reference_lease WHERE invoice_id=?').bind(i.invoice_id).first();
    if(l?.token!==token||l.lease_until_ms!==now+60000)return out('reconciliation_required');

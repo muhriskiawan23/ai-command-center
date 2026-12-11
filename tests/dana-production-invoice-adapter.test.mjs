@@ -8,7 +8,7 @@ const {privateKey:key}=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5'
 function setup(t,custom={}){
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());raw.exec('PRAGMA foreign_keys=ON');
  for(const name of ['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering','dana-review-create-dispatch'])raw.exec(readFileSync(new URL('../evaluation/'+name+'.sql',import.meta.url),'utf8'));
- const db={prepare(sql){return {bind(...args){return {first:()=>raw.prepare(sql).get(...args),run:()=>{const before=raw.prepare('SELECT total_changes() n').get().n;raw.prepare(sql).run(...args);return {success:true,meta:{changes:raw.prepare('SELECT total_changes() n').get().n-before}}}}}}}};
+ const db={prepare(sql){return {bind(...args){const call=method=>{const s=raw.prepare(sql);return /\?\d/.test(sql)?s[method](Object.fromEntries(args.map((v,i)=>[String(i+1),v]))):s[method](...args);};return {first:()=>call('get')??null,all:()=>({success:true,results:call('all')}),run:()=>{const before=raw.prepare('SELECT total_changes() n').get().n;call('run');return {success:true,meta:{changes:raw.prepare('SELECT total_changes() n').get().n-before}}}}}}},async batch(statements){raw.exec('BEGIN');try{const rows=[];for(const s of statements)rows.push(await s.run());raw.exec('COMMIT');return rows;}catch(e){raw.exec('ROLLBACK');throw e;}}};
  let calls=0,queries=0,clock=now;const requests=[];
  const fetchImpl=async(url,req)=>{
   const b=JSON.parse(req.body);
@@ -27,7 +27,7 @@ function setup(t,custom={}){
  const adapter=createDanaProductionInvoiceAdapter({db,mode:'isolated-review',merchantId,clientId,storeId,mcc:'7372',channelId:'95221',checkoutOrigin:'https://checkout.example.test',key,fetchImpl,clock:()=>clock,marginInputs});
  const reserve=(paymentMode='hosted',sku='basic',ownerId=owner)=>adapter.reserve({ownerId,sku,paymentMode});
  const dispatch=(invoiceId,ownerId=owner)=>adapter.dispatch({ownerId,invoiceId});
- return {raw,adapter,reserve,dispatch,requests,calls:()=>calls,queries:()=>queries,advance:n=>{clock=n;}};
+ return {raw,db,adapter,reserve,dispatch,requests,calls:()=>calls,queries:()=>queries,advance:n=>{clock=n;}};
 }
 for(const paymentMode of ['hosted','qris'])test(paymentMode+' exact catalog reservation and one durable signed dispatch',async t=>{
  const x=setup(t),i=await x.reserve(paymentMode);
@@ -111,4 +111,33 @@ test('reference recovery rolls back binding failure and stays retryable by query
  assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_recovery').get().n,0);
  x.raw.exec('DROP TRIGGER qa_recover_fail');
  assert.equal((await x.adapter.recoverReference({ownerId:owner,invoiceId:i.invoiceId})).result,'reference_recovered');assert.equal(x.calls(),1);
+});
+
+test('callback recovery has one durable lease, exact reference binding and no second Create Order',async t=>{
+ const x=setup(t,{throw:true}),i=await x.reserve();
+ await x.dispatch(i.invoiceId);
+ const row=x.raw.prepare('SELECT * FROM dana_review_invoice').get();
+ const notice={authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,status:'00',currency:'IDR',merchantId,orderId:row.attempt_id,providerReference:'recovered-reference',amount:'73381.00'};
+ for(const patch of [{authenticated:false},{merchantId:'wrong'},{amount:'1.00'},{status:'05'}])assert.equal((await x.adapter.recoverCallbackReference({...notice,...patch})).result,'review_required');
+ assert.equal(x.queries(),0);
+ const rs=await Promise.all(Array.from({length:8},()=>x.adapter.recoverCallbackReference(notice)));
+ assert.equal(rs.filter(r=>r.result==='reference_recovered').length,1,JSON.stringify(rs));
+ assert.equal(x.queries(),1);assert.equal(x.calls(),1);
+ assert.equal((await x.adapter.recoverCallbackReference(notice)).result,'already_bound');
+ assert.equal(x.queries(),1);assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_grant').get().n,0);
+});
+test('mismatched early reference never binds; retry is capped at initial plus five',async t=>{
+ const x=setup(t,{throw:true}),i=await x.reserve();await x.dispatch(i.invoiceId);
+ const row=x.raw.prepare('SELECT * FROM dana_review_invoice').get();
+ const notice={authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,status:'00',currency:'IDR',merchantId,orderId:row.attempt_id,providerReference:'wrong-reference',amount:'73381.00'};
+ let tick=now;
+ for(let n=1;n<=6;n++){
+  assert.equal((await x.adapter.recoverCallbackReference(notice)).result,'reconciliation_required');
+  assert.equal(x.queries(),n);const l=x.raw.prepare('SELECT * FROM dana_review_callback_reference_lease').get();assert.equal(l.attempts,n);
+  assert.equal((await x.adapter.recoverCallbackReference(notice)).result,'reconciliation_required');assert.equal(x.queries(),n);
+  tick=l.next_ms;x.advance(tick);
+ }
+ assert.equal((await x.adapter.recoverCallbackReference(notice)).result,'reconciliation_required');
+ assert.equal(x.queries(),6);assert.equal(x.calls(),1);assert.equal(x.raw.prepare('SELECT provider_reference FROM dana_review_invoice').get().provider_reference,null);
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_recovery').get().n,0);
 });
