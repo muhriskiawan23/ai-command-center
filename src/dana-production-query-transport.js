@@ -31,10 +31,10 @@ async function readBounded(r){
  }finally{reader.releaseLock();}
  const bytes=new Uint8Array(n);let offset=0;
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
- return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)).parsed;
+ return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
 }
-export function createDanaProductionQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,storeId,key,fetchImpl,clock=Date.now}={}){
- if(mode!=='isolated-review'||apiOrigin!=='https://api.saas.dana.id'||!id(merchantId,64)||!id(clientId,36)||!id(channelId,5)||typeof fetchImpl!=='function')throw new TypeError('Invalid isolated transport configuration');
+function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,storeId,key,fetchImpl,clock=Date.now}={},commercial=false){
+ if((commercial?mode!=='commercial-authorized-v1'||fetchImpl!==globalThis.fetch:mode!=='isolated-review')||apiOrigin!=='https://api.saas.dana.id'||!id(merchantId,64)||!id(clientId,36)||!id(channelId,5)||typeof fetchImpl!=='function')throw new TypeError('Invalid isolated transport configuration');
  return async function queryPayment({invoice,purpose='paid',originalExternalId}={}){
   let o,c,now,body,signature,stamp,url;
   try{
@@ -56,7 +56,7 @@ export function createDanaProductionQueryTransport({mode,apiOrigin,merchantId,cl
    check(r instanceof Response&&!r.redirected&&r.url===url);
    if(r.status!==200){if(r.body)void r.body.cancel().catch(()=>{});return unresolved('provider_http_not_success');}
    check(Math.abs(timestamp(r.headers.get('x-timestamp'))-now)<=300000);
-   const p=await readBounded(r),amount=o.amountIdr+'.00';
+   const {parsed:p,min}=await readBounded(r),amount=o.amountIdr+'.00';
    check(p.responseCode==='2005500'&&p.originalPartnerReferenceNo===o.attemptId&&(purpose==='recover-reference'?id(p.originalReferenceNo,64)&&p.originalExternalId===originalExternalId:p.originalReferenceNo===o.providerReference)&&p.serviceCode===c.service);
    check(p.transAmount?.value===amount&&p.transAmount?.currency==='IDR'&&(!Object.hasOwn(p,'amount')||(p.amount?.value===amount&&p.amount?.currency==='IDR'))&&(!Object.hasOwn(p,'merchantId')||p.merchantId===merchantId));
    if(purpose==='recover-reference'){
@@ -81,10 +81,17 @@ export function createDanaProductionQueryTransport({mode,apiOrigin,merchantId,cl
    }
    if(p.latestTransactionStatus!=='00'||danaQueryHasAmbiguousReversal(p))return unresolved('non_paid_or_reversal_requires_review');
    const paidAtMs=timestamp(p.paidTime),completedMs=clock();check(Number.isSafeInteger(paidAtMs)&&Number.isSafeInteger(completedMs)&&paidAtMs>=o.issuedMs&&paidAtMs<o.expiresMs&&paidAtMs<=completedMs);
-   return Object.freeze({environment:'production',status:'paid_candidate',authorization:'not_granted',requiresAtomicSettlement:true,orderId:o.attemptId,providerReference:o.providerReference,merchantId,clientId,mode:o.mode,amountIdr:o.amountIdr,currency:'IDR',paidAtMs,completedMs});
+   const querySha256=commercial?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([url,body,r.headers.get('x-timestamp'),min])))),x=>x.toString(16).padStart(2,'0')).join(''):undefined;
+   return Object.freeze({environment:'production',status:'paid_candidate',authorization:'not_granted',requiresAtomicSettlement:true,orderId:o.attemptId,providerReference:o.providerReference,merchantId,clientId,mode:o.mode,amountIdr:o.amountIdr,currency:'IDR',paidAtMs,completedMs,...(querySha256?{querySha256}:{})});
   };
   try{return await Promise.race([work(),new Promise(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(unresolved('transport_timeout'));},DEADLINE);})]);}
   catch{return unresolved('transport_or_response_unverified');}
   finally{clearTimeout(timer);abort.abort();}
  };
+}
+
+export function createDanaProductionQueryTransport(opts){return createQueryTransport(opts,false);}
+// Trusted server-only factory; no caller-supplied network adapter or origin.
+export function createDanaCommercialQueryTransport({merchantId,clientId,channelId,storeId,key,clock=Date.now}={}){
+ return createQueryTransport({mode:'commercial-authorized-v1',apiOrigin:'https://api.saas.dana.id',merchantId,clientId,channelId,storeId,key,clock,fetchImpl:globalThis.fetch},true);
 }

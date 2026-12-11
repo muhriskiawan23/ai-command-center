@@ -52,7 +52,7 @@ async function signedText(path, min, timestamp) {
   return enc.encode('POST:'+path+':'+hex+':'+timestamp);
 }
 function validId(v,max) {return typeof v==='string'&&v.length>=1&&v.length<=max&&/^[A-Za-z0-9._-]+$/.test(v);}
-export async function verifyDanaProductionNotify({request,providerKey,partnerId,merchantId,environment,nowMs=Date.now()}) {
+export async function verifyDanaProductionNotify({request,providerKey,partnerId,merchantId,environment,nowMs=Date.now(),includeEvidenceDigest=false}) {
   try {
     requireValue(environment==='production'&&validId(partnerId,36)&&validId(merchantId,64)&&Number.isFinite(nowMs));
     checkKey(providerKey,'public');
@@ -76,7 +76,10 @@ export async function verifyDanaProductionNotify({request,providerKey,partnerId,
     const bytes=new Uint8Array(total);let offset=0;
     for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
     const {min,parsed:p}=strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
-    requireValue(await crypto.subtle.verify(ALG,providerKey,sig,await signedText(PATH,min,timestamp)));
+    const signed=await signedText(PATH,min,timestamp);
+    requireValue(await crypto.subtle.verify(ALG,providerKey,sig,signed));
+    let signedSha256;
+    if(includeEvidenceDigest===true){const bytes=new Uint8Array(signed.length+sig.length);bytes.set(signed);bytes.set(sig,signed.length);signedSha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');}
     requireValue(p.merchantId===merchantId&&validId(p.originalPartnerReferenceNo,64)&&validId(p.originalReferenceNo,64));
     requireValue(record(p.amount)&&p.amount.currency==='IDR'&&typeof p.amount.value==='string'&&/^[1-9]\d{0,15}\.00$/.test(p.amount.value));
     requireValue(['00','05'].includes(p.latestTransactionStatus));
@@ -87,6 +90,6 @@ export async function verifyDanaProductionNotify({request,providerKey,partnerId,
     // No durable replay claim or order settlement; callers must query and reconcile.
     return Object.freeze({authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,
       merchantId,orderId:p.originalPartnerReferenceNo,providerReference:p.originalReferenceNo,
-      amount:p.amount.value,currency:'IDR',status:p.latestTransactionStatus});
+      amount:p.amount.value,currency:'IDR',status:p.latestTransactionStatus,...(signedSha256?{signedSha256}:{})});
   } catch { return Object.freeze({authenticated:false,authorization:'not_granted'}); }
 }
