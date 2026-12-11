@@ -1,4 +1,5 @@
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
+import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
 import {handleDanaCommercialNotify} from './dana-commercial-notify-runtime.js';
 import {handleDanaRegistrationPreflight} from './dana-registration-preflight-routes.js';
 import {handleDanaReviewReturn} from './dana-review-return-status.js';
@@ -1927,6 +1928,8 @@ export default {
       const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
       if (danaCommercialNotify) return danaCommercialNotify;
     }
+    const danaCheckout = await handleDanaCommercialCheckout(request, env, {getSession,sameOrigin,readJsonRequest});
+    if (danaCheckout) return danaCheckout;
     const danaReviewStatus = await handleDanaReviewReturn(request, env, {getSession});
     if (danaReviewStatus) return danaReviewStatus;
     const danaPreflight = handleDanaRegistrationPreflight(request, env);

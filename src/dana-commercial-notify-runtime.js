@@ -90,19 +90,25 @@ export function createDanaCommercialSettlementEngine({db,merchantId,clientId,pro
  }});
 }
 async function secret(value){return typeof value?.get==='function'?await value.get():value;}
+
+export async function getDanaCommercialContext(env){
+ const db=env.DANA_COMMERCIAL_DB;
+ if(!db?.prepare||!db?.batch||[env.DB,env.BILLING_DB,env.BILLING_SHADOW_DB,env.DANA_REVIEW_DB,env.DANA_PILOT_DB,env.DANA_SANDBOX_DB,env.COMPANY_FINANCE_FIXTURE_DB].includes(db))throw Error('dedicated commercial binding required');
+ await identity(db);
+ const [merchantId,clientId,privatePem]=await Promise.all([env.DANA_PRODUCTION_MERCHANT_ID,env.DANA_PRODUCTION_CLIENT_ID,env.DANA_PRODUCTION_PRIVATE_KEY].map(secret));
+ const key=await importDanaMerchantPrivateKey(privatePem);
+ return {db,merchantId,clientId,key,channelId:env.DANA_PRODUCTION_CHANNEL_ID,storeId:env.DANA_PRODUCTION_STORE_ID};
+}
 export async function handleDanaCommercialNotify(request,env){
  if(request.url!==endpoint||request.method!=='POST')return null;
  // Only the explicitly approved commercial configuration may reach the provider.
  if(env?.DANA_COMMERCIAL_MODE!=='production-authorized-v1'||env?.DANA_COMMERCIAL_NOTIFY_ENABLED!=='true')return new Response(null,{status:503,headers});
  let now=Date.now(),result=hold();
  try{
-  const db=env.DANA_COMMERCIAL_DB;
-  if(!db?.prepare||!db?.batch||[env.DB,env.BILLING_DB,env.BILLING_SHADOW_DB,env.DANA_REVIEW_DB,env.DANA_PILOT_DB,env.DANA_SANDBOX_DB,env.COMPANY_FINANCE_FIXTURE_DB].includes(db))throw Error('dedicated commercial binding required');
-  await identity(db);
-  const [merchantId,clientId,privatePem,publicPem]=await Promise.all([env.DANA_PRODUCTION_MERCHANT_ID,env.DANA_PRODUCTION_CLIENT_ID,env.DANA_PRODUCTION_PRIVATE_KEY,env.DANA_PRODUCTION_PROVIDER_PUBLIC_KEY].map(secret));
-  const key=await importDanaMerchantPrivateKey(privatePem),providerKey=await importDanaProviderPublicKey(publicPem);
-  const queryPayment=createDanaCommercialQueryTransport({merchantId,clientId,channelId:env.DANA_PRODUCTION_CHANNEL_ID,storeId:env.DANA_PRODUCTION_STORE_ID,key});
-  const engine=createDanaCommercialSettlementEngine({db,merchantId,clientId,providerKey,queryPayment});
+  const context=await getDanaCommercialContext(env);
+  const providerKey=await importDanaProviderPublicKey(await secret(env.DANA_PRODUCTION_PROVIDER_PUBLIC_KEY));
+  const queryPayment=createDanaCommercialQueryTransport(context);
+  const engine=createDanaCommercialSettlementEngine({...context,providerKey,queryPayment});
   result=await engine.accept(request);now=Date.now();
  }catch{}
  const ok=result.providerAck===true;

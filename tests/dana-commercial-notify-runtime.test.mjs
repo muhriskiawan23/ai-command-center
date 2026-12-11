@@ -4,6 +4,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {generateKeyPairSync,createHash,sign} from 'node:crypto';
 import {createDanaCommercialSettlementEngine,handleDanaCommercialNotify} from '../src/dana-commercial-notify-runtime.js';
+import {handleDanaCommercialCheckout} from '../src/dana-commercial-checkout.js';
+import {BOR_OFFICIAL_CATALOG_VERSION} from '../src/official-plan-catalog.js';
 import {importDanaProviderPublicKey} from '../src/dana-production-notify-signature.js';
 import {createDanaProductionInvoiceAdapter} from '../src/dana-production-invoice-adapter.js';
 const schema=readFileSync(new URL('../commercial/billing/migrations/0001_dana_commercial.sql',import.meta.url),'utf8');
@@ -94,4 +96,68 @@ test('commercial callback handler refuses absent activation flag and alias datab
  assert.equal((await handleDanaCommercialNotify(s.request(i),{})).status,503);
  const r=await handleDanaCommercialNotify(s.request(i),{DANA_COMMERCIAL_MODE:'production-authorized-v1',DANA_COMMERCIAL_NOTIFY_ENABLED:'true',DANA_COMMERCIAL_DB:s.db,DB:s.db});
  assert.equal(r.status,500);assert.equal(s.count('dana_review_grant'),0);
+});
+
+test('session checkout, pinned transport and signed webhook share the same commercial invoice',async t=>{
+ const s=setup(t);
+ t.mock.method(Date,'now',()=>start);
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async(url,req)=>{
+  const u=new URL(url),body=JSON.parse(req.body);
+  assert.equal(u.origin,'https://api.saas.dana.id');
+  assert.equal(req.redirect,'manual');
+  assert.equal(req.headers['X-PARTNER-ID'],clientId);
+  assert.ok(req.headers['X-SIGNATURE']);
+  calls.push(u.pathname);
+  const creating=u.pathname.endsWith('payment-host-to-host.htm');
+  if(creating)assert.deepEqual(body.amount,{value:'73381.00',currency:'IDR'});
+  const response=creating?{
+   responseCode:'2005400',partnerReferenceNo:body.partnerReferenceNo,referenceNo:'provider-verified',webRedirectUrl:'https://m.dana.id/pay'
+  }:{
+   responseCode:'2005500',originalPartnerReferenceNo:body.originalPartnerReferenceNo,originalReferenceNo:body.originalReferenceNo,
+   serviceCode:'54',transAmount:body.amount,merchantId,latestTransactionStatus:'00',paidTime:stamp(start)
+  };
+  const r=new Response(JSON.stringify(response),{headers:{'content-type':'application/json','x-timestamp':req.headers['X-TIMESTAMP']}});
+  Object.defineProperty(r,'url',{value:url});
+  return r;
+ });
+ const margin={fxIdrPerUsd:'18391',fxSource:'test-quote',gatewayMethod:'dana',gatewayFeeIdr:1000,gatewayFeeSource:'test-quote',gatewayFeeTaxIdr:100,fxReserveIdr:100,refundReserveIdr:100,otherVariableCostsIdr:100,salesTaxIdr:0,minimumContributionBps:1000};
+ const env={
+  DANA_COMMERCIAL_DB:s.db,DANA_COMMERCIAL_MODE:'production-authorized-v1',DANA_COMMERCIAL_NOTIFY_ENABLED:'true',DANA_COMMERCIAL_CHECKOUT_ENABLED:'true',
+  DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,DANA_PRODUCTION_CHANNEL_ID:'95221',
+  DANA_PRODUCTION_PRIVATE_KEY:keys.privateKey.export({type:'pkcs8',format:'pem'}),DANA_PRODUCTION_PROVIDER_PUBLIC_KEY:keys.publicKey.export({type:'spki',format:'pem'}),
+  DANA_COMMERCIAL_MARGIN_POLICY:JSON.stringify({catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,validUntilMs:start+3600000,channels:{hosted:{basic:margin}}}),
+  CHAT_LIMITER:{limit:async()=>({success:true})}
+ };
+ let authenticatedOwner=owner;
+ const deps={getSession:async()=>authenticatedOwner?{id:authenticatedOwner}:null,sameOrigin:req=>req.headers.get('origin')===new URL(req.url).origin,readJsonRequest:async req=>({body:await req.json()})};
+ const checkout=(body={sku:'basic',paymentMode:'hosted'},origin='https://app.getborai.com',overrides={})=>handleDanaCommercialCheckout(
+  new Request('https://app.getborai.com/api/billing/checkout',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(body)}),
+  {...env,...overrides},deps);
+ assert.equal((await checkout(undefined,undefined,{DANA_COMMERCIAL_NOTIFY_ENABLED:'false'})).status,404);
+ assert.equal((await checkout(undefined,'https://other.example')).status,403);
+ authenticatedOwner=null;
+ assert.equal((await checkout()).status,401);
+ authenticatedOwner=owner;
+ assert.equal((await checkout({sku:'basic',paymentMode:'hosted',ownerId:'222222'})).status,400);
+ assert.equal((await checkout(undefined,undefined,{DANA_COMMERCIAL_MARGIN_POLICY:null})).status,503);
+ assert.equal(calls.length,0);
+ assert.equal(s.count('dana_review_invoice'),0);
+ const responses=await Promise.all([checkout(),checkout()]);
+ const created=responses.find(r=>r.status===201);
+ assert.ok(created);
+ assert.equal(responses.filter(r=>r.status===409).length,1);
+ const payment=await created.json();
+ assert.equal(payment.checkoutUrl,'https://m.dana.id/pay');
+ assert.equal(payment.priceIdr,73381);
+ assert.equal(s.count('dana_review_create_dispatch'),1);
+ const i=s.raw.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=?').get(payment.invoiceId);
+ assert.equal(i.owner_id,owner);
+ assert.equal(i.provider_reference,'provider-verified');
+ assert.equal(s.count('dana_review_grant'),0);
+ assert.equal((await handleDanaCommercialNotify(s.request(i),env)).status,200);
+ assert.equal((await handleDanaCommercialNotify(s.request(i),env)).status,200);
+ assert.equal(s.count('dana_ledger_receipt'),1);
+ assert.equal(s.count('dana_review_grant'),1);
+ assert.deepEqual(calls,['/payment-gateway/v1.0/debit/payment-host-to-host.htm','/payment-gateway/v1.0/debit/status.htm']);
 });

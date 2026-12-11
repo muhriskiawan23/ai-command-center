@@ -1,5 +1,4 @@
-// Production endpoint contract; isolated review adapter only. No default fetch,
-// no provider/customer activation, no automatic retry, no payment artifact exposure.
+// Signed Create Order for isolated review and server-authorized commercial checkout.
 import {signDanaSnap,strictMinify} from './dana-snap-signature.js';
 import {officialPlan,BOR_OFFICIAL_CATALOG_VERSION} from './official-plan-catalog.js';
 const origin='https://app.getborai.com',api='https://api.saas.dana.id';
@@ -20,7 +19,8 @@ async function readResponse(r){
  return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)).parsed;
 }
 export function createDanaProductionCreateTransport({mode,merchantId,clientId,channelId,storeId,mcc,checkoutOrigin,key,fetchImpl,clock=Date.now}={}){
- if(mode!=='isolated-review'||!id(merchantId,64)||!id(clientId,36)||!id(channelId,5)||mcc!=='7372'||typeof fetchImpl!=='function'||typeof clock!=='function')throw Error('Isolated create transport required');
+ const commercial=mode==='commercial-authorized-v1';
+ if((commercial?(fetchImpl!==globalThis.fetch||checkoutOrigin!=='https://m.dana.id'):mode!=='isolated-review')||!id(merchantId,64)||!id(clientId,36)||!id(channelId,5)||mcc!=='7372'||typeof fetchImpl!=='function'||typeof clock!=='function')throw Error('Isolated create transport required');
  const checkout=new URL(checkoutOrigin);if(checkout.protocol!=='https:'||checkout.origin!==checkoutOrigin)throw Error('Invalid checkout origin');
  const issued=new WeakSet();
  return Object.freeze({
@@ -50,8 +50,9 @@ export function createDanaProductionCreateTransport({mode,merchantId,clientId,ch
    let artifact;
    if(request.mode==='hosted'){check(typeof p.webRedirectUrl==='string'&&p.webRedirectUrl.length<=2048);const u=new URL(p.webRedirectUrl);check(u.origin===checkout.origin&&!u.username&&!u.password&&!u.hash);artifact=u.href;}
    else{check(p.storeId===storeId&&typeof p.qrContent==='string'&&/^[ -~]{1,512}$/.test(p.qrContent));artifact=p.qrContent;}
-   // Hash only. Rendering/customer delivery needs independent verification and authorization.
-   return Object.freeze({result:'reference_observed',providerReference:p.referenceNo,artifactSha256:await digest(artifact),authorization:'not_granted',commercialEntitlement:false});
+   // The isolated adapter retains digest-only behavior. The commercial adapter
+   // releases the artifact only after the invoice and reference are read back.
+   return Object.freeze({result:'reference_observed',providerReference:p.referenceNo,artifactSha256:await digest(artifact),...(commercial?{artifact}:{}),authorization:'not_granted',commercialEntitlement:false});
   };
   try{return await Promise.race([work(),new Promise(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(unverified());},8000);})]);}
   catch{return unverified();}finally{clearTimeout(timer);abort.abort();}

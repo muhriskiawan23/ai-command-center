@@ -1,9 +1,9 @@
-// Isolated review only; authenticated owner must be supplied by trusted server.
+// Invoice reservation for isolated review or trusted commercial checkout.
 import {officialPlan,BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_LIST_FX,BOR_OFFICIAL_EFFECTIVE_AT_MS} from './official-plan-catalog.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
 const micros=s=>{if(!/^\d+\.\d{2}$/.test(s))throw Error('Invalid catalog price');const [a,b]=s.split('.');return Number(BigInt(a)*1000000n+BigInt(b)*10000n);};
 export function createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,clock=Date.now}={}){
- if(mode!=='isolated-review'||typeof db?.prepare!=='function'||!id(merchantId)||!id(clientId))throw new TypeError('Isolated review database required');
+ if(!['isolated-review','commercial-authorized-v1'].includes(mode)||typeof db?.prepare!=='function'||!id(merchantId)||!id(clientId))throw new TypeError('Invoice database required');
  return Object.freeze({
  async create({ownerId,sku,paymentMode}){
   if(!id(ownerId)||!['hosted','qris'].includes(paymentMode)||(paymentMode==='qris'&&!id(storeId)))throw Error('Invalid invoice');
