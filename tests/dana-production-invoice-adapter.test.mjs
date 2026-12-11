@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createDanaProductionInvoiceAdapter} from '../src/dana-production-invoice-adapter.js';
+const now=1796875200123,owner='111111',merchantId='merchant',clientId='client',storeId='store';
+const {privateKey:key}=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['sign','verify']);
+function setup(t,custom={}){
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());raw.exec('PRAGMA foreign_keys=ON');
+ for(const name of ['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering','dana-review-create-dispatch'])raw.exec(readFileSync(new URL('../evaluation/'+name+'.sql',import.meta.url),'utf8'));
+ const db={prepare(sql){return {bind(...args){return {first:()=>raw.prepare(sql).get(...args),run:()=>{const before=raw.prepare('SELECT total_changes() n').get().n;raw.prepare(sql).run(...args);return {success:true,meta:{changes:raw.prepare('SELECT total_changes() n').get().n-before}}}}}}}};
+ let calls=0,clock=now;const requests=[];
+ const fetchImpl=async(url,req)=>{
+  calls++;const b=JSON.parse(req.body);requests.push({url,b,redirect:req.redirect,signed:typeof req.headers['X-SIGNATURE']==='string',claimed:raw.prepare('SELECT count(*) n FROM dana_review_create_dispatch').get().n});
+  const qr=url.endsWith('qr-mpm-generate.htm');
+  const p={responseCode:qr?'2004700':'2005400',partnerReferenceNo:b.partnerReferenceNo,referenceNo:'provider-'+calls,...(qr?{storeId,qrContent:'synthetic-qr'}:{webRedirectUrl:'https://checkout.example.test/pay'}),...custom.response};
+  if(custom.throw)throw Error('uncertain transport');
+  const r=new Response(JSON.stringify(p),{status:custom.httpStatus??200,headers:{'content-type':'application/json','x-timestamp':req.headers['X-TIMESTAMP']}});Object.defineProperty(r,'url',{value:custom.url??url});return r;
+ };
+ const marginInputs=async()=>({fxIdrPerUsd:'18391',fxSource:'qa-fixture',gatewayMethod:'dana',gatewayFeeIdr:500,gatewayFeeSource:'qa-fixture',gatewayFeeTaxIdr:0,fxReserveIdr:100,refundReserveIdr:100,otherVariableCostsIdr:100,minimumContributionBps:1000,...custom.margin});
+ const adapter=createDanaProductionInvoiceAdapter({db,mode:'isolated-review',merchantId,clientId,storeId,mcc:'7372',channelId:'95221',checkoutOrigin:'https://checkout.example.test',key,fetchImpl,clock:()=>clock,marginInputs});
+ const reserve=(paymentMode='hosted',sku='basic',ownerId=owner)=>adapter.reserve({ownerId,sku,paymentMode});
+ const dispatch=(invoiceId,ownerId=owner)=>adapter.dispatch({ownerId,invoiceId});
+ return {raw,adapter,reserve,dispatch,requests,calls:()=>calls,advance:n=>{clock=n;}};
+}
+for(const paymentMode of ['hosted','qris'])test(paymentMode+' exact catalog reservation and one durable signed dispatch',async t=>{
+ const x=setup(t),i=await x.reserve(paymentMode);
+ assert.equal(i.result,'reserved');assert.equal(i.amountIdr,73381);assert.equal(i.expiresMs%1000,0);
+ const a=await Promise.all(Array.from({length:4},()=>x.dispatch(i.invoiceId)));
+ assert.equal(a.filter(r=>r.result==='reference_bound').length,1,JSON.stringify(a));assert.equal(x.calls(),1);
+ const q=x.requests[0];assert.equal(q.claimed,1);assert.equal(q.redirect,'manual');assert.ok(q.signed);
+ assert.equal(q.b.amount.value,'73381.00');assert.equal(q.b.merchantId,merchantId);
+ if(paymentMode==='qris'){assert.equal(q.b.storeId,storeId);assert.equal(q.b.partnerReferenceNo.length,25);assert.ok(q.b.validityPeriod);}
+ else{assert.equal(q.b.additionalInfo.mcc,'7372');assert.equal(q.b.additionalInfo.order.scenario,'REDIRECT');assert.ok(q.b.validUpTo);}
+ assert.equal(x.raw.prepare('SELECT provider_reference FROM dana_review_invoice').get().provider_reference,'provider-1');
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_observation').get().n,1);
+ assert.ok(a.every(r=>r.checkoutEnabled===false&&r.commercialEntitlement===false&&!Object.hasOwn(r,'checkoutUrl')&&!Object.hasOwn(r,'qrContent')));
+ assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal(x.calls(),1);
+});
+test('wrong owner, margin failure and expiry deny transport before dispatch',async t=>{
+ const x=setup(t),i=await x.reserve();assert.equal((await x.dispatch(i.invoiceId,'222222')).result,'review_required');x.advance(i.expiresMs);assert.notEqual((await x.dispatch(i.invoiceId)).result,'reference_bound');assert.equal(x.calls(),0);
+ const y=setup(t,{margin:{gatewayFeeIdr:80000}});assert.equal((await y.reserve()).result,'review_required');assert.equal(y.raw.prepare('SELECT count(*) n FROM dana_review_invoice').get().n,0);
+});
+test('uncertain create results remain fenced; no retry, no reference or credit',async t=>{
+ for(const config of [{throw:true},{httpStatus:302},{response:{partnerReferenceNo:'other'}},{response:{webRedirectUrl:'https://evil.example.test/pay'}},{url:'https://evil.example.test'},{response:{amount:{value:'1.00',currency:'IDR'}}}]){
+ const x=setup(t,config),i=await x.reserve();assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal(x.calls(),1);assert.equal(x.raw.prepare('SELECT provider_reference FROM dana_review_invoice').get().provider_reference,null);assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_grant').get().n,0);
+ }
+});
+test('QRIS wrong store rejected; direct binding and journal replacement denied',async t=>{
+ const x=setup(t,{response:{storeId:'other'}}),i=await x.reserve('qris');
+ assert.throws(()=>x.raw.prepare("UPDATE dana_review_invoice SET provider_reference='bypass'").run(),/create observation required/);
+ assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');
+ assert.throws(()=>x.raw.exec('INSERT OR REPLACE INTO dana_review_create_dispatch SELECT * FROM dana_review_create_dispatch'),/create dispatch not eligible/);
+ assert.throws(()=>x.raw.exec('DELETE FROM dana_review_create_dispatch'),/immutable dispatch/);
+});
+test('observation failure rolls back reference; dispatch claim retained for reconciliation',async t=>{
+ const x=setup(t),i=await x.reserve();x.raw.exec("CREATE TRIGGER qa_binding_fail BEFORE UPDATE ON dana_review_invoice BEGIN SELECT RAISE(ABORT,'injected failure'); END;");
+ assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_observation').get().n,0);
+ assert.equal(x.raw.prepare('SELECT provider_reference FROM dana_review_invoice').get().provider_reference,null);assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_dispatch').get().n,1);assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal(x.calls(),1);
+});

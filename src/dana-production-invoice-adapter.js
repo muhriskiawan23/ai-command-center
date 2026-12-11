@@ -8,7 +8,8 @@ const owner=x=>typeof x==='string'&&/^\d{6,64}$/.test(x);
 const out=(result,fields={})=>Object.freeze({result,...fields,authorization:'not_granted',commercialEntitlement:false,checkoutEnabled:false});
 export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,storeId,clock=Date.now,marginInputs,...transportConfig}={}){
  if(mode!=='isolated-review'||typeof db?.prepare!=='function'||typeof marginInputs!=='function')throw Error('Isolated invoice adapter required');
- const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,clock});
+ // DANA SNAP timestamps have second precision; persist the same time basis.
+ const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,clock:()=>Math.floor(clock()/1000)*1000});
  const transport=createDanaProductionCreateTransport({...transportConfig,mode,merchantId,clientId,storeId,clock});
  const read=(invoiceId,ownerId)=>db.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
  const writeOk=w=>w?.success===true&&Number.isSafeInteger(w.meta?.changes)&&w.meta.changes>=1;
