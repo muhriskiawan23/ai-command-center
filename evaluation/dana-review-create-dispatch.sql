@@ -1,4 +1,4 @@
--- Fresh isolated review schema only. Apply after dana-production-invoice.sql.
+-- Fresh isolated review schema only. Apply after dana-unpaid-closure and metering schemas.
 -- Durable create-order dispatch, not a commercial payment migration.
 CREATE TABLE dana_review_create_dispatch (
  invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_invoice(invoice_id),
@@ -31,7 +31,7 @@ END;
 -- Existing test-only bind helper cannot bypass the claim/observation boundary
 -- once this schema is installed. Never use this schema on a legacy customer DB.
 CREATE TRIGGER dana_review_create_bind_fence BEFORE UPDATE ON dana_review_invoice WHEN NEW.provider_reference IS NOT NULL BEGIN
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_create_observation o JOIN dana_review_create_dispatch d ON d.invoice_id=o.invoice_id WHERE o.invoice_id=NEW.invoice_id AND o.provider_reference=NEW.provider_reference AND d.owner_id=NEW.owner_id AND d.merchant_id=NEW.merchant_id AND d.client_id=NEW.client_id) THEN RAISE(ABORT,'create observation required') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_create_observation o JOIN dana_review_create_dispatch d ON d.invoice_id=o.invoice_id WHERE o.invoice_id=NEW.invoice_id AND o.provider_reference=NEW.provider_reference AND d.owner_id=NEW.owner_id AND d.merchant_id=NEW.merchant_id AND d.client_id=NEW.client_id) AND NOT EXISTS(SELECT 1 FROM dana_review_create_recovery r JOIN dana_review_create_dispatch d ON d.invoice_id=r.invoice_id WHERE r.invoice_id=NEW.invoice_id AND r.provider_reference=NEW.provider_reference AND d.owner_id=NEW.owner_id AND d.merchant_id=NEW.merchant_id AND d.client_id=NEW.client_id) THEN RAISE(ABORT,'create observation required') END;
 END;
 CREATE TRIGGER dana_review_create_dispatch_no_update BEFORE UPDATE ON dana_review_create_dispatch BEGIN SELECT RAISE(ABORT,'immutable dispatch'); END;
 CREATE TRIGGER dana_review_create_dispatch_no_delete BEFORE DELETE ON dana_review_create_dispatch BEGIN SELECT RAISE(ABORT,'immutable dispatch'); END;
@@ -74,3 +74,25 @@ CREATE TRIGGER dana_invoice_insert_guard BEFORE INSERT ON dana_review_invoice BE
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.issued_ms) THEN RAISE(ABORT,'prior refund hold') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.issued_ms AND s.sku='basic' AND NEW.sku='pro') THEN RAISE(ABORT,'cross plan') END;
 END;
+
+-- Distinct provider lookup evidence; never forge a create-response artifact digest.
+CREATE TABLE dana_review_create_recovery (
+ invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_create_dispatch(invoice_id),
+ provider_reference TEXT NOT NULL CHECK(length(provider_reference) BETWEEN 1 AND 64),
+ original_external_id TEXT NOT NULL,
+ observed_ms INTEGER NOT NULL
+) STRICT;
+CREATE TRIGGER dana_review_create_recovery_guard BEFORE INSERT ON dana_review_create_recovery BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_create_recovery WHERE invoice_id=NEW.invoice_id) OR NOT EXISTS(
+ SELECT 1 FROM dana_review_create_dispatch d JOIN dana_review_invoice i ON i.invoice_id=d.invoice_id
+ WHERE d.invoice_id=NEW.invoice_id AND d.external_id=NEW.original_external_id AND i.provider_reference IS NULL
+ AND NEW.observed_ms>=d.dispatched_ms AND NOT EXISTS(SELECT 1 FROM dana_review_create_observation o WHERE o.invoice_id=i.invoice_id)
+ AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure x WHERE x.invoice_id=i.invoice_id)
+ ) THEN RAISE(ABORT,'create recovery not eligible') END;
+END;
+CREATE TRIGGER dana_review_create_recovery_apply AFTER INSERT ON dana_review_create_recovery BEGIN
+ UPDATE dana_review_invoice SET provider_reference=NEW.provider_reference WHERE invoice_id=NEW.invoice_id AND provider_reference IS NULL;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id AND provider_reference=NEW.provider_reference) THEN RAISE(ABORT,'reference recovery failed') END;
+END;
+CREATE TRIGGER dana_review_create_recovery_no_update BEFORE UPDATE ON dana_review_create_recovery BEGIN SELECT RAISE(ABORT,'immutable recovery'); END;
+CREATE TRIGGER dana_review_create_recovery_no_delete BEFORE DELETE ON dana_review_create_recovery BEGIN SELECT RAISE(ABORT,'immutable recovery'); END;
