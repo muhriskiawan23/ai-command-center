@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createDanaProductionInvoiceAdapter} from '../src/dana-production-invoice-adapter.js';
+import {createDanaReviewComposedRuntime} from '../src/dana-review-composed-runtime.js';
+import {createDanaProductionQueryTransport} from '../src/dana-production-query-transport.js';
+import {createDanaProductionNotifyReceiver} from '../src/dana-production-notify-receiver.js';
+import {generateKeyPairSync,createHash,sign} from 'node:crypto';
+import {importDanaProviderPublicKey} from '../src/dana-production-notify-signature.js';
 const now=1796875200123,owner='111111',merchantId='merchant',clientId='client',storeId='store';
 const {privateKey:key}=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['sign','verify']);
 function setup(t,custom={}){
@@ -14,7 +19,7 @@ function setup(t,custom={}){
   const b=JSON.parse(req.body);
   if(url.endsWith('/status.htm')||url.endsWith('/debit/status')){
    queries++;requests.push({url,b,query:true});
-   const p={responseCode:'2005500',originalPartnerReferenceNo:b.originalPartnerReferenceNo,originalExternalId:b.originalExternalId,originalReferenceNo:'recovered-reference',serviceCode:b.serviceCode,transAmount:b.amount,merchantId,latestTransactionStatus:'02',...custom.queryResponse};
+   const p={responseCode:'2005500',originalPartnerReferenceNo:b.originalPartnerReferenceNo,originalExternalId:b.originalExternalId,originalReferenceNo:'recovered-reference',serviceCode:b.serviceCode,transAmount:b.amount,merchantId,latestTransactionStatus:b.originalReferenceNo?'00':'02',...(b.originalReferenceNo?{paidTime:new Date(Math.floor(now/1000)*1000+25200000).toISOString().slice(0,19)+'+07:00'}:{}),...custom.queryResponse};
    const r=new Response(JSON.stringify(p),{status:200,headers:{'content-type':'application/json','x-timestamp':req.headers['X-TIMESTAMP']}});Object.defineProperty(r,'url',{value:url});return r;
   }
   calls++;requests.push({url,b,redirect:req.redirect,signed:typeof req.headers['X-SIGNATURE']==='string',claimed:raw.prepare('SELECT count(*) n FROM dana_review_create_dispatch').get().n});
@@ -27,7 +32,7 @@ function setup(t,custom={}){
  const adapter=createDanaProductionInvoiceAdapter({db,mode:'isolated-review',merchantId,clientId,storeId,mcc:'7372',channelId:'95221',checkoutOrigin:'https://checkout.example.test',key,fetchImpl,clock:()=>clock,marginInputs});
  const reserve=(paymentMode='hosted',sku='basic',ownerId=owner)=>adapter.reserve({ownerId,sku,paymentMode});
  const dispatch=(invoiceId,ownerId=owner)=>adapter.dispatch({ownerId,invoiceId});
- return {raw,db,adapter,reserve,dispatch,requests,calls:()=>calls,queries:()=>queries,advance:n=>{clock=n;}};
+ return {raw,db,adapter,fetchImpl,clock:()=>clock,reserve,dispatch,requests,calls:()=>calls,queries:()=>queries,advance:n=>{clock=n;}};
 }
 for(const paymentMode of ['hosted','qris'])test(paymentMode+' exact catalog reservation and one durable signed dispatch',async t=>{
  const x=setup(t),i=await x.reserve(paymentMode);
@@ -140,4 +145,30 @@ test('mismatched early reference never binds; retry is capped at initial plus fi
  assert.equal((await x.adapter.recoverCallbackReference(notice)).result,'reconciliation_required');
  assert.equal(x.queries(),6);assert.equal(x.calls(),1);assert.equal(x.raw.prepare('SELECT provider_reference FROM dana_review_invoice').get().provider_reference,null);
  assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_recovery').get().n,0);
+});
+
+const provider=generateKeyPairSync('rsa',{modulusLength:2048});
+const providerKey=await importDanaProviderPublicKey(provider.publicKey.export({type:'spki',format:'pem'}));
+for(const mode of ['hosted','qris'])test(mode+' signed Finish Notify before create response binds and atomically settles through existing composed runtime',async t=>{
+ const x=setup(t,{throw:true}),i=await x.reserve(mode);await x.dispatch(i.invoiceId);
+ const row=x.raw.prepare('SELECT * FROM dana_review_invoice').get();
+ const queryPayment=createDanaProductionQueryTransport({mode:'isolated-review',apiOrigin:'https://api.saas.dana.id',merchantId,clientId,storeId,channelId:'95221',key,fetchImpl:x.fetchImpl,clock:x.clock});
+ const runtime=createDanaReviewComposedRuntime({mode:'isolated-review',db:x.db,merchantId,clientId,storeId,queryPayment,invoiceAdapter:x.adapter,clock:x.clock});
+ const receiver=createDanaProductionNotifyReceiver({providerKey,partnerId:clientId,merchantId,reconciler:runtime,clock:x.clock});
+ const stamp=new Date(Math.floor(now/1000)*1000+25200000).toISOString().slice(0,19)+'+07:00';
+ const request=(valid=true)=>{
+  const body=JSON.stringify({merchantId,originalPartnerReferenceNo:row.attempt_id,originalReferenceNo:'recovered-reference',amount:{value:'73381.00',currency:'IDR'},latestTransactionStatus:'00',createdTime:stamp,finishedTime:stamp});
+  const hash=createHash('sha256').update(body).digest('hex');
+  const signature=sign('RSA-SHA256',Buffer.from('POST:/v1.0/debit/notify:'+hash+':'+stamp),provider.privateKey).toString('base64');
+  return new Request('https://app.getborai.com/v1.0/debit/notify',{method:'POST',headers:{'content-type':'application/json','x-partner-id':clientId,'x-external-id':'test-event','channel-id':'95221','x-timestamp':stamp,'x-signature':signature},body:valid?body:body.replace('73381.00','1.00')});
+ };
+ const env={DANA_PRODUCTION_NOTIFY_MODE:'reconcile-review',DANA_ENVIRONMENT:'production'};
+ assert.equal((await receiver.fetch(request(false),env)).status,500);assert.equal(x.queries(),0);
+ assert.equal((await receiver.fetch(request(),env)).status,500);
+ assert.equal(x.calls(),1);assert.equal(x.queries(),2);
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_recovery').get().n,1);
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_ledger_receipt').get().n,1);
+ assert.equal(x.raw.prepare('SELECT grant_units FROM dana_review_grant').get().grant_units,500000);
+ assert.equal((await receiver.fetch(request(),env)).status,500);
+ assert.equal(x.queries(),2);assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_grant').get().n,1);
 });
