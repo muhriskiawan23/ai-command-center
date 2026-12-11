@@ -73,7 +73,8 @@ export function assessBillingRelease(evidence={}){
 
 // Rates are explicit scenario inputs, NOT trusted production price configuration.
 // Gross is frozen USD list price translated at illustrative FX; fees are assumed
-// to be paid by merchant. Gateway public prices include VAT: no second VAT add.
+// to be paid by merchant. Legacy scenarios use tax-inclusive fees; DANA
+// contract fee-exclusive scenarios require separately sourced tax inputs.
 export function auditBillingEconomics(inputs){return auditWithPlan(inputs,null)}
 // Official DANA scenario only: derive price and credits from the approved catalog.
 export function auditOfficialDanaEconomics(inputs){
@@ -84,7 +85,7 @@ export function auditOfficialDanaEconomics(inputs){
 function auditWithPlan({
   sku, credits, fxIdrPerUsd, fxSource,
   gatewayMethod, gatewayFixedFeeIdr, gatewayPercentBps,
-  gatewayFeesIncludeTax,
+  gatewayFeesIncludeTax,gatewayFeeTaxIdr,gatewayFeeTaxSource,
   aiModel, aiInputUsdPerMillion, aiOutputUsdPerMillion, aiRateSource,
   requests, inputTokensPerRequest, outputTokensPerRequest,
   tavilyBasicSearches, tavilyAdvancedSearches, tavilyUsdPerCredit, tavilyRateSource,
@@ -99,8 +100,13 @@ function auditWithPlan({
   textRequired(aiModel,'aiModel');
   textRequired(aiRateSource,'aiRateSource');
   textRequired(tavilyRateSource,'tavilyRateSource');
-  if(gatewayFeesIncludeTax!==true)
-    throw new TypeError('gateway fee tax inclusion must be explicitly confirmed to avoid double counting');
+  let feeTax=0n;
+  if(gatewayFeesIncludeTax===true){
+    if(gatewayFeeTaxIdr!==undefined||gatewayFeeTaxSource!==undefined)throw new TypeError('inclusive fee must not add tax again');
+  }else if(official&&gatewayFeesIncludeTax===false){
+    textRequired(gatewayFeeTaxSource,'gatewayFeeTaxSource');
+    feeTax=whole(gatewayFeeTaxIdr,'gatewayFeeTaxIdr');
+  }else throw new TypeError('gateway fee tax inclusion must be explicitly confirmed to avoid double counting');
   const quantity=whole(credits,'credits');
   const unitCost=whole(creditFaceMicroUsd,'creditFaceMicroUsd');
   if(quantity===0n||unitCost===0n)throw new TypeError('credits and budget per credit must be positive');
@@ -122,7 +128,8 @@ function auditWithPlan({
   const bps=whole(minimumContributionBps,'minimumContributionBps');
   if(bps>10000n)throw new TypeError('minimumContributionBps out of range');
   const gross=official?BigInt(official.priceIdr):idrForUsd(amount(plan.priceUsd),fx);
-  const gatewayFee=fixed+ceilDiv(gross*percent,10000n);
+  const feeBeforeTax=fixed+ceilDiv(gross*percent,10000n);
+  const gatewayFee=feeBeforeTax+feeTax;
   // Bill by vendor measured token usage, not requests; reserve for tool calls.
   const modelCostPerRequest=calculateProviderCostMicroUsd({
     inputTokens:Number(inTokens),outputTokens:Number(outTokens),
@@ -148,6 +155,7 @@ function auditWithPlan({
     providerBudgetUsdMicro:budgetUsd.toString(),
     aiModel,aiRateSource,tavilyRateSource,fxSource,gatewayMethod,
     quotedIdr:gross.toString(),gatewayFeeIdr:gatewayFee.toString(),
+    ...(official?{gatewayFeeBaseIdr:feeBeforeTax.toString(),gatewayFeeTaxIdr:feeTax.toString(),gatewayFeesIncludeTax,gatewayFeeTaxSource:gatewayFeeTaxSource??null}:{}),
     totalReservesAndOtherIdr:(reserveFx+reserveRefund+other).toString(),
     modeledProviderCostUsdMicro:simulatedUsd.toString(),
     modeledAiCostUsdMicro:modelCost.toString(),
