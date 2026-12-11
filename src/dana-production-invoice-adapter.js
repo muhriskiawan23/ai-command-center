@@ -22,6 +22,17 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
  async reserve({ownerId,sku,paymentMode}={}){
   try{if(!owner(ownerId)||!['hosted','qris'].includes(paymentMode))return out('review_required');
    const now=clock();if(!await margin(sku,paymentMode,now,now+900000))return out('review_required');
+   // Only the fresh tracked schema can establish that no request was sent.
+   // A claimed attempt, even after expiry, must await provider reconciliation.
+   const cutoff=clock();if(!Number.isSafeInteger(cutoff)||cutoff<0)return out('review_required');
+   const close=await db.prepare(`INSERT INTO dana_review_unsent_closure(invoice_id,owner_id,merchant_id,client_id,closed_ms)
+    SELECT i.invoice_id,i.owner_id,i.merchant_id,i.client_id,? FROM dana_review_invoice i JOIN dana_review_create_tracked t ON t.invoice_id=i.invoice_id
+    WHERE i.owner_id=? AND i.merchant_id=? AND i.client_id=? AND i.expires_ms<=? AND i.provider_reference IS NULL
+    AND NOT EXISTS(SELECT 1 FROM dana_review_create_dispatch d WHERE d.invoice_id=i.invoice_id)
+    AND NOT EXISTS(SELECT 1 FROM dana_production_review_claim c WHERE c.invoice_id=i.invoice_id OR (c.merchant_id=i.merchant_id AND c.attempt_id=i.attempt_id))
+    AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure c WHERE c.invoice_id=i.invoice_id)
+    AND NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=i.invoice_id)`).bind(cutoff,ownerId,merchantId,clientId,cutoff).run();
+   if(close?.success!==true||!Number.isSafeInteger(close.meta?.changes)||close.meta.changes<0)return out('review_required');
    const i=await invoices.create({ownerId,sku,paymentMode});const r=await read(i.invoiceId,ownerId);
    if(!r||r.attempt_id!==i.attemptId||r.amount_idr!==i.amountIdr||r.expires_ms!==i.expiresMs)return out('review_required');
    return out('reserved',{invoiceId:i.invoiceId,amountIdr:i.amountIdr,expiresMs:i.expiresMs});

@@ -58,3 +58,17 @@ test('observation failure rolls back reference; dispatch claim retained for reco
  assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_observation').get().n,0);
  assert.equal(x.raw.prepare('SELECT provider_reference FROM dana_review_invoice').get().provider_reference,null);assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_create_dispatch').get().n,1);assert.equal((await x.dispatch(i.invoiceId)).result,'reconciliation_required');assert.equal(x.calls(),1);
 });
+
+test('expired tracked never-dispatched invoice releases only its owner reservation',async t=>{
+ const x=setup(t),a=await x.reserve();x.advance(a.expiresMs-1);assert.equal((await x.reserve()).result,'review_required');
+ x.advance(a.expiresMs);const b=await x.reserve();assert.equal(b.result,'reserved');
+ assert.equal(x.raw.prepare('SELECT invoice_id FROM dana_review_unsent_closure').get().invoice_id,a.invoiceId);
+ assert.equal(x.calls(),0);assert.throws(()=>x.raw.prepare('INSERT INTO dana_review_create_dispatch VALUES(?,?,?,?,?,?,?)').run(a.invoiceId,owner,merchantId,clientId,'old','a'.repeat(64),a.expiresMs-1000),/unsent invoice closed/);
+ assert.equal((await x.dispatch(a.invoiceId)).result,'reconciliation_required');
+ assert.equal((await x.dispatch(b.invoiceId)).result,'reference_bound');
+});
+test('expired dispatched unknown invoice cannot be replaced, even if reference was never bound',async t=>{
+ const x=setup(t,{throw:true}),a=await x.reserve();assert.equal((await x.dispatch(a.invoiceId)).result,'reconciliation_required');
+ x.advance(a.expiresMs+1000);assert.equal((await x.reserve()).result,'review_required');
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_unsent_closure').get().n,0);assert.equal(x.calls(),1);
+});
