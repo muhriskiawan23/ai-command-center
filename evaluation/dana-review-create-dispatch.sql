@@ -96,3 +96,23 @@ CREATE TRIGGER dana_review_create_recovery_apply AFTER INSERT ON dana_review_cre
 END;
 CREATE TRIGGER dana_review_create_recovery_no_update BEFORE UPDATE ON dana_review_create_recovery BEGIN SELECT RAISE(ABORT,'immutable recovery'); END;
 CREATE TRIGGER dana_review_create_recovery_no_delete BEFORE DELETE ON dana_review_create_recovery BEGIN SELECT RAISE(ABORT,'immutable recovery'); END;
+
+-- Automatic callback-before-create-response recovery shares the existing
+-- dispatch identity and has one initial attempt plus at most five retries.
+CREATE TABLE dana_review_callback_reference_lease (
+ invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_create_dispatch(invoice_id),
+ attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 6),
+ lease_until_ms INTEGER NOT NULL,
+ next_ms INTEGER NOT NULL CHECK(next_ms>=lease_until_ms),
+ token TEXT NOT NULL UNIQUE
+) STRICT;
+CREATE TRIGGER dana_callback_reference_lease_no_delete BEFORE DELETE ON dana_review_callback_reference_lease BEGIN SELECT RAISE(ABORT,'retained reference recovery lease'); END;
+CREATE TRIGGER dana_callback_reference_lease_insert_guard BEFORE INSERT ON dana_review_callback_reference_lease BEGIN
+ SELECT CASE WHEN NEW.attempts<>1 OR EXISTS(SELECT 1 FROM dana_review_callback_reference_lease WHERE invoice_id=NEW.invoice_id)
+ OR NOT EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_create_dispatch d ON d.invoice_id=i.invoice_id WHERE i.invoice_id=NEW.invoice_id AND i.provider_reference IS NULL)
+ THEN RAISE(ABORT,'invalid reference recovery lease') END;
+END;
+CREATE TRIGGER dana_callback_reference_lease_update_guard BEFORE UPDATE ON dana_review_callback_reference_lease BEGIN
+ SELECT CASE WHEN NEW.invoice_id<>OLD.invoice_id OR NEW.attempts<>OLD.attempts+1 OR NEW.lease_until_ms<OLD.next_ms+60000 OR NEW.next_ms<NEW.lease_until_ms OR NEW.token=OLD.token
+ THEN RAISE(ABORT,'invalid reference recovery retry') END;
+END;

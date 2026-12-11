@@ -20,6 +20,33 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
   const inputs=await marginInputs({sku,paymentMode});const q=previewOfficialSubscriptionQuote({...inputs,sku,issuedAtMs,expiresAtMs});
   return q.passesMarginScreen===true;
  }
+ // Shared exact recovery, also callable by the bounded signed-callback path.
+ async function recoverReference({ownerId,invoiceId,expectedReference,leaseToken}={}){
+  try{
+   if(!owner(ownerId)||!id(invoiceId)||(expectedReference!==undefined&&!id(expectedReference)))return out('review_required');
+   const r=await read(invoiceId,ownerId);if(!r)return out('review_required');
+   const d=await db.prepare('SELECT * FROM dana_review_create_dispatch WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
+   if(!d)return out('review_required');
+   const matches=ref=>expectedReference===undefined||ref===expectedReference;
+   if(r.provider_reference!==null)return matches(r.provider_reference)?out('already_bound',{invoiceId,providerReference:r.provider_reference}):out('reconciliation_required');
+   const leaseValid=async()=>leaseToken===undefined||Boolean(await db.prepare('SELECT 1 AS ok FROM dana_review_callback_reference_lease WHERE invoice_id=? AND token=? AND lease_until_ms>?').bind(invoiceId,leaseToken,clock()).first());
+   if(!await leaseValid())return out('reconciliation_required');
+   const p=await query({invoice:{...scoped(r),state:'pending',refundHold:false},purpose:'recover-reference',originalExternalId:d.external_id});
+   if(p.result!=='reference_candidate'||p.authorization!=='not_granted'||p.commercialEntitlement!==false||p.invoiceId!==invoiceId||p.merchantId!==merchantId||p.clientId!==clientId||p.mode!==r.mode||p.attemptId!==r.attempt_id||p.originalExternalId!==d.external_id||p.amountIdr!==r.amount_idr||!id(p.providerReference)||!matches(p.providerReference)||!Number.isSafeInteger(p.observedMs)||p.observedMs<d.dispatched_ms)return out('reconciliation_required');
+   try{
+    const v=leaseToken===undefined
+      ?await db.prepare('INSERT INTO dana_review_create_recovery VALUES(?,?,?,?)').bind(invoiceId,p.providerReference,d.external_id,p.observedMs).run()
+      :await db.prepare('INSERT INTO dana_review_create_recovery SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM dana_review_callback_reference_lease WHERE invoice_id=? AND token=? AND lease_until_ms>?)').bind(invoiceId,p.providerReference,d.external_id,p.observedMs,invoiceId,leaseToken,clock()).run();
+    if(!writeOk(v))return out('reconciliation_required');
+    const saved=await db.prepare('SELECT * FROM dana_review_create_recovery WHERE invoice_id=?').bind(invoiceId).first(),i=await read(invoiceId,ownerId);
+    if(saved?.provider_reference!==p.providerReference||saved.original_external_id!==d.external_id||saved.observed_ms!==p.observedMs||i?.provider_reference!==p.providerReference)return out('reconciliation_required');
+    return out('reference_recovered',{invoiceId,providerReference:p.providerReference});
+   }catch{
+    const i=await read(invoiceId,ownerId);
+    return i?.provider_reference===p.providerReference?out('already_bound',{invoiceId,providerReference:p.providerReference}):out('reconciliation_required');
+   }
+  }catch{return out('reconciliation_required');}
+ }
  return Object.freeze({
  async reserve({ownerId,sku,paymentMode}={}){
   try{if(!owner(ownerId)||!['hosted','qris'].includes(paymentMode))return out('review_required');
@@ -40,26 +67,24 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
    return out('reserved',{invoiceId:i.invoiceId,amountIdr:i.amountIdr,expiresMs:i.expiresMs});
   }catch{return out('review_required');}
  },
- // Explicit trusted reconciliation only; no automatic Create Order replay.
- async recoverReference({ownerId,invoiceId}={}){
+ // Operator recovery remains explicit; callback recovery is separately bounded.
+ recoverReference({ownerId,invoiceId}={}){return recoverReference({ownerId,invoiceId});},
+ async recoverCallbackReference(notice){
   try{
-   if(!owner(ownerId)||!id(invoiceId))return out('review_required');
-   const r=await read(invoiceId,ownerId);if(!r)return out('review_required');
-   const d=await db.prepare('SELECT * FROM dana_review_create_dispatch WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
-   if(!d)return out('review_required');
-   if(r.provider_reference!==null)return out('already_bound',{invoiceId,providerReference:r.provider_reference});
-   const p=await query({invoice:{...scoped(r),state:'pending',refundHold:false},purpose:'recover-reference',originalExternalId:d.external_id});
-   if(p.result!=='reference_candidate'||p.authorization!=='not_granted'||p.commercialEntitlement!==false||p.invoiceId!==invoiceId||p.merchantId!==merchantId||p.clientId!==clientId||p.mode!==r.mode||p.attemptId!==r.attempt_id||p.originalExternalId!==d.external_id||p.amountIdr!==r.amount_idr||!id(p.providerReference)||!Number.isSafeInteger(p.observedMs)||p.observedMs<d.dispatched_ms)return out('reconciliation_required');
-   try{
-    const v=await db.prepare('INSERT INTO dana_review_create_recovery VALUES(?,?,?,?)').bind(invoiceId,p.providerReference,d.external_id,p.observedMs).run();
-    if(!writeOk(v))return out('reconciliation_required');
-    const saved=await db.prepare('SELECT * FROM dana_review_create_recovery WHERE invoice_id=?').bind(invoiceId).first(),i=await read(invoiceId,ownerId);
-    if(saved?.provider_reference!==p.providerReference||saved.original_external_id!==d.external_id||saved.observed_ms!==p.observedMs||i?.provider_reference!==p.providerReference)return out('reconciliation_required');
-    return out('reference_recovered',{invoiceId,providerReference:p.providerReference});
-   }catch{
-    const i=await read(invoiceId,ownerId);
-    return i?.provider_reference===p.providerReference?out('already_bound',{invoiceId,providerReference:p.providerReference}):out('reconciliation_required');
-   }
+   if(notice?.authenticated!==true||notice.authorization!=='not_granted'||notice.requiresAuthoritativeQuery!==true||notice.status!=='00'||notice.currency!=='IDR'||notice.merchantId!==merchantId||!id(notice.orderId)||!id(notice.providerReference))return out('review_required');
+   const i=await db.prepare('SELECT i.* FROM dana_review_invoice i JOIN dana_review_create_dispatch d ON d.invoice_id=i.invoice_id AND d.owner_id=i.owner_id AND d.merchant_id=i.merchant_id AND d.client_id=i.client_id WHERE i.attempt_id=? AND i.merchant_id=? AND i.client_id=?').bind(notice.orderId,merchantId,clientId).first();
+   if(!i||notice.amount!==i.amount_idr+'.00'||!owner(i.owner_id))return out('review_required');
+   if(i.provider_reference!==null)return i.provider_reference===notice.providerReference?out('already_bound',{invoiceId:i.invoice_id,providerReference:i.provider_reference}):out('reconciliation_required');
+   const now=clock(),token=crypto.randomUUID();
+   if(!Number.isSafeInteger(now)||now<i.issued_ms||now>253399707899999)return out('review_required');
+   const w=await db.prepare(`INSERT INTO dana_review_callback_reference_lease(invoice_id,attempts,lease_until_ms,next_ms,token)
+    SELECT ?1,1,?2+60000,?2+60000,?3 WHERE EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=?1 AND provider_reference IS NULL)
+    ON CONFLICT(invoice_id) DO UPDATE SET attempts=attempts+1,lease_until_ms=?2+60000,next_ms=?2+min(60000<<attempts,900000),token=?3
+    WHERE lease_until_ms<=?2 AND next_ms<=?2 AND attempts<6 AND EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=?1 AND provider_reference IS NULL)`).bind(i.invoice_id,now,token).run();
+   if(!writeOk(w))return out('reconciliation_required');
+   const l=await db.prepare('SELECT token,lease_until_ms FROM dana_review_callback_reference_lease WHERE invoice_id=?').bind(i.invoice_id).first();
+   if(l?.token!==token||l.lease_until_ms!==now+60000)return out('reconciliation_required');
+   return await recoverReference({ownerId:i.owner_id,invoiceId:i.invoice_id,expectedReference:notice.providerReference,leaseToken:token});
   }catch{return out('reconciliation_required');}
  },
  async dispatch({ownerId,invoiceId}={}){
