@@ -33,7 +33,7 @@ async function readBounded(r){
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
  return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
 }
-function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,storeId,key,fetchImpl,clock=Date.now}={},commercial=false){
+function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,storeId,key,fetchImpl,clock=Date.now,deadlineMs}={},commercial=false){
  if((commercial?mode!=='commercial-authorized-v1'||fetchImpl!==globalThis.fetch:mode!=='isolated-review')||apiOrigin!=='https://api.saas.dana.id'||!id(merchantId,64)||!id(clientId,36)||!id(channelId,5)||typeof fetchImpl!=='function')throw new TypeError('Invalid isolated transport configuration');
  return async function queryPayment({invoice,purpose='paid',originalExternalId}={}){
   let o,c,now,body,signature,stamp,url;
@@ -50,6 +50,8 @@ function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,stor
    body=JSON.stringify(data);stamp=new Date(now+25200000).toISOString().slice(0,19)+'+07:00';
    signature=await signDanaSnap({key,path:c.path,rawBody:body,timestamp:stamp});url=apiOrigin+c.path;
   }catch{return unresolved('request_rejected');}
+  const timeout=deadlineMs===undefined?DEADLINE:Math.min(DEADLINE,deadlineMs-clock());
+  if(!Number.isFinite(timeout)||timeout<=0)return unresolved('transport_timeout');
   const abort=new AbortController();let timer;
   const work=async()=>{
    const r=await fetchImpl(url,{method:'POST',redirect:'manual',signal:abort.signal,body,headers:{'Content-Type':'application/json',Accept:'application/json','X-TIMESTAMP':stamp,'X-SIGNATURE':signature,'X-PARTNER-ID':clientId,'X-EXTERNAL-ID':crypto.randomUUID().replaceAll('-',''),'CHANNEL-ID':channelId,ORIGIN:'https://app.getborai.com'}});
@@ -84,7 +86,7 @@ function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,stor
    const querySha256=commercial?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([url,body,r.headers.get('x-timestamp'),min])))),x=>x.toString(16).padStart(2,'0')).join(''):undefined;
    return Object.freeze({environment:'production',status:'paid_candidate',authorization:'not_granted',requiresAtomicSettlement:true,orderId:o.attemptId,providerReference:o.providerReference,merchantId,clientId,mode:o.mode,amountIdr:o.amountIdr,currency:'IDR',paidAtMs,completedMs,...(querySha256?{querySha256}:{})});
   };
-  try{return await Promise.race([work(),new Promise(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(unresolved('transport_timeout'));},DEADLINE);})]);}
+  try{return await Promise.race([work(),new Promise(resolve=>{timer=setTimeout(()=>{abort.abort();resolve(unresolved('transport_timeout'));},timeout);})]);}
   catch{return unresolved('transport_or_response_unverified');}
   finally{clearTimeout(timer);abort.abort();}
  };
@@ -92,6 +94,6 @@ function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,stor
 
 export function createDanaProductionQueryTransport(opts){return createQueryTransport(opts,false);}
 // Trusted server-only factory; no caller-supplied network adapter or origin.
-export function createDanaCommercialQueryTransport({merchantId,clientId,channelId,storeId,key,clock=Date.now}={}){
- return createQueryTransport({mode:'commercial-authorized-v1',apiOrigin:'https://api.saas.dana.id',merchantId,clientId,channelId,storeId,key,clock,fetchImpl:globalThis.fetch},true);
+export function createDanaCommercialQueryTransport({merchantId,clientId,channelId,storeId,key,clock=Date.now,deadlineMs}={}){
+ return createQueryTransport({mode:'commercial-authorized-v1',apiOrigin:'https://api.saas.dana.id',merchantId,clientId,channelId,storeId,key,clock,deadlineMs,fetchImpl:globalThis.fetch},true);
 }

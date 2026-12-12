@@ -9,6 +9,8 @@ import {screenDanaProductionBillingHandoff} from './dana-production-billing-hand
 import {commercialCreditProduct,isProratedDanaUpgrade} from './official-plan-catalog.js';
 import {createDanaInvoiceReferenceRecovery} from './dana-production-invoice-adapter.js';
 const endpoint='https://app.getborai.com/v1.0/debit/notify';
+// DANA allows 8 seconds for Finish Notify. Leave time for D1 and the ACK.
+const notifyQueryWindowMs=7000;
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<253399707899999;
@@ -119,7 +121,7 @@ export async function handleDanaCommercialNotify(request,env){
  try{
   const context=await getDanaCommercialContext(env);
   const providerKey=await getDanaCommercialProviderKey(env,context.key);
-  const queryPayment=createDanaCommercialQueryTransport(context);
+  const queryPayment=createDanaCommercialQueryTransport({...context,deadlineMs:now+notifyQueryWindowMs});
   const engine=createDanaCommercialSettlementEngine({...context,providerKey,queryPayment});
   result=await engine.accept(request);now=Date.now();
  }catch{}

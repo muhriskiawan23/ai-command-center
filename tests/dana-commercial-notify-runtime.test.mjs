@@ -103,6 +103,52 @@ test('commercial callback handler refuses absent activation flag and alias datab
  assert.equal(r.status,500);assert.equal(s.count('dana_review_grant'),0);
 });
 
+test('callback shares its query deadline across reference recovery and settlement',async t=>{
+ const s=setup(t),i=await s.reserve('hosted','basic',owner,true);
+ const reference='ref-'+i.attempt_id;
+ let wall=start;
+ t.mock.method(Date,'now',()=>wall);
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async(url,req)=>{
+  const body=JSON.parse(req.body);
+  const recovering=Object.hasOwn(body,'originalExternalId');
+  calls.push(recovering?'recover':'paid');
+  if(recovering)wall+=7000;
+  const response=new Response(JSON.stringify({
+   responseCode:'2005500',originalPartnerReferenceNo:body.originalPartnerReferenceNo,
+   originalReferenceNo:reference,serviceCode:body.serviceCode,transAmount:body.amount,
+   latestTransactionStatus:'00',paidTime:stamp(i.issued_ms),
+   ...(recovering?{originalExternalId:body.originalExternalId}:{}),
+  }),{headers:{'content-type':'application/json','x-timestamp':req.headers['X-TIMESTAMP']}});
+  Object.defineProperty(response,'url',{value:url});
+  return response;
+ });
+ const env={
+  DANA_COMMERCIAL_DB:s.db,DANA_COMMERCIAL_MODE:'production-authorized-v1',DANA_COMMERCIAL_NOTIFY_ENABLED:'true',
+  DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,DANA_PRODUCTION_CHANNEL_ID:'95221',
+  DANA_PRODUCTION_PRIVATE_KEY:merchantKeys.privateKey.export({type:'pkcs8',format:'pem'}),
+  DANA_PRODUCTION_PROVIDER_PUBLIC_KEY:providerPem,DANA_CONFIRMED_PROVIDER_SPKI_SHA256:providerFingerprint,
+ };
+ const notify=()=>handleDanaCommercialNotify(s.request(i,{originalReferenceNo:reference}),env);
+ const pending=await notify();
+ assert.equal(pending.status,500);
+ assert.equal((await pending.json()).responseCode,'5005601');
+ assert.deepEqual(calls,['recover']);
+ assert.equal(s.count('dana_review_create_recovery'),1);
+ assert.equal(s.count('dana_commercial_payment_proof'),0);
+ assert.equal(s.count('dana_ledger_receipt'),0);
+
+ wall+=60000;
+ s.advance(wall-start);
+ const paid=await notify();
+ assert.equal(paid.status,200);
+ assert.equal((await paid.json()).responseCode,'2005600');
+ assert.equal((await notify()).status,200);
+ assert.deepEqual(calls,['recover','paid']);
+ assert.equal(s.count('dana_ledger_receipt'),1);
+ assert.equal(s.count('dana_review_grant'),1);
+});
+
 test('session checkout, pinned transport and signed webhook share the same commercial invoice',async t=>{
  const s=setup(t);
  let wall=start;
