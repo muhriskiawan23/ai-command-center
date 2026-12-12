@@ -382,3 +382,76 @@ test("caller cancellation during DNS resolution prevents the upstream request", 
   await assert.rejects(pending, /request_aborted/);
   assert.equal(requested, false);
 });
+
+
+// P0: admission must cover slow body reads, not only already parsed requests.
+function admissionFixture(read, token = "t".repeat(40)) {
+  const req = {
+    method: "POST", url: "/fetch",
+    headers: { authorization: "Bearer " + token },
+    async *[Symbol.asyncIterator]() { yield await read(); }
+  };
+  const res = new EventEmitter();
+  res.destroyed = false;
+  res.writableEnded = false;
+  res.writeHead = function (status, headers = {}) {
+    this.status = status; this.headers = headers; return this;
+  };
+  res.end = function (body = "") {
+    this.body = body; this.writableEnded = true; return this;
+  };
+  return { req, res };
+}
+
+test("body readers count against admission and release on malformed JSON", async () => {
+  const handler = createEgressProxyHandler({ token: "t".repeat(40), maxConcurrentRequests: 1, timeoutMs: 1000 });
+  let entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const first = admissionFixture(async () => { entered(); await blocked; return Buffer.from("{"); });
+  const pending = handler(first.req, first.res);
+  await started;
+  try {
+    let reads = 0;
+    const second = admissionFixture(() => { reads++; return Buffer.from("{"); });
+    await handler(second.req, second.res);
+    assert.equal(second.res.status, 429);
+    assert.equal(reads, 0);
+    assert.equal(second.res.headers.connection, "close");
+    assert.equal(second.res.headers["retry-after"], "1");
+  } finally { release(); await pending; }
+  assert.equal(first.res.status, 400);
+  const next = admissionFixture(() => Buffer.from("{"));
+  await handler(next.req, next.res);
+  assert.equal(next.res.status, 400);
+});
+
+test("body admission releases after oversized and stalled input", async () => {
+  const handler = createEgressProxyHandler({ token: "t".repeat(40), maxConcurrentRequests: 1, timeoutMs: 1000 });
+  const oversized = admissionFixture(() => Buffer.alloc(MAX_REQUEST_BYTES + 1));
+  await handler(oversized.req, oversized.res);
+  assert.equal(oversized.res.status, 413);
+  const stalled = admissionFixture(() => new Promise(() => {}));
+  await handler(stalled.req, stalled.res);
+  assert.equal(stalled.res.status, 408);
+  const next = admissionFixture(() => Buffer.from("{"));
+  await handler(next.req, next.res);
+  assert.equal(next.res.status, 400);
+});
+
+test("unauthenticated requests do not consume slots; success releases slot", async () => {
+  let calls = 0;
+  const handler = createEgressProxyHandler({
+    token: "t".repeat(40), maxConcurrentRequests: 1, resolver: resolverFor("8.8.8.8"),
+    request: async () => { calls++; return { status: 200, headers: {}, body: Buffer.from("ok") }; }
+  });
+  const bad = admissionFixture(() => { throw Error("unexpected read"); }, "bad");
+  await handler(bad.req, bad.res);
+  assert.equal(bad.res.status, 401);
+  for (let i = 0; i < 2; i++) {
+    const good = admissionFixture(() => Buffer.from('{"url":"https://fixture.example"}'));
+    await handler(good.req, good.res);
+    assert.equal(good.res.status, 200);
+  }
+  assert.equal(calls, 2);
+});
