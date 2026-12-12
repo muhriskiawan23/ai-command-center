@@ -6,7 +6,7 @@ import {verifyDanaProductionNotify,importDanaProviderPublicKey} from './dana-pro
 import {importDanaMerchantPrivateKey} from './dana-snap-signature.js';
 import {createDanaCommercialQueryTransport} from './dana-production-query-transport.js';
 import {screenDanaProductionBillingHandoff} from './dana-production-billing-handoff.js';
-import {officialPlan} from './official-plan-catalog.js';
+import {commercialCreditProduct} from './official-plan-catalog.js';
 import {createDanaInvoiceReferenceRecovery} from './dana-production-invoice-adapter.js';
 const endpoint='https://app.getborai.com/v1.0/debit/notify';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
@@ -27,11 +27,12 @@ export function createDanaCommercialSettlementEngine({db,merchantId,clientId,pro
  const recovery=createDanaInvoiceReferenceRecovery({db,merchantId,clientId,query:queryPayment,clock});
  const exactNotice=(n,i)=>n.authenticated===true&&n.authorization==='not_granted'&&n.requiresAuthoritativeQuery===true&&n.status==='00'&&n.currency==='IDR'&&n.merchantId===merchantId&&n.orderId===i.attemptId&&n.providerReference===i.providerReference&&n.amount===i.amountIdr+'.00'&&hex(n.signedSha256);
  const committed=async i=>{
+  const period=commercialCreditProduct(i.sku).periodDays*86400000;
   const r=await db.prepare(`SELECT s.invoice_id,s.merchant_id,s.provider_reference,s.owner_id,s.sku,g.grant_units,g.starts_ms,g.ends_ms,g.settled_ms,p.paid_ms,p.verified_ms,p.notice_sha256,p.query_sha256,n.amount_idr,n.client_id,n.attempt_id
    FROM dana_review_settlement s JOIN dana_review_grant g ON g.invoice_id=s.invoice_id AND g.owner_id=s.owner_id JOIN dana_commercial_payment_proof p ON p.invoice_id=s.invoice_id JOIN dana_commercial_notice n ON n.invoice_id=s.invoice_id AND n.signed_sha256=p.notice_sha256
    JOIN dana_ledger_receipt r ON r.invoice_id=s.invoice_id AND r.owner_id=s.owner_id AND r.merchant_id=s.merchant_id AND r.provider_reference=s.provider_reference AND r.amount_idr=n.amount_idr AND r.grant_units=g.grant_units
    WHERE s.invoice_id=?`).bind(i.invoiceId).first();
-  return !!r&&r.invoice_id===i.invoiceId&&r.merchant_id===merchantId&&r.client_id===clientId&&r.attempt_id===i.attemptId&&r.provider_reference===i.providerReference&&r.owner_id===i.ownerId&&r.sku===i.sku&&r.amount_idr===i.amountIdr&&r.grant_units===i.grantUnits&&r.ends_ms-r.starts_ms===2592000000&&r.starts_ms>=r.settled_ms&&r.settled_ms>=r.verified_ms&&r.paid_ms>=i.issuedMs&&r.paid_ms<i.expiresMs&&hex(r.notice_sha256)&&hex(r.query_sha256);
+  return !!r&&r.invoice_id===i.invoiceId&&r.merchant_id===merchantId&&r.client_id===clientId&&r.attempt_id===i.attemptId&&r.provider_reference===i.providerReference&&r.owner_id===i.ownerId&&r.sku===i.sku&&r.amount_idr===i.amountIdr&&r.grant_units===i.grantUnits&&r.ends_ms-r.starts_ms===period&&(i.sku==='topup'?r.starts_ms===r.settled_ms:r.starts_ms>=r.settled_ms)&&r.settled_ms>=r.verified_ms&&r.paid_ms>=i.issuedMs&&r.paid_ms<i.expiresMs&&hex(r.notice_sha256)&&hex(r.query_sha256);
  };
  const acquire=async(i,at)=>{
   const token=crypto.randomUUID();
@@ -57,15 +58,19 @@ export function createDanaCommercialSettlementEngine({db,merchantId,clientId,pro
   if(!retained||retained.invoice_id!==i.invoiceId||retained.merchant_id!==merchantId||retained.client_id!==clientId||retained.attempt_id!==i.attemptId||retained.provider_reference!==i.providerReference||retained.amount_idr!==i.amountIdr||!hex(retained.signed_sha256)||!time(retained.received_ms))return hold();
   const token=await acquire(i,clock());if(!token)return await committed(i)?recorded():hold();
   const q=await queryPayment({invoice:i});
-  const now=clock(),c=screenDanaProductionBillingHandoff({notice:n,invoice:i,query:q,nowMs:now});
+  const now=clock(),c=screenDanaProductionBillingHandoff({notice:n,invoice:i,query:q,nowMs:now,allowCommercialTopup:true});
   if(c.result!=='billing_review_candidate'||!hex(q?.querySha256)||!time(now)||now<retained.received_ms||c.paidAtMs!==q.paidAtMs)return hold();
-  const p=officialPlan(i.sku),period=p.periodDays*86400000;
+  const p=commercialCreditProduct(i.sku),period=p.periodDays*86400000;
   try{
    const writes=await db.batch([
     db.prepare('INSERT INTO dana_production_review_candidate(invoice_id,merchant_id,attempt_id,provider_reference,evidence_json) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM dana_review_recovery WHERE invoice_id=?1 AND token=?6 AND lease_until_ms>?7) AND NOT EXISTS(SELECT 1 FROM dana_review_hold WHERE invoice_id=?1)').bind(i.invoiceId,merchantId,i.attemptId,i.providerReference,JSON.stringify(c),token,now),
     db.prepare("INSERT INTO dana_commercial_payment_proof VALUES(?,?,?,?,?,'dana-production-signed-notify-query')").bind(i.invoiceId,retained.signed_sha256,q.querySha256,q.paidAtMs,now),
     db.prepare('INSERT INTO dana_review_settlement VALUES(?,?,?,?,?)').bind(i.invoiceId,merchantId,i.providerReference,i.ownerId,i.sku),
-    db.prepare('INSERT INTO dana_review_grant SELECT ?1,?2,?3,t,t+?4,?5 FROM (SELECT max(?5,COALESCE((SELECT max(ends_ms) FROM dana_review_grant WHERE owner_id=?2),0)) AS t)').bind(i.invoiceId,i.ownerId,p.credits*1000,period,now)
+    db.prepare(`INSERT INTO dana_review_grant SELECT ?1,?2,?3,t,t+?4,?5 FROM (
+      SELECT CASE WHEN ?6='topup' THEN ?5 ELSE max(?5,COALESCE(
+       (SELECT max(g.ends_ms) FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id
+        WHERE g.owner_id=?2 AND s.sku IN ('basic','pro')),0)) END AS t
+     )`).bind(i.invoiceId,i.ownerId,p.credits*1000,period,now,i.sku)
    ]);
    if(!Array.isArray(writes)||writes.length!==4||writes.some(w=>!good(w)))return await committed(i)?recorded():hold();
   }catch{return await committed(i)?recorded():hold();}

@@ -1,8 +1,9 @@
 import {getDanaCommercialAccountContext,getDanaCommercialContext} from './dana-commercial-notify-runtime.js';
 import {createDanaProductionInvoiceAdapter} from './dana-production-invoice-adapter.js';
-import {BOR_OFFICIAL_CATALOG_VERSION} from './official-plan-catalog.js';
+import {commercialCreditProduct,topupPurchasesApproved} from './official-plan-catalog.js';
 import qrcode from 'qrcode-generator';
 import {getDanaCommercialUpgradePreview} from './dana-upgrade-review-quote.js';
+import {danaCommercialCheckoutEnabled} from './dana-commercial-metering.js';
 
 const checkoutOrigin='https://app.getborai.com';
 const checkoutPath='/api/billing/checkout';
@@ -18,7 +19,7 @@ const ownerId=value=>typeof value==='string'&&/^\d{6,64}$/.test(value);
 export async function handleDanaCommercialCheckout(request,env,{getSession,sameOrigin,readJsonRequest}){
  const url=new URL(request.url);
  if(url.origin!==checkoutOrigin||url.pathname!==checkoutPath)return null;
- if(env.DANA_COMMERCIAL_MODE!=='production-authorized-v1'||env.DANA_COMMERCIAL_NOTIFY_ENABLED!=='true'||env.DANA_COMMERCIAL_CHECKOUT_ENABLED!=='true'){
+ if(!danaCommercialCheckoutEnabled(env)){
   return respond(404,{error:'checkout_unavailable'});
  }
  if(request.method!=='POST')return respond(405,{error:'method_not_allowed'},{allow:'POST'});
@@ -34,8 +35,9 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   const parsed=await readJsonRequest(request,512);
   if(parsed.error)return respond(parsed.error.status,{error:'invalid_checkout_body'});
   const body=parsed.body;
+  const topupApproved=topupPurchasesApproved(env);
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||
-     !['basic','pro'].includes(body.sku)||!['hosted','qris'].includes(body.paymentMode)){
+     !(['basic','pro'].includes(body.sku)||(body.sku==='topup'&&topupApproved))||!['hosted','qris'].includes(body.paymentMode)){
    return respond(400,{error:'invalid_checkout_body'});
   }
 
@@ -53,7 +55,7 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   const marginInputs=async({sku,paymentMode})=>{
    const entry=policy?.channels?.[paymentMode]?.[sku];
    const now=Date.now();
-   if(policy?.catalogVersion!==BOR_OFFICIAL_CATALOG_VERSION||
+   if((sku==='topup'?policy?.topupCatalogVersion:policy?.catalogVersion)!==commercialCreditProduct(sku).version||
       !Number.isSafeInteger(policy.validUntilMs)||policy.validUntilMs<now+900000||
       !entry||!Number.isSafeInteger(entry.salesTaxIdr)||entry.salesTaxIdr<0||
       !Number.isSafeInteger(entry.otherVariableCostsIdr)||entry.otherVariableCostsIdr<0){
@@ -63,7 +65,7 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   };
   await marginInputs(body);
   const context=await getDanaCommercialContext(env);
-  const adapter=createDanaProductionInvoiceAdapter({...context,mode:'commercial-authorized-v1',checkoutOrigin:'https://m.dana.id',mcc:'7372',marginInputs,fetchImpl:globalThis.fetch});
+  const adapter=createDanaProductionInvoiceAdapter({...context,mode:'commercial-authorized-v1',checkoutOrigin:'https://m.dana.id',mcc:'7372',marginInputs,topupApproved,fetchImpl:globalThis.fetch});
   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
   const invoice=await adapter.reserve({ownerId:owner,sku:body.sku,paymentMode:body.paymentMode});
   if(invoice.result!=='reserved')return respond(409,{error:'checkout_requires_review'});

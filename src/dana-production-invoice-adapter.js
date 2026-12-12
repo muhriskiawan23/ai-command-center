@@ -2,16 +2,16 @@
 import {createDanaProductionInvoices} from './dana-production-invoice.js';
 import {createDanaProductionCreateTransport} from './dana-production-create-transport.js';
 import {createDanaCommercialQueryTransport,createDanaProductionQueryTransport} from './dana-production-query-transport.js';
-import {previewOfficialSubscriptionQuote} from './billing-quote-core.js';
+import {previewCommercialTopupQuote,previewOfficialSubscriptionQuote} from './billing-quote-core.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
 const owner=x=>typeof x==='string'&&/^\d{6,64}$/.test(x);
 const out=(result,fields={})=>Object.freeze({result,...fields,authorization:'not_granted',commercialEntitlement:false,checkoutEnabled:false});
-export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,storeId,clock=Date.now,marginInputs,...transportConfig}={}){
+export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,storeId,clock=Date.now,marginInputs,topupApproved=false,...transportConfig}={}){
  const commercial=mode==='commercial-authorized-v1';
  if((!commercial&&mode!=='isolated-review')||typeof db?.prepare!=='function'||typeof marginInputs!=='function')throw Error('Invoice adapter required');
  // DANA SNAP timestamps have second precision; persist the same time basis.
- const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,clock:()=>Math.floor(clock()/1000)*1000});
- const transport=createDanaProductionCreateTransport({...transportConfig,mode,merchantId,clientId,storeId,clock});
+ const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,topupApproved,clock:()=>Math.floor(clock()/1000)*1000});
+ const transport=createDanaProductionCreateTransport({...transportConfig,mode,merchantId,clientId,storeId,topupApproved,clock});
  const query=commercial
   ?createDanaCommercialQueryTransport({merchantId,clientId,storeId,channelId:transportConfig.channelId,key:transportConfig.key,clock})
   :createDanaProductionQueryTransport({...transportConfig,mode,merchantId,clientId,storeId,clock,apiOrigin:'https://api.saas.dana.id'});
@@ -20,7 +20,10 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
  const writeOk=w=>w?.success===true&&Number.isSafeInteger(w.meta?.changes)&&w.meta.changes>=1;
  const scoped=r=>({provider:'dana',environment:'production',invoiceId:r.invoice_id,ownerId:r.owner_id,merchantId:r.merchant_id,clientId:r.client_id,mode:r.mode,storeId:r.store_id,attemptId:r.attempt_id,sku:r.sku,catalogVersion:r.catalog_version,amountIdr:r.amount_idr,priceMicroUsd:r.price_micro_usd,grantUnits:r.grant_units,issuedMs:r.issued_ms,expiresMs:r.expires_ms,providerReference:r.provider_reference});
  async function margin(sku,paymentMode,issuedAtMs,expiresAtMs){
-  const inputs=await marginInputs({sku,paymentMode});const q=previewOfficialSubscriptionQuote({...inputs,sku,issuedAtMs,expiresAtMs});
+  if(sku==='topup'&&(!commercial||topupApproved!==true))return false;
+  const inputs=await marginInputs({sku,paymentMode});
+  const preview=sku==='topup'?previewCommercialTopupQuote:previewOfficialSubscriptionQuote;
+  const q=preview({...inputs,sku,issuedAtMs,expiresAtMs});
   return q.passesMarginScreen===true;
  }
  return Object.freeze({

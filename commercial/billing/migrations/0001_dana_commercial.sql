@@ -79,8 +79,11 @@ BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms) THEN RAISE(ABORT,'prior refund hold') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_settlement o ON o.invoice_id=g.invoice_id JOIN dana_review_settlement n ON n.invoice_id=NEW.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms AND o.sku='basic' AND n.sku='pro') THEN RAISE(ABORT,'cross plan') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'already granted') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.owner_id=NEW.owner_id AND NEW.grant_units=CASE s.sku WHEN 'basic' THEN 500000 WHEN 'pro' THEN 2000000 END) THEN RAISE(ABORT,'grant mismatch') END;
- SELECT CASE WHEN NEW.ends_ms-NEW.starts_ms<>2592000000 OR NEW.starts_ms<>max(NEW.settled_ms,COALESCE((SELECT max(g.ends_ms) FROM dana_review_grant g WHERE g.owner_id=NEW.owner_id),0)) THEN RAISE(ABORT,'bad period') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.owner_id=NEW.owner_id AND NEW.grant_units=CASE s.sku WHEN 'basic' THEN 500000 WHEN 'pro' THEN 2000000 WHEN 'topup' THEN 500000 END) THEN RAISE(ABORT,'grant mismatch') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.sku='topup')
+  AND (NEW.starts_ms<>NEW.settled_ms OR NEW.ends_ms-NEW.starts_ms<>31536000000) THEN RAISE(ABORT,'bad topup period') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.sku IN ('basic','pro'))
+  AND (NEW.ends_ms-NEW.starts_ms<>2592000000 OR NEW.starts_ms<>max(NEW.settled_ms,COALESCE((SELECT max(g.ends_ms) FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND s.sku IN ('basic','pro')),0))) THEN RAISE(ABORT,'bad period') END;
 END;
 CREATE TRIGGER dana_settlement_no_update BEFORE UPDATE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END;
 CREATE TRIGGER dana_settlement_no_delete BEFORE DELETE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END;
@@ -90,13 +93,15 @@ CREATE TRIGGER dana_grant_no_delete BEFORE DELETE ON dana_review_grant BEGIN SEL
 
 -- Validated invariant source: evaluation/dana-production-invoice.sql blob 59e91ae78f3530111f2374b72e066bc506420423
 CREATE TABLE dana_review_invoice (
- invoice_id TEXT PRIMARY KEY NOT NULL, owner_id TEXT NOT NULL, sku TEXT NOT NULL CHECK(sku IN ('basic','pro')),
+ invoice_id TEXT PRIMARY KEY NOT NULL, owner_id TEXT NOT NULL, sku TEXT NOT NULL CHECK(sku IN ('basic','pro','topup')),
  attempt_id TEXT NOT NULL UNIQUE, merchant_id TEXT NOT NULL, client_id TEXT NOT NULL,
- mode TEXT NOT NULL CHECK(mode IN ('hosted','qris')), catalog_version TEXT NOT NULL CHECK(catalog_version='official-20261209-v1'),
+ mode TEXT NOT NULL CHECK(mode IN ('hosted','qris')), catalog_version TEXT NOT NULL,
  price_micro_usd INTEGER NOT NULL, amount_idr INTEGER NOT NULL, grant_units INTEGER NOT NULL, fx TEXT NOT NULL CHECK(fx='18391'),
  issued_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL CHECK(expires_ms-issued_ms=900000),
  provider_reference TEXT, store_id TEXT, CHECK((mode='hosted' AND store_id IS NULL) OR (mode='qris' AND store_id IS NOT NULL AND length(store_id) BETWEEN 1 AND 64 AND length(attempt_id)<=25)), UNIQUE(merchant_id,provider_reference),
- CHECK((sku='basic' AND price_micro_usd=3990000 AND amount_idr=73381 AND grant_units=500000) OR (sku='pro' AND price_micro_usd=9990000 AND amount_idr=183727 AND grant_units=2000000))
+ CHECK((catalog_version='official-20261209-v1' AND sku='basic' AND price_micro_usd=3990000 AND amount_idr=73381 AND grant_units=500000)
+  OR (catalog_version='official-20261209-v1' AND sku='pro' AND price_micro_usd=9990000 AND amount_idr=183727 AND grant_units=2000000)
+  OR (catalog_version='topup-500-20261212-candidate' AND sku='topup' AND price_micro_usd=4490000 AND amount_idr=82576 AND grant_units=500000))
 ) STRICT;
 CREATE TRIGGER dana_invoice_insert_guard BEFORE INSERT ON dana_review_invoice BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id OR attempt_id=NEW.attempt_id) THEN RAISE(ABORT,'duplicate invoice') END;
@@ -138,7 +143,7 @@ CREATE VIEW dana_review_credit_ledger AS
 CREATE TABLE dana_ledger_receipt (
  invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_grant(invoice_id),
  owner_id TEXT NOT NULL, merchant_id TEXT NOT NULL, provider_reference TEXT NOT NULL,
- sku TEXT NOT NULL CHECK(sku IN ('basic','pro')), amount_idr INTEGER NOT NULL CHECK(amount_idr>0),
+ sku TEXT NOT NULL CHECK(sku IN ('basic','pro','topup')), amount_idr INTEGER NOT NULL CHECK(amount_idr>0),
  grant_units INTEGER NOT NULL CHECK(grant_units>0), settled_ms INTEGER NOT NULL,
  UNIQUE(merchant_id,provider_reference)
 ) STRICT;
@@ -437,7 +442,9 @@ CREATE TRIGGER dana_commercial_grant_fence BEFORE INSERT ON dana_review_grant BE
 END;
 -- Canonical commercial subscription projection, not a second mutable grant
 -- ledger. Future periods remain queued and held/reversed terms are frozen.
-CREATE VIEW bor_commercial_subscription_terms AS
+CREATE VIEW bor_commercial_credit_lots AS
  SELECT g.invoice_id AS order_id,g.owner_id AS user_id,s.sku,g.starts_ms,g.ends_ms,g.grant_units,g.settled_ms,p.paid_ms
  FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id AND s.owner_id=g.owner_id
  JOIN dana_commercial_payment_proof p ON p.invoice_id=g.invoice_id JOIN dana_ledger_receipt r ON r.invoice_id=g.invoice_id AND r.owner_id=g.owner_id;
+CREATE VIEW bor_commercial_subscription_terms AS
+ SELECT * FROM bor_commercial_credit_lots WHERE sku IN ('basic','pro');

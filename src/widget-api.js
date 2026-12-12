@@ -182,7 +182,9 @@ export async function handlePublicChatRoute(request, env, deps) {
     const timeout = Number(env.AI_CALL_TIMEOUT_MS);
     const deadline = Date.now() + (Number.isFinite(timeout) && timeout > 0 ? timeout : 45000);
     const modelTrace = [];
-    const aiEnv = deps.withAiDeadline({ ...env, MODEL_TRACE: modelTrace }, deadline, request.signal);
+    const textEnv = deps.commercialTextEnvironment ?
+      await deps.commercialTextEnvironment({keyId:row.id,keyHash:hash,userId:row.user_id}) : env;
+    const aiEnv = deps.withAiDeadline({ ...textEnv, MODEL_TRACE: modelTrace }, deadline, request.signal);
     const generated = await deps.runAgent(aiEnv, agentId, message);
     const answer = typeof generated === "string" ? generated : generated?.response;
     if (typeof answer !== "string" || !answer.trim()) throw new Error("AI returned an empty response");

@@ -1,19 +1,20 @@
 // Invoice reservation for isolated review or trusted commercial checkout.
-import {officialPlan,BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_LIST_FX,BOR_OFFICIAL_EFFECTIVE_AT_MS} from './official-plan-catalog.js';
+import {commercialCreditProduct,BOR_OFFICIAL_LIST_FX,BOR_OFFICIAL_EFFECTIVE_AT_MS} from './official-plan-catalog.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
 const micros=s=>{if(!/^\d+\.\d{2}$/.test(s))throw Error('Invalid catalog price');const [a,b]=s.split('.');return Number(BigInt(a)*1000000n+BigInt(b)*10000n);};
-export function createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,clock=Date.now}={}){
+export function createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,topupApproved=false,clock=Date.now}={}){
  if(!['isolated-review','commercial-authorized-v1'].includes(mode)||typeof db?.prepare!=='function'||!id(merchantId)||!id(clientId))throw new TypeError('Invoice database required');
  return Object.freeze({
  async create({ownerId,sku,paymentMode}){
   if(!id(ownerId)||!['hosted','qris'].includes(paymentMode)||(paymentMode==='qris'&&!id(storeId)))throw Error('Invalid invoice');
-  const p=officialPlan(sku),now=clock(),invoiceId=crypto.randomUUID().replaceAll('-',''),attemptId=paymentMode==='qris'?'Q'+invoiceId.slice(0,24):'A'+invoiceId;
+  if(sku==='topup'&&(mode!=='commercial-authorized-v1'||topupApproved!==true))throw Error('Top-up unavailable');
+  const p=commercialCreditProduct(sku),now=clock(),invoiceId=crypto.randomUUID().replaceAll('-',''),attemptId=paymentMode==='qris'?'Q'+invoiceId.slice(0,24):'A'+invoiceId;
   if(!Number.isSafeInteger(now)||now<BOR_OFFICIAL_EFFECTIVE_AT_MS||now>253399707899999)throw Error('Invalid clock');
-  const w=await db.prepare('INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)').bind(invoiceId,ownerId,sku,attemptId,merchantId,clientId,paymentMode,BOR_OFFICIAL_CATALOG_VERSION,micros(p.priceUsd),Number(p.priceIdr),p.credits*1000,BOR_OFFICIAL_LIST_FX,now,now+900000,paymentMode==='qris'?storeId:null).run();
+  const w=await db.prepare('INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)').bind(invoiceId,ownerId,sku,attemptId,merchantId,clientId,paymentMode,p.version,micros(p.priceUsd),Number(p.priceIdr),p.credits*1000,BOR_OFFICIAL_LIST_FX,now,now+900000,paymentMode==='qris'?storeId:null).run();
   if(w?.success!==true||!Number.isSafeInteger(w.meta?.changes)||w.meta.changes<1)throw Error('Invoice not reserved');
   // Native D1 can include trigger writes in changes; verify the actual invoice.
   const saved=await db.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
-  const expected={invoice_id:invoiceId,owner_id:ownerId,sku,attempt_id:attemptId,merchant_id:merchantId,client_id:clientId,mode:paymentMode,catalog_version:BOR_OFFICIAL_CATALOG_VERSION,price_micro_usd:micros(p.priceUsd),amount_idr:Number(p.priceIdr),grant_units:p.credits*1000,fx:BOR_OFFICIAL_LIST_FX,issued_ms:now,expires_ms:now+900000,provider_reference:null,store_id:paymentMode==='qris'?storeId:null};
+  const expected={invoice_id:invoiceId,owner_id:ownerId,sku,attempt_id:attemptId,merchant_id:merchantId,client_id:clientId,mode:paymentMode,catalog_version:p.version,price_micro_usd:micros(p.priceUsd),amount_idr:Number(p.priceIdr),grant_units:p.credits*1000,fx:BOR_OFFICIAL_LIST_FX,issued_ms:now,expires_ms:now+900000,provider_reference:null,store_id:paymentMode==='qris'?storeId:null};
   if(!saved||Object.entries(expected).some(([k,v])=>saved[k]!==v))throw Error('Invoice readback mismatch');
   return Object.freeze({invoiceId,attemptId,amountIdr:Number(p.priceIdr),expiresMs:now+900000,authorization:'not_granted'});
  },

@@ -7,7 +7,7 @@ import {createDanaCommercialSettlementEngine,handleDanaCommercialNotify} from '.
 import {handleDanaCommercialCheckout} from '../src/dana-commercial-checkout.js';
 import {handleDanaCommercialPages} from '../src/dana-commercial-pages.js';
 import {getDanaCommercialTextMeter} from '../src/dana-commercial-metering.js';
-import {BOR_OFFICIAL_CATALOG_VERSION} from '../src/official-plan-catalog.js';
+import {BOR_OFFICIAL_CATALOG_VERSION,BOR_TOPUP_PRICE_CANDIDATE} from '../src/official-plan-catalog.js';
 import {importDanaProviderPublicKey} from '../src/dana-production-notify-signature.js';
 import {createDanaProductionInvoiceAdapter} from '../src/dana-production-invoice-adapter.js';
 const schema=readFileSync(new URL('../commercial/billing/migrations/0001_dana_commercial.sql',import.meta.url),'utf8');
@@ -113,11 +113,12 @@ test('session checkout, pinned transport and signed webhook share the same comme
   calls.push(u.pathname);
   const creating=u.pathname.endsWith('payment-host-to-host.htm');
   const creatingQr=u.pathname.endsWith('qr-mpm-generate.htm');
-  if(creating)assert.deepEqual(body.amount,{value:'73381.00',currency:'IDR'});
+  const isTopup=body.amount.value==='82576.00';
+  if(creating)assert.deepEqual(body.amount,{value:isTopup?'82576.00':'73381.00',currency:'IDR'});
   const response=creatingQr?{
    responseCode:'2004700',partnerReferenceNo:body.partnerReferenceNo,referenceNo:'provider-qr-verified',storeId,qrContent:'test-only-interoperable-qr-payload'
   }:creating?{
-   responseCode:'2005400',partnerReferenceNo:body.partnerReferenceNo,referenceNo:'provider-verified',webRedirectUrl:'https://m.dana.id/pay'
+   responseCode:'2005400',partnerReferenceNo:body.partnerReferenceNo,referenceNo:isTopup?'provider-topup-verified':'provider-verified',webRedirectUrl:'https://m.dana.id/pay'
   }:{
    responseCode:'2005500',originalPartnerReferenceNo:body.originalPartnerReferenceNo,originalReferenceNo:body.originalReferenceNo,
    serviceCode:'54',transAmount:body.amount,merchantId,latestTransactionStatus:'00',paidTime:stamp(start)
@@ -129,10 +130,13 @@ test('session checkout, pinned transport and signed webhook share the same comme
  const margin={fxIdrPerUsd:'18391',fxSource:'test-quote',gatewayMethod:'dana',gatewayFeeIdr:1000,gatewayFeeSource:'test-quote',gatewayFeeTaxIdr:100,fxReserveIdr:100,refundReserveIdr:100,otherVariableCostsIdr:100,salesTaxIdr:0,minimumContributionBps:1000};
  const env={
   DANA_COMMERCIAL_DB:s.db,DANA_COMMERCIAL_MODE:'production-authorized-v1',DANA_COMMERCIAL_NOTIFY_ENABLED:'true',DANA_COMMERCIAL_CHECKOUT_ENABLED:'true',
+  DANA_COMMERCIAL_METERING_ENABLED:'true',
+  BOR_TEXT_AI_DAILY_USD_LIMIT:'1.00',
+  DANA_COMMERCIAL_TEXT_TARIFF:JSON.stringify({version:'staging-text-v1',model:'@cf/openai/gpt-oss-20b',expiresAtMs:start+3600000,inputMicroUsdPerMillion:350000,outputMicroUsdPerMillion:750000}),
   DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,DANA_PRODUCTION_CHANNEL_ID:'95221',
   DANA_PRODUCTION_STORE_ID:storeId,
   DANA_PRODUCTION_PRIVATE_KEY:keys.privateKey.export({type:'pkcs8',format:'pem'}),DANA_PRODUCTION_PROVIDER_PUBLIC_KEY:keys.publicKey.export({type:'spki',format:'pem'}),
-  DANA_COMMERCIAL_MARGIN_POLICY:JSON.stringify({catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,validUntilMs:start+3600000,channels:{hosted:{basic:margin},qris:{basic:margin}}}),
+  DANA_COMMERCIAL_MARGIN_POLICY:JSON.stringify({catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,topupCatalogVersion:BOR_TOPUP_PRICE_CANDIDATE.version,validUntilMs:start+3600000,channels:{hosted:{basic:margin,topup:margin},qris:{basic:margin}}}),
   CHAT_LIMITER:{limit:async()=>({success:true})}
  };
  let authenticatedOwner=owner;
@@ -141,6 +145,7 @@ test('session checkout, pinned transport and signed webhook share the same comme
   new Request('https://app.getborai.com/api/billing/checkout',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(body)}),
   {...env,...overrides},deps);
  assert.equal((await checkout(undefined,undefined,{DANA_COMMERCIAL_NOTIFY_ENABLED:'false'})).status,404);
+ assert.equal((await checkout(undefined,undefined,{DANA_COMMERCIAL_METERING_ENABLED:'false'})).status,404);
  assert.equal((await checkout(undefined,'https://other.example')).status,403);
  authenticatedOwner=null;
  assert.equal((await checkout()).status,401);
@@ -195,6 +200,24 @@ test('session checkout, pinned transport and signed webhook share the same comme
  assert.match(qr.qrImage,/^data:image\/gif;base64,R0lGOD/);
  assert.equal(qr.checkoutUrl,undefined);
  assert.equal(s.count('dana_review_grant'),1);
+ authenticatedOwner='333333';
+ const candidateApproval={DANA_COMMERCIAL_TOPUP_APPROVED_VERSION:BOR_TOPUP_PRICE_CANDIDATE.version};
+ const topup=await checkout({sku:'topup',paymentMode:'hosted'},undefined,candidateApproval);
+ assert.equal(topup.status,201);
+ const topupInvoice=s.raw.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=?').get((await topup.json()).invoiceId);
+ assert.equal(topupInvoice.amount_idr,82576);
+ // Closing the offer blocks new sales while keeping signed settlement of an existing sale.
+ assert.equal((await handleDanaCommercialNotify(s.request(topupInvoice),env)).status,200);
+ assert.equal((await handleDanaCommercialNotify(s.request(topupInvoice),env)).status,200);
+ assert.equal(s.count('bor_commercial_subscription_terms'),1);
+ const lot=s.raw.prepare("SELECT * FROM bor_commercial_credit_lots WHERE sku='topup'").get();
+ assert.equal(lot.user_id,'333333');
+ assert.equal(lot.starts_ms,start);
+ assert.equal(lot.ends_ms,start+365*86400000);
+ assert.equal(lot.grant_units,500000);
+ assert.match(await (await page('/checkout/return?invoice='+topupInvoice.invoice_id)).text(),/365 hari/);
+ assert.notEqual(await getDanaCommercialTextMeter(env,'333333',()=>start),null);
+ assert.equal(await getDanaCommercialTextMeter(env,'333333',()=>lot.ends_ms),null);
 });
 
 test('meter charges only authenticated bounded usage against the settled plan and retains ambiguous holds',async t=>{

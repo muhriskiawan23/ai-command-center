@@ -1,7 +1,7 @@
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
 import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
 import {handleDanaCommercialPages} from './dana-commercial-pages.js';
-import {getDanaCommercialTextMeter} from './dana-commercial-metering.js';
+import {danaCommercialMeteringEnabled,getDanaCommercialTextMeter} from './dana-commercial-metering.js';
 import {handleDanaCommercialNotify} from './dana-commercial-notify-runtime.js';
 import {handleDanaRegistrationPreflight} from './dana-registration-preflight-routes.js';
 import {handleDanaReviewReturn} from './dana-review-return-status.js';
@@ -2023,7 +2023,16 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       catch (error) { console.error("Developer key request failed:", safeError(error)); return json({ error: "Pengelolaan API key gagal diproses." }, 503); }
     }
     if (url.pathname === "/api/public/chat") {
-      try { return await handlePublicChatRoute(request, env, { AGENTS, MODEL, runAgent, withAiDeadline, summarizeModelTrace, json, readJsonRequest, CHAT_LIMITER: env.CHAT_LIMITER }); }
+      const commercialTextEnvironment = danaCommercialMeteringEnabled(rawTextEnv) ? async ({keyId,keyHash,userId}) => {
+        const meter=await getDanaCommercialTextMeter(rawTextEnv,userId);
+        if (!meter) return env;
+        return withTextInferenceBudget({...rawTextEnv,BOR_TEXT_LUNA_PRIMARY:"false",BOR_TEXT_BACKUP_ENABLED:"false"}, "user", "user:"+userId, async () => {
+          const live=await rawTextEnv.DB.prepare("SELECT 1 AS ok FROM public_api_keys WHERE id=? AND key_hash=? AND user_id=? AND revoked_at IS NULL").bind(keyId,keyHash,userId).first();
+          if (!live) throw new TextInferenceBudgetError("unavailable");
+          return meter;
+        });
+      } : null;
+      try { return await handlePublicChatRoute(request, env, { AGENTS, MODEL, runAgent, withAiDeadline, summarizeModelTrace, json, readJsonRequest, CHAT_LIMITER: env.CHAT_LIMITER, commercialTextEnvironment }); }
       catch (error) { console.error("Public API request failed:", safeError(error)); return json({ error: "Public API gagal diproses." }, 503); }
     }
     if (url.pathname === "/api/integrations/telegram/webhook") {
@@ -2196,12 +2205,24 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
         !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
-      const useSearchV2 = !arithmeticRequest && !capabilityOverview && configuredSearchMode === "v2" &&
+      let commercialMeter = null;
+      if (user && danaCommercialMeteringEnabled(rawTextEnv)) {
+        try { commercialMeter = await getDanaCommercialTextMeter(rawTextEnv,user.id); }
+        catch { return json({error:"Status kredit berbayar belum bisa diperiksa.",code:"paid_meter_unavailable"},503); }
+      }
+      // Every inference in metered text, including specialist and multi-agent
+      // calls, shares the same commercial meter. Unpriced provider operations
+      // are excluded from this path before the quota or any provider dispatch.
+      if (commercialMeter && !arithmeticRequest && (githubToolRequest || imageVision || document || spreadsheet ||
+          presentation || wordDocument || imageOcr || found.urls.length || detectResearchMode(message))) {
+        return json({error:"Jalur ini belum tersedia untuk penggunaan kredit berbayar.",code:"paid_route_not_enabled"},503);
+      }
+      const useSearchV2 = !commercialMeter && !arithmeticRequest && !capabilityOverview && configuredSearchMode === "v2" &&
         (env.BOR_WEB_SEARCH_PUBLIC_ENABLED === "true" || typeof env.BOR_WEB_SEARCH_PILOT_USER_IDS === "string") &&
         webSearchUserAllowed(env, user?.id);
-      const useTieredSearch = !arithmeticRequest && !capabilityOverview && tieredSearchEnabled(env);
+      const useTieredSearch = !commercialMeter && !arithmeticRequest && !capabilityOverview && tieredSearchEnabled(env);
       // A disabled/misconfigured tiered mode cannot fall through to legacy.
-      const researchMode = !arithmeticRequest && !capabilityOverview && configuredSearchMode !== "off" && configuredSearchMode !== "tiered" && !useSearchV2 ? detectResearchMode(message) : null;
+      const researchMode = !commercialMeter && !arithmeticRequest && !capabilityOverview && configuredSearchMode !== "off" && configuredSearchMode !== "tiered" && !useSearchV2 ? detectResearchMode(message) : null;
       // External link reading and live search consume extra provider/network budget.
       const researchCharge = researchMode && isSearchProviderConfigured(env) ? 1 : 0;
       const linkCharge = env.URL_READER_ENABLED === "true" && found.urls.some(raw => !isFirstPartyHost(raw, url.hostname)) ? 1 : 0;
@@ -2292,8 +2313,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
-      const commercialTextEnabled = Boolean(user) && rawTextEnv.DANA_COMMERCIAL_MODE === "production-authorized-v1" && rawTextEnv.DANA_COMMERCIAL_METERING_ENABLED === "true";
-      const streamPilot = !commercialTextEnabled&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
+      const streamPilot = !commercialMeter&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
       // Report fixed operational categories to the authenticated owner only.
       // This does not grant preview access, change budgets or log message contents.
       const streamDiagnostics = env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&Boolean(env.BOR_FEEDBACK_REPORT_OWNER_ID)&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&sameOrigin(request)
@@ -2368,10 +2388,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         !imageVision && !document && !spreadsheet && !presentation && !wordDocument && !imageOcr &&
         !researchMode && !found.urls.length;
       const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
-      const pooledEnv = ordinaryText && commercialTextEnabled
-        ? withTextInferenceBudget({...rawTextEnv, BOR_TEXT_LUNA_PRIMARY:"false", BOR_TEXT_BACKUP_ENABLED:"false"}, textBucket, usage.identitySubject, async () => {
+      const pooledEnv = commercialMeter
+        ? withTextInferenceBudget({...rawTextEnv, BOR_TEXT_LUNA_PRIMARY:"false", BOR_TEXT_BACKUP_ENABLED:"false"}, "user", usage.identitySubject, async () => {
             if (!(await activeChatSessionHash(request, env, user.id))) throw new GitHubChatSessionChanged();
-            return getDanaCommercialTextMeter(rawTextEnv, user.id);
+            return commercialMeter;
           })
         : env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
           ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject)

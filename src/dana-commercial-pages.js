@@ -1,5 +1,6 @@
 import {getDanaCommercialAccountContext} from './dana-commercial-notify-runtime.js';
-import {BOR_OFFICIAL_PLAN_PRICES} from './official-plan-catalog.js';
+import {danaCommercialCheckoutEnabled} from './dana-commercial-metering.js';
+import {BOR_OFFICIAL_PLAN_PRICES,BOR_TOPUP_PRICE_CANDIDATE,topupPurchasesApproved} from './official-plan-catalog.js';
 
 const origin = 'https://app.getborai.com';
 const checkoutPath = '/checkout';
@@ -13,7 +14,7 @@ const statusQuery = `
   CASE
    WHEN EXISTS(SELECT 1 FROM dana_ledger_reversal v WHERE v.invoice_id=i.invoice_id) THEN 'reversed'
    WHEN EXISTS(SELECT 1 FROM dana_review_hold h WHERE h.invoice_id=i.invoice_id) THEN 'held'
-   WHEN EXISTS(SELECT 1 FROM bor_commercial_subscription_terms t WHERE t.order_id=i.invoice_id AND t.user_id=i.owner_id AND t.sku=i.sku) THEN 'settled'
+   WHEN EXISTS(SELECT 1 FROM bor_commercial_credit_lots t WHERE t.order_id=i.invoice_id AND t.user_id=i.owner_id AND t.sku=i.sku) THEN 'settled'
    WHEN EXISTS(SELECT 1 FROM dana_review_unpaid_closure x WHERE x.invoice_id=i.invoice_id)
      OR EXISTS(SELECT 1 FROM dana_review_unsent_closure x WHERE x.invoice_id=i.invoice_id) THEN 'closed'
    WHEN i.expires_ms<=?1 THEN 'expired'
@@ -111,12 +112,15 @@ function render(request, title, body, {status=200, script=''}={}) {
  return new Response(request.method==='HEAD'?null:html,{status,headers});
 }
 const home = '<a href="/">Kembali ke BOR AI</a>';
-const checkoutForm = (qrAvailable) => {
+const checkoutForm = (qrAvailable,topupAvailable) => {
  const plans = Object.entries(BOR_OFFICIAL_PLAN_PRICES).map(([sku,plan],index)=>
   '<label><input type="radio" name="sku" value="'+sku+'" '+(index===0?'checked':'')+'> '+(sku==='basic'?'Basic':'Pro')+
   ' · '+rupiah.format(Number(plan.priceIdr))+' / '+plan.periodDays+' hari · '+plan.credits+' kredit</label>').join('');
  const qrChoice = qrAvailable?'<label><input type="radio" name="paymentMode" value="qris"> QRIS</label>':'';
- return '<form><fieldset><legend>Paket</legend>'+plans+'</fieldset><fieldset><legend>Metode pembayaran</legend>'+
+ const topup=BOR_TOPUP_PRICE_CANDIDATE;
+ const topupChoice=topupAvailable?'<label><input type="radio" name="sku" value="topup"> Top-up · '+rupiah.format(Number(topup.priceIdr))+
+  ' · '+topup.credits+' kredit / '+topup.expiryDays+' hari</label>':'';
+ return '<form><fieldset><legend>Paket</legend>'+plans+topupChoice+'</fieldset><fieldset><legend>Metode pembayaran</legend>'+
   '<label><input type="radio" name="paymentMode" value="hosted" checked> DANA</label>'+qrChoice+
   '</fieldset><button type="submit">Lanjut ke pembayaran</button></form><p id="feedback" role="status"></p>'+
   '<img id="payment-image" alt="Kode pembayaran QRIS" hidden><nav><a id="payment-status" href="/checkout/return">Status pembayaran</a>'+home+'</nav>';
@@ -127,7 +131,7 @@ export async function handleDanaCommercialPages(request, env, {getSession}) {
  if (url.origin!==origin||![checkoutPath,returnPath].includes(url.pathname)||env.DANA_COMMERCIAL_MODE!=='production-authorized-v1') return null;
  if (request.method!=='GET'&&request.method!=='HEAD') return new Response(null,{status:405,headers:{Allow:'GET, HEAD','Cache-Control':'no-store'}});
  const creating = url.pathname===checkoutPath;
- if (creating && (env.DANA_COMMERCIAL_CHECKOUT_ENABLED!=='true'||env.DANA_COMMERCIAL_NOTIFY_ENABLED!=='true')) {
+ if (creating && !danaCommercialCheckoutEnabled(env)) {
   return render(request,'Checkout belum tersedia','<p>Silakan kembali nanti.</p><nav>'+home+'</nav>',{status:503});
  }
  try {
@@ -136,7 +140,7 @@ export async function handleDanaCommercialPages(request, env, {getSession}) {
    return render(request,'Masuk ke akun BOR AI','<p>Masuk untuk membuka checkout atau memeriksa invoice akunmu.</p><nav>'+home+'</nav>',{status:401});
   }
   if(creating){
-   return render(request,'Checkout',checkoutForm(typeof env.DANA_PRODUCTION_STORE_ID==='string'&&env.DANA_PRODUCTION_STORE_ID.length>0),{script:checkoutScript});
+   return render(request,'Checkout',checkoutForm(typeof env.DANA_PRODUCTION_STORE_ID==='string'&&env.DANA_PRODUCTION_STORE_ID.length>0,topupPurchasesApproved(env)),{script:checkoutScript});
   }
   const selected = url.searchParams.get('invoice');
   if(selected!==null&&(!invoiceId.test(selected)||url.searchParams.getAll('invoice').length!==1)){
@@ -148,11 +152,13 @@ export async function handleDanaCommercialPages(request, env, {getSession}) {
    return render(request,'Sesi berakhir','<nav>'+home+'</nav>',{status:401});
   }
   if(selected&&!row) return render(request,'Invoice tidak tersedia','<nav>'+home+'</nav>',{status:404});
-  if(row&&(!invoiceId.test(row.invoice_id)||!Object.hasOwn(BOR_OFFICIAL_PLAN_PRICES,row.sku)||!Object.hasOwn(states,row.status)||!Number.isSafeInteger(row.amount_idr)||row.amount_idr<=0)){
+  if(row&&(!invoiceId.test(row.invoice_id)||!(Object.hasOwn(BOR_OFFICIAL_PLAN_PRICES,row.sku)||row.sku==='topup')||!Object.hasOwn(states,row.status)||!Number.isSafeInteger(row.amount_idr)||row.amount_idr<=0)){
    throw Error('invalid invoice readback');
   }
-  const [title,description]=states[row?.status??'none'];
-  const details=row?'<p><small>Invoice '+row.invoice_id+'</small><br>'+(row.sku==='basic'?'Basic':'Pro')+' · '+rupiah.format(row.amount_idr)+'</p>':'';
+  const [title,defaultDescription]=states[row?.status??'none'];
+  const labels={basic:'Basic',pro:'Pro',topup:'Top-up kredit'};
+  const description=row?.sku==='topup'&&row.status==='settled'?'Kredit top-up tercatat dan berlaku 365 hari sejak settlement.':defaultDescription;
+  const details=row?'<p><small>Invoice '+row.invoice_id+'</small><br>'+labels[row.sku]+' · '+rupiah.format(row.amount_idr)+'</p>':'';
   const statusHref=returnPath+(row?'?invoice='+row.invoice_id:'');
   return render(request,title,'<p role="status">'+description+'</p>'+details+'<nav><a href="'+statusHref+'">Perbarui status</a>'+home+'</nav>');
  }catch{

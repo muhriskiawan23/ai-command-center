@@ -1,6 +1,6 @@
 // Pure, OFFLINE BOR AI billing quote preview. Never accepts payments or grants real credits.
 import { parseUsdMicro } from './credit-metering.js';
-import {BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_PLAN_PRICES,officialPlan} from './official-plan-catalog.js';
+import {BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_PLAN_PRICES,BOR_TOPUP_PRICE_CANDIDATE,officialPlan} from './official-plan-catalog.js';
 export const BOR_BILLING_STATUS = 'proposal_only_no_live_checkout_or_grants';
 export const BOR_PLAN_PRICES = Object.freeze({
   basic: Object.freeze({priceUsd:'1.99',period:'monthly'}),
@@ -44,6 +44,11 @@ export function previewOfficialSubscriptionQuote(inputs){
   const budget=String(stress/1000000n)+'.'+String(stress%1000000n).padStart(6,'0');
   const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:BOR_OFFICIAL_CATALOG_VERSION,providerBudgetUsd:budget},BOR_OFFICIAL_PLAN_PRICES,BigInt(plan.priceIdr));
   return Object.freeze({...q,catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,listPriceIdr:plan.priceIdr,periodDays:30,creditPolicy:'flexible_term_pool',baseProviderBudgetUsd:plan.providerBudgetUsd,priceApproved:true,commercialActivation:false});
+}
+export function previewCommercialTopupQuote(inputs){
+ const pack=BOR_TOPUP_PRICE_CANDIDATE;
+ return previewWithCatalog({...inputs,sku:'topup',topupPriceUsd:pack.priceUsd,proposedCredits:pack.credits,
+  proposedTariffVersion:pack.version,providerBudgetUsd:'1.00'},BOR_OFFICIAL_PLAN_PRICES,BigInt(pack.priceIdr));
 }
 function previewWithCatalog({
   sku,topupPriceUsd,proposedCredits,proposedTariffVersion,

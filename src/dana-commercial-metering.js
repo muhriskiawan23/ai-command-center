@@ -1,4 +1,4 @@
-import {calculateProviderCostMicroUsd} from './credit-metering.js';
+import {calculateProviderCostMicroUsd,parseUsdMicro} from './credit-metering.js';
 import {getDanaCommercialAccountContext} from './dana-commercial-notify-runtime.js';
 import {normalizeTextUsageReceipt} from './provider-usage-receipt.js';
 
@@ -7,8 +7,13 @@ const id=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const owner=/^\d{6,64}$/;
 const modelId=/^@cf\/[a-z0-9.\/-]+$/;
 const positive=n=>Number.isSafeInteger(n)&&n>0;
-const paidTerm=`FROM bor_commercial_subscription_terms
-  WHERE user_id=?1 AND starts_ms<=?2 AND ends_ms>?2 AND settled_ms<=?2`;
+const paidLots=`FROM bor_commercial_credit_lots l
+  JOIN dana_review_meter_balance b ON b.invoice_id=l.order_id AND b.owner_id=l.user_id
+  WHERE l.user_id=?1 AND l.starts_ms<=?2 AND l.ends_ms>?2 AND l.settled_ms<=?2`;
+
+export function danaCommercialMeteringEnabled(env){
+ return env.DANA_COMMERCIAL_MODE==='production-authorized-v1'&&env.DANA_COMMERCIAL_METERING_ENABLED==='true';
+}
 
 function readTariff(value,now){
  const tariff=JSON.parse(value??'null');
@@ -19,13 +24,13 @@ function readTariff(value,now){
 }
 
 export async function getDanaCommercialTextMeter(env,userId,clock=Date.now){
- if(env.DANA_COMMERCIAL_MODE!=='production-authorized-v1'||env.DANA_COMMERCIAL_METERING_ENABLED!=='true')return null;
+ if(!danaCommercialMeteringEnabled(env))return null;
  if(typeof userId!=='string'||!owner.test(userId))throw Error('paid owner unavailable');
  const {db}=await getDanaCommercialAccountContext(env);
  const now=clock();
  if(!positive(now))throw Error('paid clock unavailable');
- const term=await db.prepare('SELECT order_id '+paidTerm+' LIMIT 1').bind(userId,now).first();
- if(!term)return null;
+ const lot=await db.prepare('SELECT l.order_id '+paidLots+' LIMIT 1').bind(userId,now).first();
+ if(!lot)return null;
  const tariff=readTariff(env.DANA_COMMERCIAL_TEXT_TARIFF,now);
  const inputRate=BigInt(tariff.inputMicroUsdPerMillion),outputRate=BigInt(tariff.outputMicroUsdPerMillion);
  const amount=(inputTokens,outputTokens)=>Number(calculateProviderCostMicroUsd({
@@ -44,14 +49,17 @@ export async function getDanaCommercialTextMeter(env,userId,clock=Date.now){
    const requestId=crypto.randomUUID();
    const quote=JSON.stringify({provider,model,version:tariff.version,modality:'text',inputBound,outputBound,
     maxUnitsCost:units,inputMicroUsdPerMillion:tariff.inputMicroUsdPerMillion,outputMicroUsdPerMillion:tariff.outputMicroUsdPerMillion});
+   let lotId;
    try{
     const write=await db.prepare(`INSERT INTO dana_review_meter_hold
-      SELECT ?3,order_id,user_id,?4,?5,?6,'text',?7,?8,?2 `+paidTerm+` AND order_id=?9`)
-     .bind(userId,at,requestId,provider,model,tariff.version,quote,units,term.order_id).run();
+      SELECT ?3,l.order_id,l.user_id,?4,?5,?6,'text',?7,?8,?2 `+paidLots+`
+      AND b.grant_units-b.spent_units-b.held_units>=?8 ORDER BY l.ends_ms,l.order_id LIMIT 1`)
+     .bind(userId,at,requestId,provider,model,tariff.version,quote,units).run();
     if(write?.success!==true||write.meta?.changes!==1)return null;
-    const saved=await db.prepare('SELECT quote_json FROM dana_review_meter_hold WHERE request_id=? AND invoice_id=? AND owner_id=?')
-     .bind(requestId,term.order_id,userId).first();
-    if(saved?.quote_json!==quote)return null;
+    const saved=await db.prepare('SELECT invoice_id,quote_json FROM dana_review_meter_hold WHERE request_id=? AND owner_id=?')
+     .bind(requestId,userId).first();
+    if(saved?.quote_json!==quote||!id.test(saved.invoice_id))return null;
+    lotId=saved.invoice_id;
    }catch{return null;}
    return async response=>{
     const usage=normalizeTextUsageReceipt(response,model);
@@ -62,11 +70,22 @@ export async function getDanaCommercialTextMeter(env,userId,clock=Date.now){
     try{
      await db.prepare(`INSERT INTO dana_review_meter_outcome
        (request_id,invoice_id,owner_id,provider,receipt_id,kind,units,final_ms)
-       VALUES(?,?,?,?,?,'measured',?,?)`).bind(requestId,term.order_id,userId,provider,usage.requestId,measured,finalMs).run();
+       VALUES(?,?,?,?,?,'measured',?,?)`).bind(requestId,lotId,userId,provider,usage.requestId,measured,finalMs).run();
     }catch{
      // Unknown/duplicate receipts preserve the original reservation.
     }
    };
   }
  });
+}
+
+export function danaCommercialCheckoutEnabled(env,now=Date.now()){
+ if(!danaCommercialMeteringEnabled(env)||env.DANA_COMMERCIAL_CHECKOUT_ENABLED!=='true'||
+    env.DANA_COMMERCIAL_NOTIFY_ENABLED!=='true')return false;
+ try{
+  const tariff=readTariff(env.DANA_COMMERCIAL_TEXT_TARIFF,now);
+  const globalBudget=parseUsdMicro(env.BOR_TEXT_AI_DAILY_USD_LIMIT);
+  // The invoice can remain payable for fifteen minutes after issuance.
+  return globalBudget>0n&&globalBudget<=BigInt(Number.MAX_SAFE_INTEGER)&&tariff.expiresAtMs>=now+900000;
+ }catch{return false;}
 }

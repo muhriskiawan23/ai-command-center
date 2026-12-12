@@ -76,6 +76,28 @@ test("public chat rejects origins outside the key allow-list", async () => {
   assert.equal(DB.calls.some(call => call.sql.includes("UPDATE public_api_keys")), false);
 });
 
+test("public chat chooses metering from the verified key owner",async()=>{
+ const DB=makeDb({key:{...validKey,user_id:"123456"}});
+ const request=new Request("https://api.example/api/public/chat",{
+  method:"POST",headers:{Origin:"https://shop.example",Authorization:"Bearer "+secret,"Content-Type":"application/json"},
+  body:JSON.stringify({message:"Halo",userId:"999999"})
+ });
+ const seen=[];
+ const response=await handlePublicChatRoute(request,{DB},{
+  ...deps,
+  async commercialTextEnvironment(scope){
+   seen.push(scope);
+   return {meteredOwner:scope.userId};
+  },
+  async runAgent(env){
+   assert.equal(env.meteredOwner,"123456");
+   return "Jawaban terukur";
+  }
+ });
+ assert.equal(response.status,200);
+ assert.deepEqual(seen,[{keyId:"key-1",keyHash:hash,userId:"123456"}]);
+});
+
 test("public chat rejects missing API keys before database access", async () => {
   const DB = makeDb({ key: validKey });
   const request = new Request("https://api.example/api/public/chat", {
