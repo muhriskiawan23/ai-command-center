@@ -1,6 +1,7 @@
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
 import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
 import {handleDanaCommercialPages} from './dana-commercial-pages.js';
+import {getDanaCommercialTextMeter} from './dana-commercial-metering.js';
 import {handleDanaCommercialNotify} from './dana-commercial-notify-runtime.js';
 import {handleDanaRegistrationPreflight} from './dana-registration-preflight-routes.js';
 import {handleDanaReviewReturn} from './dana-review-return-status.js';
@@ -2291,7 +2292,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
-      const streamPilot = env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
+      const commercialTextEnabled = Boolean(user) && rawTextEnv.DANA_COMMERCIAL_MODE === "production-authorized-v1" && rawTextEnv.DANA_COMMERCIAL_METERING_ENABLED === "true";
+      const streamPilot = !commercialTextEnabled&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
       // Report fixed operational categories to the authenticated owner only.
       // This does not grant preview access, change budgets or log message contents.
       const streamDiagnostics = env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&Boolean(env.BOR_FEEDBACK_REPORT_OWNER_ID)&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&sameOrigin(request)
@@ -2366,8 +2368,14 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         !imageVision && !document && !spreadsheet && !presentation && !wordDocument && !imageOcr &&
         !researchMode && !found.urls.length;
       const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
-      const pooledEnv = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
-        ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject) : env;
+      const pooledEnv = ordinaryText && commercialTextEnabled
+        ? withTextInferenceBudget({...rawTextEnv, BOR_TEXT_LUNA_PRIMARY:"false", BOR_TEXT_BACKUP_ENABLED:"false"}, textBucket, usage.identitySubject, async () => {
+            if (!(await activeChatSessionHash(request, env, user.id))) throw new GitHubChatSessionChanged();
+            return getDanaCommercialTextMeter(rawTextEnv, user.id);
+          })
+        : env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
+          ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject)
+          : env;
       const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
       const memoryEnv = withSystemExtra(requestEnv, memoryContext, workspaceFence);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };

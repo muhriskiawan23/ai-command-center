@@ -68,7 +68,11 @@ const checkoutScript = `
     statusLink.href='/checkout/return?invoice='+data.invoiceId;
    }
    if(!response.ok){
-    feedback.textContent=response.status===401?'Sesi berakhir. Masuk lagi ke BOR AI.':
+    const amount=new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0});
+    feedback.textContent=data.error==='upgrade_unavailable'&&Number.isSafeInteger(data.estimateIdr)?
+     'Estimasi upgrade ke Pro '+amount.format(data.estimateIdr)+'. Pembayaran upgrade belum dibuka.':
+     data.error==='upgrade_requires_review'?'Upgrade ke Pro belum bisa dihitung. Periksa status paket atau pembayaran yang sedang berjalan.':
+     response.status===401?'Sesi berakhir. Masuk lagi ke BOR AI.':
      response.status===409?'Periksa status pesanan sebelum mencoba lagi.':'Pembayaran belum dapat disiapkan. Periksa status sebelum mencoba lagi.';
     return;
    }

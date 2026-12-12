@@ -1,7 +1,8 @@
-import {getDanaCommercialContext} from './dana-commercial-notify-runtime.js';
+import {getDanaCommercialAccountContext,getDanaCommercialContext} from './dana-commercial-notify-runtime.js';
 import {createDanaProductionInvoiceAdapter} from './dana-production-invoice-adapter.js';
 import {BOR_OFFICIAL_CATALOG_VERSION} from './official-plan-catalog.js';
 import qrcode from 'qrcode-generator';
+import {getDanaCommercialUpgradePreview} from './dana-upgrade-review-quote.js';
 
 const checkoutOrigin='https://app.getborai.com';
 const checkoutPath='/api/billing/checkout';
@@ -38,6 +39,14 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
    return respond(400,{error:'invalid_checkout_body'});
   }
 
+  const stillAuthorized=async()=>(await getSession(request,env))?.id===owner;
+  if(body.sku==='pro'){
+   const account=await getDanaCommercialAccountContext(env);
+   const estimate=await getDanaCommercialUpgradePreview(account,owner,Date.now());
+   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
+   if(estimate)return respond(409,estimate);
+  }
+
   // A commercial quote needs an approved, current server schedule for the
   // exact catalog and channel, including customer tax inside the fixed price.
   const policy=JSON.parse(env.DANA_COMMERCIAL_MARGIN_POLICY??'null');
@@ -55,7 +64,6 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   await marginInputs(body);
   const context=await getDanaCommercialContext(env);
   const adapter=createDanaProductionInvoiceAdapter({...context,mode:'commercial-authorized-v1',checkoutOrigin:'https://m.dana.id',mcc:'7372',marginInputs,fetchImpl:globalThis.fetch});
-  const stillAuthorized=async()=>(await getSession(request,env))?.id===owner;
   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
   const invoice=await adapter.reserve({ownerId:owner,sku:body.sku,paymentMode:body.paymentMode});
   if(invoice.result!=='reserved')return respond(409,{error:'checkout_requires_review'});
