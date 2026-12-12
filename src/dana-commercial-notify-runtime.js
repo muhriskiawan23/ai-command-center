@@ -91,13 +91,18 @@ export function createDanaCommercialSettlementEngine({db,merchantId,clientId,pro
 }
 async function secret(value){return typeof value?.get==='function'?await value.get():value;}
 
-export async function getDanaCommercialContext(env){
+export async function getDanaCommercialAccountContext(env){
  const db=env.DANA_COMMERCIAL_DB;
  if(!db?.prepare||!db?.batch||[env.DB,env.BILLING_DB,env.BILLING_SHADOW_DB,env.DANA_REVIEW_DB,env.DANA_PILOT_DB,env.DANA_SANDBOX_DB,env.COMPANY_FINANCE_FIXTURE_DB].includes(db))throw Error('dedicated commercial binding required');
  await identity(db);
- const [merchantId,clientId,privatePem]=await Promise.all([env.DANA_PRODUCTION_MERCHANT_ID,env.DANA_PRODUCTION_CLIENT_ID,env.DANA_PRODUCTION_PRIVATE_KEY].map(secret));
- const key=await importDanaMerchantPrivateKey(privatePem);
- return {db,merchantId,clientId,key,channelId:env.DANA_PRODUCTION_CHANNEL_ID,storeId:env.DANA_PRODUCTION_STORE_ID};
+ const [merchantId,clientId]=await Promise.all([env.DANA_PRODUCTION_MERCHANT_ID,env.DANA_PRODUCTION_CLIENT_ID].map(secret));
+ if(!id(merchantId)||!id(clientId))throw Error('commercial merchant identity required');
+ return {db,merchantId,clientId};
+}
+export async function getDanaCommercialContext(env){
+ const account=await getDanaCommercialAccountContext(env);
+ const key=await importDanaMerchantPrivateKey(await secret(env.DANA_PRODUCTION_PRIVATE_KEY));
+ return {...account,key,channelId:env.DANA_PRODUCTION_CHANNEL_ID,storeId:env.DANA_PRODUCTION_STORE_ID};
 }
 export async function handleDanaCommercialNotify(request,env){
  if(request.url!==endpoint||request.method!=='POST')return null;

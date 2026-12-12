@@ -1,6 +1,7 @@
 import {getDanaCommercialContext} from './dana-commercial-notify-runtime.js';
 import {createDanaProductionInvoiceAdapter} from './dana-production-invoice-adapter.js';
 import {BOR_OFFICIAL_CATALOG_VERSION} from './official-plan-catalog.js';
+import qrcode from 'qrcode-generator';
 
 const checkoutOrigin='https://app.getborai.com';
 const checkoutPath='/api/billing/checkout';
@@ -63,7 +64,13 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
   if(checkout.result!=='checkout_ready')return respond(409,{error:'checkout_requires_review',invoiceId:invoice.invoiceId});
 
-  const payment=checkout.paymentMode==='hosted'?{checkoutUrl:checkout.artifact}:{qrContent:checkout.artifact};
+  let payment={checkoutUrl:checkout.artifact};
+  if(checkout.paymentMode==='qris'){
+   const qr=qrcode(0,'M');
+   qr.addData(checkout.artifact,'Byte');
+   qr.make();
+   payment={qrImage:qr.createDataURL(5,20)};
+  }
   return respond(201,{invoiceId:invoice.invoiceId,priceIdr:invoice.amountIdr,currency:'IDR',expiresAtMs:invoice.expiresMs,paymentMode:checkout.paymentMode,...payment});
  }catch{
   return respond(503,{error:'checkout_unavailable'});
