@@ -2,7 +2,7 @@
 // One fresh D1 binding, one canonical grant/receipt ledger, no fixture imports.
 // Production adapter constructs its own signed network transport. Test engine
 // injection is server-side only; never expose it to a request or client.
-import {verifyDanaProductionNotify,importDanaProviderPublicKey} from './dana-production-notify-signature.js';
+import {verifyDanaProductionNotify,importPinnedDanaProviderKey} from './dana-production-notify-signature.js';
 import {importDanaMerchantPrivateKey} from './dana-snap-signature.js';
 import {createDanaCommercialQueryTransport} from './dana-production-query-transport.js';
 import {screenDanaProductionBillingHandoff} from './dana-production-billing-handoff.js';
@@ -108,6 +108,9 @@ export async function getDanaCommercialContext(env){
  const key=await importDanaMerchantPrivateKey(await secret(env.DANA_PRODUCTION_PRIVATE_KEY));
  return {...account,key,channelId:env.DANA_PRODUCTION_CHANNEL_ID,storeId:env.DANA_PRODUCTION_STORE_ID};
 }
+export async function getDanaCommercialProviderKey(env,merchantKey){
+ return importPinnedDanaProviderKey(await secret(env.DANA_PRODUCTION_PROVIDER_PUBLIC_KEY),await secret(env.DANA_CONFIRMED_PROVIDER_SPKI_SHA256),merchantKey);
+}
 export async function handleDanaCommercialNotify(request,env){
  if(request.url!==endpoint||request.method!=='POST')return null;
  // Only the explicitly approved commercial configuration may reach the provider.
@@ -115,7 +118,7 @@ export async function handleDanaCommercialNotify(request,env){
  let now=Date.now(),result=hold();
  try{
   const context=await getDanaCommercialContext(env);
-  const providerKey=await importDanaProviderPublicKey(await secret(env.DANA_PRODUCTION_PROVIDER_PUBLIC_KEY));
+  const providerKey=await getDanaCommercialProviderKey(env,context.key);
   const queryPayment=createDanaCommercialQueryTransport(context);
   const engine=createDanaCommercialSettlementEngine({...context,providerKey,queryPayment});
   result=await engine.accept(request);now=Date.now();

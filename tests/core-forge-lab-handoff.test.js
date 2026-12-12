@@ -26,7 +26,7 @@ const ref='refs/heads/forge/review-'+digest.slice(0,12),branch=ref.slice(11);
 const blob=f=>createHash('sha1').update('blob '+Buffer.byteLength(f.content)+'\0').update(f.content).digest('hex');
 test('cross-repo fixture blobs are exact pinned Forge source, including canonical Core signing bytes',()=>{
  const root=new URL('./fixtures/forge-lab/',import.meta.url),manifest=JSON.parse(readFileSync(new URL('manifest.json',root),'utf8'));
- assert.equal(manifest.commit,'bfa3eacce3b1a06db51d87fb83ca9e45031e3d35');
+ assert.equal(manifest.commit,'e3253250d6026893156d04e3a66c97982292de61');
  for(const [name,sha] of Object.entries(manifest.files)){const b=readFileSync(new URL(name,root));assert.equal(createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),sha);}
  assert.deepEqual(readFileSync(new URL('core-receipt-contract.mjs',root)),readFileSync(new URL('../evaluation/core-forge-receipt-auth.js',import.meta.url)));
 });

@@ -25,6 +25,24 @@ function checkKey(key, type) {
 export async function importDanaProviderPublicKey(pem) {
   return checkKey(await crypto.subtle.importKey('spki',pemBytes(pem,'PUBLIC KEY'),ALG,false,['verify']),'public');
 }
+// Pin must come from separately authenticated DANA production documentation or
+// integration support, never from the unverified PEM itself. Sandbox and the
+// actual merchant signing key are explicitly excluded, even if mis-pinned.
+export const DANA_SANDBOX_PROVIDER_SPKI_SHA256='9dc7e6b733598fa067f9365bffdb33c2c987825f17d9fc7f92d71d26c004e1f7';
+export async function importPinnedDanaProviderKey(pem, confirmedFingerprint, merchantKey) {
+  requireValue(typeof confirmedFingerprint==='string' && /^[a-f0-9]{64}$/.test(confirmedFingerprint));
+  const bytes=pemBytes(pem,'PUBLIC KEY');
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+  requireValue(digest===confirmedFingerprint && digest!==DANA_SANDBOX_PROVIDER_SPKI_SHA256);
+  const providerKey=checkKey(await crypto.subtle.importKey('spki',bytes,ALG,false,['verify']),'public');
+  checkKey(merchantKey,'private');
+  // A fixed, non-SNAP challenge tests key separation without exporting the
+  // private key or making a provider call. Never emit the proof bytes.
+  const challenge=enc.encode('BOR AI DANA provider key separation preflight v1');
+  const proof=await crypto.subtle.sign(ALG,merchantKey,challenge);
+  requireValue(!await crypto.subtle.verify(ALG,providerKey,proof,challenge));
+  return providerKey;
+}
 // Deliberately conservative JSON subset: reject duplicate keys, ambiguous escapes,
 // reordered numeric keys and other spellings differing from JSON.stringify.
 // Revisit compatibility against actual DANA sandbox signed fixtures before wiring.

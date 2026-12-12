@@ -14,6 +14,9 @@ const schema=readFileSync(new URL('../commercial/billing/migrations/0001_dana_co
 const start=1796875200000,merchantId='merchant',clientId='client',storeId='store',owner='111111';
 const keys=generateKeyPairSync('rsa',{modulusLength:2048});
 const providerKey=await importDanaProviderPublicKey(keys.publicKey.export({type:'spki',format:'pem'}));
+const merchantKeys=generateKeyPairSync('rsa',{modulusLength:2048});
+const providerPem=keys.publicKey.export({type:'spki',format:'pem'});
+const providerFingerprint=createHash('sha256').update(keys.publicKey.export({type:'spki',format:'der'})).digest('hex');
 const {privateKey:key}=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['sign','verify']);
 const stamp=ms=>new Date(ms+25200000).toISOString().slice(0,19)+'+07:00';
 function setup(t){
@@ -137,7 +140,8 @@ test('session checkout, pinned transport and signed webhook share the same comme
   DANA_COMMERCIAL_TEXT_TARIFF:JSON.stringify({version:'staging-text-v1',model:'@cf/openai/gpt-oss-20b',expiresAtMs:start+3600000,inputMicroUsdPerMillion:350000,outputMicroUsdPerMillion:750000}),
   DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,DANA_PRODUCTION_CHANNEL_ID:'95221',
   DANA_PRODUCTION_STORE_ID:storeId,
-  DANA_PRODUCTION_PRIVATE_KEY:keys.privateKey.export({type:'pkcs8',format:'pem'}),DANA_PRODUCTION_PROVIDER_PUBLIC_KEY:keys.publicKey.export({type:'spki',format:'pem'}),
+  DANA_PRODUCTION_PRIVATE_KEY:merchantKeys.privateKey.export({type:'pkcs8',format:'pem'}),DANA_PRODUCTION_PROVIDER_PUBLIC_KEY:providerPem,
+  DANA_CONFIRMED_PROVIDER_SPKI_SHA256:providerFingerprint,
   DANA_COMMERCIAL_MARGIN_POLICY:JSON.stringify({catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,topupCatalogVersion:BOR_TOPUP_PRICE_CANDIDATE.version,
    upgradeCatalogVersion:BOR_UPGRADE_CATALOG_VERSION,validUntilMs:start+3600000,channels:{hosted:{basic:margin,topup:margin,upgradePro:margin},qris:{basic:margin}}}),
   CHAT_LIMITER:{limit:async()=>({success:true})}
@@ -155,6 +159,11 @@ test('session checkout, pinned transport and signed webhook share the same comme
  authenticatedOwner=owner;
  assert.equal((await checkout({sku:'basic',paymentMode:'hosted',ownerId:'222222'})).status,400);
  assert.equal((await checkout(undefined,undefined,{DANA_COMMERCIAL_MARGIN_POLICY:null})).status,503);
+ for(const bad of [{DANA_CONFIRMED_PROVIDER_SPKI_SHA256:undefined},{DANA_CONFIRMED_PROVIDER_SPKI_SHA256:'0'.repeat(64)},{DANA_PRODUCTION_PRIVATE_KEY:keys.privateKey.export({type:'pkcs8',format:'pem'})}]){
+  assert.equal((await checkout(undefined,undefined,bad)).status,503);
+  const denied=await handleDanaCommercialNotify(s.request({attempt_id:'unbound',provider_reference:'unbound',amount_idr:73381,issued_ms:wall}),{...env,...bad});
+  assert.equal(denied.status,500);assert.equal((await denied.json()).responseCode,'5005601');
+ }
  assert.equal(calls.length,0);
  assert.equal(s.count('dana_review_invoice'),0);
  const responses=await Promise.all([checkout(),checkout()]);

@@ -1,6 +1,6 @@
 // Sandbox configuration only. No requests, secrets persistence, or route activation.
 import {importDanaMerchantPrivateKey,importDanaProviderPublicKey} from './dana-snap-signature.js';
-const DANA_SANDBOX_PROVIDER_PUBLIC_KEY = [
+export const DANA_SANDBOX_PROVIDER_PUBLIC_KEY = [
  '-----BEGIN PUBLIC KEY-----',
  'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnaKVGRbin4Wh4KN35OPh',
  'ytJBjYTz7QZKSZjmHfiHxFmulfT87rta+IvGJ0rCBgg+1EtKk1hX8G5gPGJs1htJ',

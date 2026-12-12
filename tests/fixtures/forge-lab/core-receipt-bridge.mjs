@@ -39,7 +39,15 @@ export function createCoreReceiptBridge(db,{verifyAdmission,issuer,audience,keyI
  const match=(r,b)=>r&&r.run_id===b.runId&&r.id===b.approvalRef&&r.repository_id===b.repositoryId&&r.base_sha===b.baseSha&&r.patch_digest===b.patchDigest&&digestReviewedFiles(JSON.parse(r.files_json))===b.patchDigest;
  const live=(r,at)=>r&&r.revoked===0&&r.session_expiry>at&&r.review_expiry>at&&r.expires_at>at;
  const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const out=fn();db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}};
- return Object.freeze({
+ const readBound=(s,b)=>db.prepare('SELECT admission_json FROM forge_core_receipt_bindings WHERE approval_id=? AND session_ref=?').get(b.approvalRef,s.sessionRef);
+ const publication=Object.freeze({
+  async recoverReceipt(session,input){
+   if(!validSession(session))return null;
+   const s=Object.freeze({...session}),b=normalize(input),encoded=JSON.stringify(b);
+   if(readBound(s,b)?.admission_json!==encoded||await verifyAdmission(b,s)!==true)return null;
+   if(!validSession(session)||session.sessionRef!==s.sessionRef||readBound(s,b)?.admission_json!==encoded)return null;
+   return publication.issueReceipt(s,b.approvalRef);
+  },
   async bindAdmission(session,input){
    if(!validSession(session))return false;
    const s=Object.freeze({...session}),b=normalize(input),encoded=JSON.stringify(b);
@@ -105,4 +113,5 @@ export function createCoreReceiptBridge(db,{verifyAdmission,issuer,audience,keyI
    });
   }
  });
+ return publication;
 }

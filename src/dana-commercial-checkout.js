@@ -1,4 +1,4 @@
-import {getDanaCommercialAccountContext,getDanaCommercialContext} from './dana-commercial-notify-runtime.js';
+import {getDanaCommercialAccountContext,getDanaCommercialContext,getDanaCommercialProviderKey} from './dana-commercial-notify-runtime.js';
 import {createDanaProductionInvoiceAdapter} from './dana-production-invoice-adapter.js';
 import {commercialCreditProduct,topupPurchasesApproved,upgradePurchasesApproved,BOR_UPGRADE_CATALOG_VERSION} from './official-plan-catalog.js';
 import qrcode from 'qrcode-generator';
@@ -70,6 +70,8 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   };
   await marginInputs({...body,upgrade:offerId!==undefined});
   const context=await getDanaCommercialContext(env);
+  // Refuse a paid order if its callback cannot be authenticated safely.
+  await getDanaCommercialProviderKey(env,context.key);
   const adapter=createDanaProductionInvoiceAdapter({...context,mode:'commercial-authorized-v1',checkoutOrigin:'https://m.dana.id',mcc:'7372',marginInputs,topupApproved,upgradeApproved,fetchImpl:globalThis.fetch});
   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
   const invoice=await adapter.reserve({ownerId:owner,sku:body.sku,paymentMode:body.paymentMode,upgradeOfferId:offerId});
