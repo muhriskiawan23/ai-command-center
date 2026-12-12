@@ -61,20 +61,38 @@ export async function getDanaCommercialTextMeter(env,userId,clock=Date.now){
     if(saved?.quote_json!==quote||!id.test(saved.invoice_id))return null;
     lotId=saved.invoice_id;
    }catch{return null;}
-   return async response=>{
+   let dispatched=false, released=false;
+   const record=async(kind,receiptId,measured,finalMs)=>{
+    try{
+     await db.prepare(`INSERT INTO dana_review_meter_outcome
+       (request_id,invoice_id,owner_id,provider,receipt_id,kind,units,final_ms)
+       VALUES(?,?,?,?,?,?,?,?)`).bind(requestId,lotId,userId,provider,receiptId,kind,measured,finalMs).run();
+    }catch{
+     // A failed write or duplicate provider receipt leaves the hold in place.
+    }
+   };
+   const complete=async response=>{
+    if(!dispatched||released)return;
     const usage=normalizeTextUsageReceipt(response,model);
     const finalMs=clock();
     if(!usage||!id.test(usage.requestId)||usage.inputTokens>inputBound||usage.outputTokens>outputBound||!positive(finalMs)||finalMs<at)return;
     const measured=amount(usage.inputTokens,usage.outputTokens);
     if(!positive(measured)||measured>units)return;
-    try{
-     await db.prepare(`INSERT INTO dana_review_meter_outcome
-       (request_id,invoice_id,owner_id,provider,receipt_id,kind,units,final_ms)
-       VALUES(?,?,?,?,?,'measured',?,?)`).bind(requestId,lotId,userId,provider,usage.requestId,measured,finalMs).run();
-    }catch{
-     // Unknown/duplicate receipts preserve the original reservation.
-    }
+    await record('measured',usage.requestId,measured,finalMs);
    };
+   return Object.freeze({
+    markDispatched(){
+     if(released)throw Error('commercial reservation released');
+     dispatched=true;
+    },
+    complete,
+    async releaseUndispatched(){
+     if(dispatched||released)return;
+     released=true;
+     const finalMs=clock();
+     if(positive(finalMs)&&finalMs>=at)await record('verified_no_charge','not-dispatched:'+requestId,0,finalMs);
+    }
+   });
   }
  });
 }

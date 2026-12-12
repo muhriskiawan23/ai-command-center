@@ -77,13 +77,14 @@ BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_hold WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'refund hold') END;
  -- Downgrade is queued behind every paid period; active Basic to Pro requires a separate prorated contract.
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms) THEN RAISE(ABORT,'prior refund hold') END;
- SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_settlement o ON o.invoice_id=g.invoice_id JOIN dana_review_settlement n ON n.invoice_id=NEW.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms AND o.sku='basic' AND n.sku='pro') THEN RAISE(ABORT,'cross plan') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM bor_commercial_subscription_terms o JOIN dana_review_settlement n ON n.invoice_id=NEW.invoice_id WHERE o.user_id=NEW.owner_id AND o.ends_ms>NEW.settled_ms AND o.sku='basic' AND n.sku='pro')
+  AND NOT EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'cross plan') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'already granted') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.owner_id=NEW.owner_id AND NEW.grant_units=CASE s.sku WHEN 'basic' THEN 500000 WHEN 'pro' THEN 2000000 WHEN 'topup' THEN 500000 END) THEN RAISE(ABORT,'grant mismatch') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.sku='topup')
   AND (NEW.starts_ms<>NEW.settled_ms OR NEW.ends_ms-NEW.starts_ms<>31536000000) THEN RAISE(ABORT,'bad topup period') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.sku IN ('basic','pro'))
-  AND (NEW.ends_ms-NEW.starts_ms<>2592000000 OR NEW.starts_ms<>max(NEW.settled_ms,COALESCE((SELECT max(g.ends_ms) FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND s.sku IN ('basic','pro')),0))) THEN RAISE(ABORT,'bad period') END;
+  AND (NEW.ends_ms-NEW.starts_ms<>2592000000 OR NEW.starts_ms<>max(NEW.settled_ms,COALESCE((SELECT max(t.ends_ms) FROM bor_commercial_subscription_terms t WHERE t.user_id=NEW.owner_id AND NOT EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id WHERE o.invoice_id=NEW.invoice_id AND q.source_term=t.order_id)),0))) THEN RAISE(ABORT,'bad period') END;
 END;
 CREATE TRIGGER dana_settlement_no_update BEFORE UPDATE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END;
 CREATE TRIGGER dana_settlement_no_delete BEFORE DELETE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END;
@@ -101,7 +102,8 @@ CREATE TABLE dana_review_invoice (
  provider_reference TEXT, store_id TEXT, CHECK((mode='hosted' AND store_id IS NULL) OR (mode='qris' AND store_id IS NOT NULL AND length(store_id) BETWEEN 1 AND 64 AND length(attempt_id)<=25)), UNIQUE(merchant_id,provider_reference),
  CHECK((catalog_version='official-20261209-v1' AND sku='basic' AND price_micro_usd=3990000 AND amount_idr=73381 AND grant_units=500000)
   OR (catalog_version='official-20261209-v1' AND sku='pro' AND price_micro_usd=9990000 AND amount_idr=183727 AND grant_units=2000000)
-  OR (catalog_version='topup-500-20261212-candidate' AND sku='topup' AND price_micro_usd=4490000 AND amount_idr=82576 AND grant_units=500000))
+  OR (catalog_version='topup-500-20261212-candidate' AND sku='topup' AND price_micro_usd=4490000 AND amount_idr=82576 AND grant_units=500000)
+  OR (catalog_version='upgrade-pro-20261212-v1' AND sku='pro' AND price_micro_usd BETWEEN 6000000 AND 9990000 AND amount_idr BETWEEN 110346 AND 183727 AND grant_units=2000000))
 ) STRICT;
 CREATE TRIGGER dana_invoice_insert_guard BEFORE INSERT ON dana_review_invoice BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id OR attempt_id=NEW.attempt_id) THEN RAISE(ABORT,'duplicate invoice') END;
@@ -260,6 +262,11 @@ CREATE TRIGGER dana_meter_hold_guard BEFORE INSERT ON dana_review_meter_hold BEG
  OR EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.held_ms)
  OR EXISTS(SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=NEW.owner_id)
  OR EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_unpaid_closure x ON x.invoice_id=i.invoice_id JOIN dana_production_review_claim k ON k.invoice_id=i.invoice_id WHERE i.owner_id=NEW.owner_id)
+ OR EXISTS(SELECT 1 FROM dana_commercial_term_replacement r WHERE r.prior_invoice=NEW.invoice_id)
+ OR EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id
+    WHERE q.source_term=NEW.invoice_id
+    AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure c WHERE c.invoice_id=o.invoice_id)
+    AND NOT EXISTS(SELECT 1 FROM dana_review_unpaid_closure c WHERE c.invoice_id=o.invoice_id))
  OR EXISTS(SELECT 1 FROM dana_review_meter_hold h LEFT JOIN dana_review_meter_outcome o ON o.request_id=h.request_id WHERE h.invoice_id=NEW.invoice_id AND (h.held_ms>NEW.held_ms OR o.final_ms>NEW.held_ms))
  THEN RAISE(ABORT,'meter hold not eligible') END;
  SELECT CASE WHEN json_extract(NEW.quote_json,'$.provider') IS NOT NEW.provider OR json_extract(NEW.quote_json,'$.model') IS NOT NEW.model OR json_extract(NEW.quote_json,'$.version') IS NOT NEW.rate_version OR json_extract(NEW.quote_json,'$.modality') IS NOT NEW.modality OR json_extract(NEW.quote_json,'$.maxUnitsCost') IS NOT NEW.max_units THEN RAISE(ABORT,'meter quote mismatch') END;
@@ -351,7 +358,7 @@ CREATE TRIGGER dana_invoice_insert_guard BEFORE INSERT ON dana_review_invoice BE
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_invoice i WHERE i.owner_id=NEW.owner_id AND NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=i.invoice_id) AND NOT EXISTS(SELECT 1 FROM dana_review_unpaid_closure x WHERE x.invoice_id=i.invoice_id) AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure x WHERE x.invoice_id=i.invoice_id)) THEN RAISE(ABORT,'unresolved order') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_unpaid_closure x ON x.invoice_id=i.invoice_id JOIN dana_production_review_claim c ON c.invoice_id=i.invoice_id WHERE i.owner_id=NEW.owner_id) THEN RAISE(ABORT,'closed invoice conflict') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.issued_ms) THEN RAISE(ABORT,'prior refund hold') END;
- SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.issued_ms AND s.sku='basic' AND NEW.sku='pro') THEN RAISE(ABORT,'cross plan') END;
+ SELECT CASE WHEN NEW.catalog_version<>'upgrade-pro-20261212-v1' AND EXISTS(SELECT 1 FROM bor_commercial_subscription_terms s WHERE s.user_id=NEW.owner_id AND s.ends_ms>NEW.issued_ms AND s.sku='basic' AND NEW.sku='pro') THEN RAISE(ABORT,'cross plan') END;
 END;
 
 CREATE TABLE dana_review_create_recovery (
@@ -440,11 +447,75 @@ END;
 CREATE TRIGGER dana_commercial_grant_fence BEFORE INSERT ON dana_review_grant BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_commercial_payment_proof p WHERE p.invoice_id=NEW.invoice_id AND p.verified_ms<=NEW.settled_ms) THEN RAISE(ABORT,'commercial grant proof required') END;
 END;
+CREATE TABLE dana_commercial_upgrade_offers (
+ offer_id TEXT PRIMARY KEY NOT NULL, source_term TEXT NOT NULL REFERENCES dana_review_grant(invoice_id),
+ owner_id TEXT NOT NULL, merchant_id TEXT NOT NULL, client_id TEXT NOT NULL,
+ remaining_units INTEGER NOT NULL CHECK(remaining_units BETWEEN 0 AND 500000),
+ amount_idr INTEGER NOT NULL CHECK(amount_idr BETWEEN 110346 AND 183727),
+ price_micro_usd INTEGER NOT NULL CHECK(price_micro_usd BETWEEN 6000000 AND 9990000),
+ quoted_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL CHECK(expires_ms-quoted_ms=120000)
+) STRICT;
+CREATE TABLE dana_commercial_upgrade_orders (
+ invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_invoice(invoice_id) DEFERRABLE INITIALLY DEFERRED,
+ offer_id TEXT NOT NULL UNIQUE REFERENCES dana_commercial_upgrade_offers(offer_id),
+ accepted_ms INTEGER NOT NULL
+) STRICT;
+CREATE TABLE dana_commercial_term_replacement (
+ prior_invoice TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_grant(invoice_id),
+ upgrade_invoice TEXT NOT NULL UNIQUE REFERENCES dana_review_grant(invoice_id),
+ replaced_ms INTEGER NOT NULL
+) STRICT;
+CREATE TRIGGER dana_upgrade_offer_immutable_update BEFORE UPDATE ON dana_commercial_upgrade_offers BEGIN SELECT RAISE(ABORT,'immutable upgrade offer'); END;
+CREATE TRIGGER dana_upgrade_offer_immutable_delete BEFORE DELETE ON dana_commercial_upgrade_offers BEGIN SELECT RAISE(ABORT,'immutable upgrade offer'); END;
+CREATE TRIGGER dana_upgrade_offer_no_replace BEFORE INSERT ON dana_commercial_upgrade_offers
+ WHEN EXISTS(SELECT 1 FROM dana_commercial_upgrade_offers WHERE offer_id=NEW.offer_id) BEGIN SELECT RAISE(ABORT,'immutable upgrade offer'); END;
+CREATE TRIGGER dana_upgrade_order_immutable_update BEFORE UPDATE ON dana_commercial_upgrade_orders BEGIN SELECT RAISE(ABORT,'immutable upgrade order'); END;
+CREATE TRIGGER dana_upgrade_order_immutable_delete BEFORE DELETE ON dana_commercial_upgrade_orders BEGIN SELECT RAISE(ABORT,'immutable upgrade order'); END;
+CREATE TRIGGER dana_upgrade_order_insert_guard BEFORE INSERT ON dana_commercial_upgrade_orders
+ WHEN EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders WHERE invoice_id=NEW.invoice_id OR offer_id=NEW.offer_id)
+ OR EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id) BEGIN SELECT RAISE(ABORT,'immutable upgrade order'); END;
+CREATE TRIGGER dana_term_replacement_no_update BEFORE UPDATE ON dana_commercial_term_replacement BEGIN SELECT RAISE(ABORT,'immutable term replacement'); END;
+CREATE TRIGGER dana_term_replacement_no_delete BEFORE DELETE ON dana_commercial_term_replacement BEGIN SELECT RAISE(ABORT,'immutable term replacement'); END;
+CREATE TRIGGER dana_upgrade_invoice_guard BEFORE INSERT ON dana_review_invoice WHEN NEW.catalog_version='upgrade-pro-20261212-v1' BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id
+  JOIN bor_commercial_subscription_terms t ON t.order_id=q.source_term AND t.user_id=q.owner_id AND t.sku='basic'
+  JOIN dana_review_invoice old ON old.invoice_id=t.order_id
+  JOIN dana_review_meter_balance b ON b.invoice_id=t.order_id AND b.owner_id=t.user_id
+  WHERE o.invoice_id=NEW.invoice_id AND o.accepted_ms=NEW.issued_ms AND NEW.issued_ms>=q.quoted_ms AND NEW.issued_ms<q.expires_ms
+   AND q.owner_id=NEW.owner_id AND q.merchant_id=NEW.merchant_id AND q.client_id=NEW.client_id
+   AND old.merchant_id=q.merchant_id AND old.client_id=q.client_id
+   AND q.amount_idr=NEW.amount_idr AND q.price_micro_usd=NEW.price_micro_usd
+   AND t.starts_ms<=NEW.issued_ms AND NEW.expires_ms<=t.ends_ms
+   AND b.held_units=0 AND b.grant_units-b.spent_units=q.remaining_units
+   AND NOT EXISTS(SELECT 1 FROM bor_commercial_subscription_terms f WHERE f.user_id=t.user_id AND f.starts_ms>NEW.issued_ms)
+   AND NOT EXISTS(SELECT 1 FROM dana_ledger_reversal v JOIN dana_ledger_receipt r ON r.invoice_id=v.invoice_id WHERE r.owner_id=t.user_id)
+ ) THEN RAISE(ABORT,'upgrade offer changed') END;
+END;
+CREATE TRIGGER dana_upgrade_replacement_guard BEFORE INSERT ON dana_commercial_term_replacement BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_commercial_term_replacement WHERE prior_invoice=NEW.prior_invoice OR upgrade_invoice=NEW.upgrade_invoice)
+  OR NOT EXISTS(
+  SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id
+   JOIN dana_review_invoice i ON i.invoice_id=o.invoice_id AND i.catalog_version='upgrade-pro-20261212-v1'
+   JOIN dana_review_grant n ON n.invoice_id=i.invoice_id AND n.owner_id=q.owner_id
+   JOIN dana_review_grant p ON p.invoice_id=q.source_term AND p.owner_id=q.owner_id
+   JOIN dana_commercial_payment_proof proof ON proof.invoice_id=n.invoice_id
+   WHERE o.invoice_id=NEW.upgrade_invoice AND q.source_term=NEW.prior_invoice AND n.starts_ms=n.settled_ms
+    AND n.settled_ms=NEW.replaced_ms AND proof.paid_ms<p.ends_ms
+ ) THEN RAISE(ABORT,'upgrade replacement evidence required') END;
+END;
+CREATE TRIGGER dana_upgrade_replace_after_grant AFTER INSERT ON dana_review_grant
+ WHEN EXISTS(SELECT 1 FROM dana_review_invoice i WHERE i.invoice_id=NEW.invoice_id AND i.catalog_version='upgrade-pro-20261212-v1') BEGIN
+ INSERT INTO dana_commercial_term_replacement
+ SELECT q.source_term,NEW.invoice_id,NEW.settled_ms FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id WHERE o.invoice_id=NEW.invoice_id;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_commercial_term_replacement WHERE upgrade_invoice=NEW.invoice_id) THEN RAISE(ABORT,'upgrade replacement missing') END;
+END;
 -- Canonical commercial subscription projection, not a second mutable grant
 -- ledger. Future periods remain queued and held/reversed terms are frozen.
 CREATE VIEW bor_commercial_credit_lots AS
- SELECT g.invoice_id AS order_id,g.owner_id AS user_id,s.sku,g.starts_ms,g.ends_ms,g.grant_units,g.settled_ms,p.paid_ms
+ SELECT g.invoice_id AS order_id,g.owner_id AS user_id,s.sku,g.starts_ms,min(g.ends_ms,COALESCE(x.replaced_ms,g.ends_ms)) AS ends_ms,g.grant_units,g.settled_ms,p.paid_ms
  FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id AND s.owner_id=g.owner_id
- JOIN dana_commercial_payment_proof p ON p.invoice_id=g.invoice_id JOIN dana_ledger_receipt r ON r.invoice_id=g.invoice_id AND r.owner_id=g.owner_id;
+ JOIN dana_commercial_payment_proof p ON p.invoice_id=g.invoice_id JOIN dana_ledger_receipt r ON r.invoice_id=g.invoice_id AND r.owner_id=g.owner_id
+ LEFT JOIN dana_commercial_term_replacement x ON x.prior_invoice=g.invoice_id;
 CREATE VIEW bor_commercial_subscription_terms AS
  SELECT * FROM bor_commercial_credit_lots WHERE sku IN ('basic','pro');

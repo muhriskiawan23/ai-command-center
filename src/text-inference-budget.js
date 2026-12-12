@@ -74,21 +74,28 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null, 
         let paidMeter;
         try { paidMeter = await commercialMeter?.(); }
         catch { throw new TextInferenceBudgetError("unavailable"); }
+        const paidHold = await paidMeter?.reserve({model,payload,inputBound:bytes+TEMPLATE_ALLOWANCE,outputBound:outputTokens,minimumRates:rates});
+        if (paidMeter && !paidHold) throw new TextInferenceBudgetError("exhausted");
         let total;
         try {
           total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other", identity, trackReceipt);
         } catch {
+          await paidHold?.releaseUndispatched();
           throw new TextInferenceBudgetError("unavailable");
         }
-        if (total === null) throw new TextInferenceBudgetError("exhausted");
+        if (total === null) {
+          await paidHold?.releaseUndispatched();
+          throw new TextInferenceBudgetError("exhausted");
+        }
         // Keep the reservation even if the provider errors. The provider may
         // already have billed the attempt when a timeout or disconnect occurs.
-        if (options?.signal?.aborted) throw options.signal.reason;
-        const finalizePaidUsage = await paidMeter?.reserve({model,payload,inputBound:bytes+TEMPLATE_ALLOWANCE,outputBound:outputTokens,minimumRates:rates});
-        if (paidMeter && !finalizePaidUsage) throw new TextInferenceBudgetError("exhausted");
-        if (options?.signal?.aborted) throw options.signal.reason;
+        if (options?.signal?.aborted) {
+          await paidHold?.releaseUndispatched();
+          throw options.signal.reason;
+        }
+        paidHold?.markDispatched();
         const result = await env.AI.run(model, payload, options);
-        if (finalizePaidUsage) await finalizePaidUsage(result);
+        await paidHold?.complete(result);
         if (trackReceipt && !options?.signal?.aborted && typeof result?.response === "string" && result.response.trim()) {
           await settleMeasuredTextUsage(env, total, result, model, bytes + TEMPLATE_ALLOWANCE, outputTokens, rates);
         }

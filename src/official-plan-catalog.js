@@ -13,10 +13,22 @@ export const BOR_TOPUP_PRICE_CANDIDATE=Object.freeze({
  periodDays:365,providerBudgetUsd:'0.50',saleEnabled:false
 });
 export const topupPurchasesApproved=env=>env.DANA_COMMERCIAL_TOPUP_APPROVED_VERSION===BOR_TOPUP_PRICE_CANDIDATE.version;
+export const BOR_UPGRADE_CATALOG_VERSION='upgrade-pro-20261212-v1';
+export const isProratedDanaUpgrade=invoice=>invoice?.sku==='pro'&&invoice.catalogVersion===BOR_UPGRADE_CATALOG_VERSION;
+export const upgradePurchasesApproved=env=>env.DANA_COMMERCIAL_UPGRADE_APPROVED_VERSION===BOR_UPGRADE_CATALOG_VERSION;
 export function commercialCreditProduct(sku){
  if(sku==='topup')return BOR_TOPUP_PRICE_CANDIDATE;
  const plan=officialPlan(sku);
  return {...plan,version:BOR_OFFICIAL_CATALOG_VERSION};
+}
+export function danaInvoiceMatchesCatalog(invoice){
+ const p=commercialCreditProduct(invoice.sku);
+ if(invoice.grantUnits!==p.credits*1000)return false;
+ if(isProratedDanaUpgrade(invoice)){
+  return Number.isSafeInteger(invoice.priceMicroUsd)&&invoice.priceMicroUsd>=6000000&&invoice.priceMicroUsd<=9990000&&
+   Number.isSafeInteger(invoice.amountIdr)&&invoice.amountIdr>=110346&&invoice.amountIdr<=183727;
+ }
+ return invoice.catalogVersion===p.version&&invoice.amountIdr===Number(p.priceIdr)&&invoice.priceMicroUsd===Number(p.priceUsd.replace('.',''))*10000;
 }
 export function officialPlan(sku){
  if(typeof sku!=='string'||!Object.hasOwn(BOR_OFFICIAL_PLAN_PRICES,sku))throw new TypeError('unknown official subscription');

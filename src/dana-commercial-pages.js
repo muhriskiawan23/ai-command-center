@@ -53,6 +53,11 @@ const checkoutScript = `
  const paymentImage=document.querySelector('#payment-image');
  const statusLink=document.querySelector('#payment-status');
  const button=form.querySelector('button');
+ let upgrade=null;
+ form.addEventListener('change',()=>{
+  upgrade=null;
+  button.textContent='Lanjut ke pembayaran';
+ });
  form.addEventListener('submit',async event=>{
   event.preventDefault();
   button.disabled=true;
@@ -60,9 +65,12 @@ const checkoutScript = `
   feedback.textContent='Menyiapkan pembayaran…';
   try{
    const fields=new FormData(form);
+   if(upgrade&&upgrade.expiresAtMs<=Date.now())upgrade=null;
+   const order={sku:fields.get('sku'),paymentMode:fields.get('paymentMode')};
+   if(upgrade&&order.sku==='pro')order.upgradeOfferId=upgrade.id;
    const response=await fetch('/api/billing/checkout',{
     method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',
-    body:JSON.stringify({sku:fields.get('sku'),paymentMode:fields.get('paymentMode')})
+    body:JSON.stringify(order)
    });
    const data=await response.json();
    if(typeof data.invoiceId==='string'&&/^[a-z0-9]{32}$/.test(data.invoiceId)){
@@ -70,6 +78,16 @@ const checkoutScript = `
    }
    if(!response.ok){
     const amount=new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0});
+    if(data.error==='upgrade_confirmation_required'&&/^[a-f0-9]{32}$/.test(data.upgradeOfferId)&&
+       Number.isSafeInteger(data.estimateIdr)&&Number.isSafeInteger(data.expiresAtMs)){
+     upgrade={id:data.upgradeOfferId,expiresAtMs:data.expiresAtMs};
+     const price=amount.format(data.estimateIdr);
+     feedback.textContent='Total upgrade ke Pro '+price+'. Paket Pro berlaku 30 hari sejak settlement.';
+     button.textContent='Bayar upgrade '+price;
+     return;
+    }
+    upgrade=null;
+    button.textContent='Lanjut ke pembayaran';
     feedback.textContent=data.error==='upgrade_unavailable'&&Number.isSafeInteger(data.estimateIdr)?
      'Estimasi upgrade ke Pro '+amount.format(data.estimateIdr)+'. Pembayaran upgrade belum dibuka.':
      data.error==='upgrade_requires_review'?'Upgrade ke Pro belum bisa dihitung. Periksa status paket atau pembayaran yang sedang berjalan.':

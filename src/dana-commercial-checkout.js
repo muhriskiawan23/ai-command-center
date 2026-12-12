@@ -1,6 +1,6 @@
 import {getDanaCommercialAccountContext,getDanaCommercialContext} from './dana-commercial-notify-runtime.js';
 import {createDanaProductionInvoiceAdapter} from './dana-production-invoice-adapter.js';
-import {commercialCreditProduct,topupPurchasesApproved} from './official-plan-catalog.js';
+import {commercialCreditProduct,topupPurchasesApproved,upgradePurchasesApproved,BOR_UPGRADE_CATALOG_VERSION} from './official-plan-catalog.js';
 import qrcode from 'qrcode-generator';
 import {getDanaCommercialUpgradePreview} from './dana-upgrade-review-quote.js';
 import {danaCommercialCheckoutEnabled} from './dana-commercial-metering.js';
@@ -36,15 +36,19 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   if(parsed.error)return respond(parsed.error.status,{error:'invalid_checkout_body'});
   const body=parsed.body;
   const topupApproved=topupPurchasesApproved(env);
-  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||
+  const upgradeApproved=upgradePurchasesApproved(env);
+  const offerId=body?.upgradeOfferId;
+  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==(offerId===undefined?2:3)||
+     (offerId!==undefined&&(!upgradeApproved||body.sku!=='pro'||typeof offerId!=='string'||!/^[a-f0-9]{32}$/.test(offerId)))||
      !(['basic','pro'].includes(body.sku)||(body.sku==='topup'&&topupApproved))||!['hosted','qris'].includes(body.paymentMode)){
    return respond(400,{error:'invalid_checkout_body'});
   }
 
   const stillAuthorized=async()=>(await getSession(request,env))?.id===owner;
-  if(body.sku==='pro'){
+  if(body.sku==='pro'&&offerId===undefined){
    const account=await getDanaCommercialAccountContext(env);
-   const estimate=await getDanaCommercialUpgradePreview(account,owner,Date.now());
+   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
+   const estimate=await getDanaCommercialUpgradePreview(account,owner,Date.now(),{offer:upgradeApproved});
    if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
    if(estimate)return respond(409,estimate);
   }
@@ -52,10 +56,11 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
   // A commercial quote needs an approved, current server schedule for the
   // exact catalog and channel, including customer tax inside the fixed price.
   const policy=JSON.parse(env.DANA_COMMERCIAL_MARGIN_POLICY??'null');
-  const marginInputs=async({sku,paymentMode})=>{
-   const entry=policy?.channels?.[paymentMode]?.[sku];
+  const marginInputs=async({sku,paymentMode,upgrade=false})=>{
+   const entry=policy?.channels?.[paymentMode]?.[upgrade?'upgradePro':sku];
    const now=Date.now();
-   if((sku==='topup'?policy?.topupCatalogVersion:policy?.catalogVersion)!==commercialCreditProduct(sku).version||
+   if((upgrade?policy?.upgradeCatalogVersion:sku==='topup'?policy?.topupCatalogVersion:policy?.catalogVersion)!==
+      (upgrade?BOR_UPGRADE_CATALOG_VERSION:commercialCreditProduct(sku).version)||
       !Number.isSafeInteger(policy.validUntilMs)||policy.validUntilMs<now+900000||
       !entry||!Number.isSafeInteger(entry.salesTaxIdr)||entry.salesTaxIdr<0||
       !Number.isSafeInteger(entry.otherVariableCostsIdr)||entry.otherVariableCostsIdr<0){
@@ -63,11 +68,11 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
    }
    return {...entry,otherVariableCostsIdr:entry.otherVariableCostsIdr+entry.salesTaxIdr};
   };
-  await marginInputs(body);
+  await marginInputs({...body,upgrade:offerId!==undefined});
   const context=await getDanaCommercialContext(env);
-  const adapter=createDanaProductionInvoiceAdapter({...context,mode:'commercial-authorized-v1',checkoutOrigin:'https://m.dana.id',mcc:'7372',marginInputs,topupApproved,fetchImpl:globalThis.fetch});
+  const adapter=createDanaProductionInvoiceAdapter({...context,mode:'commercial-authorized-v1',checkoutOrigin:'https://m.dana.id',mcc:'7372',marginInputs,topupApproved,upgradeApproved,fetchImpl:globalThis.fetch});
   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
-  const invoice=await adapter.reserve({ownerId:owner,sku:body.sku,paymentMode:body.paymentMode});
+  const invoice=await adapter.reserve({ownerId:owner,sku:body.sku,paymentMode:body.paymentMode,upgradeOfferId:offerId});
   if(invoice.result!=='reserved')return respond(409,{error:'checkout_requires_review'});
   if(!await stillAuthorized())return respond(401,{error:'authentication_required'});
   const checkout=await adapter.dispatch({ownerId:owner,invoiceId:invoice.invoiceId});

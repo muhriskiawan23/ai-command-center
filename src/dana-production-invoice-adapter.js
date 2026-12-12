@@ -2,16 +2,18 @@
 import {createDanaProductionInvoices} from './dana-production-invoice.js';
 import {createDanaProductionCreateTransport} from './dana-production-create-transport.js';
 import {createDanaCommercialQueryTransport,createDanaProductionQueryTransport} from './dana-production-query-transport.js';
-import {previewCommercialTopupQuote,previewOfficialSubscriptionQuote} from './billing-quote-core.js';
+import {previewCommercialTopupQuote,previewCommercialUpgradeQuote,previewOfficialSubscriptionQuote} from './billing-quote-core.js';
+import {readDanaUpgradeOffer} from './dana-upgrade-review-quote.js';
+import {BOR_UPGRADE_CATALOG_VERSION} from './official-plan-catalog.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
 const owner=x=>typeof x==='string'&&/^\d{6,64}$/.test(x);
 const out=(result,fields={})=>Object.freeze({result,...fields,authorization:'not_granted',commercialEntitlement:false,checkoutEnabled:false});
-export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,storeId,clock=Date.now,marginInputs,topupApproved=false,...transportConfig}={}){
+export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,storeId,clock=Date.now,marginInputs,topupApproved=false,upgradeApproved=false,...transportConfig}={}){
  const commercial=mode==='commercial-authorized-v1';
  if((!commercial&&mode!=='isolated-review')||typeof db?.prepare!=='function'||typeof marginInputs!=='function')throw Error('Invoice adapter required');
  // DANA SNAP timestamps have second precision; persist the same time basis.
- const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,topupApproved,clock:()=>Math.floor(clock()/1000)*1000});
- const transport=createDanaProductionCreateTransport({...transportConfig,mode,merchantId,clientId,storeId,topupApproved,clock});
+ const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,topupApproved,upgradeApproved,clock:()=>Math.floor(clock()/1000)*1000});
+ const transport=createDanaProductionCreateTransport({...transportConfig,mode,merchantId,clientId,storeId,topupApproved,upgradeApproved,clock});
  const query=commercial
   ?createDanaCommercialQueryTransport({merchantId,clientId,storeId,channelId:transportConfig.channelId,key:transportConfig.key,clock})
   :createDanaProductionQueryTransport({...transportConfig,mode,merchantId,clientId,storeId,clock,apiOrigin:'https://api.saas.dana.id'});
@@ -19,17 +21,25 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
  const read=(invoiceId,ownerId)=>db.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();
  const writeOk=w=>w?.success===true&&Number.isSafeInteger(w.meta?.changes)&&w.meta.changes>=1;
  const scoped=r=>({provider:'dana',environment:'production',invoiceId:r.invoice_id,ownerId:r.owner_id,merchantId:r.merchant_id,clientId:r.client_id,mode:r.mode,storeId:r.store_id,attemptId:r.attempt_id,sku:r.sku,catalogVersion:r.catalog_version,amountIdr:r.amount_idr,priceMicroUsd:r.price_micro_usd,grantUnits:r.grant_units,issuedMs:r.issued_ms,expiresMs:r.expires_ms,providerReference:r.provider_reference});
- async function margin(sku,paymentMode,issuedAtMs,expiresAtMs){
+ async function margin(sku,paymentMode,issuedAtMs,expiresAtMs,upgradeAmount){
   if(sku==='topup'&&(!commercial||topupApproved!==true))return false;
-  const inputs=await marginInputs({sku,paymentMode});
-  const preview=sku==='topup'?previewCommercialTopupQuote:previewOfficialSubscriptionQuote;
-  const q=preview({...inputs,sku,issuedAtMs,expiresAtMs});
+  if(upgradeAmount!==undefined&&(!commercial||upgradeApproved!==true))return false;
+  const inputs=await marginInputs({sku,paymentMode,upgrade:upgradeAmount!==undefined});
+  const preview=upgradeAmount!==undefined?previewCommercialUpgradeQuote:sku==='topup'?previewCommercialTopupQuote:previewOfficialSubscriptionQuote;
+  const q=preview({...inputs,sku,issuedAtMs,expiresAtMs},upgradeAmount);
   return q.passesMarginScreen===true;
  }
  return Object.freeze({
- async reserve({ownerId,sku,paymentMode}={}){
+ async reserve({ownerId,sku,paymentMode,upgradeOfferId}={}){
   try{if(!owner(ownerId)||!['hosted','qris'].includes(paymentMode))return out('review_required');
-   const now=clock();if(!await margin(sku,paymentMode,now,now+900000))return out('review_required');
+   const now=clock();
+   let offer=null;
+   if(upgradeOfferId!==undefined){
+    if(sku!=='pro'||!commercial||upgradeApproved!==true||!id(upgradeOfferId))return out('review_required');
+    offer=await readDanaUpgradeOffer({db,merchantId,clientId},ownerId,upgradeOfferId,now);
+    if(!offer)return out('review_required');
+   }
+   if(!await margin(sku,paymentMode,now,now+900000,offer?.amount_idr))return out('review_required');
    // Only the fresh tracked schema can establish that no request was sent.
    // A claimed attempt, even after expiry, must await provider reconciliation.
    const cutoff=clock();if(!Number.isSafeInteger(cutoff)||cutoff<0)return out('review_required');
@@ -41,7 +51,7 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
     AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure c WHERE c.invoice_id=i.invoice_id)
     AND NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=i.invoice_id)`).bind(cutoff,ownerId,merchantId,clientId,cutoff).run();
    if(close?.success!==true||!Number.isSafeInteger(close.meta?.changes)||close.meta.changes<0)return out('review_required');
-   const i=await invoices.create({ownerId,sku,paymentMode});const r=await read(i.invoiceId,ownerId);
+   const i=await invoices.create({ownerId,sku,paymentMode,upgradeOfferId});const r=await read(i.invoiceId,ownerId);
    if(!r||r.attempt_id!==i.attemptId||r.amount_idr!==i.amountIdr||r.expires_ms!==i.expiresMs)return out('review_required');
    return out('reserved',{invoiceId:i.invoiceId,amountIdr:i.amountIdr,expiresMs:i.expiresMs});
   }catch{return out('review_required');}
@@ -53,7 +63,8 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
    const r=await read(invoiceId,ownerId);if(!r)return out('review_required');
    const prior=await db.prepare('SELECT * FROM dana_review_create_dispatch WHERE invoice_id=?').bind(invoiceId).first();
    if(prior)return out('reconciliation_required');
-   if(r.provider_reference!==null||!await margin(r.sku,r.mode,r.issued_ms,r.expires_ms))return out('review_required');
+   const upgradeAmount=r.catalog_version===BOR_UPGRADE_CATALOG_VERSION?r.amount_idr:undefined;
+   if(r.provider_reference!==null||!await margin(r.sku,r.mode,r.issued_ms,r.expires_ms,upgradeAmount))return out('review_required');
    const externalId=crypto.randomUUID().replaceAll('-',''),prepared=await transport.prepare({invoice:scoped(r),externalId});
    const w=await db.prepare('INSERT INTO dana_review_create_dispatch VALUES(?,?,?,?,?,?,?)').bind(invoiceId,ownerId,merchantId,clientId,externalId,prepared.requestSha256,prepared.issuedMs).run();
    if(!writeOk(w))return out('review_required');

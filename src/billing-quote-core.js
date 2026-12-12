@@ -50,6 +50,12 @@ export function previewCommercialTopupQuote(inputs){
  return previewWithCatalog({...inputs,sku:'topup',topupPriceUsd:pack.priceUsd,proposedCredits:pack.credits,
   proposedTariffVersion:pack.version,providerBudgetUsd:'1.00'},BOR_OFFICIAL_PLAN_PRICES,BigInt(pack.priceIdr));
 }
+export function previewCommercialUpgradeQuote(inputs,amountIdr){
+ const plan=officialPlan('pro');
+ if(!Number.isSafeInteger(amountIdr)||amountIdr<110346||amountIdr>Number(plan.priceIdr))throw TypeError('invalid upgrade amount');
+ return previewWithCatalog({...inputs,sku:'pro',proposedCredits:plan.credits,proposedTariffVersion:BOR_OFFICIAL_CATALOG_VERSION,
+  providerBudgetUsd:'4.00'},BOR_OFFICIAL_PLAN_PRICES,BigInt(amountIdr));
+}
 function previewWithCatalog({
   sku,topupPriceUsd,proposedCredits,proposedTariffVersion,
   fxIdrPerUsd,fxSource,issuedAtMs,expiresAtMs,

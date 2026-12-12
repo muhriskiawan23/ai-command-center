@@ -1,6 +1,6 @@
 // Signed Create Order for isolated review and server-authorized commercial checkout.
 import {signDanaSnap,strictMinify} from './dana-snap-signature.js';
-import {commercialCreditProduct} from './official-plan-catalog.js';
+import {danaInvoiceMatchesCatalog,isProratedDanaUpgrade} from './official-plan-catalog.js';
 const origin='https://app.getborai.com',api='https://api.saas.dana.id';
 const paths=Object.freeze({hosted:'/payment-gateway/v1.0/debit/payment-host-to-host.htm',qris:'/v1.0/qr/qr-mpm-generate.htm'});
 const id=(x,n)=>typeof x==='string'&&x.length>=1&&x.length<=n&&/^[A-Za-z0-9._-]+$/.test(x);
@@ -18,7 +18,7 @@ async function readResponse(r){
  const bytes=new Uint8Array(total);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.length;}
  return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)).parsed;
 }
-export function createDanaProductionCreateTransport({mode,merchantId,clientId,channelId,storeId,mcc,checkoutOrigin,key,fetchImpl,topupApproved=false,clock=Date.now}={}){
+export function createDanaProductionCreateTransport({mode,merchantId,clientId,channelId,storeId,mcc,checkoutOrigin,key,fetchImpl,topupApproved=false,upgradeApproved=false,clock=Date.now}={}){
  const commercial=mode==='commercial-authorized-v1';
  if((commercial?(fetchImpl!==globalThis.fetch||checkoutOrigin!=='https://m.dana.id'):mode!=='isolated-review')||!id(merchantId,64)||!id(clientId,36)||!id(channelId,5)||mcc!=='7372'||typeof fetchImpl!=='function'||typeof clock!=='function')throw Error('Isolated create transport required');
  const checkout=new URL(checkoutOrigin);if(checkout.protocol!=='https:'||checkout.origin!==checkoutOrigin)throw Error('Invalid checkout origin');
@@ -27,7 +27,8 @@ export function createDanaProductionCreateTransport({mode,merchantId,clientId,ch
  async prepare({invoice,externalId}={}){
   const i=structuredClone(invoice),now=clock();check(i?.provider==='dana'&&i.environment==='production'&&i.merchantId===merchantId&&i.clientId===clientId&&i.providerReference===null&&id(i.invoiceId,64)&&/^\d{6,64}$/.test(i.ownerId)&&Object.hasOwn(paths,i.mode)&&id(i.attemptId,i.mode==='qris'?25:64)&&id(externalId,36)&&validTime(now)&&validTime(i.issuedMs)&&validTime(i.expiresMs)&&i.expiresMs-i.issuedMs===900000&&now>=i.issuedMs&&Math.floor(now/1000)<Math.floor(i.expiresMs/1000));
   check(i.sku!=='topup'||(commercial&&topupApproved===true));
-  const p=commercialCreditProduct(i.sku);check(i.catalogVersion===p.version&&i.amountIdr===Number(p.priceIdr)&&i.grantUnits===p.credits*1000&&i.priceMicroUsd===Number(p.priceUsd.replace('.',''))*10000);
+  check(!isProratedDanaUpgrade(i)||(commercial&&upgradeApproved===true));
+  check(danaInvoiceMatchesCatalog(i));
   const amount={value:i.amountIdr+'.00',currency:'IDR'},expiry=stamp(i.expiresMs),path=paths[i.mode];
   const payload={partnerReferenceNo:i.attemptId,merchantId,amount};
   const envInfo={sourcePlatform:'IPG',terminalType:'SYSTEM',orderTerminalType:'WEB'};

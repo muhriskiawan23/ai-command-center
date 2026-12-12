@@ -17,7 +17,7 @@ export function quoteDanaUpgradeReview({mode,term,nowMs,remainingBasicUnits,hasF
 
 // Read one coherent, owner-scoped snapshot of the canonical settled term.
 // No quote can be accepted until term replacement and payment are atomic.
-export async function getDanaCommercialUpgradePreview({db,merchantId,clientId},userId,nowMs){
+export async function getDanaCommercialUpgradePreview({db,merchantId,clientId},userId,nowMs,{offer=false}={}){
  const row=await db.prepare(`SELECT t.order_id,t.sku,t.starts_ms,t.ends_ms,t.settled_ms,
   i.price_micro_usd,b.grant_units-b.spent_units-b.held_units AS remaining,b.held_units,
   EXISTS(SELECT 1 FROM bor_commercial_subscription_terms f WHERE f.user_id=t.user_id AND f.starts_ms>?2) AS future_term,
@@ -41,7 +41,20 @@ export async function getDanaCommercialUpgradePreview({db,merchantId,clientId},u
   nowMs,remainingBasicUnits:row.remaining,hasFuturePaidTerm:row.future_term!==0,hasUnresolvedOrder:row.pending_invoice!==0,
   hasUsageHolds:row.held_units!==0,refundHold:row.held!==0,fxIdrPerUsd:Number(BOR_OFFICIAL_LIST_FX)
  });
- return Object.freeze(preview.result==='upgrade_preview'
-  ?{error:'upgrade_unavailable',estimateIdr:preview.chargeIdr,currency:'IDR'}
-  :{error:'upgrade_requires_review'});
+ if(preview.result!=='upgrade_preview')return Object.freeze({error:'upgrade_requires_review'});
+ if(!offer||nowMs+1020000>row.ends_ms)return Object.freeze({error:'upgrade_unavailable',estimateIdr:preview.chargeIdr,currency:'IDR'});
+ const quotedMs=Math.floor(nowMs/1000)*1000;
+ const offerId=crypto.randomUUID().replaceAll('-',''),expiresAtMs=quotedMs+120000;
+ const write=await db.prepare('INSERT INTO dana_commercial_upgrade_offers VALUES(?,?,?,?,?,?,?,?,?,?)').bind(
+  offerId,row.order_id,userId,merchantId,clientId,row.remaining,preview.chargeIdr,preview.chargeUsdCents*10000,quotedMs,expiresAtMs
+ ).run();
+ if(write?.success!==true||write.meta?.changes!==1)throw Error('upgrade quote not reserved');
+ return Object.freeze({error:'upgrade_confirmation_required',estimateIdr:preview.chargeIdr,currency:'IDR',upgradeOfferId:offerId,expiresAtMs});
+}
+
+export async function readDanaUpgradeOffer({db,merchantId,clientId},userId,offerId,at){
+ return db.prepare(`SELECT offer_id,amount_idr,price_micro_usd FROM dana_commercial_upgrade_offers q
+  WHERE q.offer_id=? AND q.owner_id=? AND q.merchant_id=? AND q.client_id=? AND q.quoted_ms<=? AND q.expires_ms>?
+  AND NOT EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders o WHERE o.offer_id=q.offer_id)`)
+  .bind(offerId,userId,merchantId,clientId,at,at).first();
 }

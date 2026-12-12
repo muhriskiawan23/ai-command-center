@@ -7,7 +7,7 @@ import {createDanaCommercialSettlementEngine,handleDanaCommercialNotify} from '.
 import {handleDanaCommercialCheckout} from '../src/dana-commercial-checkout.js';
 import {handleDanaCommercialPages} from '../src/dana-commercial-pages.js';
 import {getDanaCommercialTextMeter} from '../src/dana-commercial-metering.js';
-import {BOR_OFFICIAL_CATALOG_VERSION,BOR_TOPUP_PRICE_CANDIDATE} from '../src/official-plan-catalog.js';
+import {BOR_OFFICIAL_CATALOG_VERSION,BOR_TOPUP_PRICE_CANDIDATE,BOR_UPGRADE_CATALOG_VERSION} from '../src/official-plan-catalog.js';
 import {importDanaProviderPublicKey} from '../src/dana-production-notify-signature.js';
 import {createDanaProductionInvoiceAdapter} from '../src/dana-production-invoice-adapter.js';
 const schema=readFileSync(new URL('../commercial/billing/migrations/0001_dana_commercial.sql',import.meta.url),'utf8');
@@ -102,7 +102,8 @@ test('commercial callback handler refuses absent activation flag and alias datab
 
 test('session checkout, pinned transport and signed webhook share the same commercial invoice',async t=>{
  const s=setup(t);
- t.mock.method(Date,'now',()=>start);
+ let wall=start;
+ t.mock.method(Date,'now',()=>wall);
  const calls=[];
  t.mock.method(globalThis,'fetch',async(url,req)=>{
   const u=new URL(url),body=JSON.parse(req.body);
@@ -114,14 +115,15 @@ test('session checkout, pinned transport and signed webhook share the same comme
   const creating=u.pathname.endsWith('payment-host-to-host.htm');
   const creatingQr=u.pathname.endsWith('qr-mpm-generate.htm');
   const isTopup=body.amount.value==='82576.00';
-  if(creating)assert.deepEqual(body.amount,{value:isTopup?'82576.00':'73381.00',currency:'IDR'});
+  const isUpgrade=body.additionalInfo?.order?.orderTitle==='BOR AI pro';
+  if(creating&&!isUpgrade)assert.deepEqual(body.amount,{value:isTopup?'82576.00':'73381.00',currency:'IDR'});
   const response=creatingQr?{
    responseCode:'2004700',partnerReferenceNo:body.partnerReferenceNo,referenceNo:'provider-qr-verified',storeId,qrContent:'test-only-interoperable-qr-payload'
   }:creating?{
-   responseCode:'2005400',partnerReferenceNo:body.partnerReferenceNo,referenceNo:isTopup?'provider-topup-verified':'provider-verified',webRedirectUrl:'https://m.dana.id/pay'
+   responseCode:'2005400',partnerReferenceNo:body.partnerReferenceNo,referenceNo:isTopup?'provider-topup-verified':isUpgrade?'provider-upgrade-verified':'provider-verified',webRedirectUrl:'https://m.dana.id/pay'
   }:{
    responseCode:'2005500',originalPartnerReferenceNo:body.originalPartnerReferenceNo,originalReferenceNo:body.originalReferenceNo,
-   serviceCode:'54',transAmount:body.amount,merchantId,latestTransactionStatus:'00',paidTime:stamp(start)
+   serviceCode:'54',transAmount:body.amount,merchantId,latestTransactionStatus:'00',paidTime:stamp(wall)
   };
   const r=new Response(JSON.stringify(response),{headers:{'content-type':'application/json','x-timestamp':req.headers['X-TIMESTAMP']}});
   Object.defineProperty(r,'url',{value:url});
@@ -136,7 +138,8 @@ test('session checkout, pinned transport and signed webhook share the same comme
   DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,DANA_PRODUCTION_CHANNEL_ID:'95221',
   DANA_PRODUCTION_STORE_ID:storeId,
   DANA_PRODUCTION_PRIVATE_KEY:keys.privateKey.export({type:'pkcs8',format:'pem'}),DANA_PRODUCTION_PROVIDER_PUBLIC_KEY:keys.publicKey.export({type:'spki',format:'pem'}),
-  DANA_COMMERCIAL_MARGIN_POLICY:JSON.stringify({catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,topupCatalogVersion:BOR_TOPUP_PRICE_CANDIDATE.version,validUntilMs:start+3600000,channels:{hosted:{basic:margin,topup:margin},qris:{basic:margin}}}),
+  DANA_COMMERCIAL_MARGIN_POLICY:JSON.stringify({catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,topupCatalogVersion:BOR_TOPUP_PRICE_CANDIDATE.version,
+   upgradeCatalogVersion:BOR_UPGRADE_CATALOG_VERSION,validUntilMs:start+3600000,channels:{hosted:{basic:margin,topup:margin,upgradePro:margin},qris:{basic:margin}}}),
   CHAT_LIMITER:{limit:async()=>({success:true})}
  };
  let authenticatedOwner=owner;
@@ -218,6 +221,41 @@ test('session checkout, pinned transport and signed webhook share the same comme
  assert.match(await (await page('/checkout/return?invoice='+topupInvoice.invoice_id)).text(),/365 hari/);
  assert.notEqual(await getDanaCommercialTextMeter(env,'333333',()=>start),null);
  assert.equal(await getDanaCommercialTextMeter(env,'333333',()=>lot.ends_ms),null);
+
+ // The actual charged amount comes from an accepted server quote. A signed
+ // outcome changes the effective term and the grant in the same D1 batch.
+ authenticatedOwner=owner;
+ wall+=60000;
+ s.advance(60000);
+ const canUpgrade={DANA_COMMERCIAL_UPGRADE_APPROVED_VERSION:BOR_UPGRADE_CATALOG_VERSION};
+ const pro={sku:'pro',paymentMode:'hosted'};
+ const offered=await checkout(pro,undefined,canUpgrade);
+ const offer=await offered.json();
+ assert.equal(offered.status,409);
+ assert.equal(offer.error,'upgrade_confirmation_required');
+ const approve={...pro,upgradeOfferId:offer.upgradeOfferId};
+ authenticatedOwner='333333';
+ assert.equal((await checkout(approve,undefined,canUpgrade)).status,409);
+ authenticatedOwner=owner;
+ const priced=await checkout(approve,undefined,canUpgrade);
+ assert.equal(priced.status,201);
+ const proOrder=await priced.json();
+ assert.equal(proOrder.priceIdr,offer.estimateIdr);
+ const provisional=await getDanaCommercialTextMeter(env,owner,()=>wall);
+ const textBudget={model:'@cf/openai/gpt-oss-20b',inputBound:100,outputBound:100,
+  minimumRates:[350000n,750000n],payload:{messages:[{role:'user',content:'Upgrade pending'}]}};
+ assert.equal(await provisional.reserve(textBudget),null);
+ const upgradeInvoice=s.raw.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=?').get(proOrder.invoiceId);
+ assert.equal(await handleDanaCommercialNotify(s.request(upgradeInvoice,{amount:{value:'1.00',currency:'IDR'}}),env).then(r=>r.status),500);
+ assert.equal(s.count('dana_commercial_term_replacement'),0);
+ wall+=1000;
+ s.advance(1000);
+ assert.equal((await handleDanaCommercialNotify(s.request(upgradeInvoice),env)).status,200);
+ assert.equal((await handleDanaCommercialNotify(s.request(upgradeInvoice),env)).status,200);
+ const terms=s.raw.prepare('SELECT sku,starts_ms,ends_ms FROM bor_commercial_subscription_terms WHERE user_id=? ORDER BY starts_ms').all(owner).map(row=>({...row}));
+ assert.deepEqual(terms,[{sku:'basic',starts_ms:start,ends_ms:wall},{sku:'pro',starts_ms:wall,ends_ms:wall+30*86400000}]);
+ assert.equal(s.count('dana_commercial_term_replacement'),1);
+ assert.equal((await checkout(approve,undefined,canUpgrade)).status,409);
 });
 
 test('meter charges only authenticated bounded usage against the settled plan and retains ambiguous holds',async t=>{
@@ -236,14 +274,20 @@ test('meter charges only authenticated bounded usage against the settled plan an
  const args={model,inputBound:100,outputBound:200,minimumRates:[350000n,750000n],payload:{messages:[{role:'user',content:'Test'}]}};
  assert.equal(await meter.reserve({...args,payload:{...args.payload,stream:true}}),null);
  assert.equal(await meter.reserve({...args,minimumRates:[400000n,750000n]}),null);
- const settle=await meter.reserve(args);
- assert.equal(typeof settle,'function');
- await settle({model,id:'measured-receipt',usage:{prompt_tokens:50,completion_tokens:30,total_tokens:80}});
- await settle({model,id:'measured-receipt',usage:{prompt_tokens:50,completion_tokens:30,total_tokens:80}});
+ const settled=await meter.reserve(args);
+ assert.equal(typeof settled?.complete,'function');
+ settled.markDispatched();
+ await settled.complete({model,id:'measured-receipt',usage:{prompt_tokens:50,completion_tokens:30,total_tokens:80}});
+ await settled.complete({model,id:'measured-receipt',usage:{prompt_tokens:50,completion_tokens:30,total_tokens:80}});
  const unknown=await meter.reserve(args);
- await unknown({model,id:'unmeasured-receipt',usage:{prompt_tokens:101,completion_tokens:30,total_tokens:131}});
+ unknown.markDispatched();
+ await unknown.complete({model,id:'unmeasured-receipt',usage:{prompt_tokens:101,completion_tokens:30,total_tokens:131}});
+ await unknown.releaseUndispatched();
+ const denied=await meter.reserve(args);
+ await denied.releaseUndispatched();
+ assert.throws(()=>denied.markDispatched(),/reservation released/);
  const balance=s.raw.prepare('SELECT * FROM dana_review_meter_balance').get();
  assert.equal(balance.spent_units,40);
  assert.equal(balance.held_units,185);
- assert.equal(s.count('dana_review_meter_outcome'),1);
+ assert.equal(s.count('dana_review_meter_outcome'),2);
 });
