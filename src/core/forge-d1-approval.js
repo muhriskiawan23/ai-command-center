@@ -15,7 +15,7 @@ const taskWhere='user_id=? AND workspace_id=? AND task_id=?';
 
 // Call from the authenticated owner confirmation handler. The artifact and
 // GitHub identity are independently supplied by trusted server adapters.
-export function createD1ForgeApprovalWriter(db,{loadReviewedArtifact,verifyRepositoryIdentity,now=Date.now}={}){
+export function createD1ForgeApprovalWriter(db,{loadReviewedArtifact,verifyRepositoryIdentity,prepareDispatch,now=Date.now}={}){
  if(typeof loadReviewedArtifact!=='function'||typeof verifyRepositoryIdentity!=='function'||typeof now!=='function')throw Error('forge_approval_writer_unconfigured');
  const withSession=createAutomationSessionWriteBoundary(db,{now:()=>Math.floor(now()/1000)});
  return async (request,input)=>{
@@ -57,6 +57,7 @@ export function createD1ForgeApprovalWriter(db,{loadReviewedArtifact,verifyRepos
    const existsArtifact=`EXISTS(SELECT 1 FROM core_artifact_versions v JOIN core_artifacts a ON a.user_id=v.user_id AND a.workspace_id=v.workspace_id
      AND a.id=v.artifact_id AND a.task_id=v.producer_task_id AND a.kind='code'
      WHERE v.user_id=? AND v.workspace_id=? AND v.artifact_id=? AND v.version=? AND v.digest=?)`;
+   const dispatch=prepareDispatch?.(sessionDb,{request,principal,binding,issued,expires});
    await sessionDb.batch([
     guard(sessionDb,'EXISTS(SELECT 1 FROM core_task_journals WHERE '+taskWhere+' AND revision=?) AND '+existsArtifact,
       ...keys,expectedRevision,scope.userId,workspaceId,artifact.id,artifact.version,intent.patchDigest),
@@ -65,9 +66,10 @@ export function createD1ForgeApprovalWriter(db,{loadReviewedArtifact,verifyRepos
     event(final.revision,admissionRef,start),
     prepare('INSERT INTO core_forge_draft_admissions(user_id,workspace_id,task_id,run_id,start_revision,admission_json) VALUES(?,?,?,?,?,?)',...keys,runId,final.revision,encoded),
     prepare('UPDATE core_task_journals SET revision=? WHERE '+taskWhere+' AND revision=?',final.revision,...keys,expectedRevision),
+    ...(dispatch?[dispatch.statement]:[]),
     guard(sessionDb,'EXISTS(SELECT 1 FROM core_task_journals WHERE '+taskWhere+' AND revision=?) AND unixepoch()*1000<?',...keys,final.revision,expires)
    ]);
-   return Object.freeze({binding:Object.freeze(binding),expiresAt:expires});
+   return Object.freeze({binding:Object.freeze(binding),expiresAt:expires,...(dispatch?{ticket:dispatch.ticket}:{})});
   });
  };
 }
