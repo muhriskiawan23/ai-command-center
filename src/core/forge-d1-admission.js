@@ -11,8 +11,8 @@ const same=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.ke
 
 // The caller must resolve an independently authenticated lab session to a
 // current BOR Core owner session; the artifact reader must enforce maxBytes.
-export function createD1ForgeAdmissionVerifier(db,{authenticateSession,readArtifactBytes,now=Date.now}={}){
- if(typeof db?.batch!=='function'||typeof authenticateSession!=='function'||typeof readArtifactBytes!=='function'||typeof now!=='function')throw Error('forge_admission_verifier_not_configured');
+export function createD1ForgeAdmissionVerifier(db,{authenticateSession,readArtifactBytes,requireSealedPatch=false,now=Date.now}={}){
+ if(typeof db?.batch!=='function'||typeof authenticateSession!=='function'||typeof readArtifactBytes!=='function'||typeof now!=='function'||typeof requireSealedPatch!=='boolean')throw Error('forge_admission_verifier_not_configured');
  return async (input,session)=>{
   try{
    if(!input||Object.keys(input).length!==fields.length||!fields.every(key=>Object.hasOwn(input,key)))return false;
@@ -36,7 +36,16 @@ export function createD1ForgeAdmissionVerifier(db,{authenticateSession,readArtif
     const admission=db.prepare(`SELECT d.start_revision,d.finish_revision,d.admission_json,a.issued_at,a.expires_at,a.consumed_at,a.proposal_digest
       FROM core_forge_draft_admissions d JOIN core_action_approvals a ON a.user_id=d.user_id AND a.workspace_id=d.workspace_id AND a.task_id=d.task_id AND a.approval_id=?
       WHERE d.user_id=? AND d.workspace_id=? AND d.task_id=? AND d.run_id=?`).bind(approvalRef,userId,workspaceId,taskId,runId);
-    const artifact=db.prepare(`SELECT v.artifact_id,v.version,v.producer_task_id,v.producer_revision,e.event_json
+    // Hosted retries may seal another version of the same immutable reviewed
+    // bytes. Resolve the exact task/step/revision/base, never just a digest.
+    const artifact=requireSealedPatch?db.prepare(`SELECT v.artifact_id,v.version,v.producer_task_id,v.producer_revision,e.event_json
+      FROM core_forge_reviewed_patches p
+      JOIN core_forge_draft_admissions d ON d.user_id=p.user_id AND d.workspace_id=p.workspace_id AND d.task_id=p.task_id AND d.start_revision=p.expected_revision+2
+      JOIN core_artifact_versions v ON v.user_id=p.user_id AND v.workspace_id=p.workspace_id AND v.artifact_id=p.artifact_id AND v.version=p.artifact_version AND v.digest=p.digest
+      JOIN core_artifacts a ON a.user_id=v.user_id AND a.workspace_id=v.workspace_id AND a.id=v.artifact_id AND a.task_id=v.producer_task_id AND a.kind='code'
+      JOIN core_task_events e ON e.user_id=v.user_id AND e.workspace_id=v.workspace_id AND e.task_id=v.producer_task_id AND e.revision=v.producer_revision
+      WHERE p.user_id=? AND p.workspace_id=? AND p.task_id=? AND p.step_id=? AND p.digest=? AND p.base_sha=? AND d.run_id=? LIMIT 2`).bind(userId,workspaceId,taskId,stepId,patchDigest,binding.baseSha,runId):
+      db.prepare(`SELECT v.artifact_id,v.version,v.producer_task_id,v.producer_revision,e.event_json
       FROM core_artifact_versions v JOIN core_artifacts a ON a.user_id=v.user_id AND a.workspace_id=v.workspace_id AND a.id=v.artifact_id AND a.task_id=v.producer_task_id AND a.kind='code'
       JOIN core_task_events e ON e.user_id=v.user_id AND e.workspace_id=v.workspace_id AND e.task_id=v.producer_task_id AND e.revision=v.producer_revision
       WHERE v.user_id=? AND v.workspace_id=? AND v.digest=? LIMIT 2`).bind(userId,workspaceId,patchDigest);
