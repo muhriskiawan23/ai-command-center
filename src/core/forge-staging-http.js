@@ -149,7 +149,7 @@ export async function handleForgeStaging(request,env){
      const proof=await identity({subjectId:current.user_id},binding);
      return proof.verified===true?{...proof,sessionRef:live.session_ref}:null;
     },
-    readArtifactBytes:store.readArtifactBytes
+    readArtifactBytes:store.readArtifactBytes,requireSealedPatch:true
    });
    if(!await verifier(binding,session))return reject(403);
    if(x.op==='verify')return json({verified:true,sessionRef:live.session_ref,expiresAt:live.expires_at},200);
