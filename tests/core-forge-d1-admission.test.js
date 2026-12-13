@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {createD1ForgeAdmissionVerifier,createPrivateD1ForgeAdmissionService} from '../src/core/forge-d1-admission.js';
+import {createD1ForgeApprovalWriter} from '../src/core/forge-d1-approval.js';
+import {createD1ForgeReviewedPatchStore} from '../src/core/forge-d1-reviewed-patches.js';
 import {draftProposal} from '../src/core/forge-draft-proposal.js';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -13,7 +15,7 @@ function fixture(t){
  const sqlite=new DatabaseSync(':memory:');
  t.after(()=>sqlite.close());
  sqlite.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('owner');");
- for(const path of ['evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-artifact-handoff.sql','staging/core-forge-approvals.sql']){
+ for(const path of ['evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-artifact-handoff.sql','staging/core-forge-approvals.sql','staging/core-forge-reviewed-patches.sql']){
   sqlite.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
  }
  sqlite.exec(`INSERT INTO core_workspaces VALUES('work','owner','Workspace',1);
@@ -91,4 +93,77 @@ test('private endpoint accepts only the bound admission and current session',asy
  assert.equal((await service.fetch(request(f.session))).status,204);
  assert.equal((await service.fetch(request({...f.session,githubUserId:'123'}))).status,403);
  assert.equal((await service.fetch(request(f.session,'https://project.example/forge/admission'))).status,404);
+});
+
+async function writerFixture(t){
+ const f=fixture(t);
+ f.sqlite.exec("DELETE FROM core_forge_draft_admissions; DELETE FROM core_action_approvals; DELETE FROM core_task_events WHERE task_id='target' AND revision>1; UPDATE core_task_journals SET revision=1 WHERE task_id='target'; CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL);");
+ const issued=Date.now(),seconds=Math.floor(issued/1000),token='a'.repeat(43);
+ f.sqlite.prepare("INSERT INTO sessions VALUES(?,'owner',?,?)").run(hash(token),seconds-1,seconds+300);
+ const db={
+  prepare(sql){return {bind(...args){return {
+   first:async()=>f.sqlite.prepare(sql).get(...args),
+   all:async()=>({success:true,results:f.sqlite.prepare(sql).all(...args)}),
+   run:()=>{const s=f.sqlite.prepare(sql); if(sql.startsWith('SELECT'))return {success:true,results:s.all(...args)};const result=s.run(...args.map(v=>v instanceof ArrayBuffer?new Uint8Array(v):v));return {success:true,meta:{changes:Number(result.changes)}};}
+  };}};},
+  async batch(stmts){
+   f.sqlite.exec('BEGIN IMMEDIATE');
+   try{const result=stmts.map(s=>s.run());f.sqlite.exec('COMMIT');return result;}
+   catch(error){f.sqlite.exec('ROLLBACK');throw error;}
+  }
+ };
+ const req=()=>new Request('https://core.example.test/api/forge/approve',{method:'POST',headers:{Origin:'https://core.example.test',Cookie:'__Host-borai_session='+token}});
+ const options={
+  now:()=>issued,
+  loadReviewedArtifact:async()=>({artifactId:'code-id',version:1,baseSha:f.binding.baseSha,digest:f.binding.patchDigest,reviewed:true,bytes:contents}),
+  verifyRepositoryIdentity:async (p,intent)=>({...intent,verified:true,userId:p.subjectId})
+ };
+ const input={workspaceId:'work',taskId:'target',stepId:'draft',expectedRevision:1,actionDigest:f.binding.actionDigest,confirmation:'approve'};
+ return {...f,db,req,input,writerOptions:options};
+}
+
+test('D1 owner confirmation records the consumed approval and exact admission atomically',async t=>{
+ const f=await writerFixture(t);
+ const writer=createD1ForgeApprovalWriter(f.db,f.writerOptions);
+ const result=await writer(f.req(),f.input);
+ assert.equal(result.binding.actionDigest,f.input.actionDigest);
+ assert.equal(f.sqlite.prepare('SELECT start_revision FROM core_forge_draft_admissions').get().start_revision,3);
+ assert.equal(f.sqlite.prepare('SELECT consumed_at=issued_at AS same FROM core_action_approvals').get().same,1);
+ assert.equal(await writer(f.req(),f.input),null);
+ const verify=createD1ForgeAdmissionVerifier(f.db,{...f.options,now:f.writerOptions.now});
+ assert.equal(await verify(result.binding,f.session),true);
+});
+
+test('wrong digest and a revoked session cannot persist an approval or start event',async t=>{
+ const f=await writerFixture(t);
+ let writer=createD1ForgeApprovalWriter(f.db,f.writerOptions);
+ assert.equal(await writer(f.req(),{...f.input,actionDigest:'1'.repeat(64)}),null);
+ writer=createD1ForgeApprovalWriter(f.db,{...f.writerOptions,verifyRepositoryIdentity:async (p,intent)=>{
+  f.sqlite.exec('DELETE FROM sessions');
+  return {...intent,verified:true,userId:p.subjectId};
+ }});
+ await assert.rejects(writer(f.req(),f.input));
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM core_action_approvals').get().n,0);
+ assert.equal(f.sqlite.prepare("SELECT revision FROM core_task_journals WHERE task_id='target'").get().revision,1);
+});
+
+test('stored review bytes stay tenant-scoped, size-bounded and immutable',async t=>{
+ const f=await writerFixture(t);
+ const store=createD1ForgeReviewedPatchStore(f.db);
+ const input={userId:'owner',workspaceId:'work',taskId:'target',stepId:'draft',expectedRevision:1,maxBytes:180000};
+ const artifact={artifactId:'code-id',version:1,baseSha:f.binding.baseSha,digest:f.binding.patchDigest,bytes:contents};
+ await assert.rejects(store.sealReviewedPatch({...input,...artifact,userId:'other'}),/not_sealed/);
+ await store.sealReviewedPatch({...input,...artifact});
+ await assert.rejects(store.sealReviewedPatch({...input,...artifact}));
+ const owner={kind:'user',subjectId:'owner'};
+ assert.equal(await store.loadReviewedArtifact({kind:'user',subjectId:'other'},input),null);
+ assert.equal(await store.loadReviewedArtifact(owner,{...input,maxBytes:1}),null);
+ const read=await store.loadReviewedArtifact(owner,input);
+ assert.deepEqual(read.bytes,contents);
+ read.bytes[0]=0;
+ assert.deepEqual(await store.readArtifactBytes({...input,...artifact}),contents);
+ const writer=createD1ForgeApprovalWriter(f.db,{...f.writerOptions,loadReviewedArtifact:store.loadReviewedArtifact});
+ const accepted=await writer(f.req(),f.input);
+ const verify=createD1ForgeAdmissionVerifier(f.db,{...f.options,now:f.writerOptions.now,readArtifactBytes:store.readArtifactBytes});
+ assert.equal(await verify(accepted.binding,f.session),true);
 });
