@@ -15,7 +15,7 @@ export function createDanaProductionInvoiceAdapter({db,mode,merchantId,clientId,
  const invoices=createDanaProductionInvoices({db,mode,merchantId,clientId,storeId,topupApproved,upgradeApproved,clock:()=>Math.floor(clock()/1000)*1000});
  const transport=createDanaProductionCreateTransport({...transportConfig,mode,merchantId,clientId,storeId,topupApproved,upgradeApproved,clock});
  const query=commercial
-  ?createDanaCommercialQueryTransport({merchantId,clientId,storeId,channelId:transportConfig.channelId,key:transportConfig.key,clock})
+  ?createDanaCommercialQueryTransport({merchantId,clientId,storeId,channelId:transportConfig.channelId,key:transportConfig.key,origin:transportConfig.origin,clock})
   :createDanaProductionQueryTransport({...transportConfig,mode,merchantId,clientId,storeId,clock,apiOrigin:'https://api.saas.dana.id'});
  const recovery=createDanaInvoiceReferenceRecovery({db,merchantId,clientId,query,clock});
  const read=(invoiceId,ownerId)=>db.prepare('SELECT * FROM dana_review_invoice WHERE invoice_id=? AND owner_id=? AND merchant_id=? AND client_id=?').bind(invoiceId,ownerId,merchantId,clientId).first();

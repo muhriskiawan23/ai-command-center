@@ -1,3 +1,4 @@
+import {DANA_PRODUCTION_ORIGIN,isValidAppOrigin} from './dana-commercial-origin.js';
 // Offline production SNAP candidate. No provider requests, persistence, or settlement.
 const enc = new TextEncoder();
 const PATH = '/v1.0/debit/notify';
@@ -70,12 +71,12 @@ async function signedText(path, min, timestamp) {
   return enc.encode('POST:'+path+':'+hex+':'+timestamp);
 }
 function validId(v,max) {return typeof v==='string'&&v.length>=1&&v.length<=max&&/^[A-Za-z0-9._-]+$/.test(v);}
-export async function verifyDanaProductionNotify({request,providerKey,partnerId,merchantId,environment,nowMs=Date.now(),includeEvidenceDigest=false}) {
+export async function verifyDanaProductionNotify({request,providerKey,partnerId,merchantId,environment,origin=DANA_PRODUCTION_ORIGIN,nowMs=Date.now(),includeEvidenceDigest=false}) {
   try {
-    requireValue(environment==='production'&&validId(partnerId,36)&&validId(merchantId,64)&&Number.isFinite(nowMs));
+    requireValue(environment==='production'&&isValidAppOrigin(origin)&&validId(partnerId,36)&&validId(merchantId,64)&&Number.isFinite(nowMs));
     checkKey(providerKey,'public');
     const url=new URL(request.url);
-    requireValue(url.origin==='https://app.getborai.com'&&url.pathname===PATH&&!url.search&&!url.hash&&!url.username&&!url.password&&request.method==='POST');
+    requireValue(url.origin===origin&&url.pathname===PATH&&!url.search&&!url.hash&&!url.username&&!url.password&&request.method==='POST');
     const h=request.headers;
     requireValue(/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(h.get('content-type')||''));
     requireValue(h.get('x-partner-id')===partnerId&&validId(h.get('x-external-id'),36)&&validId(h.get('channel-id'),5));

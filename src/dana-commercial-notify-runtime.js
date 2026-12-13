@@ -8,7 +8,8 @@ import {createDanaCommercialQueryTransport} from './dana-production-query-transp
 import {screenDanaProductionBillingHandoff} from './dana-production-billing-handoff.js';
 import {commercialCreditProduct,isProratedDanaUpgrade} from './official-plan-catalog.js';
 import {createDanaInvoiceReferenceRecovery} from './dana-production-invoice-adapter.js';
-const endpoint='https://app.getborai.com/v1.0/debit/notify';
+import {danaCommercialOrigin,DANA_PRODUCTION_ORIGIN} from './dana-commercial-origin.js';
+const notifyPath='/v1.0/debit/notify';
 // DANA allows 8 seconds for Finish Notify. Leave time for D1 and the ACK.
 const notifyQueryWindowMs=7000;
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9._-]{1,64}$/.test(x);
@@ -23,7 +24,7 @@ const identity=async db=>{
  if(r?.service!=='bor-dana-commercial-v1'||r.schema_version!==1)throw Error('commercial database identity required');
 };
 function invoice(row){return Object.freeze({environment:'production',provider:'dana',mode:row.mode,storeId:row.store_id,state:'pending',refundHold:row.held!==0,invoiceId:row.invoice_id,ownerId:row.owner_id,attemptId:row.attempt_id,merchantId:row.merchant_id,clientId:row.client_id,providerReference:row.provider_reference,sku:row.sku,catalogVersion:row.catalog_version,amountIdr:row.amount_idr,priceMicroUsd:row.price_micro_usd,grantUnits:row.grant_units,issuedMs:row.issued_ms,expiresMs:row.expires_ms});}
-export function createDanaCommercialSettlementEngine({db,merchantId,clientId,providerKey,queryPayment,clock=Date.now}={}){
+export function createDanaCommercialSettlementEngine({db,merchantId,clientId,providerKey,queryPayment,clock=Date.now,origin=DANA_PRODUCTION_ORIGIN}={}){
  if(!db?.prepare||!db?.batch||!id(merchantId)||!id(clientId)||typeof queryPayment!=='function'||typeof clock!=='function')throw Error('trusted commercial engine configuration required');
  const read=async n=>db.prepare('SELECT i.*,EXISTS(SELECT 1 FROM dana_review_hold h WHERE h.invoice_id=i.invoice_id) AS held FROM dana_review_invoice i WHERE i.merchant_id=? AND i.client_id=? AND i.attempt_id=? AND i.provider_reference=?').bind(merchantId,clientId,n.orderId,n.providerReference).first();
  const recovery=createDanaInvoiceReferenceRecovery({db,merchantId,clientId,query:queryPayment,clock});
@@ -80,7 +81,7 @@ export function createDanaCommercialSettlementEngine({db,merchantId,clientId,pro
  return Object.freeze({async accept(request){
   try{
    await identity(db);
-   const n=await verifyDanaProductionNotify({request,providerKey,partnerId:clientId,merchantId,environment:'production',nowMs:clock(),includeEvidenceDigest:true});
+   const n=await verifyDanaProductionNotify({request,providerKey,partnerId:clientId,merchantId,environment:'production',origin,nowMs:clock(),includeEvidenceDigest:true});
    if(n.authenticated!==true||n.status!=='00'||!hex(n.signedSha256))return hold();
    let row=await read(n);
    if(!row){
@@ -108,13 +109,18 @@ export async function getDanaCommercialAccountContext(env){
 export async function getDanaCommercialContext(env){
  const account=await getDanaCommercialAccountContext(env);
  const key=await importDanaMerchantPrivateKey(await secret(env.DANA_PRODUCTION_PRIVATE_KEY));
- return {...account,key,channelId:env.DANA_PRODUCTION_CHANNEL_ID,storeId:env.DANA_PRODUCTION_STORE_ID};
+ const origin=danaCommercialOrigin(env);
+ if(origin===null)throw Error('commercial origin required');
+ return {...account,key,channelId:env.DANA_PRODUCTION_CHANNEL_ID,storeId:env.DANA_PRODUCTION_STORE_ID,origin};
 }
 export async function getDanaCommercialProviderKey(env,merchantKey){
  return importPinnedDanaProviderKey(await secret(env.DANA_PRODUCTION_PROVIDER_PUBLIC_KEY),await secret(env.DANA_CONFIRMED_PROVIDER_SPKI_SHA256),merchantKey);
 }
 export async function handleDanaCommercialNotify(request,env){
- if(request.url!==endpoint||request.method!=='POST')return null;
+ if(request.method!=='POST')return null;
+ const appOrigin=danaCommercialOrigin(env);
+ if(appOrigin===null)return new URL(request.url).pathname===notifyPath?new Response(null,{status:503,headers}):null;
+ if(request.url!==appOrigin+notifyPath)return null;
  // Only the explicitly approved commercial configuration may reach the provider.
  if(env?.DANA_COMMERCIAL_MODE!=='production-authorized-v1'||env?.DANA_COMMERCIAL_NOTIFY_ENABLED!=='true')return new Response(null,{status:503,headers});
  let now=Date.now(),result=hold();

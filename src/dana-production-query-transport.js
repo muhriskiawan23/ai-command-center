@@ -2,6 +2,7 @@
 // Origin must be independently confirmed against merchant production credentials before release.
 import {danaQueryHasAmbiguousReversal} from './dana-payment-contracts.js';
 import {signDanaSnap,strictMinify} from './dana-snap-signature.js';
+import {DANA_PRODUCTION_ORIGIN,isValidAppOrigin} from './dana-commercial-origin.js';
 const CONTRACTS=Object.freeze({hosted:{path:'/payment-gateway/v1.0/debit/status.htm',service:'54'},qris:{path:'/rest/v1.1/debit/status',service:'47'}});
 const LIMIT=65536;
 const DEADLINE=8000;
@@ -33,7 +34,8 @@ async function readBounded(r){
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
  return strictMinify(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
 }
-function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,storeId,key,fetchImpl,clock=Date.now,deadlineMs}={},commercial=false){
+function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,storeId,key,fetchImpl,clock=Date.now,deadlineMs,origin=DANA_PRODUCTION_ORIGIN}={},commercial=false){
+ if(!isValidAppOrigin(origin))throw new TypeError('Invalid app origin');
  if((commercial?mode!=='commercial-authorized-v1'||fetchImpl!==globalThis.fetch:mode!=='isolated-review')||apiOrigin!=='https://api.saas.dana.id'||!id(merchantId,64)||!id(clientId,36)||!id(channelId,5)||typeof fetchImpl!=='function')throw new TypeError('Invalid isolated transport configuration');
  return async function queryPayment({invoice,purpose='paid',originalExternalId}={}){
   let o,c,now,body,signature,stamp,url;
@@ -54,7 +56,7 @@ function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,stor
   if(!Number.isFinite(timeout)||timeout<=0)return unresolved('transport_timeout');
   const abort=new AbortController();let timer;
   const work=async()=>{
-   const r=await fetchImpl(url,{method:'POST',redirect:'manual',signal:abort.signal,body,headers:{'Content-Type':'application/json',Accept:'application/json','X-TIMESTAMP':stamp,'X-SIGNATURE':signature,'X-PARTNER-ID':clientId,'X-EXTERNAL-ID':crypto.randomUUID().replaceAll('-',''),'CHANNEL-ID':channelId,ORIGIN:'https://app.getborai.com'}});
+   const r=await fetchImpl(url,{method:'POST',redirect:'manual',signal:abort.signal,body,headers:{'Content-Type':'application/json',Accept:'application/json','X-TIMESTAMP':stamp,'X-SIGNATURE':signature,'X-PARTNER-ID':clientId,'X-EXTERNAL-ID':crypto.randomUUID().replaceAll('-',''),'CHANNEL-ID':channelId,ORIGIN:origin}});
    check(r instanceof Response&&!r.redirected&&r.url===url);
    if(r.status!==200){if(r.body)void r.body.cancel().catch(()=>{});return unresolved('provider_http_not_success');}
    check(Math.abs(timestamp(r.headers.get('x-timestamp'))-now)<=300000);
@@ -93,7 +95,7 @@ function createQueryTransport({mode,apiOrigin,merchantId,clientId,channelId,stor
 }
 
 export function createDanaProductionQueryTransport(opts){return createQueryTransport(opts,false);}
-// Trusted server-only factory; no caller-supplied network adapter or origin.
-export function createDanaCommercialQueryTransport({merchantId,clientId,channelId,storeId,key,clock=Date.now,deadlineMs}={}){
- return createQueryTransport({mode:'commercial-authorized-v1',apiOrigin:'https://api.saas.dana.id',merchantId,clientId,channelId,storeId,key,clock,deadlineMs,fetchImpl:globalThis.fetch},true);
+// Trusted server-only factory; the network adapter and DANA API host are fixed.
+export function createDanaCommercialQueryTransport({merchantId,clientId,channelId,storeId,key,clock=Date.now,deadlineMs,origin=DANA_PRODUCTION_ORIGIN}={}){
+ return createQueryTransport({mode:'commercial-authorized-v1',apiOrigin:'https://api.saas.dana.id',merchantId,clientId,channelId,storeId,key,clock,deadlineMs,origin,fetchImpl:globalThis.fetch},true);
 }

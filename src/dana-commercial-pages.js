@@ -1,8 +1,7 @@
 import {getDanaCommercialAccountContext} from './dana-commercial-notify-runtime.js';
 import {danaCommercialCheckoutEnabled} from './dana-commercial-metering.js';
 import {BOR_OFFICIAL_PLAN_PRICES,BOR_TOPUP_PRICE_CANDIDATE,topupPurchasesApproved} from './official-plan-catalog.js';
-
-const origin = 'https://app.getborai.com';
+import {danaCommercialOrigin,danaTestOwnerAllowed} from './dana-commercial-origin.js';
 const checkoutPath = '/checkout';
 const returnPath = '/checkout/return';
 const invoiceId = /^[a-z0-9]{32}$/;
@@ -146,7 +145,7 @@ const checkoutForm = (qrAvailable,topupAvailable) => {
 
 export async function handleDanaCommercialPages(request, env, {getSession}) {
  const url = new URL(request.url);
- if (url.origin!==origin||![checkoutPath,returnPath].includes(url.pathname)||env.DANA_COMMERCIAL_MODE!=='production-authorized-v1') return null;
+ if (url.origin!==danaCommercialOrigin(env)||![checkoutPath,returnPath].includes(url.pathname)||env.DANA_COMMERCIAL_MODE!=='production-authorized-v1') return null;
  if (request.method!=='GET'&&request.method!=='HEAD') return new Response(null,{status:405,headers:{Allow:'GET, HEAD','Cache-Control':'no-store'}});
  const creating = url.pathname===checkoutPath;
  if (creating && !danaCommercialCheckoutEnabled(env)) {
@@ -158,6 +157,9 @@ export async function handleDanaCommercialPages(request, env, {getSession}) {
    return render(request,'Masuk ke akun BOR AI','<p>Masuk untuk membuka checkout atau memeriksa invoice akunmu.</p><nav>'+home+'</nav>',{status:401});
   }
   if(creating){
+   if(!danaTestOwnerAllowed(env,current)){
+    return render(request,'Checkout tidak tersedia untuk akun ini','<nav>'+home+'</nav>',{status:403});
+   }
    return render(request,'Checkout',checkoutForm(typeof env.DANA_PRODUCTION_STORE_ID==='string'&&env.DANA_PRODUCTION_STORE_ID.length>0,topupPurchasesApproved(env)),{script:checkoutScript});
   }
   const selected = url.searchParams.get('invoice');

@@ -4,8 +4,8 @@ import {commercialCreditProduct,topupPurchasesApproved,upgradePurchasesApproved,
 import qrcode from 'qrcode-generator';
 import {getDanaCommercialUpgradePreview} from './dana-upgrade-review-quote.js';
 import {danaCommercialCheckoutEnabled} from './dana-commercial-metering.js';
+import {danaCommercialOrigin,danaTestOwnerAllowed} from './dana-commercial-origin.js';
 
-const checkoutOrigin='https://app.getborai.com';
 const checkoutPath='/api/billing/checkout';
 const headers={
  'content-type':'application/json; charset=utf-8',
@@ -18,7 +18,10 @@ const ownerId=value=>typeof value==='string'&&/^\d{6,64}$/.test(value);
 
 export async function handleDanaCommercialCheckout(request,env,{getSession,sameOrigin,readJsonRequest}){
  const url=new URL(request.url);
- if(url.origin!==checkoutOrigin||url.pathname!==checkoutPath)return null;
+ if(url.pathname!==checkoutPath)return null;
+ const appOrigin=danaCommercialOrigin(env);
+ if(appOrigin===null)return respond(503,{error:'checkout_unavailable'});
+ if(url.origin!==appOrigin)return null;
  if(!danaCommercialCheckoutEnabled(env)){
   return respond(404,{error:'checkout_unavailable'});
  }
@@ -27,6 +30,7 @@ export async function handleDanaCommercialCheckout(request,env,{getSession,sameO
  try{
   const owner=(await getSession(request,env))?.id;
   if(!ownerId(owner))return respond(401,{error:'authentication_required'});
+  if(!danaTestOwnerAllowed(env,owner))return respond(403,{error:'checkout_forbidden'});
   const keyBytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(owner));
   const limitKey='dana-commercial-checkout:'+Array.from(new Uint8Array(keyBytes),x=>x.toString(16).padStart(2,'0')).join('');
   const admission=await env.CHAT_LIMITER?.limit({key:limitKey});
