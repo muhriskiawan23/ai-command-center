@@ -15,17 +15,20 @@ function eventFrom(text,taskId,expectedRevision){
     Object.keys(e).length!==3+keys.length||!keys.every(k=>Object.hasOwn(e,k)&&id(e[k])))throw Error('invalid_journal_event');
  return e;
 }
-export async function readTaskJournalSummary(db,scope,{includeReadiness=false}={}){
+export function prepareTaskJournalRead(db,scope){
  if(!scope||![scope.userId,scope.workspaceId,scope.taskId].every(id)||typeof db?.prepare!=='function')throw Error('invalid_journal_scope');
  const {userId,workspaceId,taskId}=scope;
  // One SQL snapshot avoids a plan/events race. Transfer the bounded plan once.
- const result=await db.prepare(`SELECT j.revision AS journal_revision,
+ return db.prepare(`SELECT j.revision AS journal_revision,
    CASE WHEN (e.revision IS NULL OR e.revision=1) AND length(CAST(j.plan_json AS BLOB))<=65536 THEN j.plan_json ELSE NULL END AS plan_json,
    e.revision AS event_revision,CASE WHEN length(CAST(e.event_json AS BLOB))<=4096 THEN e.event_json ELSE NULL END AS event_json
    FROM core_task_journals j LEFT JOIN core_task_events e
    ON e.user_id=j.user_id AND e.workspace_id=j.workspace_id AND e.task_id=j.task_id
    WHERE j.user_id=? AND j.workspace_id=? AND j.task_id=?
-   ORDER BY e.revision LIMIT 513`).bind(userId,workspaceId,taskId).all();
+   ORDER BY e.revision LIMIT 513`).bind(userId,workspaceId,taskId);
+}
+
+export function decodeTaskJournalRead(result,taskId){
  if(result?.success!==true||!Array.isArray(result.results)||result.results.length>512)throw Error('journal_read_unavailable');
  const rows=result.results;
  if(!rows.length)return null;
@@ -37,6 +40,13 @@ export async function readTaskJournalSummary(db,scope,{includeReadiness=false}={
    if(row.journal_revision!==rev||row.event_revision!==i+1||(i>0&&row.plan_json!==null))throw Error('journal_inconsistent');
    state=applyTaskEvent(state,eventFrom(row.event_json,taskId,i));
  }
+ return state;
+}
+
+export async function readTaskJournalSummary(db,scope,{includeReadiness=false}={}){
+ const state=decodeTaskJournalRead(await prepareTaskJournalRead(db,scope).all(),scope.taskId);
+ if(!state)return null;
+ const {taskId}=scope;
  // Do not return stored event content, approval/admission/receipt references,
  // policy, model names or payloads. This reflects recorded state only.
  return Object.freeze({taskId,revision:state.revision,status:state.status,
