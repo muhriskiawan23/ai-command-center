@@ -84,6 +84,13 @@ async function parse(request){
  }
  throw Error('invalid_request_type');
 }
+async function runnerReady(env){
+ const response=await env.FORGE_RUNNER.fetch('http://forge.internal/internal/core/forge/draft',{
+  method:'POST',redirect:'manual',signal:AbortSignal.timeout(6000),
+  headers:{'Content-Type':'application/json'},body:'{}'
+ });
+ return !response.redirected&&response.status===403&&(await response.json())?.error==='authorization_required';
+}
 function pinTicket(db,{request,principal,binding,expires}){
  const ticket=randomBytes(32).toString('base64url');
  const statement=db.prepare(`INSERT INTO core_forge_dispatch_tickets(ticket_hash,session_ref,owner_token_hash,user_id,workspace_id,task_id,run_id,expires_at)
@@ -167,10 +174,12 @@ export async function handleForgeStaging(request,env){
    const artifact=await store.loadReviewedArtifact(principal,{userId:principal.subjectId,workspaceId,taskId,stepId,expectedRevision,maxBytes:180000});
    if(!artifact)return reject(404);
    const target={githubUserId:owner,appId:'6034232',installationId:'188450461',repositoryId:repo,baseRef:'refs/heads/main',baseSha:artifact.baseSha,patchDigest:artifact.digest};
-   if((await identity(principal,target)).verified!==true)return reject(403);
+   const reviewIdentity=await identity(principal,target);
+   if(reviewIdentity.verified!==true)return json({error:'forge_staging_denied',stage:reviewIdentity.reason??'identity_unavailable'},403);
    const proposal=draftProposal({userId:principal.subjectId,workspaceId,taskId},stepId,target);
    const files=validateReview(artifact.bytes);
    if(!files)return reject(400);
+   if(!await runnerReady(env))return json({error:'forge_runner_unreachable'},503);
    const hidden=Object.entries({workspaceId,taskId,stepId,expectedRevision,confirmation:'approve'}).map(([k,value])=>'<input type="hidden" name="'+k+'" value="'+htmlEscape(value)+'">').join('');
    return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>BOR Forge staging</title><h1>Review BOR Forge staging</h1><p>Satu draft PR di repo privat BOR Forge Lab. Commit basis '+htmlEscape(artifact.baseSha)+'.</p>'+files.map(f=>'<h2>'+htmlEscape(f.path)+'</h2><pre>'+htmlEscape(f.content)+'</pre>').join('')+'<p>Digest persetujuan <code>'+proposal.actionDigest+'</code></p><form method="post" action="'+prefix+'approve">'+hidden+'<label>Masukkan digest <input name="actionDigest" required pattern="[a-f0-9]{64}"></label> <button>Setujui satu draft PR</button></form>',{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'none'; form-action 'self'; frame-ancestors 'none'"}});
   }
@@ -178,6 +187,7 @@ export async function handleForgeStaging(request,env){
   if(op!=='approve'||request.method!=='POST')return reject(404);
   if(request.headers.get('origin')!==url.origin)return reject(403);
   const input=await parse(request);
+  if(!await runnerReady(env))return json({error:'forge_runner_unreachable'},503);
   const writer=createD1ForgeApprovalWriter(env.DB,{loadReviewedArtifact:store.loadReviewedArtifact,verifyRepositoryIdentity:identity,prepareDispatch:pinTicket});
   const dispatched=await writer(request,input);
   if(!dispatched?.ticket)return reject(409);

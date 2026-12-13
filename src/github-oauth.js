@@ -249,6 +249,7 @@ async function resolveForgeRepositoryScope(user, env, target) {
   // Snapshot the trusted input before asynchronous work.
   const { githubUserId, appId, installationId, repositoryId } = target;
   const ownerId = user.id;
+  let stage='load';
   try {
     const connection = await loadConnection({ id: ownerId }, env);
     const current = row => row?.user_id === ownerId && forgeProviderId(row.github_user_id) === githubUserId &&
@@ -258,10 +259,13 @@ async function resolveForgeRepositoryScope(user, env, target) {
     const encrypted = connection.encrypted_access_token;
     const expiresAt = connection.access_token_expires_at;
     const updatedAt = connection.updated_at;
+    stage='decrypt';
     const token = await decryptToken(encrypted, env);
-    const read = path => githubJson(GITHUB_API + path, token, { method: "GET", redirect: "error" });
+    const read = path => githubJson(GITHUB_API + path, token, { method: "GET", redirect: "manual" });
+    stage='profile';
     const profile = await read("/user");
     if (profile.error || forgeProviderId(profile.data?.id) !== githubUserId) return denied("identity_unverified");
+    stage='installations';
     const installations = await read("/user/installations?per_page=100");
     const items = installations.data?.installations;
     if (installations.error || !Array.isArray(items) || items.length > 100) return denied("installation_unverified");
@@ -270,6 +274,7 @@ async function resolveForgeRepositoryScope(user, env, target) {
       return denied("installation_unverified");
     // Bounded positive membership only. A missing target is unverified, not
     // proof of absence (the result may be paginated). Never widen scope or retry.
+    stage='repositories';
     const repositories = await read("/user/installations/" + installationId + "/repositories?per_page=100");
     const list = repositories.data?.repositories;
     if (repositories.error || !Array.isArray(list) || list.length > 100) return denied("repository_unverified");
@@ -280,11 +285,12 @@ async function resolveForgeRepositoryScope(user, env, target) {
       return current(latest) && latest.encrypted_access_token === encrypted &&
         latest.access_token_expires_at === expiresAt && latest.updated_at === updatedAt;
     };
+    stage='connection';
     if (!await stillCurrent()) return denied("connection_changed");
     const identity = Object.freeze({ verified: true, userId: ownerId, githubUserId, appId, installationId, repositoryId });
     // Private scope closure; never return the token to a caller.
     return { identity, token, fullName: found[0].full_name, stillCurrent };
-  } catch { return denied("identity_unavailable"); }
+  } catch (error) { return denied("identity_unavailable_"+stage+"_"+safeError(error).name); }
 }
 
 export async function verifyForgeRepositoryIdentity(user, env, target) {
@@ -321,7 +327,7 @@ export async function withForgeDraftEvidenceReader(user, env, admission, receipt
       const left = deadline - Date.now();
       if (!active || ++calls > 24 || left <= 0) throw Error("forge_read_limit");
       const response = await fetch(GITHUB_API + repoPath + suffix, {
-        method: "GET", redirect: "error", signal: AbortSignal.timeout(Math.min(left,8000)),
+        method: "GET", redirect: "manual", signal: AbortSignal.timeout(Math.min(left,8000)),
         headers: {Accept:"application/vnd.github+json","User-Agent":"BOR-AI",
           Authorization:"Bearer "+scope.token,"X-GitHub-Api-Version":"2022-11-28"}
       });
@@ -517,7 +523,7 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     if (!code || code.length > 500) return fail("missing_code");
     callbackStage = "token_exchange";
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST", redirect: "error",
+      method: "POST", redirect: "manual",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: env.GITHUB_APP_CLIENT_ID, client_secret: env.GITHUB_APP_CLIENT_SECRET, code, redirect_uri: env.GITHUB_APP_REDIRECT_URI })
     });
