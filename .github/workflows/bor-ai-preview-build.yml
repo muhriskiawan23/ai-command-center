@@ -26,6 +26,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
+      - name: Install locked runtime dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Validate Cloudflare Worker preview build
         run: npm run preview
       - name: Validate isolated SQLite journal staging Worker build (no deployment)
@@ -78,6 +80,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
+      - name: Install locked runtime dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Validate isolated staging config
         shell: bash
         run: |
