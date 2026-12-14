@@ -557,16 +557,16 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .model-label{font-size:19px;font-weight:700}
 .unified-new-chat{display:grid;place-items:center;min-width:44px;min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--text);cursor:pointer}
 .unified-new-chat:hover{background:var(--hover)}
-.workspace:has(#welcome:not([hidden])) .conversation{flex:0 1 auto;margin-block-start:auto}
-.workspace:has(#welcome:not([hidden])) .composer-area{margin-block-end:auto}
-.welcome{max-width:760px;padding:20px 20px 14px;margin:0 auto}
+.workspace:has(#welcome:not([hidden])) .conversation{flex:1 1 0%;min-height:0;margin-block-start:0}
+.workspace:has(#welcome:not([hidden])) .composer-area{margin-block-end:0}
+.welcome{max-width:760px;padding:20px 20px 14px;margin:auto}
 .welcome h1{margin:0 auto;font-size:clamp(26px,3.2vw,36px);font-weight:700;letter-spacing:-.9px}
 .composer{max-width:720px;border-radius:25px;padding:14px 15px 10px}
 .composer textarea{min-height:48px;font-size:16px}
 #attachmentMenu{order:-2}
 .model-picker{order:-1}
 #attachmentMenu>summary{border-color:transparent}
-.unified-starters{display:none;max-width:720px;margin:16px auto 8px;flex-wrap:wrap;justify-content:center;gap:7px}
+.unified-starters{display:none;max-width:720px;margin:0 auto 10px;flex-wrap:wrap;justify-content:center;gap:7px}
 .workspace:has(#welcome:not([hidden])) .unified-starters{display:flex}
 .unified-starters .suggestion{min-height:38px;padding:7px 13px;border-radius:999px;flex-direction:row;gap:0}
 .unified-starters .suggestion strong{font-size:13px;font-weight:500}
@@ -577,7 +577,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  .welcome{padding:16px 12px 12px}
  .welcome h1{max-width:340px;font-size:29px}
  .composer{border-radius:22px;padding:10px 12px}
- .unified-starters{margin-top:12px;gap:6px}
+ .unified-starters{margin-top:0;gap:6px}
 }
 @media(max-height:500px){.workspace:has(#welcome:not([hidden])) .conversation{flex:1;min-height:0;margin-block-start:0}.workspace:has(#welcome:not([hidden])) .composer-area{margin-block-end:0}.unified-starters{margin:4px auto}.welcome h1{font-size:24px}}
 

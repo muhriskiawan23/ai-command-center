@@ -12,6 +12,22 @@ test('workspace uses the original logo, readable light surfaces and a bounded vi
  expect(sizes.scroll).toBeLessThanOrEqual(sizes.width);expect(sizes.send).toBeLessThanOrEqual(sizes.width);
  expect(app.aiCalls).toHaveLength(0);
 });
+test('new-chat composer stays at the bottom and starters precede it',async({page,app})=>{
+ await enter(page,app);
+ const original=page.viewportSize();
+ for(const size of [original,{width:360,height:720},{width:320,height:560}]){
+  await page.setViewportSize(size);
+  const bounds=await page.evaluate(()=>{
+   const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+   return {workspaceBottom:rect('#workspace').bottom,areaBottom:rect('.composer-area').bottom,composerTop:rect('#chatForm').top,composerBottom:rect('#chatForm').bottom,startersBottom:rect('.unified-starters').bottom,titleBottom:rect('#welcome h1').bottom};
+  });
+  expect(Math.abs(bounds.workspaceBottom-bounds.areaBottom)).toBeLessThanOrEqual(2);
+  expect(bounds.startersBottom).toBeLessThanOrEqual(bounds.composerTop);
+  expect(bounds.titleBottom).toBeLessThanOrEqual(bounds.composerTop);
+  expect(bounds.workspaceBottom-bounds.composerBottom).toBeLessThan(90);
+ }
+ expect(app.aiCalls).toHaveLength(0);
+});
 test('the plus menu gives access to attachments and image creation without dispatching AI',async({page,app})=>{
  await enter(page,app);
  await page.locator('#attachmentMenu > summary').click();await expect(page.locator('#attachPdf')).toBeVisible();await expect(page.locator('#attachCsv')).toBeHidden();
