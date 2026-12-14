@@ -262,11 +262,17 @@ async function resolveForgeRepositoryScope(user, env, target) {
     stage='decrypt';
     const token = await decryptToken(encrypted, env);
     const read = path => githubJson(GITHUB_API + path, token, { method: "GET", redirect: "manual" });
+    stage='identity_reads';
+    // Independent bounded GETs against a trusted, fixed scope. Keep all
+    // validation and final connection readback; avoid serial network latency.
+    const [profile, installations, repositories] = await Promise.all([
+      read("/user"),
+      read("/user/installations?per_page=100"),
+      read("/user/installations/" + installationId + "/repositories?per_page=100")
+    ]);
     stage='profile';
-    const profile = await read("/user");
     if (profile.error || forgeProviderId(profile.data?.id) !== githubUserId) return denied("identity_unverified");
     stage='installations';
-    const installations = await read("/user/installations?per_page=100");
     const items = installations.data?.installations;
     if (installations.error || !Array.isArray(items) || items.length > 100) return denied("installation_unverified");
     const matches = items.filter(item => forgeProviderId(item?.id) === installationId);
@@ -275,7 +281,6 @@ async function resolveForgeRepositoryScope(user, env, target) {
     // Bounded positive membership only. A missing target is unverified, not
     // proof of absence (the result may be paginated). Never widen scope or retry.
     stage='repositories';
-    const repositories = await read("/user/installations/" + installationId + "/repositories?per_page=100");
     const list = repositories.data?.repositories;
     if (repositories.error || !Array.isArray(list) || list.length > 100) return denied("repository_unverified");
     const found = list.filter(item => forgeProviderId(item?.id) === repositoryId);
