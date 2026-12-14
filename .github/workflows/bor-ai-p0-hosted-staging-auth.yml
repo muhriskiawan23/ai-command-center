@@ -1,0 +1,135 @@
+name: BOR AI P0 authenticated staging HTTPS verification
+on:
+  push:
+    branches: [validation/p0-hosted-staging-auth-20261214]
+    paths: [.github/workflows/bor-ai-p0-hosted-staging-auth.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-ai-p0-staging-auth
+  cancel-in-progress: false
+jobs:
+  hosted:
+    if: github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/validation/p0-hosted-staging-auth-20261214'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - name: Existing reviewed staging-only synthetic authorization proof
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,secrets,time,uuid
+          account=os.environ.get('CF_ACCOUNT',''); admin=os.environ.get('CF_TOKEN','')
+          if account!='1698b70193eb133044e9fb07e39b7740' or not admin:
+              raise SystemExit('Existing authorized QA management credentials unavailable; no resource changed.')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          app='/access/apps/dc18f378-6a5a-4b2a-b9f7-e88c306d5b3a'
+          db='/d1/database/b3df3d18-d572-428d-bce5-c1442a71f90f/query'
+          worker='/workers/scripts/bor-ai-v3-app-staging'
+          origin='https://v3-staging.getborai.com'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def api(path,method='GET',data=None):
+              r=urllib.request.Request(base+path,method=method,data=None if data is None else json.dumps(data).encode(),headers={'Authorization':'Bearer '+admin,'Content-Type':'application/json'})
+              try:
+                  with opener.open(r,timeout=15) as f: j=json.load(f)
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError('Management operation '+method+' HTTP '+str(e.code)) from None
+              assert j.get('success') is True,'Management response unconfirmed'
+              return j['result']
+          def sql(s,*p):
+              r=api(db,'POST',{'sql':s,'params':[str(x) for x in p]})
+              assert len(r)==1 and r[0]['success'] is True,'D1 response unconfirmed'
+              return r[0]
+          def count(s,*p): return sql(s,*p)['results'][0]['n']
+          def h(s):return hashlib.sha256(s.encode()).hexdigest()
+          def mask(s): print('::add-mask::'+s,flush=True)
+          def policies(): return api(app+'/policies')
+          def original_policy():
+              p=policies()
+              return len(p)==1 and p[0]['id']=='2259bf04-269a-4fca-88d4-99ab7bc9fb26' and p[0]['decision']=='allow' and len(p[0]['include'])==1 and 'email' in p[0]['include'][0]
+          assert api(app)['domain']=='v3-staging.getborai.com' and original_policy(),'Access configuration drift'
+          assert api(worker+'/deployments')['deployments'][0]['versions']==[{'version_id':'6639090e-1884-4746-8cdc-9f497cd41efe','percentage':100}],'Staging version drift'
+          bs=api(worker+'/settings')['bindings']
+          assert [(x.get('id') or x.get('database_id')) for x in bs if x['type']=='d1']==['b3df3d18-d572-428d-bce5-c1442a71f90f'],'D1 isolation drift'
+          assert api(worker+'/subdomain')=={'enabled':False,'previews_enabled':False}
+          tag='p0-qa-'+uuid.uuid4().hex
+          a,b=tag+'-a',tag+'-b'
+          ta,tb,tx,sa,sb=[secrets.token_hex(32) for _ in range(5)]
+          for s in [ta,tb,tx,sa,sb]:mask(s)
+          assert count('SELECT COUNT(*) n FROM users WHERE id IN (?,?)',a,b)==0
+          token_id=policy_id=None; seeded=False; cases=[]; clean=[]
+          def check(name,ok):
+              assert ok,name
+              cases.append(name); print('PASS '+name,flush=True)
+          try:
+              token=api('/access/service_tokens','POST',{'name':tag,'duration':'5m'})
+              token_id=token['id']; cid=token['client_id']; csecret=token['client_secret'];mask(cid);mask(csecret)
+              policy=api(app+'/policies','POST',{'name':tag,'decision':'non_identity','precedence':2,'session_duration':'5m','include':[{'service_token':{'token_id':token_id}}]})
+              policy_id=policy['id']
+              assert any(p['id']==policy_id and p['decision']=='non_identity' and p['include']==[{'service_token':{'token_id':token_id}}] for p in policies()),'Temporary policy not confirmed'
+              def req(path,t=None,method='GET',state=None,o=origin):
+                  headers={'CF-Access-Client-Id':cid,'CF-Access-Client-Secret':csecret,'Origin':o,'Accept':'application/json'}
+                  if t: headers['Cookie']='__Host-borai_session='+t+('; __Host-borai_github_oauth_state='+state if state else '')
+                  r=urllib.request.Request(origin+path,method=method,headers=headers,data=b'' if method=='POST' else None)
+                  try:
+                      with opener.open(r,timeout=10) as f:return f.status,f.headers.get('Location',''),f.read(65536)
+                  except urllib.error.HTTPError as e:return e.code,e.headers.get('Location',''),e.read(65536)
+              # Verify authenticated Access traversal before inserting any fixture.
+              for i in range(6):
+                  status,loc,body=req('/api/auth/me')
+                  if status==200 and json.loads(body).get('authenticated') is False:break
+                  time.sleep(3)
+              else: raise RuntimeError('Temporary Access credential not admitted')
+              check('authorized Access reaches actual app',True)
+              now=int(time.time());seeded=True
+              for u in [a,b]:
+                  assert sql('INSERT INTO users(id,email,name,picture,created_at,updated_at) VALUES(?,?,?,?,?,?)',u,u+'@example.invalid','Synthetic QA','',now,now)['meta']['changes']==1
+              for t,u,expiry in [(ta,a,now+240),(tb,b,now+240),(tx,a,now-1)]:
+                  assert sql('INSERT INTO sessions VALUES(?,?,?,?)',h(t),u,expiry,now)['meta']['changes']==1
+              assert sql('INSERT INTO github_connections(user_id,github_user_id,github_login,encrypted_access_token,access_token_expires_at,connected_at,updated_at) VALUES(?,?,?,?,?,?,?)',a,101,'synthetic-qa','NOT_A_REAL_TOKEN',now+240,now,now)['meta']['changes']==1
+              for s,u in [(sa,a),(sb,b)]:assert sql('INSERT INTO github_oauth_states VALUES(?,?,?,?)',h(s),u,now+240,now)['meta']['changes']==1
+              def read(path,t=None):
+                  status,loc,body=req(path,t);return status,json.loads(body)
+              s,j=read('/api/github/connection',ta);check('owner connection no token exposure',s==200 and j.get('connected') is True and j.get('account',{}).get('login')=='synthetic-qa' and 'NOT_A_REAL_TOKEN' not in json.dumps(j))
+              s,j=read('/api/github/connection',tb);check('foreign connection hidden',s==200 and j.get('connected') is False)
+              check('foreign installations denied',req('/api/github/installations',tb)[0]==409)
+              check('foreign repositories denied',req('/api/github/repositories',tb)[0]==409)
+              check('anonymous app session denied',req('/api/github/connection')[0]==401)
+              check('expired session denied',req('/api/github/connection',tx)[0]==401)
+              s,l,_=req('/api/github/callback?state='+sa+'&error=access_denied',tb,state=sa)
+              check('foreign state preserved',s==302 and 'state_expired_or_session' in l and count('SELECT COUNT(*) n FROM github_oauth_states WHERE state_hash=? AND user_id=?',h(sa),a)==1)
+              s,l,_=req('/api/github/callback?state='+sb+'&error=access_denied',tb,state=sb);check('own cancellation',s==302 and 'github=cancelled' in l)
+              s,l,_=req('/api/github/callback?state='+sb+'&error=access_denied',tb,state=sb);check('replay denied',s==302 and 'state_expired_or_session' in l)
+              check('cross-origin disconnect denied',req('/api/github/disconnect',ta,'POST',o='https://foreign.invalid')[0]==403)
+              check('foreign disconnect preserves owner',req('/api/github/disconnect',tb,'POST')[0]==200 and count('SELECT COUNT(*) n FROM github_connections WHERE user_id=?',a)==1)
+              s,_,body=req('/api/auth/logout',ta,'POST');check('actual logout',s==200 and json.loads(body).get('authenticated') is False)
+              check('revoked read denied',req('/api/github/connection',ta)[0]==401)
+              check('revoked installations denied',req('/api/github/installations',ta)[0]==401)
+              check('revoked callback denied',req('/api/github/callback?state='+sa+'&error=access_denied',ta,state=sa)[0]==401)
+              s,j=read('/api/github/connection',tb);check('other session unaffected',s==200 and j.get('connected') is False)
+          finally:
+              # Always revoke temporary access, then delete exact synthetic rows only.
+              if policy_id:
+                  try:api(app+'/policies/'+policy_id,'DELETE');clean.append('policy deleted')
+                  except Exception:clean.append('policy cleanup unconfirmed')
+              if token_id:
+                  try:api('/access/service_tokens/'+token_id,'DELETE');clean.append('token deleted')
+                  except Exception:clean.append('token cleanup unconfirmed')
+              if seeded:
+                  try:
+                      for table,col in [('github_oauth_states','user_id'),('github_connections','user_id'),('sessions','user_id'),('users','id')]:
+                          sql('DELETE FROM '+table+' WHERE '+col+' IN (?,?)',a,b)
+                          assert count('SELECT COUNT(*) n FROM '+table+' WHERE '+col+' IN (?,?)',a,b)==0
+                      clean.append('synthetic rows removed')
+                  except Exception:clean.append('fixture cleanup unconfirmed')
+              print(json.dumps({'cleanup':clean}),flush=True)
+              assert original_policy() and not any('unconfirmed' in x for x in clean),'Cleanup needs review'
+          print(json.dumps({'pass':len(cases),'cases':cases,'scope':'actual staging HTTPS with temporary service authentication and synthetic app sessions','providerCallsRequested':0}),flush=True)
+          PY
