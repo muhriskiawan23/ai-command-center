@@ -324,11 +324,16 @@ test('actual Worker saves and downloads a migrated Studio artifact without new i
  const count=()=>DB.sqlite.prepare('SELECT count(*) AS n FROM core_studio_reports').get().n;
  assert.equal((await (await fetch(studio(saved))).json()).reportStoreAvailable,true);
  assert.equal((await fetch(path)).status,404);assert.equal(count(),0);
+ assert.equal((await fetch(path,undefined,{method:'HEAD'})).status,404);
  assert.equal((await fetch(path,other,{method:'POST'})).status,404);assert.equal(count(),0);
  const response=await fetch(path,undefined,{method:'POST'});assert.equal(response.status,200);
  const result=await response.json();assert.equal(result.version,1);assert.equal(result.artifact.taskId,'chat-report:'+saved.responseId);
  assert.deepEqual(await (await fetch(path,undefined,{method:'POST'})).json(),result);assert.equal(count(),1);
  const download=await fetch(path);assert.equal(download.status,200);assert.equal(download.headers.get('Cache-Control'),'private, no-store');
+ const status=await fetch(path,undefined,{method:'HEAD'});
+ assert.equal(status.status,200);assert.equal(status.headers.get('Cache-Control'),'private, no-store');assert.equal(await status.text(),'');
+ assert.equal((await fetch(path,other,{method:'HEAD'})).status,404);
+ assert.equal((await fetch(path,null,{method:'HEAD'})).status,401);
  const report=await download.text();assert.equal(createHash('sha256').update(report).digest('hex'),result.artifact.digest);
  assert.equal(report,DB.sqlite.prepare('SELECT report_text FROM core_studio_reports').get().report_text);
  assert.equal((await fetch(path,other)).status,404);assert.equal((await fetch(path,null)).status,401);
@@ -337,6 +342,7 @@ test('actual Worker saves and downloads a migrated Studio artifact without new i
  assert.equal(searchCalls(),1);
  assert.equal((await fetch('/api/conversations/'+saved.conversationId,undefined,{method:'DELETE'})).status,200);
  assert.equal((await fetch(path)).status,404);assert.equal(count(),0);assert.equal((await fetch(detailPath)).status,404);
+ assert.equal((await fetch(path,undefined,{method:'HEAD'})).status,404);
  assert.deepEqual(DB.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(searchCalls(),1);
 });
 

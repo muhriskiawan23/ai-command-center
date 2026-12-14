@@ -1,8 +1,58 @@
 import { loadCoreResearchStagingMigration } from '../../scripts/prepare-core-research-staging.mjs';
+import { loadCoreStudioReportStagingMigration } from '../../scripts/prepare-core-studio-report-staging.mjs';
 import { drawerMode, expect, loginAs, test } from './fixtures.js';
 
 // Browser runs over loopback HTTP; exercise the Worker HTTPS inspection contract.
 test.use({harnessOptions:{studioInspectionHttps:true}});
+
+test('Studio confirms a report after an interrupted save and after reload', async ({ page, context, app }) => {
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  app.db.sqlite.exec(loadCoreStudioReportStagingMigration().sql);
+  Object.assign(app.env, {
+    BOR_CORE_RESEARCH_HANDOFF_ENABLED: 'true',
+    BOR_CORE_STUDIO_REPORT_STORE_ENABLED: 'true',
+    BOR_WEB_SEARCH_MODE: 'legacy',
+    SEARCH_PROVIDER: 'tavily',
+    TAVILY_API_KEY: 'fixture',
+    SEARCH_FETCHER: async () => Response.json({ results: [{
+      title: 'Synthetic research source', url: 'https://publisher.example/research',
+      content: 'Synthetic excerpt from a public source.', published_date: new Date().toISOString()
+    }] })
+  });
+  await loginAs(context, app, { id: 'studio-owner', email: 'studio@example.invalid', sessionBytes: 32 });
+  await page.goto(app.url);
+  await page.locator('#prompt').fill('Cari berita terbaru tentang penelitian AI');
+  await page.locator('#send').click();
+  const action = page.getByRole('button', { name: 'Bukti di Studio' });
+  const dialog = page.getByRole('dialog', { name: 'Studio · Bukti riset' });
+  const save = dialog.getByRole('button', { name: 'Simpan laporan ke workspace' });
+  const download = dialog.getByRole('button', { name: 'Unduh laporan tersimpan' });
+  await action.click();
+  await expect(save).toBeVisible();
+  await expect(download).toBeHidden();
+
+  await page.route('**/api/core/studio/saved-report?*', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort();
+  });
+  const calls = app.aiCalls.length;
+  await save.click();
+  await expect(download).toBeHidden();
+  await dialog.getByRole('button', { name: 'Periksa ulang status laporan' }).click();
+  await expect(download).toBeVisible();
+  await expect(save).toBeHidden();
+
+  await page.reload();
+  await action.click();
+  await expect(download).toBeVisible();
+  await expect(save).toBeHidden();
+  const downloaded = page.waitForEvent('download');
+  await download.click();
+  expect((await downloaded).suggestedFilename()).toBe('bor-ai-research-coverage.txt');
+  expect(app.aiCalls).toHaveLength(calls);
+});
 
 test('a saved Research answer opens its Studio evidence before and after reload', async ({ page, context, app }) => {
   app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
