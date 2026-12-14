@@ -1,0 +1,183 @@
+name: BOR AI PR 729 UI-only release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_ui:
+        description: "Publish only PR 729 UI; preserve active version 746 backend, bindings and runtime"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: bor-ai-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && inputs.release_ui == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 21bd866dbc669791bc56b86b8056b2baa2863ba5
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Release exact UI assets without rebuilding or changing the active Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import {createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
+          import assert from 'node:assert/strict';
+
+          const old='9ceb371f-77af-4b0c-b746-3cf5785de437';
+          const base='ea4850151a20089272a1a3731da276dd3077d8df';
+          const source='21bd866dbc669791bc56b86b8056b2baa2863ba5';
+          const token=process.env.CLOUDFLARE_API_TOKEN;
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID;
+          const digest=b=>createHash('sha256').update(b).digest('hex');
+          const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
+          if(!token||!account||git('rev-parse','HEAD')!==source)throw Error('Missing credentials or unexpected source');
+          const changed=git('diff','--name-only',base,source).split('\n').sort();
+          assert.deepEqual(changed,['public/index.html','public/workspace.css','tests/e2e/workspace-redesign.spec.js']);
+          const root='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers';
+          const worker=root+'/scripts/ai-command-center';
+          async function request(url,method='GET',body,auth=token){
+            const headers={Authorization:'Bearer '+auth};
+            if(body&&!(body instanceof FormData)){headers['Content-Type']='application/json';body=JSON.stringify(body);}
+            const response=await fetch(url,{method,body,headers,redirect:'error',signal:AbortSignal.timeout(45000)});
+            if(!response.ok)throw Error('Cloudflare request failed: '+method+' HTTP '+response.status);
+            return response;
+          }
+          async function api(url,method='GET',body,auth){
+            const data=await (await request(url,method,body,auth)).json();
+            if(data.success!==true)throw Error('Cloudflare request rejected: '+method);
+            return data.result;
+          }
+          async function active(){
+            const d=await api(worker+'/deployments?per_page=1');
+            const versions=d.deployments?.[0]?.versions;
+            if(versions?.length!==1||versions[0].percentage!==100)throw Error('Expected one 100% active version');
+            return versions[0].version_id;
+          }
+          async function latest(){
+            const v=await api(worker+'/versions?per_page=1');
+            return (v.items??v.versions)?.[0]?.id;
+          }
+          async function assertActive(expected){if(await active()!==expected)throw Error('Production version changed; stop');}
+          await assertActive(old);
+          if(await latest()!==old)throw Error('Latest upload differs from active; strict inheritance unsafe');
+          const before=await api(worker+'/versions/'+old);
+          if(before.annotations?.['workers/commit_sha']!==base||before.number!==746)throw Error('Unexpected production source');
+          const runtime=before.resources.script_runtime;
+          const bindings=before.resources.bindings;
+          if(!bindings.some(b=>b.name==='BOR_CORE_RELEASE_CONFIG'&&b.type==='plain_text')||
+             !bindings.some(b=>b.name==='ASSETS'&&b.type==='assets')||
+             !runtime.compatibility_flags.includes('fetch_redirect_error'))throw Error('Missing expected live configuration');
+          const content=await request(worker+'/content/v2');
+          const modules=await content.formData();
+          const entries=[...modules.entries()];
+          if(entries.length!==1||entries[0][0]!=='index.js'||!(entries[0][1] instanceof Blob))throw Error('Unexpected deployed module layout');
+          const module=entries[0][1];
+          await assertActive(old);
+          if(await latest()!==old)throw Error('Latest changed during source read');
+
+          const mime={'.html':'text/html','.css':'text/css','.js':'application/javascript','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.webmanifest':'application/manifest+json'};
+          const names=fs.readdirSync('public').sort();
+          if(names.length!==36)throw Error('Unexpected asset count');
+          const manifest={}, payloads=new Map();
+          for(const name of names){
+            const ext=path.extname(name);
+            if(!mime[ext]||!fs.lstatSync('public/'+name).isFile())throw Error('Unexpected asset type');
+            const bytes=fs.readFileSync('public/'+name);
+            const encoded=bytes.toString('base64');
+            const hash=digest(encoded+ext).slice(0,32);
+            manifest['/'+name]={hash,size:bytes.length};
+            payloads.set(hash,{encoded,mime:mime[ext]});
+          }
+          const session=await api(worker+'/assets-upload-session','POST',{manifest});
+          if(!session.jwt||!Array.isArray(session.buckets))throw Error('Asset session unavailable');
+          let completion=session.buckets.length===0?session.jwt:null;
+          for(const bucket of session.buckets){
+            const form=new FormData();
+            for(const hash of bucket){
+              const file=payloads.get(hash);
+              if(!file)throw Error('Unexpected upload bucket hash');
+              form.append(hash,new Blob([file.encoded],{type:file.mime}),hash);
+            }
+            const uploaded=await api(root+'/assets/upload?base64=true','POST',form,session.jwt);
+            if(uploaded?.jwt)completion=uploaded.jwt;
+          }
+          if(!completion)throw Error('No asset completion token');
+          await assertActive(old);
+          if(await latest()!==old)throw Error('Latest changed during asset upload');
+          const form=new FormData();
+          const metadata={
+            main_module:'index.js',
+            compatibility_date:runtime.compatibility_date,
+            compatibility_flags:runtime.compatibility_flags,
+            usage_model:runtime.usage_model,
+            bindings:bindings.map(b=>b.type==='assets'?{name:b.name,type:'assets'}:{name:b.name,type:'inherit'}),
+            assets:{jwt:completion,config:{html_handling:runtime.assets.html_handling,not_found_handling:runtime.assets.not_found_handling,run_worker_first:runtime.assets.raw_run_worker_first}},
+            annotations:{'workers/commit_sha':source,'workers/pull_request_number':'729','workers/message':'PR 729 UI-only; exact v746 backend and configuration'}
+          };
+          form.append('metadata',new Blob([JSON.stringify(metadata)],{type:'application/json'}));
+          form.append('index.js',new Blob([module],{type:'application/javascript+module'}),'index.js');
+          const created=await api(worker+'/versions?bindings_inherit=strict','POST',form);
+          const id=created.id;
+          if(!/^[0-9a-f-]{36}$/.test(id??''))throw Error('Candidate version ID missing');
+          console.log('Candidate version (inactive): '+id);
+          const candidate=await api(worker+'/versions/'+id);
+          const normalize=x=>Array.isArray(x)?x.map(normalize):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,normalize(x[k])])):x;
+          const same=(a,b,label)=>{if(JSON.stringify(normalize(a))!==JSON.stringify(normalize(b)))throw Error(label+' differs; no promotion');};
+          const order=x=>[...x].sort((a,b)=>a.name.localeCompare(b.name));
+          same(order(bindings),order(candidate.resources.bindings),'Binding configuration');
+          same(runtime,candidate.resources.script_runtime,'Runtime configuration');
+          same(before.resources.script.etag,candidate.resources.script.etag,'Backend code digest');
+          same(before.resources.script.handlers,candidate.resources.script.handlers,'Backend handlers');
+          same(before.resources.script.named_handlers,candidate.resources.script.named_handlers,'Named backend handlers');
+          if(candidate.metadata?.has_preview!==true)throw Error('Candidate preview disabled');
+
+          async function publicGet(baseUrl,route){
+            const res=await fetch(baseUrl+route,{redirect:'error',headers:{'Cache-Control':'no-cache'},signal:AbortSignal.timeout(20000)});
+            if(!res.ok)throw Error('Smoke failed: '+route+' HTTP '+res.status);
+            return res;
+          }
+          async function smoke(baseUrl){
+            const css=Buffer.from(await (await publicGet(baseUrl,'/workspace.css?ui729='+source)).arrayBuffer());
+            if(digest(css)!==digest(fs.readFileSync('public/workspace.css')))throw Error('CSS digest mismatch');
+            const html=await (await publicGet(baseUrl,'/?ui729='+source)).text();
+            if(!html.includes('id="chatForm"')||!html.includes('class="suggestions unified-starters"')||
+                html.indexOf('class="suggestions unified-starters"')>=html.indexOf('id="chatForm"')||
+                !html.includes('id="attachmentMenu"')||!html.includes('id="modelPicker"'))throw Error('UI smoke failed');
+            const h=await (await publicGet(baseUrl,'/api/health?deep=1')).json();
+            if(h.ok!==true||h.checks?.database!==true||h.checks?.aiBinding!==true)throw Error('Health smoke failed');
+          }
+          await smoke('https://'+id.slice(0,8)+'-ai-command-center.muhriskiawan23.workers.dev');
+          await assertActive(old);
+          if(await latest()!==id)throw Error('Unexpected latest upload; no promotion');
+          const promote=version=>api(worker+'/deployments','POST',{strategy:'percentage',versions:[{version_id:version,percentage:100}],annotations:{'workers/message':'PR 729 UI-only release / rollback'}});
+          await promote(id);
+          try{
+            await assertActive(id);
+            await smoke('https://app.getborai.com');
+          }catch(error){
+            if(await active()===id){await promote(old);await assertActive(old);console.log('Rolled back to v746');}
+            throw error;
+          }
+          console.log('PR 729 live at 100%; backend, bindings and runtime unchanged. Rollback: '+old);
+          NODE
