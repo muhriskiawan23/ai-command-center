@@ -35,6 +35,8 @@ function markdown(input) {
     const markdownBtn=document.createElement("button");markdownBtn.type="button";markdownBtn.className="message-action";markdownBtn.textContent="Markdown";markdownBtn.addEventListener("click",()=>downloadMarkdown(visibleContent,role));
     const plainBtn=document.createElement("button");plainBtn.type="button";plainBtn.className="message-action";plainBtn.textContent="Teks";plainBtn.addEventListener("click",()=>downloadText(visibleContent,role));const printBtn=document.createElement("button");printBtn.type="button";printBtn.className="message-action print-message";printBtn.textContent="PDF / Cetak";printBtn.addEventListener("click",()=>printMessage(visibleContent,role));actions.append(copyBtn,markdownBtn,plainBtn,printBtn);
     if(role==="assistant"){
+      const readBtn=document.createElement("button");readBtn.type="button";readBtn.className="message-action creative-voice-read";readBtn.textContent="Bacakan";
+      readBtn.addEventListener("click",()=>window.BORCreativeVoice?.read(rendered.innerText));actions.append(readBtn);
       const checklistBtn=document.createElement("button");checklistBtn.type="button";checklistBtn.className="message-action checklist-action";checklistBtn.textContent="Checklist";
       checklistBtn.addEventListener("click",()=>showChecklistExport(content,actions));actions.append(checklistBtn);
     }
@@ -800,6 +802,7 @@ function renderProfileEditor(){
 }
 function renderAuth(){
   const logged=state===AppState.AUTH&&Boolean(currentUser);
+  window.BORCreativeVoice?.setUser(logged?currentUser.id:null);
   $("authTitle").textContent=logged?"Masuk sebagai":"Guest Mode";
   $("authDescription").textContent=logged?"Riwayat chat tersimpan di akun Google.":"Chat guest hanya ada di halaman ini dan hilang saat dimuat ulang. Masuk dengan Google untuk menyimpan riwayat permanen.";
   $("googleButton").hidden=logged;$("userProfile").hidden=!logged;$("signOut").hidden=!logged;

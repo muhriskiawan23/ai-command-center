@@ -346,3 +346,43 @@ test('meter charges only authenticated bounded usage against the settled plan an
  assert.equal(balance.held_units,185);
  assert.equal(s.count('dana_review_meter_outcome'),2);
 });
+
+test('creative voice uses settled commercial credits, keeps unknown holds and never dispatches a replay',async t=>{
+ const s=setup(t);
+ const env={DANA_COMMERCIAL_DB:s.db,DANA_COMMERCIAL_MODE:'production-authorized-v1',
+  DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,
+  BOR_CREATIVE_VOICE_ENABLED:'true',BOR_OPENAI_TRANSCRIBE_ENABLED:'true',
+  BOR_VOICE_OPENAI_API_KEY:'fixture-key'};
+ const {createVoiceMeter}=await import('../src/core/creative-voice-meter.js');
+ const {TRANSCRIBE_MODEL}=await import('../src/core/openai-transcribe.js');
+ const requestId=crypto.randomUUID();
+ const admit=meter=>meter.claim({operationId:meter.operationId,model:TRANSCRIBE_MODEL});
+ assert.equal(await createVoiceMeter(env,owner,'transcribe',requestId,()=>start),null);
+ env.BOR_VOICE_LEGACY_RECONCILED='true';
+ const noCredits=await createVoiceMeter(env,owner,'transcribe',requestId,()=>start);
+ assert.equal(await admit(noCredits),false);
+ const invoice=await s.reserve();
+ assert.equal((await s.engine.accept(s.request(invoice))).providerAck,true);
+
+ const first=await createVoiceMeter(env,owner,'transcribe',requestId,()=>start);
+ const replay=await createVoiceMeter(env,owner,'transcribe',requestId,()=>start);
+ const concurrent=await createVoiceMeter(env,owner,'transcribe',crypto.randomUUID(),()=>start);
+ assert.deepEqual(await Promise.all([admit(first),admit(replay),admit(concurrent)]),[true,false,false]);
+ assert.equal(await first.settle('req_creative_fixture',{type:'duration',seconds:1.25}),true);
+ let balance=s.raw.prepare('SELECT spent_units,held_units FROM dana_review_meter_balance').get();
+ assert.equal(balance.spent_units,94);
+ assert.equal(balance.held_units,0);
+ assert.equal(await admit(concurrent),false); // same account and UTC day
+
+ const tomorrow=start+86400000;
+ const ambiguous=await createVoiceMeter(env,owner,'transcribe',crypto.randomUUID(),()=>tomorrow);
+ assert.equal(await admit(ambiguous),true);
+ assert.equal(await ambiguous.settle('req_unknown_fixture',{type:'tokens',input_tokens:10}),false);
+ balance=s.raw.prepare('SELECT spent_units,held_units FROM dana_review_meter_balance').get();
+ assert.equal(balance.spent_units,94);
+ assert.equal(balance.held_units,100000);
+ const tomorrowReplay=await createVoiceMeter(env,owner,'transcribe',crypto.randomUUID(),()=>tomorrow+86400000);
+ assert.equal(await admit(tomorrowReplay),false);
+ assert.equal(s.count('dana_review_meter_hold'),2);
+ assert.equal(s.count('dana_review_meter_outcome'),1);
+});

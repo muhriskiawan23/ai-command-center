@@ -47,6 +47,6 @@ export async function transcribeSpeech(env,{wav,operationId,claimDispatch,fetchI
   finally{reader.releaseLock();}
   const result=JSON.parse(body),usage=usageOf(result.usage,duration);
   if(typeof result.text!=='string'||result.text.length>16000||!usage)throw Error('invalid_provider_receipt');
-  return {text:result.text,usage,model:TRANSCRIBE_MODEL};
+  return {text:result.text,usage,model:TRANSCRIBE_MODEL,responseId:res.headers.get('x-request-id')};
  }catch{throw Error('voice_provider_unconfirmed');}
 }
