@@ -261,18 +261,26 @@ async function resolveForgeRepositoryScope(user, env, target) {
     const updatedAt = connection.updated_at;
     stage='decrypt';
     const token = await decryptToken(encrypted, env);
-    const read = path => githubJson(GITHUB_API + path, token, { method: "GET", redirect: "manual" });
-    stage='identity_reads';
-    // Independent bounded GETs against a trusted, fixed scope. Keep all
-    // validation and final connection readback; avoid serial network latency.
-    const [profile, installations, repositories] = await Promise.all([
-      read("/user"),
-      read("/user/installations?per_page=100"),
-      read("/user/installations/" + installationId + "/repositories?per_page=100")
-    ]);
+    // The isolated hosted pilot uses bounded parallel reads and manual
+    // redirect rejection. Ordinary callers retain the sequential scope fence.
+    const hosted = env.BOR_FORGE_STAGING_ENABLED === "true";
+    const read = path => githubJson(GITHUB_API + path, token, { method: "GET", redirect: hosted ? "manual" : "error" });
+    let profile, installations, repositories;
+    if (hosted) {
+      stage='identity_reads';
+      [profile, installations, repositories] = await Promise.all([
+        read("/user"),
+        read("/user/installations?per_page=100"),
+        read("/user/installations/" + installationId + "/repositories?per_page=100")
+      ]);
+    } else {
+      stage='profile';
+      profile = await read("/user");
+    }
     stage='profile';
     if (profile.error || forgeProviderId(profile.data?.id) !== githubUserId) return denied("identity_unverified");
     stage='installations';
+    if (!hosted) installations = await read("/user/installations?per_page=100");
     const items = installations.data?.installations;
     if (installations.error || !Array.isArray(items) || items.length > 100) return denied("installation_unverified");
     const matches = items.filter(item => forgeProviderId(item?.id) === installationId);
@@ -281,6 +289,7 @@ async function resolveForgeRepositoryScope(user, env, target) {
     // Bounded positive membership only. A missing target is unverified, not
     // proof of absence (the result may be paginated). Never widen scope or retry.
     stage='repositories';
+    if (!hosted) repositories = await read("/user/installations/" + installationId + "/repositories?per_page=100");
     const list = repositories.data?.repositories;
     if (repositories.error || !Array.isArray(list) || list.length > 100) return denied("repository_unverified");
     const found = list.filter(item => forgeProviderId(item?.id) === repositoryId);
@@ -332,7 +341,7 @@ export async function withForgeDraftEvidenceReader(user, env, admission, receipt
       const left = deadline - Date.now();
       if (!active || ++calls > 24 || left <= 0) throw Error("forge_read_limit");
       const response = await fetch(GITHUB_API + repoPath + suffix, {
-        method: "GET", redirect: "manual", signal: AbortSignal.timeout(Math.min(left,8000)),
+        method: "GET", redirect: env.BOR_FORGE_STAGING_ENABLED === "true" ? "manual" : "error", signal: AbortSignal.timeout(Math.min(left,8000)),
         headers: {Accept:"application/vnd.github+json","User-Agent":"BOR-AI",
           Authorization:"Bearer "+scope.token,"X-GitHub-Api-Version":"2022-11-28"}
       });
@@ -528,7 +537,7 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     if (!code || code.length > 500) return fail("missing_code");
     callbackStage = "token_exchange";
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST", redirect: "manual",
+      method: "POST", redirect: env.BOR_FORGE_STAGING_ENABLED === "true" ? "manual" : "error",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: env.GITHUB_APP_CLIENT_ID, client_secret: env.GITHUB_APP_CLIENT_SECRET, code, redirect_uri: env.GITHUB_APP_REDIRECT_URI })
     });
