@@ -134,7 +134,7 @@ async function githubJson(url, token, init = {}) {
   try { return { data: await response.json() }; }
   catch { return { error: "Respons GitHub tidak valid.", status: 502 }; }
 }
-async function refreshAccessToken(connection, env) {
+async function refreshAccessToken(connection, env, sessionHash = null) {
   const now = Math.floor(Date.now() / 1000);
   if (connection.access_token_expires_at > now + 60) return connection;
   if (!connection.encrypted_refresh_token) throw new Error("GitHub access token expired; reconnect GitHub.");
@@ -146,7 +146,7 @@ async function refreshAccessToken(connection, env) {
     refresh_token: refreshToken
   });
   const response = await fetch("https://github.com/login/oauth/access_token", {
-    method: "POST",
+    method: "POST", redirect: "error",
     headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
     body
   });
@@ -161,9 +161,12 @@ async function refreshAccessToken(connection, env) {
     refresh_token_expires_at: now + Math.max(60, Number(tokens.refresh_token_expires_in) || 15897600),
     updated_at: now
   };
-  await env.DB.prepare(
-    "UPDATE github_connections SET encrypted_access_token = ?, encrypted_refresh_token = ?, access_token_expires_at = ?, refresh_token_expires_at = ?, updated_at = ? WHERE user_id = ?"
-  ).bind(updated.encrypted_access_token, updated.encrypted_refresh_token, updated.access_token_expires_at, updated.refresh_token_expires_at, now, connection.user_id).run();
+  // Do not overwrite a disconnected or concurrently replaced credential.
+  const saved = await env.DB.prepare(
+    "UPDATE github_connections SET encrypted_access_token = ?, encrypted_refresh_token = ?, access_token_expires_at = ?, refresh_token_expires_at = ?, updated_at = ? WHERE user_id = ? AND encrypted_access_token = ? AND encrypted_refresh_token = ? AND updated_at = ?" +
+    (sessionHash === null ? "" : " AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > unixepoch())")
+  ).bind(updated.encrypted_access_token, updated.encrypted_refresh_token, updated.access_token_expires_at, updated.refresh_token_expires_at, now, connection.user_id, connection.encrypted_access_token, connection.encrypted_refresh_token, connection.updated_at, ...(sessionHash === null ? [] : [sessionHash, connection.user_id])).run();
+  if (saved?.success !== true || saved.meta?.changes !== 1) throw new Error("GitHub connection changed; reconnect GitHub.");
   return updated;
 }
 async function loadConnection(user, env) {
@@ -171,8 +174,8 @@ async function loadConnection(user, env) {
     "SELECT user_id, github_user_id, github_login, github_avatar_url, encrypted_access_token, encrypted_refresh_token, access_token_expires_at, refresh_token_expires_at, connected_at, updated_at FROM github_connections WHERE user_id = ?"
   ).bind(user.id).first();
 }
-async function accessToken(connection, env) {
-  const fresh = await refreshAccessToken(connection, env);
+async function accessToken(connection, env, sessionHash = null) {
+  const fresh = await refreshAccessToken(connection, env, sessionHash);
   return decryptToken(fresh.encrypted_access_token, env);
 }
 
@@ -476,7 +479,7 @@ export async function listGitHubIssuesForChat(user, env, fullName) {
 }
 function clearStateCookie() { return cookie(STATE_COOKIE, "", 0); }
 
-export async function handleGitHubOAuthRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json }) {
+export async function handleGitHubOAuthRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json, activeChatSessionHash }) {
   const path = url.pathname;
   const known = ["/api/github/connect", "/api/github/callback", "/api/github/connection", "/api/github/disconnect", "/api/github/installations", "/api/github/repositories"];
   if (!known.includes(path)) return null;
@@ -559,10 +562,16 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     const accessExpires = now + Math.max(60, Number(tokens.expires_in) || 28800);
     const refreshExpires = encryptedRefresh ? now + Math.max(60, Number(tokens.refresh_token_expires_in) || 15897600) : null;
     callbackStage = "connection_save";
-    await env.DB.prepare(
+    // Recheck the original authenticated session after provider I/O and encryption.
+    // The SQL predicate also closes a revocation race between this check and the write.
+    const sessionHash = await activeChatSessionHash(request, env, user.id);
+    if (typeof sessionHash !== "string" || !/^[a-f0-9]{64}$/.test(sessionHash)) return fail("session_changed");
+    const saved = await env.DB.prepare(
       "INSERT INTO github_connections (user_id, github_user_id, github_login, github_avatar_url, encrypted_access_token, encrypted_refresh_token, access_token_expires_at, refresh_token_expires_at, connected_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET github_user_id=excluded.github_user_id, github_login=excluded.github_login, github_avatar_url=excluded.github_avatar_url, encrypted_access_token=excluded.encrypted_access_token, encrypted_refresh_token=excluded.encrypted_refresh_token, access_token_expires_at=excluded.access_token_expires_at, refresh_token_expires_at=excluded.refresh_token_expires_at, connected_at=excluded.connected_at, updated_at=excluded.updated_at"
-    ).bind(user.id, profile.data.id, profile.data.login, String(profile.data.avatar_url || "").slice(0, 1000), encryptedAccess, encryptedRefresh, accessExpires, refreshExpires, now, now).run();
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > unixepoch()) ON CONFLICT(user_id) DO UPDATE SET github_user_id=excluded.github_user_id, github_login=excluded.github_login, github_avatar_url=excluded.github_avatar_url, encrypted_access_token=excluded.encrypted_access_token, encrypted_refresh_token=excluded.encrypted_refresh_token, access_token_expires_at=excluded.access_token_expires_at, refresh_token_expires_at=excluded.refresh_token_expires_at, connected_at=excluded.connected_at, updated_at=excluded.updated_at"
+    ).bind(user.id, profile.data.id, profile.data.login, String(profile.data.avatar_url || "").slice(0, 1000), encryptedAccess, encryptedRefresh, accessExpires, refreshExpires, now, now, sessionHash, user.id).run();
+    if (saved?.success !== true) return fail("connection_save_unconfirmed");
+    if (saved.meta?.changes !== 1) return fail("session_changed");
     return new Response(null, { status: 302, headers: { Location: "/?github=connected", "Set-Cookie": clearStateCookie(), "Cache-Control": "no-store" } });
     } catch (error) {
       // Log only the stage and error class; never log OAuth codes, state, tokens, or provider payloads.
@@ -603,8 +612,14 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     const connection = await loadConnection(user, env);
     if (!connection) return json({ error: "Hubungkan akun GitHub terlebih dahulu." }, 409);
     try {
-      const token = await accessToken(connection, env);
-      const installations = await githubJson(GITHUB_API + "/user/installations?per_page=100", token);
+      const sessionHash = await activeChatSessionHash(request, env, user.id);
+      const denied = () => json({ error: "Sesi GitHub tidak lagi diotorisasi." }, 401, { "Cache-Control": "no-store" });
+      if (typeof sessionHash !== "string" || !/^[a-f0-9]{64}$/.test(sessionHash)) return denied();
+      const sessionActive = async () => (await activeChatSessionHash(request, env, user.id)) === sessionHash;
+      const token = await accessToken(connection, env, sessionHash);
+      if (!(await sessionActive())) return denied();
+      const installations = await githubJson(GITHUB_API + "/user/installations?per_page=100", token, { redirect: "error" });
+      if (!(await sessionActive())) return denied();
       if (installations.error) return json({ error: installations.error }, installations.status);
       const items = Array.isArray(installations.data.installations) ? installations.data.installations : [];
       if (path === "/api/github/installations") {
@@ -612,7 +627,9 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
       }
       const installationId = url.searchParams.get("installation_id") || "";
       if (!/^\d{1,20}$/.test(installationId) || !items.some((item) => String(item.id) === installationId)) return json({ error: "Instalasi GitHub tidak valid atau bukan milik akun ini." }, 403);
-      const repositories = await githubJson(GITHUB_API + "/user/installations/" + installationId + "/repositories?per_page=100", token);
+      if (!(await sessionActive())) return denied();
+      const repositories = await githubJson(GITHUB_API + "/user/installations/" + installationId + "/repositories?per_page=100", token, { redirect: "error" });
+      if (!(await sessionActive())) return denied();
       if (repositories.error) return json({ error: repositories.error }, repositories.status);
       return json({ repositories: (repositories.data.repositories || []).map((item) => ({ id: item.id, fullName: item.full_name, name: item.name, private: item.private, defaultBranch: item.default_branch, permissions: { contents: item.permissions?.contents, pullRequests: item.permissions?.pull_requests, administration: item.permissions?.administration } })) }, 200, { "Cache-Control": "no-store" });
     } catch (error) {

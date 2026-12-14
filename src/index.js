@@ -1996,7 +1996,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname.startsWith("/api/github/")) {
       try {
-        const oauthResponse = await handleGitHubOAuthRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json });
+        const oauthResponse = await handleGitHubOAuthRoute(request, env, url, { getSession, sameOrigin, randomToken, sha256Hex, json, activeChatSessionHash });
         if (oauthResponse) return oauthResponse;
         return await handleGitHubReadRoute(request, env, url, { fetcher: env.GITHUB_FETCHER || fetch, json });
       } catch (error) {
