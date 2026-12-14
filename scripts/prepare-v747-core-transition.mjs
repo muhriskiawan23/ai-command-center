@@ -10,7 +10,9 @@ assert.ok(token&&process.env.CLOUDFLARE_ACCOUNT_ID===account,'Wrong build accoun
 const root='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers',worker=root+'/scripts/ai-command-center',versions=root+'/workers/ai-command-center/versions/';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
-assert.equal(git('diff','--name-only',source,'HEAD'),'scripts/prepare-v747-core-transition.mjs');
+// Build checkout is shallow. The exact commit is pinned by the build trigger;
+// compare the candidate tree outside the runner and validate critical blobs here.
+for(const [p,blob] of [["src/index.js","d6bc7b6faa9d0bdf5f7ad29ead262a8eded148c4"],["src/core/compact-release-config.js","b55c3f43357914a33108460a7b67da800c23194b"],["tests/compact-release-config.test.js","adad44dc227491ab6cc823fd34e8f8686d1b22dd"],["wrangler.jsonc","253802625abc462e3526ecb60d0c7770952b40fa"],["package-lock.json","6394159169c58f350013a4ad610532ee4dd21e2f"],["staging/core-chat-workspace-memory.sql","50a4bb7f0d410e37fd93ae28a745f980fceb9c7a"],["staging/core-studio-cleanup-queue.sql","c0c8a2915de63874a73fed3f2531c6f804ad76a9"]]) assert.equal(git('rev-parse','HEAD:'+p),blob,p);
 assert.equal(git('rev-parse','HEAD:src/core/compact-release-config.js'),'b55c3f43357914a33108460a7b67da800c23194b');
 assert.equal(sha(fs.readFileSync('public/workspace.css')),'3e838259f47f7e1a4c69ac0d5938591c41395b03025164307057e89eb63a1b62');
 assert.equal(sha(fs.readFileSync('public/index.html')),'cedaf8aa78c027927de35814f2a607d85955c63722363f3027bf592afa9d664a');
