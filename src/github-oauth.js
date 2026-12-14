@@ -618,7 +618,7 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
       const sessionActive = async () => (await activeChatSessionHash(request, env, user.id)) === sessionHash;
       const token = await accessToken(connection, env, sessionHash);
       if (!(await sessionActive())) return denied();
-      const installations = await githubJson(GITHUB_API + "/user/installations?per_page=100", token, { redirect: "error" });
+      const installations = await githubJson(GITHUB_API + "/user/installations?per_page=100", token, { redirect: "manual" });
       if (!(await sessionActive())) return denied();
       if (installations.error) return json({ error: installations.error }, installations.status);
       const items = Array.isArray(installations.data.installations) ? installations.data.installations : [];
@@ -628,7 +628,7 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
       const installationId = url.searchParams.get("installation_id") || "";
       if (!/^\d{1,20}$/.test(installationId) || !items.some((item) => String(item.id) === installationId)) return json({ error: "Instalasi GitHub tidak valid atau bukan milik akun ini." }, 403);
       if (!(await sessionActive())) return denied();
-      const repositories = await githubJson(GITHUB_API + "/user/installations/" + installationId + "/repositories?per_page=100", token, { redirect: "error" });
+      const repositories = await githubJson(GITHUB_API + "/user/installations/" + installationId + "/repositories?per_page=100", token, { redirect: "manual" });
       if (!(await sessionActive())) return denied();
       if (repositories.error) return json({ error: repositories.error }, repositories.status);
       return json({ repositories: (repositories.data.repositories || []).map((item) => ({ id: item.id, fullName: item.full_name, name: item.name, private: item.private, defaultBranch: item.default_branch, permissions: { contents: item.permissions?.contents, pullRequests: item.permissions?.pull_requests, administration: item.permissions?.administration } })) }, 200, { "Cache-Control": "no-store" });
