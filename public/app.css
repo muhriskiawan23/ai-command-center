@@ -492,3 +492,8 @@ html[dir="rtl"] pre, html[dir="rtl"] code, html[dir="rtl"] .message-text pre { d
 @media(max-width:560px){.composer-tools{display:flex;flex-wrap:wrap;gap:6px}.model-picker>summary{min-height:36px;padding:0 10px;font-size:12px}.model-picker-panel{width:min(340px,calc(100vw - 22px))}}
 
 .agent-help{margin:-2px 3px 8px;color:var(--muted);font-size:12px;line-height:1.45}
+
+body:not([data-creative-speech="true"]) .creative-voice-read{display:none}
+.creative-voice-dialog textarea,.creative-voice-dialog audio{display:block;width:100%;margin:12px 0}
+.creative-voice-dialog [hidden]{display:none}
+.creative-voice-dialog button:not(.about-close),.creative-voice-dialog select{margin:4px 4px 4px 0}

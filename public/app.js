@@ -35,6 +35,8 @@ function markdown(input) {
     const markdownBtn=document.createElement("button");markdownBtn.type="button";markdownBtn.className="message-action";markdownBtn.textContent="Markdown";markdownBtn.addEventListener("click",()=>downloadMarkdown(visibleContent,role));
     const plainBtn=document.createElement("button");plainBtn.type="button";plainBtn.className="message-action";plainBtn.textContent="Teks";plainBtn.addEventListener("click",()=>downloadText(visibleContent,role));const printBtn=document.createElement("button");printBtn.type="button";printBtn.className="message-action print-message";printBtn.textContent="PDF / Cetak";printBtn.addEventListener("click",()=>printMessage(visibleContent,role));actions.append(copyBtn,markdownBtn,plainBtn,printBtn);
     if(role==="assistant"){
+      const readBtn=document.createElement("button");readBtn.type="button";readBtn.className="message-action creative-voice-read";readBtn.textContent="Bacakan";
+      readBtn.addEventListener("click",()=>window.BORCreativeVoice?.read(rendered.innerText));actions.append(readBtn);
       const checklistBtn=document.createElement("button");checklistBtn.type="button";checklistBtn.className="message-action checklist-action";checklistBtn.textContent="Checklist";
       checklistBtn.addEventListener("click",()=>showChecklistExport(content,actions));actions.append(checklistBtn);
     }
@@ -800,6 +802,7 @@ function renderProfileEditor(){
 }
 function renderAuth(){
   const logged=state===AppState.AUTH&&Boolean(currentUser);
+  window.BORCreativeVoice?.setUser(logged?currentUser.id:null);
   $("authTitle").textContent=logged?"Masuk sebagai":"Guest Mode";
   $("authDescription").textContent=logged?"Riwayat chat tersimpan di akun Google.":"Chat guest hanya ada di halaman ini dan hilang saat dimuat ulang. Masuk dengan Google untuk menyimpan riwayat permanen.";
   $("googleButton").hidden=logged;$("userProfile").hidden=!logged;$("signOut").hidden=!logged;
@@ -2575,6 +2578,9 @@ function mostRecentCompletedChatImageId(){
   return null;
 }
 const imageSleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function formatImageCredits(units,source){
+  return source==='commercial' ? Number(units/1000).toLocaleString('id-ID',{maximumFractionDigits:3})+' kredit akun' : units+' kredit gambar';
+}
 function originalImageData(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Foto gagal dibaca.'));reader.readAsDataURL(file);});}
 async function prepareImageRequest(text,mode,attachment,sourceJobId=null){
   if(state!==AppState.AUTH){toast('Masuk dengan akun Google untuk membuat atau mengedit gambar.');return;}
@@ -2583,7 +2589,10 @@ async function prepareImageRequest(text,mode,attachment,sourceJobId=null){
     const config=await api('/api/images/config');
     if(!config.enabled){toast('Fitur buat/edit gambar belum aktif di BOR AI saat ini.');return;}
     pendingImageRequest={text,mode,tariffVersion:config.tariffVersion,maxCredits:config.credits[mode],file:mode==='edit'?(attachment?.originalFile||null):null,sourceJobId:mode==='edit'?(attachment?.originalFile?null:sourceJobId):null,chatId:activeId,requestId:crypto.randomUUID()};
-    $('imageQuote').textContent='Biaya: '+config.credits[mode]+' kredit gambar · tarif '+config.tariffVersion+'. Kredit dikembalikan jika job gagal.';
+    const amount=formatImageCredits(config.credits[mode],config.creditSource);
+    $('imageQuote').textContent=config.creditSource==='commercial'
+      ? 'Reservasi maksimum '+amount+'. Biaya akhir mengikuti penggunaan yang terverifikasi.'
+      : 'Biaya: '+amount+' · tarif '+config.tariffVersion+'. Kredit dikembalikan jika job gagal.';
     $('imageSourceNotice').textContent=mode==='edit'?'Sumber: '+(attachment?.name||'hasil gambar sebelumnya'):'';
     $('imageGallery').replaceChildren();$('imageConfirm').hidden=false;$('imageConfirm').disabled=false;
     $('imageDialog').showModal();
@@ -2594,13 +2603,16 @@ function imageResultCard(job){
   const title=document.createElement('p');title.textContent=job.prompt;card.append(title);
   const status=document.createElement('p');status.setAttribute('role','status');
   const statuses={queued:'Mengantre…',processing:'Membuat gambar…',completed:'Selesai',failed:'Gagal · kredit dikembalikan',expired:'File sudah kedaluwarsa'};
-  status.textContent=statuses[job.status]||job.status;card.append(status);
+  status.textContent=job.status==='failed' && job.creditSource==='commercial'
+    ? (job.errorCode==='image_provider_billing_unverified' ? 'Gagal · biaya sedang diperiksa' : 'Gagal')
+    : statuses[job.status]||job.status;
+  card.append(status);
   if(job.errorCode){const error=document.createElement('p');error.textContent='Kode: '+job.errorCode;card.append(error);}
   const file=job.files?.[0];
   if(file){
     // Derive authenticated same-origin URLs; never render arbitrary provider URLs.
     const img=document.createElement('img');img.src='/api/files/'+job.id+'/preview';img.alt=job.prompt.slice(0,180);img.loading='lazy';card.append(img);
-    const info=document.createElement('p');info.textContent=file.mimeType+' · '+Math.ceil(file.size/1024)+' KB · '+job.credits+' kredit · tersedia sampai '+new Date(job.expiresAt*1000).toLocaleDateString();card.append(info);
+    const info=document.createElement('p');info.textContent=file.mimeType+' · '+Math.ceil(file.size/1024)+' KB · '+formatImageCredits(job.billedCredits??job.credits,job.creditSource)+' · tersedia sampai '+new Date(job.expiresAt*1000).toLocaleDateString();card.append(info);
     const download=document.createElement('a');download.href='/api/files/'+job.id+'/download';download.textContent='Download';download.className='message-action';download.download=file.name;card.append(download);
     for(const [label,mode,prompt] of [['Edit lagi','edit',''],['Buat variasi','edit','Buat variasi dari gambar ini. '+job.prompt],['Buat ulang','generate',job.prompt]]){
       const button=document.createElement('button');button.type='button';button.className='message-action';button.textContent=label;
@@ -2682,7 +2694,8 @@ $('imageConfirm').addEventListener('click',async()=>{
 async function openImageGallery(){
   if(state!==AppState.AUTH){toast('Masuk untuk membuka gambar Anda.');return;}
   $('imageConfirm').hidden=true;$('imageQuote').textContent='Memuat gambar…';$('imageGallery').replaceChildren();$('imageDialog').showModal();$('attachmentMenu').open=false;
-  try{const data=await api('/api/images/jobs');$('imageQuote').textContent='Saldo: '+data.balance+' kredit gambar · '+data.jobs.length+' job terbaru';for(const job of data.jobs){$('imageGallery').append(imageResultCard(job));watchImageJob(job);}}
+  try{const data=await api('/api/images/jobs');$('imageQuote').textContent=data.creditSource==='commercial'
+    ? data.jobs.length+' job terbaru' : 'Saldo: '+data.balance+' kredit gambar · '+data.jobs.length+' job terbaru';for(const job of data.jobs){$('imageGallery').append(imageResultCard(job));watchImageJob(job);}}
   catch(error){$('imageQuote').textContent=error.message;}
 }
 $('openImageGallery')?.addEventListener('click',openImageGallery);

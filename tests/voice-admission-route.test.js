@@ -80,3 +80,27 @@ test("Voice readiness uses the app session and forwards only a private status GE
   assert.equal(unavailable.status, 503);
   assert.equal((await unavailable.json()).ready, false);
 });
+
+test('Creative Voice verifies the app session and browser origin and gates microphone permissions',async()=>{
+ const env={
+  DB:{prepare:()=>({bind:()=>({first:()=>({id:'111111'})})})},
+  ASSETS:{fetch:()=>new Response('<!doctype html>',{headers:{'Content-Type':'text/html'}})},
+ };
+ const base=origin+'/api/voice/creative/';
+ assert.equal((await worker.fetch(new Request(base+'status'),env)).status,401);
+ const authorized={Cookie:sessionCookie};
+ const read=await worker.fetch(new Request(base+'status',{headers:authorized}),env);
+ assert.deepEqual(await read.json(),{speech:false,transcribe:false});
+ const post=(path,headers)=>worker.fetch(new Request(base+path,{method:'POST',headers}),env);
+ assert.equal((await post('speech',{...authorized,Origin:'https://another.test'})).status,403);
+ assert.equal((await post('transcribe',{...authorized,Origin:origin,'Sec-Fetch-Site':'cross-site'})).status,403);
+ assert.equal((await post('transcribe',{...authorized,Origin:origin})).status,503);
+ assert.match((await worker.fetch(new Request(origin),env)).headers.get('Permissions-Policy'),/microphone=\(\)/);
+
+ Object.assign(env,{DANA_COMMERCIAL_MODE:'production-authorized-v1',DANA_COMMERCIAL_DB:{},
+  BOR_CREATIVE_VOICE_ENABLED:'true',BOR_OPENAI_TRANSCRIBE_ENABLED:'true',
+  BOR_VOICE_OPENAI_API_KEY:'fixture-only'});
+ assert.match((await worker.fetch(new Request(origin),env)).headers.get('Permissions-Policy'),/microphone=\(\)/);
+ env.BOR_VOICE_LEGACY_RECONCILED='true';
+ assert.match((await worker.fetch(new Request(origin),env)).headers.get('Permissions-Policy'),/microphone=\(self\)/);
+});
