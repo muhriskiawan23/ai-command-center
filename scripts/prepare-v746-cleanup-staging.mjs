@@ -1,0 +1,24 @@
+// Staging-only paired schema transition. Upload a version, never deploy here.
+import {readFileSync,writeFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {prepareV3AppStagingConfig} from './prepare-v3-app-staging.mjs';
+import {COMPACT_RELEASE_BINDING,CLEANUP_SCHEMA_BINDING,CLEANUP_SCHEMA_VERSION,PHASE_ONE_FLAGS,MEMORY_FLAG,SAFETY_FLAGS,DEFERRED_FLAGS,INITIAL_COMPACT_RELEASE_CONFIG,resolveCompactReleaseEnv} from '../src/core/compact-release-config.js';
+const cfg=prepareV3AppStagingConfig(JSON.parse(readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8')));
+assert.equal(cfg.name,'bor-ai-v3-app-staging');
+assert.equal(cfg.d1_databases.length,1);
+assert.equal(cfg.d1_databases[0].database_id,'b3df3d18-d572-428d-bce5-c1442a71f90f');
+assert.equal(cfg.workers_dev,false);
+assert.equal(cfg.preview_urls,false);
+for(const k of ['ai','routes','route','triggers','services','queues','r2_buckets','kv_namespaces','durable_objects','workflows','hyperdrive']) assert.ok(!cfg[k],k);
+for(const k of [...PHASE_ONE_FLAGS,MEMORY_FLAG,...SAFETY_FLAGS,...DEFERRED_FLAGS,'DANA_COMMERCIAL_MODE']) delete cfg.vars[k];
+cfg.vars[COMPACT_RELEASE_BINDING]=INITIAL_COMPACT_RELEASE_CONFIG;
+cfg.vars[CLEANUP_SCHEMA_BINDING]=CLEANUP_SCHEMA_VERSION;
+const resolved=resolveCompactReleaseEnv(cfg.vars);
+for(const k of [...PHASE_ONE_FLAGS,MEMORY_FLAG,...DEFERRED_FLAGS]) assert.equal(resolved[k],'false',k);
+for(const k of SAFETY_FLAGS) assert.equal(resolved[k],'true',k);
+assert.equal(resolved.DANA_COMMERCIAL_MODE,'disabled');
+assert.equal(cfg.vars.BOR_TEXT_AI_DAILY_USD_LIMIT,'0');
+assert.equal(cfg.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'0');
+assert.equal(cfg.vars.BOR_WEB_SEARCH_KILL_SWITCH,'true');
+writeFileSync(new URL('../wrangler.v3-app-staging.generated.jsonc',import.meta.url),JSON.stringify(cfg,null,2)+'\n',{mode:0o600});
+console.log('Staging transition config generated; cleanup latch on, feature flags off. Do not deploy before paired schema readiness.');
