@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {buildManagedAgentRequest,createManagedAgentTransport} from '../src/core/openai-managed-agent.js';
+const operationKey='a'.repeat(64), sessionId='sess_fixture';
+const env={BOR_OPENAI_AGENTS_ENABLED:'true',BOR_OPENAI_AGENTS_API_KEY:'fixture-key',BOR_OPENAI_AGENTS_MODEL:'gpt-6-astra',BOR_OPENAI_AGENTS_MAX_CENTS:'5'};
+const input={kind:'agent',input:'Analyze a synthetic task',operationKey,limitCents:3};
+const fixture=(changes={})=>new Response(JSON.stringify({object:'agent.session',id:sessionId,status:'in_progress',metadata:{bor_operation:operationKey},spend_control:{limit:3,consumed:0},...changes}),{status:201});
+test('agent and Forge requests are bounded and have no network or external tools',()=>{
+ const a=buildManagedAgentRequest({...input,model:env.BOR_OPENAI_AGENTS_MODEL});
+ assert.deepEqual(a.environment,{type:'openai_hosted',container_size:'small',network:{access:'disabled'}});
+ assert.deepEqual(a.agent.tools,[]);assert.equal(a.agent.multi_agent.max_concurrent_subagents,2);
+ assert.deepEqual(a.spend_control,{limit:3});assert.equal(a.metadata.bor_operation,operationKey);
+ const f=buildManagedAgentRequest({...input,kind:'forge',model:env.BOR_OPENAI_AGENTS_MODEL});
+ assert.equal(f.agent.multi_agent.enabled,false);assert.match(f.agent.instructions,/Never publish/);
+ for(const bad of [{kind:'unknown'},{limitCents:0},{limitCents:101},{operationKey:'user-id'},{input:''}])
+   assert.throws(()=>buildManagedAgentRequest({...input,model:env.BOR_OPENAI_AGENTS_MODEL,...bad}));
+});
+test('default off, missing authorization and excess spend never call provider',async()=>{
+ let calls=0;
+ const fetchImpl=async()=>{calls++;return fixture();};
+ await assert.rejects(createManagedAgentTransport({}, {fetchImpl}).start(input),/disabled/);
+ await assert.rejects(createManagedAgentTransport(env,{fetchImpl}).start(input),/denied/);
+ await assert.rejects(createManagedAgentTransport(env,{fetchImpl,claimDispatch:async()=>true}).start({...input,limitCents:6}),/denied/);
+ await assert.rejects(createManagedAgentTransport(env,{fetchImpl}).inspect({sessionId,operationKey}),/denied/);
+ assert.equal(calls,0);
+});
+test('atomic claim precedes exact API request and denies repeated dispatch',async()=>{
+ let claimed=false,calls=0;
+ const transport=createManagedAgentTransport(env,{claimDispatch:async()=>{if(claimed)return false;claimed=true;return true;},
+ fetchImpl:async(url,init)=>{calls++;assert.equal(claimed,true);assert.equal(url,'https://api.openai.com/v1/agents/sessions');
+ assert.equal(init.method,'POST');assert.equal(init.redirect,'error');assert.equal(init.headers['OpenAI-Beta'],'agents=v1');
+ assert.equal(JSON.parse(init.body).spend_control.limit,3);return fixture();}});
+ const result=await transport.start(input);assert.equal(result.id,sessionId);assert.equal(result.status,'in_progress');
+ await assert.rejects(transport.start(input),/denied/);assert.equal(calls,1);
+});
+test('ambiguous provider response does not trigger an automatic retry or leak response body',async()=>{
+ let calls=0;
+ const transport=createManagedAgentTransport(env,{claimDispatch:async()=>true,fetchImpl:async()=>{calls++;return new Response('secret-provider-body',{status:500});}});
+ await assert.rejects(transport.start(input),e=>e.message==='managed_agent_provider_unconfirmed'&&!e.message.includes('secret'));
+ assert.equal(calls,1);
+});
+test('status reads require local ownership and matching provider metadata; idle is not success',async()=>{
+ let calls=0;
+ const transport=createManagedAgentTransport(env,{authorizeRead:async x=>x.operationKey===operationKey,fetchImpl:async(url,init)=>{
+ calls++;assert.equal(url,'https://api.openai.com/v1/agents/sessions/'+sessionId);assert.equal(init.method,'GET');return fixture({status:'idle'});}});
+ await assert.rejects(transport.inspect({sessionId,operationKey:'b'.repeat(64)}),/denied/);
+ assert.equal((await transport.inspect({sessionId,operationKey})).status,'idle');assert.equal(calls,1);
+ const mismatch=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async()=>fixture({metadata:{bor_operation:'b'.repeat(64)}})});
+ await assert.rejects(mismatch.inspect({sessionId,operationKey}),/unconfirmed/);
+});
