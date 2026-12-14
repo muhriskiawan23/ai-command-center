@@ -48,3 +48,28 @@ test('status reads require local ownership and matching provider metadata; idle 
  const mismatch=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async()=>fixture({metadata:{bor_operation:'b'.repeat(64)}})});
  await assert.rejects(mismatch.inspect({sessionId,operationKey}),/unconfirmed/);
 });
+
+
+test('root turn evidence requires owner authorization and exact session binding',async()=>{
+ const turnId='turn_fixture';
+ const turn=(changes={})=>new Response(JSON.stringify({object:'agent.session.turn',id:turnId,session_id:sessionId,subagent_id:null,status:'completed',...changes}));
+ let calls=0;
+ const t=createManagedAgentTransport(env,{authorizeRead:async x=>x.sessionId===sessionId&&x.operationKey===operationKey&&x.turnId===turnId,
+ fetchImpl:async(url,init)=>{calls++;assert.equal(init.method,'GET');
+ if(url.endsWith('/'+sessionId))return fixture({status:'idle'});
+ assert.equal(url,'https://api.openai.com/v1/agents/sessions/'+sessionId+'/turns/'+turnId);
+ return turn();}});
+ await assert.rejects(t.inspectTurn({sessionId,operationKey,turnId:'../escape'}),/denied/);
+ await assert.rejects(t.inspectTurn({sessionId,operationKey:'b'.repeat(64),turnId}),/denied/);
+ assert.equal(calls,0);
+ assert.deepEqual(await t.inspectTurn({sessionId,operationKey,turnId}),{sessionId,turnId,status:'completed'});
+ assert.equal(calls,2);
+ for(const changes of [{session_id:'sess_other'},{id:'other'},{subagent_id:'subagent_fixture'},{status:'idle'}]){
+  const mismatch=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async url=>url.endsWith('/'+sessionId)?fixture():turn(changes)});
+  await assert.rejects(mismatch.inspectTurn({sessionId,operationKey,turnId}),/unconfirmed/);
+ }
+ const mismatchSession=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async()=>fixture({metadata:{bor_operation:'b'.repeat(64)}})});
+ await assert.rejects(mismatchSession.inspectTurn({sessionId,operationKey,turnId}),/unconfirmed/);
+ const failed=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async url=>url.endsWith('/'+sessionId)?fixture():turn({status:'failed'})});
+ assert.equal((await failed.inspectTurn({sessionId,operationKey,turnId})).status,'failed');
+});
