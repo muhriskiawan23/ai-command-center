@@ -184,3 +184,26 @@ test('hosted admission selects only the exact sealed patch even with duplicate d
  f.sqlite.exec("DELETE FROM core_forge_reviewed_patches WHERE task_id='target'");
  assert.equal(await verify(accepted.binding,f.session),false);
 });
+
+test('hosted sealed admission resolves the exact task version even when another version has the same digest',async t=>{
+ const f=fixture(t);
+ const insert=f.sqlite.prepare("INSERT INTO core_forge_reviewed_patches VALUES('owner','work','target','draft',1,'code-id',1,?,?,?)");
+ insert.run(f.binding.patchDigest,f.binding.baseSha,contents);
+ f.sqlite.prepare("INSERT INTO core_artifact_versions VALUES('owner','work','code-id',2,'producer',2,?)").run(f.binding.patchDigest);
+ const reads=[];
+ const verify=createD1ForgeAdmissionVerifier(f.d1,{...f.options,requireSealedPatch:true,readArtifactBytes:async query=>{
+  reads.push(query.version);return contents;
+ }});
+ assert.equal(await verify(f.binding,f.session),true);
+ assert.deepEqual(reads,[1]);
+ assert.equal(await f.verify(),false);
+ f.sqlite.exec("UPDATE core_forge_reviewed_patches SET base_sha='"+'f'.repeat(40)+"'");
+ assert.equal(await verify(f.binding,f.session),false);
+});
+test('hosted sealed admission rejects missing patch and mismatched review revision',async t=>{
+ const f=fixture(t);
+ const verify=createD1ForgeAdmissionVerifier(f.d1,{...f.options,requireSealedPatch:true});
+ assert.equal(await verify(f.binding,f.session),false);
+ f.sqlite.prepare("INSERT INTO core_forge_reviewed_patches VALUES('owner','work','target','draft',2,'code-id',1,?,?,?)").run(f.binding.patchDigest,f.binding.baseSha,contents);
+ assert.equal(await verify(f.binding,f.session),false);
+});
