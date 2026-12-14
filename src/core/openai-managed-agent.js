@@ -29,7 +29,7 @@ function config(env) {
     throw fail('managed_agent_disabled');
   return {key,model,limit};
 }
-async function request(fetchImpl,key,url,init) {
+async function requestJson(fetchImpl,key,url,init) {
   let response;
   try {
     response=await fetchImpl(url,{...init,redirect:'error',signal:AbortSignal.timeout(15000),
@@ -43,7 +43,12 @@ async function request(fetchImpl,key,url,init) {
       if(bytes>65536){await reader.cancel();throw fail('managed_agent_provider_unconfirmed');}
       raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}
     finally{reader.releaseLock();}
-    const row=JSON.parse(raw);
+    return JSON.parse(raw);
+  } catch {throw fail('managed_agent_provider_unconfirmed');}
+}
+async function request(fetchImpl,key,url,init) {
+  try {
+    const row=await requestJson(fetchImpl,key,url,init);
     if(row.object!=='agent.session'||!validId(row.id)||!statuses.has(row.status)||
        !validOperation(row.metadata?.bor_operation)||!Number.isSafeInteger(row.spend_control?.limit)||
        row.spend_control.limit<1)throw fail('managed_agent_provider_unconfirmed');
@@ -71,6 +76,23 @@ export function createManagedAgentTransport(env,{fetchImpl=fetch,claimDispatch,a
       if(row.id!==sessionId||row.operationKey!==operationKey)throw fail('managed_agent_provider_unconfirmed');
       // Idle is not proof of task success; turn evidence must be obtained separately.
       return row;
+    },
+    // Root turn evidence is separate from session status and is never a billing receipt.
+    async inspectTurn({sessionId,operationKey,turnId}={}) {
+      const c=config(env);
+      if(!validId(sessionId)||!validOperation(operationKey)||
+         typeof turnId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(turnId)||
+         typeof authorizeRead!=='function'||await authorizeRead({sessionId,operationKey,turnId})!==true)
+        throw fail('managed_agent_read_denied');
+      const url=endpoint+'/'+encodeURIComponent(sessionId);
+      const session=await request(fetchImpl,c.key,url,{method:'GET'});
+      if(session.id!==sessionId||session.operationKey!==operationKey)
+        throw fail('managed_agent_provider_unconfirmed');
+      const row=await requestJson(fetchImpl,c.key,url+'/turns/'+encodeURIComponent(turnId),{method:'GET'});
+      if(row?.object!=='agent.session.turn'||row.id!==turnId||row.session_id!==sessionId||
+         row.subagent_id!==null||!['queued','in_progress','waiting','completed','failed','cancelled'].includes(row.status))
+        throw fail('managed_agent_provider_unconfirmed');
+      return {sessionId,turnId,status:row.status};
     }
   });
 }
