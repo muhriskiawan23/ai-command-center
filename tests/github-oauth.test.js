@@ -34,6 +34,7 @@ function makeDb(userId = "google-user-1") {
 }
 const deps = {
   getSession: async () => ({ id: "google-user-1" }),
+  activeChatSessionHash: async () => "a".repeat(64),
   sameOrigin: () => true,
   randomToken: () => "random-state-token",
   sha256Hex: async (value) => "hash:" + value,
@@ -224,4 +225,43 @@ test("OAuth state owned by another account cannot be consumed", async () => {
   const request = new Request(url, { headers: { Cookie: "__Host-borai_github_oauth_state=random-state-token" } });
   const response = await handleGitHubOAuthRoute(request, bindings, new URL(url), deps);
   assert.equal(response.headers.get("Location"), "/?github=error&reason=state_expired_or_session");
+});
+
+test("OAuth callback fences credential persistence after provider I/O", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/login/oauth/access_token")) return json({ access_token: "synthetic-user-token" });
+    if (String(url).endsWith("/user")) return json({ id: 42, login: "synthetic-user" });
+    throw new Error("Unexpected fetch URL");
+  };
+  try {
+    for (const scenario of ["revoked_before_save", "revoked_at_write", "live", "unconfirmed"]) {
+      const bindings = env();
+      const originalPrepare = bindings.DB.prepare.bind(bindings.DB);
+      let saves = 0;
+      bindings.DB.prepare = (sql) => {
+        const statement = originalPrepare(sql);
+        if (!sql.startsWith("INSERT INTO github_connections")) return statement;
+        statement.run = async function () {
+          saves++;
+          assert.match(sql, /WHERE EXISTS \(SELECT 1 FROM sessions WHERE token_hash = \? AND user_id = \? AND expires_at > unixepoch\(\)\)/);
+          assert.deepEqual(this.values.slice(-2), ["a".repeat(64), "google-user-1"]);
+          assert.notEqual(this.values[4], "synthetic-user-token");
+          if (scenario === "unconfirmed") return { success: false };
+          return { success: true, meta: { changes: scenario === "live" ? 1 : 0 } };
+        };
+        return statement;
+      };
+      const url = "https://example.test/api/github/callback?code=fixture-code&state=random-state-token";
+      const request = new Request(url, { headers: { Cookie: "__Host-borai_github_oauth_state=random-state-token" } });
+      const result = await handleGitHubOAuthRoute(request, bindings, new URL(url), {
+        ...deps, activeChatSessionHash: async () => scenario === "revoked_before_save" ? null : "a".repeat(64)
+      });
+      assert.equal(result.status, 302);
+      assert.equal(result.headers.get("Location"), scenario === "live" ? "/?github=connected" :
+        scenario === "unconfirmed" ? "/?github=error&reason=connection_save_unconfirmed" :
+        "/?github=error&reason=session_changed");
+      assert.equal(saves, scenario === "revoked_before_save" ? 0 : 1);
+    }
+  } finally { globalThis.fetch = originalFetch; }
 });
