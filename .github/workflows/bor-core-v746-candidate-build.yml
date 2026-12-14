@@ -1,0 +1,79 @@
+name: BOR Core v746 candidate build (NO DEPLOY)
+on:
+  push:
+    branches: [validation/v746-core-runtime-integration]
+    paths: [qa-release/v746-build-authorized.txt]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-v746-candidate-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Checkout exact reviewed application candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d0ba4720ff1ff9239dd1456b36fdaa0b29c3a4c3
+          persist-credentials: false
+      - name: Verify source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "d0ba4720ff1ff9239dd1456b36fdaa0b29c3a4c3"
+          test "$(git hash-object src/core/compact-release-config.js)" = "b55c3f43357914a33108460a7b67da800c23194b"
+          test "$(git hash-object tests/compact-release-config.test.js)" = "adad44dc227491ab6cc823fd34e8f8686d1b22dd"
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Install locked runtime dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Prepare private staging config
+        run: |
+          node scripts/prepare-v3-app-staging.mjs
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          const c=JSON.parse(readFileSync('wrangler.v3-app-staging.generated.jsonc','utf8'));
+          assert.equal(c.name,'bor-ai-v3-app-staging');
+          assert.equal(c.workers_dev,false);
+          assert.equal(c.preview_urls,false);
+          for(const k of ['ai','routes','route','triggers','services','queues','r2_buckets','kv_namespaces','durable_objects','workflows','hyperdrive']) assert.ok(!c[k],k);
+          assert.equal(c.d1_databases?.length,1);
+          assert.equal(c.d1_databases[0].database_id,'b3df3d18-d572-428d-bce5-c1442a71f90f');
+          assert.equal(c.vars.BOR_TEXT_AI_DAILY_USD_LIMIT,'0');
+          assert.equal(c.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'0');
+          assert.equal(c.vars.BOR_WEB_SEARCH_KILL_SWITCH,'true');
+          NODE
+      - name: Build with pinned Wrangler, dry-run only
+        run: npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false --config wrangler.v3-app-staging.generated.jsonc --outdir .wrangler/v746-candidate-preview
+      - name: Package exact build review evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "d0ba4720ff1ff9239dd1456b36fdaa0b29c3a4c3"
+          git diff --quiet HEAD -- src/ public/ scripts/prepare-v3-app-staging.mjs wrangler.jsonc
+          test -z "$(git ls-files --others -- public/)"
+          out="$RUNNER_TEMP/bor-v746-review"
+          mkdir "$out"
+          cp wrangler.v3-app-staging.generated.jsonc "$out/config.jsonc"
+          tar -C .wrangler/v746-candidate-preview -cf "$out/worker.tar" .
+          tar -cf "$out/assets.tar" public
+          printf 'source_sha=%s\nwrangler_version=4.165.0\ndeployment_approved=false\n' "d0ba4720ff1ff9239dd1456b36fdaa0b29c3a4c3" > "$out/provenance.txt"
+          (cd "$out" && sha256sum config.jsonc worker.tar assets.tar provenance.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+          test "$(du -sb "$out" | cut -f1)" -le 67108864
+      - name: Retain private build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: v746-exact-candidate-d0ba4720ff1ff9239dd1456b36fdaa0b29c3a4c3
+          path: ${{ runner.temp }}/bor-v746-review
+          retention-days: 1
+          if-no-files-found: error
