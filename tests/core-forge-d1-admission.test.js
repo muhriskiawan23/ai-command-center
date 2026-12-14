@@ -167,3 +167,20 @@ test('stored review bytes stay tenant-scoped, size-bounded and immutable',async 
  const verify=createD1ForgeAdmissionVerifier(f.db,{...f.options,now:f.writerOptions.now,readArtifactBytes:store.readArtifactBytes});
  assert.equal(await verify(accepted.binding,f.session),true);
 });
+
+
+test('hosted admission selects only the exact sealed patch even with duplicate digests',async t=>{
+ const f=await writerFixture(t);
+ const store=createD1ForgeReviewedPatchStore(f.db);
+ const input={userId:'owner',workspaceId:'work',taskId:'target',stepId:'draft',expectedRevision:1,maxBytes:180000};
+ await store.sealReviewedPatch({...input,artifactId:'code-id',version:1,baseSha:f.binding.baseSha,digest:f.binding.patchDigest,bytes:contents});
+ const writer=createD1ForgeApprovalWriter(f.db,{...f.writerOptions,loadReviewedArtifact:store.loadReviewedArtifact});
+ const accepted=await writer(f.req(),f.input);
+ f.sqlite.prepare("INSERT INTO core_artifact_versions VALUES('owner','work','code-id',2,'producer',2,?)").run(f.binding.patchDigest);
+ const options={...f.options,now:f.writerOptions.now,readArtifactBytes:store.readArtifactBytes};
+ assert.equal(await createD1ForgeAdmissionVerifier(f.db,options)(accepted.binding,f.session),false);
+ const verify=createD1ForgeAdmissionVerifier(f.db,{...options,requireSealedPatch:true});
+ assert.equal(await verify(accepted.binding,f.session),true);
+ f.sqlite.exec("DELETE FROM core_forge_reviewed_patches WHERE task_id='target'");
+ assert.equal(await verify(accepted.binding,f.session),false);
+});
