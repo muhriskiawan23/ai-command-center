@@ -1,0 +1,139 @@
+name: BOR AI exact compact candidate inactive upload
+on:
+  push:
+    branches: [release/compact-inactive-upload-20261214]
+    paths: [.github/workflows/bor-ai-compact-inactive-upload.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bor-ai-production-deploy
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/release/compact-inactive-upload-20261214'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - name: Verify approved source and obtain exact CI artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/heads/main --jq .object.sha)" = 9f5a89bdab684732d2e0437465187804ee86f477
+          test "$(gh api repos/$GITHUB_REPOSITORY/git/commits/9f5a89bdab684732d2e0437465187804ee86f477 --jq .tree.sha)" = e2cd569ba52a1f773ce565aa811f4508c1ce50a6
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/49204210520 --jq .conclusion)" = success
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/16713528040/zip > candidate.zip
+          echo '673a76c8f0a0a21cf1682e2f397f53598a894e0a5516d464a71bbd5001e32f26  candidate.zip' | sha256sum -c -
+          mkdir bor-candidate
+          cd bor-candidate
+          unzip -q ../candidate.zip
+          sha256sum -c SHA256SUMS
+          grep -Fx 'source_sha=74029460d6961eac51025e6c2450988bfa4941e9' provenance.txt
+          mkdir worker
+          tar -xf worker.tar -C worker
+          tar -xf assets.tar
+          echo '59f506b17aedea5fc5faea7ee8b070a22d57b249b2aea3ec62a65a8a85b89e10  worker/index.js' | sha256sum -c -
+          test "$(find public -type f | wc -l)" = 36
+          test -z "$(find public worker ! -type f ! -type d -print -quit)"
+      - name: Upload inactive exact version and attest binding parity
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/bor-candidate"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFileSync,readdirSync} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {extname} from 'node:path';
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN;
+          assert.ok(token && account==='1698b70193eb133044e9fb07e39b7740','Production environment credentials required');
+          const api='https://api.cloudflare.com/client/v4/accounts/'+account;
+          const script='/workers/scripts/ai-command-center';
+          const modern='/workers/workers/67f8e31e57a4460d8ce6cbf87f9c4b24';
+          const active='9c27dc2f-5694-4831-9e15-4862fdbf80c2';
+          const label='github-sha:9f5a89bdab684732d2e0437465187804ee86f477 compact-inactive';
+          async function call(path,method='GET',body,auth=token) {
+            const headers={Authorization:'Bearer '+auth};
+            if(body && !(body instanceof FormData)){headers['Content-Type']='application/json';body=JSON.stringify(body);}
+            const r=await fetch(api+path,{method,headers,body,redirect:'error',signal:AbortSignal.timeout(60000)});
+            const j=await r.json();
+            if(!r.ok||j.success!==true)throw Error('Cloudflare '+method+' '+path.split('?')[0]+' HTTP '+r.status+' codes '+(j.errors||[]).map(x=>x.code).join(','));
+            return j.result;
+          }
+          async function checkActive(){
+            const d=await call(script+'/deployments');
+            const a=d.deployments[0].versions;
+            assert.equal(a.length,1);
+            assert.equal(a[0].version_id,active);
+            assert.equal(a[0].percentage,100);
+          }
+          await checkActive();
+          const w=await call(modern);
+          assert.equal(w.name,'ai-command-center');
+          const old=await call(modern+'/versions/'+active);
+          const bindings=old.bindings;
+          const count=t=>bindings.filter(b=>b.type===t).length;
+          assert.equal(bindings.length,67);
+          assert.equal(count('plain_text'),48);assert.equal(count('secret_text'),14);
+          assert.equal(new Set(bindings.map(b=>b.name)).size,67);
+          assert.deepEqual(bindings.filter(b=>!['plain_text','secret_text'].includes(b.type)).map(b=>b.name+':'+b.type).sort(),['AI:ai','ASSETS:assets','BOR_VOICE_STATUS:service','CHAT_LIMITER:ratelimit','DB:d1'].sort());
+          const db=bindings.find(b=>b.name==='DB');
+          assert.equal(db.database_id??db.id,'d71231a9-9a04-471c-b904-d1bc843940aa');
+          assert.equal(bindings.find(b=>b.name==='URL_READER_ENABLED')?.text,'true');
+          assert.ok(!bindings.some(b=>b.name==='BOR_CORE_RELEASE_CONFIG'||b.name.startsWith('BOR_CORE_')||b.name.startsWith('DANA_COMMERCIAL_')||b.name==='BOR_FORGE_STAGING_ENABLED'));
+          const list=await call(script+'/versions');
+          assert.ok(!(list.items??list.versions??[]).some(v=>v.annotations?.['workers/message']===label),'Candidate already exists; inspect rather than duplicate');
+          const manifest={},data=new Map();
+          const mime={js:'application/javascript',css:'text/css',html:'text/html',png:'image/png',ico:'image/x-icon',svg:'image/svg+xml',webmanifest:'application/manifest+json'};
+          function walk(dir,prefix=''){
+            for(const e of readdirSync(dir,{withFileTypes:true})){
+              const rel=prefix+e.name,path=dir+'/'+e.name;
+              if(e.isDirectory()){walk(path,rel+'/');continue;}
+              assert.ok(e.isFile());
+              const bytes=readFileSync(path),ext=extname(rel).slice(1),hash=createHash('sha256').update(bytes.toString('base64')+ext).digest('hex').slice(0,32);
+              assert.ok(mime[ext],'Unexpected asset type');
+              manifest['/'+rel]={hash,size:bytes.length};
+              data.set(hash,{bytes,type:mime[ext]});
+            }
+          }
+          walk('public');assert.equal(Object.keys(manifest).length,36);
+          const session=await call(script+'/assets-upload-session','POST',{manifest});
+          let jwt=session.jwt;assert.ok(jwt);
+          for(const bucket of session.buckets??[]){
+            const form=new FormData();
+            for(const hash of bucket){const a=data.get(hash);assert.ok(a);form.append(hash,new Blob([a.bytes.toString('base64')],{type:a.type}),hash);}
+            const result=await call('/workers/assets/upload?base64=true','POST',form,session.jwt);
+            if(result?.jwt)jwt=result.jwt;
+          }
+          await checkActive();
+          const bundle=readFileSync('worker/index.js');
+          assert.equal(createHash('sha256').update(bundle).digest('hex'),'59f506b17aedea5fc5faea7ee8b070a22d57b249b2aea3ec62a65a8a85b89e10');
+          const packed='{"version":1,"enabled":[]}';
+          const desired=bindings.map(b=>b.type==='assets'?{type:'assets',name:b.name}:{type:'inherit',name:b.name,version_id:active});
+          desired.push({type:'plain_text',name:'BOR_CORE_RELEASE_CONFIG',text:packed});
+          assert.equal(desired.length,68);
+          const version=await call(modern+'/versions','POST',{main_module:'index.js',modules:[{name:'index.js',content_type:'application/javascript+module',content_base64:bundle.toString('base64')}],compatibility_date:old.compatibility_date,compatibility_flags:old.compatibility_flags,usage_model:old.usage_model,assets:{jwt,config:old.assets.config},bindings:desired,annotations:{'workers/message':label,'workers/commit_sha':'9f5a89bdab684732d2e0437465187804ee86f477'}});
+          assert.match(version.id,/^[0-9a-f-]{36}$/);
+          console.log('Inactive version created:',version.id);
+          const after=await call(modern+'/versions/'+version.id);
+          assert.equal(after.bindings.length,68);
+          for(const b of bindings){
+            const n=after.bindings.find(x=>x.name===b.name);
+            assert.ok(n && n.type===b.type,'Binding type parity: '+b.name);
+            if(b.type==='plain_text')assert.ok(n.text===b.text,'Variable parity: '+b.name);
+            if(b.type==='d1')assert.ok((n.database_id??n.id)===(b.database_id??b.id),'D1 parity');
+          }
+          assert.equal(after.bindings.find(x=>x.name==='BOR_CORE_RELEASE_CONFIG')?.text,packed);
+          assert.equal(after.bindings.filter(x=>['plain_text','secret_text'].includes(x.type)).length,63);
+          assert.deepEqual(after.assets.config,old.assets.config);
+          await checkActive();
+          console.log('PASS: 63 variables, 68 bindings, original deployment remains 100%; no traffic switch, no feature activation.');
+          NODE
