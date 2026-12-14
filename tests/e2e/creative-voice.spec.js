@@ -37,6 +37,15 @@ test('voice stays hidden when disabled and plays downloadable AI audio after exp
 test('dictation asks for an explicit upload and inserts the transcript into the composer',async({page,context,app})=>{
  await loginAs(context,app,{id:'111111',email:'voice-owner@example.test'});
  await page.addInitScript(()=>{
+  const Recorder=window.MediaRecorder;
+  window.MediaRecorder=class extends Recorder {
+   constructor(...args){
+    super(...args);
+    this.addEventListener('dataavailable',event=>{
+     if(event.data.size>0) document.body.dataset.testVoicePacket='true';
+    });
+   }
+  };
   Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
    const audio=new AudioContext();
    await audio.resume();
@@ -65,6 +74,7 @@ test('dictation asks for an explicit upload and inserts the transcript into the 
  await page.locator('#creativeVoiceDictate').click();
  await page.locator('#creativeVoiceStart').click();
  await expect(page.locator('#creativeVoiceStatus')).toContainText('Sedang merekam');
+ await expect(page.locator('body')).toHaveAttribute('data-test-voice-packet','true');
  await page.locator('#creativeVoiceStop').click();
  await expect(page.locator('#creativeVoiceTranscribe')).toBeEnabled();
  expect(uploads).toBe(0);

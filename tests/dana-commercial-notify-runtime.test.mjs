@@ -19,10 +19,10 @@ const providerPem=keys.publicKey.export({type:'spki',format:'pem'});
 const providerFingerprint=createHash('sha256').update(keys.publicKey.export({type:'spki',format:'der'})).digest('hex');
 const {privateKey:key}=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['sign','verify']);
 const stamp=ms=>new Date(ms+25200000).toISOString().slice(0,19)+'+07:00';
-function setup(t){
+function setup(t,initialTime=start){
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());raw.exec('PRAGMA foreign_keys=ON');raw.exec(schema);
  const db={prepare(sql){return {bind(...args){const call=method=>{const s=raw.prepare(sql);return /\?\d/.test(sql)?s[method](Object.fromEntries(args.map((v,i)=>[String(i+1),v]))):s[method](...args);};return {first:()=>call('get')??null,all:()=>({success:true,results:call('all')}),run:()=>{const before=raw.prepare('SELECT total_changes() n').get().n;call('run');return {success:true,meta:{changes:raw.prepare('SELECT total_changes() n').get().n-before}}}}}}},async batch(statements){raw.exec('BEGIN');try{const rows=[];for(const s of statements)rows.push(s.run());raw.exec('COMMIT');return rows;}catch(e){raw.exec('ROLLBACK');throw e;}}};
- let now=start,queries=0,referenceQueries=0,patch={},createTimedOut=false;
+ let now=initialTime,queries=0,referenceQueries=0,patch={},createTimedOut=false;
  const adapter=createDanaProductionInvoiceAdapter({db,mode:'isolated-review',merchantId,clientId,storeId,mcc:'7372',channelId:'95221',checkoutOrigin:'https://checkout.example.test',key,clock:()=>now,marginInputs:async()=>({fxIdrPerUsd:'18391',fxSource:'qa-fixture',gatewayMethod:'dana',gatewayFeeIdr:500,gatewayFeeSource:'qa-fixture',gatewayFeeTaxIdr:0,fxReserveIdr:100,refundReserveIdr:100,otherVariableCostsIdr:100,minimumContributionBps:1000}),fetchImpl:async(url,req)=>{
   if(createTimedOut)throw Error('response lost after dispatch');
   const b=JSON.parse(req.body),qr=url.endsWith('qr-mpm-generate.htm'),p={responseCode:qr?'2004700':'2005400',partnerReferenceNo:b.partnerReferenceNo,referenceNo:'ref-'+b.partnerReferenceNo,...(qr?{storeId,qrContent:'synthetic-qr'}:{webRedirectUrl:'https://checkout.example.test/pay'})};
@@ -385,4 +385,66 @@ test('creative voice uses settled commercial credits, keeps unknown holds and ne
  assert.equal(await admit(tomorrowReplay),false);
  assert.equal(s.count('dana_review_meter_hold'),2);
  assert.equal(s.count('dana_review_meter_outcome'),1);
+});
+
+test('commercial image commits one measured debit and resumes publishing without more inference',async t=>{
+ const s=setup(t,Date.now()-60000);
+ const {createD1,seedSession}=await import('./e2e/harness.js');
+ const {pngBytes}=await import('./helpers/media-fixtures.js');
+ const {default:worker}=await import('../src/index.js');
+ const {processImageJob}=await import('../src/image-jobs.js');
+ const {COMMERCIAL_IMAGE_MODEL,COMMERCIAL_IMAGE_TARIFF}=await import('../src/core/creative-image-meter.js');
+ const db=createD1();
+ t.after(()=>db.sqlite.close());
+ const token=seedSession(db,{id:owner,email:'owner@example.test'});
+ const images=new Map();
+ const png=pngBytes();
+ let calls=0;
+ const units=100000;
+ const env={DB:db,DANA_COMMERCIAL_DB:s.db,DANA_COMMERCIAL_MODE:'production-authorized-v1',
+  DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,
+  BOR_IMAGES_ENABLED:'true',BOR_IMAGE_COMMERCIAL_LEDGER_ENABLED:'true',
+  BOR_IMAGE_OPENAI_API_KEY:'fixture-only',OPENAI_IMAGE_MODEL:COMMERCIAL_IMAGE_MODEL,IMAGE_TARIFF_VERSION:COMMERCIAL_IMAGE_TARIFF,
+  IMAGE_PILOT_OWNER_BUDGET_USD:'2',IMAGE_PROVIDER_TOTAL_ATTEMPT_LIMIT:'1',IMAGE_PILOT_QUALITY:'low',
+  IMAGE_CREDITS_GENERATE:String(units),IMAGE_CREDITS_EDIT:String(units),
+  CHAT_LIMITER:{limit:async()=>({success:true})},IMAGE_QUEUE:{send:async()=>{}},
+  IMAGE_FILES:{put:async(key,bytes)=>images.set(key,bytes),get:async key=>images.has(key)?{size:images.get(key).length}:null,
+   delete:async key=>images.delete(key)},
+  IMAGE_FETCHER:async(url,init)=>{
+   calls++;
+   assert.equal(url,'https://api.openai.com/v1/images/generations');
+   assert.equal(init.headers.Authorization,'Bearer fixture-only');
+   assert.equal(JSON.parse(init.body).model,COMMERCIAL_IMAGE_MODEL);
+   return Response.json({data:[{b64_json:png.toString('base64')}],
+    usage:{input_tokens:2,output_tokens:10,total_tokens:12,input_tokens_details:{text_tokens:2,image_tokens:0}}},
+    {headers:{'x-request-id':'req_image_fixture'}});
+  }};
+ const requestId=crypto.randomUUID();
+ const request=()=>new Request('https://app.getborai.com/api/images/jobs',{method:'POST',
+  headers:{Cookie:'__Host-borai_session='+token,Origin:'https://app.getborai.com','Content-Type':'application/json'},
+  body:JSON.stringify({requestId,mode:'generate',prompt:'A blue square',maxCredits:units,tariffVersion:COMMERCIAL_IMAGE_TARIFF})});
+ assert.equal((await worker.fetch(request(),env)).status,402);
+ const invoice=await s.reserve();
+ assert.equal((await s.engine.accept(s.request(invoice))).providerAck,true);
+ const accepted=await worker.fetch(request(),env);
+ assert.equal(accepted.status,202);
+ const {id}=await accepted.json();
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM image_credit_ledger').get().count,0);
+
+ const batch=db.batch;
+ db.batch=async()=>{throw Error('publication interrupted after settlement');};
+ await assert.rejects(processImageJob(env,id),/publication interrupted/);
+ assert.equal(db.sqlite.prepare('SELECT status FROM image_jobs WHERE id=?').get(id).status,'processing');
+ assert.equal(s.count('dana_review_usage'),1);
+ assert.equal(s.raw.prepare('SELECT spent_units FROM dana_review_meter_balance').get().spent_units,310);
+ db.batch=batch;
+
+ await processImageJob(env,id);
+ await processImageJob(env,id);
+ assert.equal(calls,1);
+ assert.equal(s.count('dana_review_usage'),1);
+ const result=await (await worker.fetch(request(),env)).json();
+ assert.equal(result.status,'completed');
+ assert.equal(result.billedCredits,310);
+ assert.equal(db.sqlite.prepare('SELECT unsettled_calls FROM image_pilot_meter').get().unsettled_calls,0);
 });

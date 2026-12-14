@@ -11,9 +11,13 @@
   const status = message => { byId('Status').textContent = message; };
   let user, authVersion = 0, view = 0, availability, audioUrl, recorder, stream, recording, timer, busy = false;
 
-  function stopCapture() {
+  function stopRecording() {
     clearTimeout(timer);
     if (recorder?.state === 'recording') recorder.stop();
+  }
+
+  function stopCapture() {
+    stopRecording();
     stream?.getTracks().forEach(track => track.stop());
     recorder = stream = null;
   }
@@ -144,10 +148,10 @@
         byId('Transcribe').disabled = !recording;
         status(recording ? 'Rekaman siap ditranskripsikan.' : 'Rekaman kosong.');
       }, {once:true});
-      capture.start();
+      capture.start(250);
       byId('Stop').disabled = false;
       status('Sedang merekam…');
-      timer = setTimeout(stopCapture,59000);
+      timer = setTimeout(stopRecording,59000);
     } catch {
       if (current !== view) return;
       stopCapture();
@@ -156,7 +160,7 @@
     }
   });
 
-  byId('Stop').addEventListener('click', stopCapture);
+  byId('Stop').addEventListener('click', stopRecording);
 
   async function encodeWav(source) {
     const context = new AudioContext();
