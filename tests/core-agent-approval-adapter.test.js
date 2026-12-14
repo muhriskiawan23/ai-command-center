@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createTaskJournal} from '../evaluation/core-task-journal.js';
+import {createApprovalStore,createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+const scope={userId:'u1',workspaceId:'w1',taskId:'t1'};
+const step={id:'a',capability:'agent',action:'agent.fixture_write',dependsOn:[]};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-task-outbox.sql','core-approval.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1),('w2','u2','Two',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u2','w2','r2',1);");
+ let now=150;const journal=createTaskJournal(db,{agentApprovalClock:()=>now});
+ journal.create(scope,{steps:[step]});journal.append(scope,'wait',{taskId:'t1',expectedRevision:0,type:'wait_for_approval',stepId:'a'});
+ journal.append(scope,'observed',{taskId:'t1',expectedRevision:1,type:'approval_observed',stepId:'a',approvalRef:'ap1'});
+ const start={taskId:'t1',expectedRevision:2,type:'start',stepId:'a',runId:'run1',admissionRef:'admit1'};
+ const proposal={...scope,stepId:'a',action:step.action,expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(journal.read(scope)),targetDigest:'a'.repeat(64),actionDigest:'b'.repeat(64),runId:start.runId,admissionRef:start.admissionRef};
+ const store=createAgentApprovalStore(db),issue=(p=proposal)=>store.recordVerifiedApproval(p,'ap1',100,200);
+ const approval=(p=proposal)=>({proposal:p,approvalId:'ap1'});
+ const record=(p=proposal,e=start,eventId='start')=>journal.appendApprovedAgentStart(scope,eventId,e,approval(p));
+ const consumed=()=>db.prepare('SELECT consumed_at FROM core_action_approvals WHERE approval_id=\'ap1\'').get()?.consumed_at;
+ const counts=()=>['core_task_events','core_task_outbox'].map(n=>db.prepare('SELECT count(*) n FROM '+n).get().n);
+ return {db,journal,proposal,store,start,issue,approval,record,consumed,counts,clock:n=>now=n};
+}
+test('exact trusted approval records once, atomically, with no dispatch grant',t=>{const f=fixture(t);f.issue();assert.deepEqual(f.record(),{status:'start_recorded',taskId:'t1',revision:3,authorization:'not_granted'});assert.equal(f.consumed(),150);assert.deepEqual(f.counts(),[3,3]);assert.equal(f.journal.read(scope).status,'running');assert.throws(()=>f.record(),/approved_start_already_recorded/);assert.throws(()=>f.journal.append(scope,'start',f.start),/approval_adapter_required/);});
+test('missing verified approval cannot start',t=>{const f=fixture(t);assert.throws(()=>f.record(),/agent_approval_not_consumable/);assert.deepEqual(f.counts(),[2,2]);});
+for(const [label,patch] of [['target',{targetDigest:'c'.repeat(64)}],['action bytes',{actionDigest:'d'.repeat(64)}],['owner',{userId:'u2'}],['workspace',{workspaceId:'w2'}],['task',{taskId:'t2'}],['action',{action:'agent.other'}],['run',{runId:'run2'}],['admission',{admissionRef:'admit2'}]])test('changed '+label+' cannot consume approval',t=>{const f=fixture(t);f.issue();assert.throws(()=>f.record({...f.proposal,...patch}),/agent_approval_(binding_mismatch|not_consumable)/);assert.equal(f.consumed(),null);assert.deepEqual(f.counts(),[2,2]);});
+test('expiry and rollback clock retain consent and journal',t=>{const f=fixture(t);f.issue();for(const now of [99,200]){f.clock(now);assert.throws(()=>f.record(),/agent_approval_not_consumable/);assert.equal(f.consumed(),null);assert.deepEqual(f.counts(),[2,2]);}});
+test('same revision plan mutation invalidates exact snapshot',t=>{const f=fixture(t);f.issue();f.db.prepare('UPDATE core_task_journals SET plan_json=?').run(JSON.stringify([step,{id:'b',capability:'research',action:'research.fixture',dependsOn:['a']}]));assert.throws(()=>f.record(),/agent_approval_binding_mismatch/);assert.equal(f.consumed(),null);assert.deepEqual(f.counts(),[2,2]);});
+test('failed event insert rolls back approval consumption',t=>{const f=fixture(t);f.issue();f.db.exec("CREATE TRIGGER reject_start BEFORE INSERT ON core_task_events BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");assert.throws(()=>f.record(),/fixture_failure/);assert.equal(f.consumed(),null);assert.deepEqual(f.counts(),[2,2]);assert.equal(f.journal.read(scope).revision,2);f.db.exec('DROP TRIGGER reject_start');assert.equal(f.record().status,'start_recorded');});
+test('Forge and Agent approval domains remain separate',t=>{const f=fixture(t),forge={...f.proposal,action:'forge.merge'};createApprovalStore(f.db).recordVerifiedApproval(forge,'ap1',100,200);assert.throws(()=>f.record(),/agent_approval_not_consumable/);assert.equal(f.consumed(),null);assert.throws(()=>f.store.recordVerifiedApproval(forge,'ap2',100,200),/invalid_agent_proposal/);assert.throws(()=>createApprovalStore(f.db).consume(f.proposal,'ap1',150),/invalid_proposal/);assert.equal(createApprovalStore(f.db).consume(forge,'ap1',150),true);});
+test('no definitive effect without independent proof; uncertain finish retains reconciliation',t=>{const f=fixture(t);f.issue();f.record();const finish={taskId:'t1',expectedRevision:3,type:'finish',stepId:'a',runId:'run1',receiptRef:'receipt1'};for(const outcome of ['succeeded','failed','cancelled'])assert.throws(()=>f.journal.append(scope,'finish',{...finish,outcome}),/agent_effect_evidence_required/);assert.deepEqual(f.counts(),[3,3]);assert.equal(f.journal.append(scope,'finish',{...finish,outcome:'uncertain'}).status,'reconciliation_required');});

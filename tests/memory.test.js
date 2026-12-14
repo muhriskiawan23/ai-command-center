@@ -269,3 +269,40 @@ test("seluruh 6 kategori notifikasi tersedia dan terlokalisasi untuk 10 bahasa",
     }
   }
 });
+
+
+test("chat memory write stops if the exact session is revoked during AI generation", async t => {
+ const {app,call,chat,users}=await setup();t.after(()=>app.close());
+ const {alice}=users();
+ assert.equal((await call(alice,"/api/memory/settings",{method:"PUT",body:{enabled:true}})).status,200);
+ const original=app.env.AI.run;let generated=0;
+ app.env.AI.run=async(...args)=>{
+  const result=await original(...args);generated++;
+  app.db.sqlite.prepare("DELETE FROM sessions WHERE user_id=?").run(ALICE.id);
+  return result;
+ };
+ const res=await chat(alice,"Ingat bahwa aku suka kopi tanpa gula",{language:"id"});
+ assert.equal(res.status,401);assert.ok(generated>0);
+ assert.equal((await res.json()).response,undefined);
+ assert.equal(app.db.sqlite.prepare("SELECT count(*) n FROM user_memories").get().n,0);
+});
+
+test("chat memory INSERT atomically rejects revoked, expired or reassigned token", async t => {
+ for(const mutation of ["DELETE FROM sessions WHERE user_id=?","UPDATE sessions SET expires_at=0 WHERE user_id=?","UPDATE sessions SET user_id='sub-bob' WHERE user_id=?"]){
+  const {app,call,chat,users}=await setup();t.after(()=>app.close());
+  const {alice}=users();
+  assert.equal((await call(alice,"/api/memory/settings",{method:"PUT",body:{enabled:true}})).status,200);
+  let inserts=0;const prepare=app.db.prepare;
+  app.db.prepare=sql=>{
+   const stmt=prepare(sql);
+   if(!sql.startsWith("INSERT INTO user_memories"))return stmt;
+   return {bind(...args){const bound=stmt.bind(...args);return {first:async()=>{
+    inserts++;app.db.sqlite.prepare(mutation).run(ALICE.id);return bound.first();
+   }};}};
+  };
+  const res=await chat(alice,"Ingat bahwa aku suka kopi tanpa gula",{language:"id"});
+  assert.equal(res.status,401);assert.equal(inserts,1);
+  assert.equal((await res.json()).response,undefined);
+  assert.equal(app.db.sqlite.prepare("SELECT count(*) n FROM user_memories").get().n,0);
+ }
+});

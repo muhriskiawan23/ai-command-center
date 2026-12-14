@@ -135,3 +135,14 @@ test("pure URL search input is rejected before any provider request or billing r
   assert.equal(result.reason, "query_without_search_terms");
   assert.equal(calls, 0);
 });
+
+test("legacy opt-in search still excludes sources beyond the 30-day freshness boundary", async () => {
+  let calls = 0;
+  const result = await searchExternal("legacy-compatible search", "web", {
+    BRAVE_SEARCH_API_KEY: "test-key",
+    SEARCH_FETCHER: async () => { calls++; return successResponse(); }
+  }, { now: Date.parse("2026-12-09T00:00:01Z"), circuitBreaker: createSearchCircuitBreaker() });
+  assert.equal(calls, 1);
+  assert.equal(result.results[0].ok, false);
+  assert.equal(result.results[0].stale, true);
+});

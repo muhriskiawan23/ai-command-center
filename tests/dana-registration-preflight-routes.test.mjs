@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {handleDanaRegistrationPreflight as handle} from '../src/dana-registration-preflight-routes.js';
+const base='https://app.getborai.com',env={DANA_REGISTRATION_PREFLIGHT_MODE:'isolated-review'};
+const req=(p,method='GET')=>new Request(base+p,{method});
+test('disabled unless isolated review',()=>assert.equal(handle(req('/checkout/return'),{}),null));
+test('other routes unaffected',()=>assert.equal(handle(req('/api/chat'),env),null));
+test('wrong origin unaffected',()=>assert.equal(handle(new Request('https://example.com/checkout/return'),env),null));
+test('return never reflects parameters or confirms payment',async()=>{const r=handle(req('/checkout/return?status=paid&authCode=secret'),env);assert.equal(r.status,200);assert.match(r.headers.get('cache-control'),/no-store/);const body=await r.text();assert.ok(body.includes('Belum terverifikasi'));assert.ok(!body.includes('secret'));});
+test('HEAD return no body',async()=>{const r=handle(req('/checkout/return','HEAD'),env);assert.equal(r.status,200);assert.equal(await r.text(),'');});
+test('return rejects POST',()=>assert.equal(handle(req('/checkout/return','POST'),env).status,405));
+test('notify rejects GET',()=>assert.equal(handle(req('/v1.0/debit/notify'),env).status,405));
+test('notify never ACKs in preflight',()=>assert.equal(handle(req('/v1.0/debit/notify','POST'),env).status,503));
+test('refresh link is same-origin GET without query parameters or script',async()=>{const r=handle(req('/checkout/return?redirect=https://evil.example&authCode=SECRET'),env);assert.match(r.headers.get('content-type'),/^text\/html/);const b=await r.text();assert.match(b,/<a href="\/checkout\/return">Refresh Status<\/a>/);assert.doesNotMatch(b,/evil\.example|SECRET|<script|<form/i);assert.match(r.headers.get('content-security-policy'),/default-src 'none'/);assert.equal(r.headers.get('referrer-policy'),'no-referrer');});
+test('repeated refresh is deterministic and no bindings are accessed',async()=>{const guarded=new Proxy(env,{get(t,p){assert.equal(p,'DANA_REGISTRATION_PREFLIGHT_MODE');return t[p];}});const one=await handle(req('/checkout/return'),guarded).text();const two=await handle(req('/checkout/return'),guarded).text();assert.equal(one,two);assert.match(two,/Refresh tidak membuat pesanan atau pembayaran baru/);});

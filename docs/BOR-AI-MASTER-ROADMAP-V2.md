@@ -1,4 +1,7 @@
 # BOR AI — Master Roadmap V2.0
+
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
 **Tanggal:** 4 Desember 2026 (WIB)  
 **Repo utama:** muhriskiawan23/ai-command-center  
 **Status:** arah produk disetujui owner; dokumentasi kandidat, belum merge ke main.  
@@ -151,3 +154,17 @@ Perhitungan tarif, paket, kredit, usage komersial dan unit economics dibahas kem
 
 ## 11. Pemeliharaan dokumen
 Master Roadmap menyimpan keputusan stabil dan fase. Issue #520 menyimpan checkpoint operasional, bukti dan blocker. PR menyimpan exact SHA, tes dan persyaratan release. Setiap perubahan arah yang disetujui owner dicatat sebagai revisi/ADR dan disinkronkan ke tracker. Referensi lama dipertahankan untuk audit, bukan acuan status aktual.
+
+
+## 12. Keputusan owner — 9 Desember 2026: payment gateway dikecualikan
+
+Owner mengarahkan seluruh pekerjaan roadmap dilanjutkan **kecuali payment gateway**. Lingkup aktif tetap F0–F8, F10, UMI, dan bagian F9 non-gateway yang relevan (legalitas, UX, keamanan data, ledger/metering/reservasi/receipt dan pengukuran biaya teknis). Jangan mengerjakan integrasi, pendaftaran, sandbox, callback, checkout atau aktivasi Midtrans, DANA, Dodo maupun gateway lain sebagai bagian batch ini. Keputusan ini tidak mengaktifkan tarif, langganan, top-up atau pengeluaran baru.
+
+G9/P0 payment-specific tetap dicatat **DEFERRED / OUT OF SCOPE**, bukan PASS dan bukan persetujuan commercial release. Rilis nonkomersial hanya dapat dipertimbangkan jika fitur pembayaran dan pengeluaran yang tidak disetujui terbukti dinonaktifkan, gate keamanan lain lulus, dan owner menyetujui scope serta exact SHA. Jangan menghapus bukti/gate pembayaran dari arsip atau menurunkan persyaratan untuk aktivasi komersial kelak.
+
+Checkpoint implementasi saat ini:
+- Main candidate `a3072f634b360d01911127bcc72ecf6a0297194b`, #704, [CI 48195278260](https://github.com/muhriskiawan23/ai-command-center/actions/runs/48195278260): 3046 regression pass / 0 fail / 2 skip; build dan native lulus; browser masih berjalan pada checkpoint. Kandidat sebelumnya `b4b5a3c9bcbd58c43307eb7d26543df9fa50d268` [CI 48193297821](https://github.com/muhriskiawan23/ai-command-center/actions/runs/48193297821): semua 4 job lulus termasuk browser 1044 pass / 12 skip. Jangan mengalihkan bukti browser lama ke SHA baru.
+- Forge private coding lab: [draft #3](https://github.com/muhriskiawan23/bor-ai-coding-lab/pull/3), exact tested source `9c0ad5a8defb0b2df88d48b517434415de6d46fc`, [CI 48197498087](https://github.com/muhriskiawan23/bor-ai-coding-lab/actions/runs/48197498087): 46/46 PASS. Persistent SQLite authority menyatukan publisher + transport untuk fixture tetap, session-bound consent, atomic single-use approval, expiry, immutable review digest, revocation di setiap request, no retry, hasil dan reconciliation hold. Tidak ada live publication, arbitrary-code sandbox, atau sambungan runtime main/hosted. PR #2 lama masih draft/open/unmerged; bukan bukti kandidat baru.
+- Remaining F2/G2: shared project memory, retention/export/restore acceptance. F4/F6: real persistent cross-capability planning/execution and crash reconciliation, not synthetic task projection. F5: trusted runner isolation, review provenance and scoped handoff from BOR Core to lab plus independent effect verification. F7: hosted schedule/connector consent and recovery. F8: document/image/voice and multimedia coverage/quality/storage safety; no unavailable capability presented as active. UMI: independently observed provider charges, entitlement and model quality/cost benchmarks subject to specific budget authorization. F10: exact hosted integration, performance and evidence-based P0 review, release approval. These gates remain open, not waived by payment exclusion.
+
+No production merge/deploy, migration, paid provider call, payment work, URL Reader modification or BCC work authorized by this checkpoint.

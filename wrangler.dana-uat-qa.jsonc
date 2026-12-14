@@ -1,0 +1,14 @@
+{
+  "name": "bor-ai-dana-uat-qa",
+  "main": "sandbox/dana/uat/runner.mjs",
+  "compatibility_date": "2026-11-25",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false,
+    "logs": {"enabled": false, "invocation_logs": false},
+    "traces": {"enabled": false}
+  },
+  "triggers": {"crons": []},
+  "d1_databases": [{"binding":"DANA_SANDBOX_DB","database_name":"bor-ai-dana-sandbox-v2","database_id":"ed5c502e-41dd-4273-89a6-89ccbe615521"}]
+}

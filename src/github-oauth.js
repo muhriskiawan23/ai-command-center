@@ -179,12 +179,33 @@ async function accessToken(connection, env) {
 // Chat tools use only the current BOR AI user's GitHub authorization. They are
 // deliberately read-only and validate every repository against the user's
 // GitHub App installations before reading its content.
+async function chatSessionIsActive(env) {
+  if (typeof env?.BOR_GITHUB_SESSION_CHECK !== "function") return true;
+  try { return (await env.BOR_GITHUB_SESSION_CHECK()) === true; } catch { return false; }
+}
+const chatSessionDenied = () => ({ error: "The GitHub chat session is no longer authorized." });
+async function chatGitHubRead(url, token, env) {
+  if (!(await chatSessionIsActive(env))) return chatSessionDenied();
+  const result = await githubJson(url, token, { method: "GET", redirect: "error" });
+  return await chatSessionIsActive(env) ? result : chatSessionDenied();
+}
 async function chatGitHubToken(user, env) {
   if (!user?.id || !env?.DB?.prepare) return { error: "Sign in to BOR AI and connect GitHub first." };
+  if (!(await chatSessionIsActive(env))) return chatSessionDenied();
   const connection = await loadConnection(user, env);
+  if (!(await chatSessionIsActive(env))) return chatSessionDenied();
   if (!connection) return { error: "Connect GitHub in BOR AI before using GitHub tools." };
   try {
-    return { token: await accessToken(connection, env) };
+    // A chat read never rotates an expiring credential when session fencing
+    // is active. Reconnect via the explicit account flow instead.
+    if (typeof env.BOR_GITHUB_SESSION_CHECK === "function" &&
+        !(connection.access_token_expires_at > Math.floor(Date.now()/1000) + 60)) {
+      return { error: "GitHub access is expiring. Reconnect GitHub before using chat tools." };
+    }
+    const token = typeof env.BOR_GITHUB_SESSION_CHECK === "function"
+      ? await decryptToken(connection.encrypted_access_token, env)
+      : await accessToken(connection, env);
+    return await chatSessionIsActive(env) ? { token } : chatSessionDenied();
   } catch {
     return { error: "GitHub access expired or could not be verified. Reconnect GitHub and try again." };
   }
@@ -194,12 +215,12 @@ async function chatGitHubContext(user, env) {
   const authenticated = await chatGitHubToken(user, env);
   if (authenticated.error) return authenticated;
   try {
-    const installations = await githubJson(GITHUB_API + "/user/installations?per_page=100", authenticated.token);
+    const installations = await chatGitHubRead(GITHUB_API + "/user/installations?per_page=100", authenticated.token, env);
     if (installations.error) return { error: installations.error };
     const repositoryPages = await Promise.all((installations.data.installations || []).slice(0, 10).map((installation) =>
-      githubJson(
+      chatGitHubRead(
         GITHUB_API + "/user/installations/" + encodeURIComponent(String(installation.id)) + "/repositories?per_page=100",
-        authenticated.token
+        authenticated.token, env
       )
     ));
     const failedPage = repositoryPages.find((result) => result.error);
@@ -212,9 +233,172 @@ async function chatGitHubContext(user, env) {
   }
 }
 
+// Internal, read-only Forge identity evidence. The caller must supply a trusted
+// authenticated BOR session and server-owned expected target (not model/browser
+// claims). This does NOT authorize a write, issue a runner token or consume an
+// approval. Recheck at execution; a successful read is not a permission grant.
+// Do not refresh credentials here: expired connections fail closed, without writes.
+const forgeNumericId = value => typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value);
+const forgeProviderId = value => Number.isSafeInteger(value) && value > 0 ? String(value)
+  : forgeNumericId(value) ? value : null;
+async function resolveForgeRepositoryScope(user, env, target) {
+  const denied = reason => Object.freeze({ verified: false, reason });
+  if (typeof user?.id !== "string" || !user.id || user.id.length > 128 ||
+      !target || !["githubUserId","appId","installationId","repositoryId"].every(key => forgeNumericId(target[key])) ||
+      !env?.DB?.prepare) return denied("invalid_scope");
+  // Snapshot the trusted input before asynchronous work.
+  const { githubUserId, appId, installationId, repositoryId } = target;
+  const ownerId = user.id;
+  let stage='load';
+  try {
+    const connection = await loadConnection({ id: ownerId }, env);
+    const current = row => row?.user_id === ownerId && forgeProviderId(row.github_user_id) === githubUserId &&
+      typeof row.encrypted_access_token === "string" && row.encrypted_access_token.length > 0 &&
+      Number.isSafeInteger(row.access_token_expires_at) && row.access_token_expires_at > Math.floor(Date.now()/1000)+60;
+    if (!current(connection)) return denied("connection_unavailable");
+    const encrypted = connection.encrypted_access_token;
+    const expiresAt = connection.access_token_expires_at;
+    const updatedAt = connection.updated_at;
+    stage='decrypt';
+    const token = await decryptToken(encrypted, env);
+    // The isolated hosted pilot uses bounded parallel reads and manual
+    // redirect rejection. Ordinary callers retain the sequential scope fence.
+    const hosted = env.BOR_FORGE_STAGING_ENABLED === "true";
+    const read = path => githubJson(GITHUB_API + path, token, { method: "GET", redirect: hosted ? "manual" : "error" });
+    let profile, installations, repositories;
+    if (hosted) {
+      stage='identity_reads';
+      [profile, installations, repositories] = await Promise.all([
+        read("/user"),
+        read("/user/installations?per_page=100"),
+        read("/user/installations/" + installationId + "/repositories?per_page=100")
+      ]);
+    } else {
+      stage='profile';
+      profile = await read("/user");
+    }
+    stage='profile';
+    if (profile.error || forgeProviderId(profile.data?.id) !== githubUserId) return denied("identity_unverified");
+    stage='installations';
+    if (!hosted) installations = await read("/user/installations?per_page=100");
+    const items = installations.data?.installations;
+    if (installations.error || !Array.isArray(items) || items.length > 100) return denied("installation_unverified");
+    const matches = items.filter(item => forgeProviderId(item?.id) === installationId);
+    if (matches.length !== 1 || forgeProviderId(matches[0].app_id) !== appId || matches[0].suspended_at != null)
+      return denied("installation_unverified");
+    // Bounded positive membership only. A missing target is unverified, not
+    // proof of absence (the result may be paginated). Never widen scope or retry.
+    stage='repositories';
+    if (!hosted) repositories = await read("/user/installations/" + installationId + "/repositories?per_page=100");
+    const list = repositories.data?.repositories;
+    if (repositories.error || !Array.isArray(list) || list.length > 100) return denied("repository_unverified");
+    const found = list.filter(item => forgeProviderId(item?.id) === repositoryId);
+    if (found.length !== 1) return denied("repository_unverified");
+    const stillCurrent = async () => {
+      const latest = await loadConnection({ id: ownerId }, env);
+      return current(latest) && latest.encrypted_access_token === encrypted &&
+        latest.access_token_expires_at === expiresAt && latest.updated_at === updatedAt;
+    };
+    stage='connection';
+    if (!await stillCurrent()) return denied("connection_changed");
+    const identity = Object.freeze({ verified: true, userId: ownerId, githubUserId, appId, installationId, repositoryId });
+    // Private scope closure; never return the token to a caller.
+    return { identity, token, fullName: found[0].full_name, stillCurrent };
+  } catch (error) { return denied("identity_unavailable_"+stage+"_"+safeError(error).name); }
+}
+
+export async function verifyForgeRepositoryIdentity(user, env, target) {
+  const scope = await resolveForgeRepositoryScope(user, env, target);
+  return scope.identity ?? scope;
+}
+
+// Internal read-only evidence bridge. Both target and evaluator MUST be supplied
+// by the trusted server, not a browser/model. No route or runner dispatch.
+// Only a boolean leaves the bridge; no bearer token or provider payload does.
+export async function withForgeDraftEvidenceReader(user, env, admission, receipt, reviewedPaths, evaluate) {
+  const sha = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+  const pathOK = value => typeof value === "string" && value.length <= 240 &&
+    /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(value) && value.split("/").every(x => x !== "." && x !== "..");
+  if (!admission || !receipt || admission.userId !== user?.id ||
+      admission.bindingVersion !== 2 || admission.action !== "forge.pull_request" ||
+      admission.baseRef !== "refs/heads/main" || !sha(admission.baseSha) || !sha(receipt.headSha) ||
+      receipt.repositoryId !== admission.repositoryId || receipt.baseSha !== admission.baseSha ||
+      !Number.isSafeInteger(receipt.pullRequest) || receipt.pullRequest < 1 ||
+      receipt.outcome !== "draft_verified" || !Array.isArray(reviewedPaths) ||
+      reviewedPaths.length < 1 || reviewedPaths.length > 16 || !reviewedPaths.every(pathOK) ||
+      new Set(reviewedPaths).size !== reviewedPaths.length || typeof evaluate !== "function") return false;
+  const target = Object.freeze({...admission}), claim = Object.freeze({...receipt}), paths = Object.freeze([...reviewedPaths]);
+  let active = true, calls = 0;
+  try {
+    const scope = await resolveForgeRepositoryScope(user, env, target);
+    if (!scope.identity || typeof scope.fullName !== "string" ||
+        !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(scope.fullName)) return false;
+    const repoPath = "/repos/" + scope.fullName.split("/").map(encodeURIComponent).join("/");
+    const deadline = Date.now() + 30000;
+    const trees = new Set(), blobs = new Set();
+    const commitIds = new Set([target.baseSha,claim.headSha]);
+    const fetchJson = async suffix => {
+      const left = deadline - Date.now();
+      if (!active || ++calls > 24 || left <= 0) throw Error("forge_read_limit");
+      const response = await fetch(GITHUB_API + repoPath + suffix, {
+        method: "GET", redirect: env.BOR_FORGE_STAGING_ENABLED === "true" ? "manual" : "error", signal: AbortSignal.timeout(Math.min(left,8000)),
+        headers: {Accept:"application/vnd.github+json","User-Agent":"BOR-AI",
+          Authorization:"Bearer "+scope.token,"X-GitHub-Api-Version":"2022-11-28"}
+      });
+      if (!response.ok || !response.body) throw Error("forge_read_failed");
+      const reader = response.body.getReader(), chunks = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const {done,value} = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > 2000000) throw Error("forge_response_limit");
+          chunks.push(value);
+        }
+      } catch (error) { try { await reader.cancel(); } catch {} throw error; }
+      const bytes = new Uint8Array(total);
+      let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+      return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+    };
+    const repoMatches = data => forgeProviderId(data?.id) === target.repositoryId &&
+      typeof data.full_name === "string" && data.full_name.toLowerCase() === scope.fullName.toLowerCase();
+    if (!repoMatches(await fetchJson(""))) return false;
+    const read = async (operation,args) => {
+      if (!active || args?.repositoryId !== target.repositoryId) throw Error("forge_scope_mismatch");
+      if (operation === "pull" && args.number === claim.pullRequest)
+        return fetchJson("/pulls/"+claim.pullRequest);
+      if (operation === "commit" && commitIds.has(args.sha)) {
+        const data = await fetchJson("/git/commits/"+args.sha);
+        if(data?.sha!==args.sha||!sha(data.tree?.sha))throw Error("forge_commit_mismatch");
+        trees.add(data.tree.sha);return data;
+      }
+      if (operation === "tree" && trees.has(args.sha)) {
+        const data = await fetchJson("/git/trees/"+args.sha+"?recursive=1");
+        if(data?.sha!==args.sha||data.truncated!==false||!Array.isArray(data.tree)||data.tree.length>4000)throw Error("forge_tree_mismatch");
+        for(const entry of data.tree)if(paths.includes(entry?.path)&&entry.type==="blob"&&
+          ["100644","100755"].includes(entry.mode)&&sha(entry.sha))blobs.add(entry.sha);
+        return data;
+      }
+      if(operation==="blob"&&blobs.has(args.sha))return fetchJson("/git/blobs/"+args.sha);
+      throw Error("forge_operation_denied");
+    };
+    const result = await evaluate({admission:target,receipt:claim,reviewedPaths:paths,read});
+    if(result!==true||!repoMatches(await fetchJson(""))||!await scope.stillCurrent())return false;
+    // The evaluator saw frozen copies, not the caller-owned inputs. Reject
+    // a changed caller binding rather than certify a different request.
+    return user?.id===target.userId&&Object.keys(target).every(key=>admission[key]===target[key])&&
+      Object.keys(claim).every(key=>receipt[key]===claim[key])&&reviewedPaths.length===paths.length&&
+      paths.every((path,index)=>reviewedPaths[index]===path);
+  } catch { return false; }
+  finally { active=false; }
+}
+
 export async function hasGitHubChatConnection(user, env) {
   if (!user?.id || !env?.DB?.prepare) return false;
-  return Boolean(await loadConnection(user, env));
+  if (!(await chatSessionIsActive(env))) return false;
+  const connection = await loadConnection(user, env);
+  return Boolean(connection) && await chatSessionIsActive(env);
 }
 
 export async function listGitHubRepositoriesForChat(user, env) {
@@ -237,7 +421,7 @@ async function authorizedChatRepository(user, env, fullName) {
   const context = await chatGitHubToken(user, env);
   if (context.error) return { error: context.error };
   const repoPath = fullName.split("/").map(encodeURIComponent).join("/");
-  const result = await githubJson(GITHUB_API + "/repos/" + repoPath, context.token);
+  const result = await chatGitHubRead(GITHUB_API + "/repos/" + repoPath, context.token, env);
   if (result.error || typeof result.data?.full_name !== "string") return { error: result.error || "That repository is not available to the connected GitHub App." };
   return { token: context.token, repository: result.data };
 }
@@ -255,7 +439,7 @@ export async function readGitHubFileForChat(user, env, fullName, path) {
   if (context.error) return { error: context.error };
   const repoPath = fullName.split("/").map(encodeURIComponent).join("/");
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-  const result = await githubJson(GITHUB_API + "/repos/" + repoPath + "/contents/" + encodedPath, context.token);
+  const result = await chatGitHubRead(GITHUB_API + "/repos/" + repoPath + "/contents/" + encodedPath, context.token, env);
   if (result.error) return { error: result.error };
   const file = result.data;
   if (file?.type !== "file" || typeof file.content !== "string" || file.encoding !== "base64") {
@@ -276,7 +460,7 @@ export async function listGitHubIssuesForChat(user, env, fullName) {
   const context = await authorizedChatRepository(user, env, fullName);
   if (context.error) return { error: context.error };
   const repoPath = fullName.split("/").map(encodeURIComponent).join("/");
-  const result = await githubJson(GITHUB_API + "/repos/" + repoPath + "/issues?state=open&per_page=20", context.token);
+  const result = await chatGitHubRead(GITHUB_API + "/repos/" + repoPath + "/issues?state=open&per_page=20", context.token, env);
   if (result.error) return { error: result.error };
   return {
     repository: fullName,
@@ -338,11 +522,13 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     if (state.length > 200) return fail("state_cookie");
     const now = Math.floor(Date.now() / 1000);
     callbackStage = "state_lookup";
-    const pending = await env.DB.prepare("SELECT user_id FROM github_oauth_states WHERE state_hash = ? AND expires_at > ?")
-      .bind(await sha256Hex(state), now).first();
-    if (!pending || pending.user_id !== user.id) return fail("state_expired_or_session");
+    // Atomically claim the state for the authenticated owner. A concurrent
+    // replay must never reach the provider, even if both requests arrived
+    // before the first callback completed.
     callbackStage = "state_consume";
-    await env.DB.prepare("DELETE FROM github_oauth_states WHERE state_hash = ?").bind(await sha256Hex(state)).run();
+    const claimed = await env.DB.prepare("DELETE FROM github_oauth_states WHERE state_hash = ? AND user_id = ? AND expires_at > ?")
+      .bind(await sha256Hex(state), user.id, now).run();
+    if (claimed.meta?.changes !== 1) return fail("state_expired_or_session");
     // GitHub returns an error (for example access_denied) without an authorization code.
     // Handle this before validating code so cancellations are not misreported as state failures.
     if (url.searchParams.has("error")) {
@@ -351,7 +537,7 @@ export async function handleGitHubOAuthRoute(request, env, url, { getSession, sa
     if (!code || code.length > 500) return fail("missing_code");
     callbackStage = "token_exchange";
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST",
+      method: "POST", redirect: env.BOR_FORGE_STAGING_ENABLED === "true" ? "manual" : "error",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: env.GITHUB_APP_CLIENT_ID, client_secret: env.GITHUB_APP_CLIENT_SECRET, code, redirect_uri: env.GITHUB_APP_REDIRECT_URI })
     });

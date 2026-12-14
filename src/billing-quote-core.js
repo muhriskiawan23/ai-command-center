@@ -1,5 +1,6 @@
 // Pure, OFFLINE BOR AI billing quote preview. Never accepts payments or grants real credits.
 import { parseUsdMicro } from './credit-metering.js';
+import {BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_PLAN_PRICES,BOR_TOPUP_PRICE_CANDIDATE,officialPlan} from './official-plan-catalog.js';
 export const BOR_BILLING_STATUS = 'proposal_only_no_live_checkout_or_grants';
 export const BOR_PLAN_PRICES = Object.freeze({
   basic: Object.freeze({priceUsd:'1.99',period:'monthly'}),
@@ -17,15 +18,53 @@ function named(v,name) {
 }
 function idrForUsd(microUsd,rateMicroIdrPerUsd){return ceilDiv(microUsd*rateMicroIdrPerUsd,FX_DIVISOR)}
 // Server-provided assumptions, NEVER customer-controlled and never a live or persisted FX lock.
-export function previewBillingQuote({
+export function previewBillingQuote(inputs){return previewWithCatalog(inputs,BOR_PLAN_PRICES);}
+
+// Candidate only. Keep the legacy quote contract unchanged until explicit release.
+export const BOR_CANDIDATE_PLAN_PRICES=Object.freeze({
+  basic:Object.freeze({priceUsd:'3.99',period:'30_days',credits:500,providerBudgetUsd:'0.50'}),
+  pro:Object.freeze({priceUsd:'9.99',period:'30_days',credits:2000,providerBudgetUsd:'2.00'})
+});
+export function previewCandidateSubscriptionQuote(inputs){
+  const plan=Object.hasOwn(BOR_CANDIDATE_PLAN_PRICES,inputs?.sku)?BOR_CANDIDATE_PLAN_PRICES[inputs.sku]:null;
+  if(!plan)throw new TypeError('unknown candidate subscription');
+  if(inputs.topupPriceUsd!==undefined)throw new TypeError('candidate price cannot be overridden');
+  // Full-redemption stress: two times the draft provider allowance.
+  const stressBudget=(parseUsdMicro(plan.providerBudgetUsd)*2n);
+  const budget=String(stressBudget/1000000n)+'.'+String(stressBudget%1000000n).padStart(6,'0');
+  const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:'candidate-20261209-v1',providerBudgetUsd:budget},BOR_CANDIDATE_PLAN_PRICES);
+  return Object.freeze({...q,periodDays:30,candidateOnly:true,baseProviderBudgetUsd:plan.providerBudgetUsd,creditPolicy:'flexible_term_pool'});
+}
+// New-order offline preview uses approved fixed IDR list revenue, not fluctuating FX revenue.
+// Cost FX remains a separately supplied server assumption; legacy synthetic fixtures stay historical.
+export function previewOfficialSubscriptionQuote(inputs){
+  const plan=officialPlan(inputs?.sku);
+  if(inputs.topupPriceUsd!==undefined)throw new TypeError('official subscription price cannot be overridden');
+  const stress=parseUsdMicro(plan.providerBudgetUsd)*2n;
+  const budget=String(stress/1000000n)+'.'+String(stress%1000000n).padStart(6,'0');
+  const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:BOR_OFFICIAL_CATALOG_VERSION,providerBudgetUsd:budget},BOR_OFFICIAL_PLAN_PRICES,BigInt(plan.priceIdr));
+  return Object.freeze({...q,catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,listPriceIdr:plan.priceIdr,periodDays:30,creditPolicy:'flexible_term_pool',baseProviderBudgetUsd:plan.providerBudgetUsd,priceApproved:true,commercialActivation:false});
+}
+export function previewCommercialTopupQuote(inputs){
+ const pack=BOR_TOPUP_PRICE_CANDIDATE;
+ return previewWithCatalog({...inputs,sku:'topup',topupPriceUsd:pack.priceUsd,proposedCredits:pack.credits,
+  proposedTariffVersion:pack.version,providerBudgetUsd:'1.00'},BOR_OFFICIAL_PLAN_PRICES,BigInt(pack.priceIdr));
+}
+export function previewCommercialUpgradeQuote(inputs,amountIdr){
+ const plan=officialPlan('pro');
+ if(!Number.isSafeInteger(amountIdr)||amountIdr<110346||amountIdr>Number(plan.priceIdr))throw TypeError('invalid upgrade amount');
+ return previewWithCatalog({...inputs,sku:'pro',proposedCredits:plan.credits,proposedTariffVersion:BOR_OFFICIAL_CATALOG_VERSION,
+  providerBudgetUsd:'4.00'},BOR_OFFICIAL_PLAN_PRICES,BigInt(amountIdr));
+}
+function previewWithCatalog({
   sku,topupPriceUsd,proposedCredits,proposedTariffVersion,
   fxIdrPerUsd,fxSource,issuedAtMs,expiresAtMs,
   gatewayMethod,gatewayFeeIdr,gatewayFeeSource,gatewayFeeTaxIdr,
   providerBudgetUsd,fxReserveIdr,refundReserveIdr,otherVariableCostsIdr,
   minimumContributionBps
-}){
+},catalog,fixedGrossIdr){
   named(sku,'sku');
-  const plan=BOR_PLAN_PRICES[sku];
+  const plan=Object.hasOwn(catalog,sku)?catalog[sku]:undefined;
   if(!plan&&sku!=='topup')throw new TypeError('unknown sku');
   if(plan&&topupPriceUsd!==undefined)throw new TypeError('plan price is fixed in USD');
   if(!plan&&typeof topupPriceUsd!=='string')throw new TypeError('topup price requires an explicitly configured USD string');
@@ -51,7 +90,7 @@ export function previewBillingQuote({
   const minBps=whole(minimumContributionBps,'minimumContributionBps');
   if(minBps>10000n)throw new TypeError('minimumContributionBps out of range');
   const budgetMicroUsd=parseUsdMicro(providerBudgetUsd);
-  const grossIdr=idrForUsd(priceMicroUsd,rateMicroIdrPerUsd);
+  const grossIdr=fixedGrossIdr??idrForUsd(priceMicroUsd,rateMicroIdrPerUsd);
   const providerBudgetIdr=idrForUsd(budgetMicroUsd,rateMicroIdrPerUsd);
   const contributionIdr=grossIdr-fee-feeTax-fxReserve-refundReserve-otherCosts-providerBudgetIdr;
   const requiredContributionIdr=ceilDiv(grossIdr*minBps,10000n);

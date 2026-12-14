@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {selectModelCandidate} from '../src/core/model-selection.js';
+const req={capability:'coding',minQuality:80,remainingMicroUsd:100,now:1000,deadlineAt:2000,allowAlternative:false};
+const model=(id,patch={})=>({id,provider:'openai',entitlementVerified:true,policyAllowed:true,available:true,verifiedCapabilities:['text'],qualityCapability:'coding',quality:90,evidenceExpiresAt:1500,allInCostMicroUsd:20,estimatedLatencyMs:100,...patch});
+for(const evidenceExpiresAt of [1000,1001,1099,1100])test('reject proof expiring at '+evidenceExpiresAt,()=>assert.equal(selectModelCandidate([model('x',{evidenceExpiresAt})],req).status,'unavailable'));
+test('proof strictly beyond estimated completion remains eligible',()=>assert.equal(selectModelCandidate([model('x',{evidenceExpiresAt:1101})],req).modelId,'x'));
+test('cheaper short-lived proof does not displace eligible model',()=>assert.equal(selectModelCandidate([model('cheap',{evidenceExpiresAt:1050,allInCostMicroUsd:1}),model('fresh')],req).modelId,'fresh'));
+test('pinned short-lived proof cannot silently switch models',()=>assert.equal(selectModelCandidate([model('pin',{evidenceExpiresAt:1100}),model('fresh')],{...req,requiredModel:{provider:'openai',id:'pin'}}).status,'unavailable'));
+test('external fallback still requires explicit approval',()=>{const models=[model('openai',{evidenceExpiresAt:1100}),model('external',{provider:'other',alternativeApproved:true})];assert.equal(selectModelCandidate(models,req).status,'unavailable');assert.equal(selectModelCandidate(models,{...req,allowAlternative:true}).provider,'other');});
+test('zero estimated latency still requires unexpired proof',()=>{assert.equal(selectModelCandidate([model('x',{estimatedLatencyMs:0,evidenceExpiresAt:1000})],req).status,'unavailable');assert.equal(selectModelCandidate([model('x',{estimatedLatencyMs:0,evidenceExpiresAt:1001})],req).status,'candidate');});
+test('safe integer edge uses remaining window without overflow',()=>{const n=Number.MAX_SAFE_INTEGER;const r={...req,now:n-5,deadlineAt:n};assert.equal(selectModelCandidate([model('x',{estimatedLatencyMs:4,evidenceExpiresAt:n})],r).status,'candidate');assert.equal(selectModelCandidate([model('x',{estimatedLatencyMs:4,evidenceExpiresAt:n-1})],r).status,'unavailable');});

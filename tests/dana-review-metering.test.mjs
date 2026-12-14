@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createDanaReviewMeter} from '../evaluation/dana-review-metering.js';
+const now=1796875200000,period=2592000000,owner='111111';
+const card={key:'qa-text',provider:'qa',model:'qa-text',version:'qa-v1',modality:'text',rates:{input_tokens:1000000n,output_tokens:2000000n},creditValueMicroUsd:1n};
+function setup(t){
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());raw.exec('PRAGMA foreign_keys=ON');
+ for(const name of ['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering'])raw.exec(readFileSync(new URL('../evaluation/'+name+'.sql',import.meta.url),'utf8'));
+ const seed=(id,user=owner,start=now)=>{
+ raw.prepare('INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)').run(id,user,'basic','a-'+id,'merchant','client','hosted','official-20261209-v1',3990000,73381,500000,'18391',now,now+900000,null);
+ raw.prepare('UPDATE dana_review_invoice SET provider_reference=? WHERE invoice_id=?').run('r-'+id,id);
+ raw.prepare('INSERT INTO dana_production_review_claim VALUES(?,?,?,?,?)').run('merchant','a-'+id,'r-'+id,id,73381);
+ raw.prepare('INSERT INTO dana_production_review_candidate VALUES(?,?,?,?,?)').run(id,'merchant','a-'+id,'r-'+id,JSON.stringify({invoiceId:id,ownerId:user,merchantId:'merchant',clientId:'client',attemptId:'a-'+id,providerReference:'r-'+id,sku:'basic',mode:'hosted',catalogVersion:'official-20261209-v1',amountIdr:73381,issuedMs:now,expiresMs:now+900000,paidAtMs:now,commercialEntitlement:false,authorization:'not_granted'}));
+ raw.prepare('INSERT INTO dana_review_settlement VALUES(?,?,?,?,?)').run(id,'merchant','r-'+id,user,'basic');
+ raw.prepare('INSERT INTO dana_review_grant VALUES(?,?,?,?,?,?)').run(id,user,500000,start,start+period,now);
+ };seed('one');
+ const db={prepare(sql){return {bind(...args){return {first:()=>raw.prepare(sql).get(...args),run:()=>{const before=raw.prepare('SELECT total_changes() n').get().n;raw.prepare(sql).run(...args);return {success:true,meta:{changes:raw.prepare('SELECT total_changes() n').get().n-before}}}}}}}};
+ let clock=now;
+ const evidence=input=>({...input,authenticated:true,authoritative:true,receiptId:'receipt-'+input.requestId,status:'measured',measured:true,units:{input_tokens:10,output_tokens:20},finalMs:clock});
+ const meter=(verifyUsage=async x=>evidence(x),cards=[card])=>createDanaReviewMeter({db,mode:'isolated-review',cards,verifyUsage,clock:()=>clock});
+ const reserve=(m,requestId,maxUnits={input_tokens:100,output_tokens:100},userId=owner)=>m.reserve({userId,requestId,key:card.key,maxUnits});
+ const balance=()=>raw.prepare("SELECT spent_units,held_units FROM dana_review_meter_balance WHERE invoice_id='one'").get();
+ return {raw,seed,meter,reserve,balance,evidence,advance:x=>{clock=x;}};
+}
+test('reserve exact once, measure exact once, release unused capacity atomically',async t=>{
+ const x=setup(t),m=x.meter();const a=await Promise.all(Array.from({length:4},()=>x.reserve(m,'a')));
+ assert.equal(a.filter(r=>r.result==='reserved').length,1);assert.equal(a.filter(r=>r.result==='already_reserved').length,3);
+ assert.equal(x.balance().held_units,300);assert.equal(x.balance().spent_units,0);
+ const b=await Promise.all(Array.from({length:4},()=>m.finalize({userId:owner,requestId:'a'})));
+ assert.equal(b.filter(r=>r.result==='finalized').length,1);assert.equal(b.filter(r=>r.result==='already_finalized').length,3);assert.equal(x.balance().held_units,0);assert.equal(x.balance().spent_units,50);
+ assert.ok([...a,...b].every(r=>!r.dispatchAuthorized&&!r.commercialEntitlement));
+});
+test('parallel reservations cannot overspend; direct unmetered debit denied',async t=>{
+ const x=setup(t),m=x.meter();const a=await Promise.all(['a','b'].map(i=>x.reserve(m,i,{input_tokens:300000,output_tokens:0})));
+ assert.equal(a.filter(r=>r.result==='reserved').length,1);assert.equal(x.balance().held_units,300000);
+ assert.throws(()=>x.raw.prepare('INSERT INTO dana_review_usage VALUES(?,?,?,?,?)').run('bypass','one',owner,1,now),/meter outcome required/);
+ assert.equal((await x.reserve(m,'cross',undefined,'222222')).result,'review_required');
+});
+test('unmeasured, mismatched, excessive and unverified no-charge results retain hold',async t=>{
+ const x=setup(t),m=x.meter();await x.reserve(m,'a');
+ for(const patch of [{measured:false},{model:'wrong'},{userId:'222222'},{units:{input_tokens:101,output_tokens:0}},{authenticated:false},{status:'verified_no_charge',verifiedNoCharge:false}]){
+ const bad=x.meter(async i=>({...x.evidence(i),...patch}));assert.equal((await bad.finalize({userId:owner,requestId:'a'})).result,'review_required');}
+ assert.equal(x.balance().held_units,300);assert.equal(x.balance().spent_units,0);
+ const no=x.meter(async i=>({...x.evidence(i),status:'verified_no_charge',verifiedNoCharge:true}));
+ assert.equal((await no.finalize({userId:owner,requestId:'a'})).result,'finalized');assert.equal(x.balance().held_units,0);assert.equal(x.balance().spent_units,0);
+});
+test('tariff changes under same version cannot reprice retained reservations',async t=>{
+ const x=setup(t);await x.reserve(x.meter(),'a',{input_tokens:100,output_tokens:100});
+ const changed=x.meter(undefined,[{...card,rates:{input_tokens:2000000n,output_tokens:1000000n}}]);
+ assert.equal((await changed.finalize({userId:owner,requestId:'a'})).result,'review_required');assert.equal(x.balance().held_units,300);
+});
+test('refund and expiry keep unresolved work on review hold and block new admission',async t=>{
+ const x=setup(t),m=x.meter();await x.reserve(m,'a');x.seed('two',owner,now+period);
+ x.raw.prepare('INSERT INTO dana_ledger_reversal VALUES(?,?,?,?,?,?)').run('one','refund','refund',73381,now,0);
+ assert.equal((await m.finalize({userId:owner,requestId:'a'})).result,'review_required');assert.equal(x.balance().held_units,300);
+ x.advance(now+period);assert.equal((await x.reserve(m,'b')).result,'review_required');assert.equal(x.balance().spent_units,0);
+});
+test('failed debit rolls back outcome and prevents hold release',async t=>{
+ const x=setup(t),m=x.meter();await x.reserve(m,'a');x.raw.exec("CREATE TRIGGER qa_abort BEFORE INSERT ON dana_review_usage BEGIN SELECT RAISE(ABORT,'qa debit failure'); END;");
+ assert.equal((await m.finalize({userId:owner,requestId:'a'})).result,'review_required');
+ assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_meter_outcome').get().n,0);assert.equal(x.balance().held_units,300);
+ x.raw.exec('DROP TRIGGER qa_abort');assert.equal((await m.finalize({userId:owner,requestId:'a'})).result,'finalized');
+});

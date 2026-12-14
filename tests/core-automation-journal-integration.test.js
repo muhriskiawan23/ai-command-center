@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createAutomationSchedule} from '../evaluation/core-automation-schedule.js';
+import {createTaskInbox} from '../evaluation/core-task-inbox.js';
+import {inspectTaskDeliveryRecovery} from '../evaluation/core-task-recovery.js';
+import {readTaskJournalSummary} from '../src/core/task-journal-read.js';
+import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
+import {createCoreContext,CORE_CHANNELS} from '../src/core/contracts.js';
+import {inspectTaskReadiness} from '../src/core/task-scheduler.js';
+const a={userId:'u1',workspaceId:'w1',scheduleId:'review'},b={userId:'u2',workspaceId:'w2',scheduleId:'review'};
+const due={expectedVersion:1,expectedDue:160,now:160};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2');");
+ for(const name of ['core-workspace-schema','core-task-journal','core-task-outbox','core-task-inbox','core-automation-schedule'])db.exec(readFileSync(new URL('../evaluation/'+name+'.sql',import.meta.url),'utf8'));
+ db.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1),('w2','u2','Two',1)");
+ const schedules=createAutomationSchedule(db),inbox=createTaskInbox(db);
+ for(const s of [a,b])schedules.create(s,{consentRef:'consent-'+s.userId,intervalSeconds:60,firstDue:160,now:100,expiresAt:400});
+ const first=schedules.enqueueDue(a,due),second=schedules.enqueueDue(b,due);
+ const scope=(s,taskId)=>({userId:s.userId,workspaceId:s.workspaceId,taskId});
+ const x=scope(a,first.taskId),y=scope(b,second.taskId);
+ const adapter={prepare(sql){return {bind(...args){return {all:async()=>({success:true,results:db.prepare(sql).all(...args)})};}};}};
+ const summary=s=>readTaskJournalSummary(adapter,s);
+ const state=s=>{const args=[s.userId,s.workspaceId,s.taskId],row=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE user_id=? AND workspace_id=? AND task_id=?').get(...args);let current=createTaskState(s.taskId,{steps:JSON.parse(row.plan_json)});for(const e of db.prepare('SELECT event_json FROM core_task_events WHERE user_id=? AND workspace_id=? AND task_id=? ORDER BY revision').all(...args))current=applyTaskEvent(current,JSON.parse(e.event_json));assert.equal(current.revision,row.revision);return current;};
+ const classify=(s,channel)=>inspectTaskReadiness({context:createCoreContext({principal:{kind:'user',subjectId:s.userId},workspaceId:s.workspaceId,taskId:s.taskId,channel,requestId:'inspect',deadlineAt:200,maxCostMicroUsd:0,maxSteps:1},100),state:state(s),now:150,allowedPermissions:[],registry:{get(){throw Error('review must not consult executable registry');}}});
+ const audit=s=>inspectTaskDeliveryRecovery(db,s);
+ const snapshot=s=>['core_task_events','core_task_outbox','core_task_inbox','core_task_projection'].map(name=>db.prepare('SELECT * FROM '+name+' WHERE user_id=? AND workspace_id=? AND task_id=? ORDER BY revision').all(s.userId,s.workspaceId,s.taskId));
+ const healthy=()=>assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+ return {db,schedules,inbox,x,y,summary,classify,audit,snapshot,healthy};
+}
+test('owner review flows through journal and audited projection without cross-owner effects',async t=>{
+ const f=fixture(t);assert.notEqual(f.x.taskId,f.y.taskId);
+ for(const channel of CORE_CHANNELS)assert.equal(f.classify(f.x,channel).status,'owner_review_required');
+ assert.equal((await f.summary(f.x)).status,'pending');assert.equal(await f.summary({...f.x,userId:'u2',workspaceId:'w2'}),null);
+ const untouched=f.snapshot(f.y);assert.equal(f.schedules.enqueueDue(a,due).replayed,true);
+ assert.equal(f.schedules.enqueueDue(a,{...due,expectedDue:220,now:220}),null);
+ assert.equal(f.schedules.acknowledgeReview(a,due).replayed,false);
+ assert.equal(f.schedules.acknowledgeReview(a,due).replayed,true);
+ assert.equal((await f.summary(f.x)).status,'succeeded');assert.equal(f.classify(f.x,'chat').status,'stopped');
+ assert.deepEqual(f.audit(f.x).pendingRevisions,[1,2]);
+ assert.equal(f.inbox.consume(f.x,1,{expectedJournalRevision:2}),true);assert.equal(f.inbox.consume(f.x,1,{expectedJournalRevision:2}),false);
+ assert.equal(f.inbox.consume(f.x,2,{expectedJournalRevision:2}),true);assert.equal(f.audit(f.x).status,'projection_current');
+ assert.deepEqual(f.snapshot(f.y),untouched);assert.equal((await f.summary(f.y)).status,'pending');
+ f.db.exec("DELETE FROM users WHERE id='u1'");assert.equal(await f.summary(f.x),null);assert.deepEqual(f.snapshot(f.x),[[],[],[],[]]);assert.deepEqual(f.snapshot(f.y),untouched);f.healthy();
+});
+test('revocation cancels pending review and holds subsequent enqueue and acknowledgement',async t=>{
+ const f=fixture(t);assert.deepEqual(f.schedules.revokeAndCancelPending(a,1),{revoked:true,task:{taskId:f.x.taskId,status:'cancelled'}});
+ assert.equal(f.schedules.acknowledgeReview(a,due),null);assert.equal(f.schedules.enqueueDue(a,{...due,expectedDue:220,now:220}),null);
+ assert.equal((await f.summary(f.x)).status,'cancelled');assert.equal(f.classify(f.x,'api').status,'stopped');
+ assert.deepEqual(f.audit(f.x).pendingRevisions,[1]);assert.equal(f.inbox.consume(f.x,1,{expectedJournalRevision:1}),true);
+ assert.equal(f.audit(f.x).status,'projection_current');assert.equal((await f.summary(f.y)).status,'pending');f.healthy();
+});
+test('corrupt acknowledgement cannot advance one owner or block independent owner',async t=>{
+ const f=fixture(t);for(const s of [a,b])assert.equal(f.schedules.acknowledgeReview(s,due).status,'succeeded');
+ assert.equal(f.inbox.consume(f.x,1,{expectedJournalRevision:2}),true);
+ f.db.prepare("UPDATE core_task_outbox SET receipt_ref='wrong' WHERE user_id=? AND workspace_id=? AND task_id=? AND revision=1").run(f.x.userId,f.x.workspaceId,f.x.taskId);
+ const damaged=f.snapshot(f.x);assert.equal(f.audit(f.x).status,'reconciliation_required');assert.throws(()=>f.inbox.consume(f.x,2,{expectedJournalRevision:2}),/projection_reconciliation_required/);assert.deepEqual(f.snapshot(f.x),damaged);
+ assert.equal(f.inbox.consume(f.y,1,{expectedJournalRevision:2}),true);assert.equal(f.inbox.consume(f.y,2,{expectedJournalRevision:2}),true);assert.equal(f.audit(f.y).status,'projection_current');assert.equal(f.audit(f.x).status,'reconciliation_required');f.healthy();
+});

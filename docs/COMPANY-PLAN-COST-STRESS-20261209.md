@@ -1,0 +1,19 @@
+# Basic and Pro cost review — 2026-12-09
+Status: offline planning only. Not approved prices, invoices, production capacity, or measured live costs.
+
+## Published rates inspected
+- Cloudflare baseline Llama 3.3 70B FP8 Fast: $0.293 per million input, $2.253 per million output. https://developers.cloudflare.com/workers-ai/models/llama-3.3-70b-instruct-fp8-fast/
+- OpenAI pricing table: GPT-6 Luna $0.05/$0.25 and GPT-6.1 Sol $1/$5 per million input/output. These are comparison candidates only; availability and quality must be verified. https://developers.openai.com/api/docs/pricing
+- GPT-5.4 mini model page lists $0.75/$4.50, while retrieved pricing summary displayed $1.50/$9.00. Use higher pair as adverse sensitivity, not an asserted account tariff; reconcile discrepancy before approving rate. https://developers.openai.com/api/docs/models/gpt-5.4-mini
+- Tavily PAYG $0.008 per API credit, basic search one and advanced two. https://www.tavily.com/pricing and https://help.tavily.com/articles/6938147944-basic-vs-advanced-search-what-s-the-difference
+- Embedding-3-small $0.02 per million input tokens. https://developers.openai.com/api/docs/models/text-embedding-3-small
+- GPT Image 2.6 Sunburst $5/M text input, $8/M image input, $30/M image output. Exact per-image cost depends on usage; candidate only. https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst
+- Cloudflare Workers Paid minimum $5/month, metered excess requests, CPU, D1 and other services. https://developers.cloudflare.com/workers/platform/pricing/
+
+Example 2,000 input + 500 output tokens, excluding tools/retries: baseline $0.001713 rounded up, Luna $0.000225, Sol $0.0045, adverse mini $0.0075. Research adds search/extract charges; agentic/Forge each attempt and tool; memory embedding/storage; automations scheduled compute and downstream costs; Creative image/audio tokens and storage. None has an unlimited entitlement. Unknown modalities must fail closed. No cache/free-tier discounts assumed.
+
+## Scenario results
+36 deterministic cases (4 customer counts: 10/100/1000/10000; 3 Basic/Pro mixes; 3 profiles), two free users per paid subscriber. All paid credits fully consumed: 500/2000 draft credits at maximum $0.001 each (superseding neither the earlier draft unit nor approved tariff). Normal: 3% payment, 5% contingency, $0.25/$0.60 per-user operations, $0.05/free user, $25 fixed. Stress: 1.25x AI, 5% fee, 10% contingency, 12% gross tax sensitivity (NOT statutory rate), $0.50/$1.20 ops, $0.10/free user, $50 fixed. Extreme: same stress but 2x AI. All non-provider amounts are scenario assumptions, not confirmed expenses. Contingency/tax reserves are not accounting expenses unless incurred. At 50 Basic + 50 Pro: $449 gross; normal $210.58, stress $16.52, extreme -$77.23 remaining after modeled outflows/reserves. 18/36 negative. Alternative draft $2.99/$8.99 same credits and extreme assumptions: $599 gross, $32.27 remainder at same mix/count (not a guarantee at other scale). Keep existing prices unpublished/unmodified; seek founder decision after real cost measurement. Rate increases should block new commitments, never silently reduce already-paid contractual entitlements.
+
+## Evidence still required
+Read-only actual account invoices, provider balance/rate limits and all seven capability receipts, storage/compute telemetry, true fixed costs, legal/tax/accounting review and merchant fee terms. Reconcile before any price publication. No billable inference or live transactions run. QRIS image/gateway excluded pending owner. Test file added; 36 scenario arithmetic invariants and four rate examples evaluated in isolated JS; Node/CI suite not yet verified. No production changes.

@@ -14,7 +14,7 @@ test('owner generates from chat, reloads the same conversation and edits the pri
    IMAGE_PROVIDER_TOTAL_ATTEMPT_LIMIT:'10',
    IMAGE_FILES:{
      put:async(key,bytes)=>files.set(key,Buffer.from(bytes)),
-     get:async key=>{const bytes=files.get(key);return bytes?{body:bytes,arrayBuffer:async()=>bytes}:null;},
+     get:async key=>{const bytes=files.get(key);return bytes?{body:bytes,size:bytes.length,httpMetadata:{contentType:({'png':'image/png','jpeg':'image/jpeg','webp':'image/webp'})[key.split('.').at(-1)]},arrayBuffer:async()=>bytes}:null;},
      delete:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])files.delete(key);}
    },
    IMAGE_FETCHER:async()=>Response.json({data:[{b64_json:png.toString('base64')}]}),
@@ -64,7 +64,7 @@ test('uploaded photo plus an edit prompt routes to image edit and survives chat 
    IMAGE_PROVIDER_TOTAL_ATTEMPT_LIMIT:'10',
    IMAGE_FILES:{
      put:async(key,bytes)=>files.set(key,Buffer.from(bytes)),
-     get:async key=>{const bytes=files.get(key);return bytes?{body:bytes,arrayBuffer:async()=>bytes}:null;},
+     get:async key=>{const bytes=files.get(key);return bytes?{body:bytes,size:bytes.length,httpMetadata:{contentType:({'png':'image/png','jpeg':'image/jpeg','webp':'image/webp'})[key.split('.').at(-1)]},arrayBuffer:async()=>bytes}:null;},
      delete:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])files.delete(key);}
    },
    IMAGE_FETCHER:async(url,options)=>{providerCalls.push({url,options});return Response.json({data:[{b64_json:png.toString('base64')}]});},

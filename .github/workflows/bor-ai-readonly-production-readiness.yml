@@ -1,6 +1,15 @@
 name: BOR AI read-only production readiness
 on:
   workflow_dispatch:
+    inputs:
+      reader_policy:
+        description: 'Read-only expected state; does not authorize feature changes'
+        required: true
+        default: preserve-existing-tavily
+        type: choice
+        options:
+          - safe-off
+          - preserve-existing-tavily
   push:
     branches: [main]
     paths:
@@ -22,6 +31,9 @@ permissions:
 jobs:
   verify:
     name: Read-only runtime, URL Reader and image gates
+    if: github.ref == 'refs/heads/main'
+    env:
+      READER_POLICY: ${{ github.event_name == 'push' && 'preserve-existing-tavily' || inputs.reader_policy }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: production
@@ -42,12 +54,14 @@ jobs:
           EXPECTED_MAIN_SHA: ${{ github.sha }}
         run: |
           node --input-type=module <<'NODE'
+          const policy = process.env.READER_POLICY;
+          if (!["safe-off", "preserve-existing-tavily"].includes(policy)) throw new Error("Unknown Reader audit policy");
           const account = process.env.CLOUDFLARE_ACCOUNT_ID;
           const token = process.env.CLOUDFLARE_API_TOKEN;
           if (!account || !token) throw new Error("Cloudflare audit credentials unavailable");
           const base = "https://api.cloudflare.com/client/v4/accounts/" + account + "/workers/scripts/ai-command-center";
           async function get(path) {
-            const response = await fetch(base + path, { headers: { Authorization: "Bearer " + token, Accept: "application/json" }, signal: AbortSignal.timeout(25000) });
+            const response = await fetch(base + path, { headers: { Authorization: "Bearer " + token, Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(25000) });
             if (!response.ok) throw new Error("Cloudflare audit API failed with HTTP " + response.status);
             const payload = await response.json();
             if (payload.success !== true) throw new Error("Cloudflare audit API returned failure");
@@ -97,15 +111,26 @@ jobs:
           console.log("Read-only release safe-off checks:",
             JSON.stringify({reader:activeReaderSafe,extract:activeExtractSafe,images:activeImagesSafe}));
           if (!activeImagesSafe) throw new Error("Active Worker image generation is not verifiably OFF");
-          if (!activeReaderSafe) throw new Error("Active Worker URL Reader is not verifiably OFF");
-          if (!activeExtractSafe) throw new Error("Active Worker Tavily daily extraction quota is not verifiably zero");
-          console.log("Active Worker URL Reader: OFF");
+          if (policy === "safe-off") {
+            if (!activeReaderSafe) throw new Error("Active Worker URL Reader is not verifiably OFF");
+            if (!activeExtractSafe) throw new Error("Active Worker Tavily daily extraction quota is not verifiably zero");
+            console.log("Active Worker URL Reader: OFF");
+            console.log("Active Worker Tavily Extract daily quota: absent or zero");
+          } else {
+            const provider = named("URL_READER_PROVIDER");
+            const credential = named("TAVILY_API_KEY");
+            const preserved = readerState === "true" &&
+              provider.length === 1 && provider[0].type === "plain_text" && provider[0].text === "tavily" &&
+              limit.length === 1 && limit[0].type === "plain_text" && /^[1-8]$/.test(limit[0].text || "") &&
+              credential.length === 1 && credential[0].type === "secret_text";
+            if (!preserved) throw new Error("Existing bounded Tavily Reader configuration is not verifiable");
+            console.log("Existing bounded Tavily Reader configuration: verified; upstream safety not attested");
+          }
           console.log("Active Worker paid Image Assistant: OFF");
-          console.log("Active Worker Tavily Extract daily quota: absent or zero");
           console.log("Binding names and secret values are not printed");
           NODE
 
-      - name: Verify public URL Reader and Web Actions are safely unavailable
+      - name: Verify public Reader state against explicit audit policy and Web Actions OFF
         if: ${{ always() }}
         shell: bash
         run: |
@@ -138,6 +163,17 @@ jobs:
                   process.exitCode=1;
                   return;
                 }
+                const policy = process.env.READER_POLICY;
+                if (policy === "preserve-existing-tavily") {
+                  if (reading.enabled !== true || reading.available !== true || reading.externallyVerified !== false || actions.available !== false) {
+                    console.error("::error::Public capability mismatch for bounded active Reader.");
+                    process.exitCode=1;
+                    return;
+                  }
+                  console.log("Public Reader configuration available; external safety remains unverified; Web Actions OFF");
+                  return;
+                }
+                if (policy !== "safe-off") { process.exitCode=1; return; }
                 if (reading.enabled !== false || reading.available !== false || actions.available !== false) {
                   console.error("::error::Active production reports external reading or browser actions enabled, or status is unverifiable.");
                   process.exitCode=1;

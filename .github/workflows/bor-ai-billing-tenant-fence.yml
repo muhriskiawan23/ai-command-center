@@ -1,0 +1,37 @@
+name: BOR AI billing tenant fence (NO DEPLOY)
+on:
+  push:
+    branches: [security/p0-billing-tenant-fence-20261207, security/p0-billing-checkout-session-20261207]
+  pull_request:
+    branches: [security/core-billing-session-fence-20261207]
+    paths:
+      - src/billing-synthetic-gateway-bridge.js
+      - src/billing-staging-worker.js
+      - tests/billing-synthetic-gateway-bridge.test.js
+      - src/billing-account-shadow.js
+      - tests/billing-shadow-session-fence.test.js
+      - .github/workflows/bor-ai-billing-tenant-fence.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify exact source and local SQLite billing boundaries
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          node --test tests/billing-shadow-session-fence.test.js tests/billing-account-shadow.test.js tests/billing-shadow-worker-real-session-offline.test.js tests/billing-shadow-three-db-isolation.test.js tests/billing-synthetic-gateway-bridge.test.js tests/billing-ledger-foundation.test.js tests/billing-staging-worker.test.js

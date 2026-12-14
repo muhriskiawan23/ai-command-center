@@ -1,0 +1,19 @@
+name: BOR Core chat attempt status (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-chat-attempt-status-20261209]
+    paths: [.github/workflows/bor-core-chat-attempt-status.yml, src/index.js, src/core/chat-attempt-claim.js, src/core/chat-attempt-status-route.js, tests/core-chat-attempt-claim.test.js]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: node --test tests/core-chat-attempt-claim.test.js tests/core-chat-research.test.js tests/core-release-isolation.test.js

@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,createHash} from 'node:crypto';
+import {verifyPilotKeyBindings as verify} from '../src/dana-pilot-key-proof.js';
+import worker from '../src/dana-pilot-private-worker.js';
+const pair=()=>generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}});
+const merchant=pair(),provider=pair();
+const fp=p=>createHash('sha256').update(Buffer.from(p.replace(/-----[^-]+-----|\s/g,''),'base64')).digest('hex');
+const bound=v=>({async get(){return v;}});
+const env={DANA_PILOT_KEY_PROOF_MODE:'internal-review',DANA_PRODUCTION_MERCHANT_ID:bound('merchant-fixture'),DANA_PRODUCTION_CLIENT_ID:bound('client-fixture'),DANA_PRODUCTION_PRIVATE_KEY:bound(merchant.privateKey),DANA_MERCHANT_PUBLIC_KEY:merchant.publicKey,DANA_PROVIDER_PUBLIC_KEY:provider.publicKey,DANA_MERCHANT_SPKI_SHA256:fp(merchant.publicKey),DANA_PROVIDER_SPKI_SHA256:fp(provider.publicKey)};
+test('secret bindings use get and return only fixed attestation',async()=>assert.deepEqual(await verify(env),{ready:true,reason:'key_pair_verified',authorization:'not_granted',networkEnabled:false,commercialEntitlement:false}));
+test('wrong private key fails closed',async()=>assert.equal((await verify({...env,DANA_PRODUCTION_PRIVATE_KEY:bound(provider.privateKey)})).reason,'key_pair_mismatch'));
+test('wrong fingerprint and missing binding fail closed',async()=>{assert.equal((await verify({...env,DANA_PROVIDER_SPKI_SHA256:'bad'})).reason,'fingerprint_mismatch');assert.equal((await verify({...env,DANA_PRODUCTION_PRIVATE_KEY:undefined})).reason,'binding_or_key_unverified');});
+test('public origin and wrong method cannot read any binding',async()=>{const evil={get DANA_PILOT_KEY_PROOF_MODE(){throw Error('must not read');}};for(const [url,method] of [['https://app.getborai.com/key-proof','POST'],['https://bor-pilot.internal/key-proof','GET'],['https://bor-pilot.internal/key-proof?x=1','POST']])assert.equal((await worker.fetch(new Request(url,{method}),evil)).status,404);});
+test('private proof returns only attestation and never secret',async()=>{const r=await worker.fetch(new Request('https://bor-pilot.internal/key-proof',{method:'POST'}),env);assert.equal(r.status,200);assert.equal((await r.json()).reason,'key_pair_verified');});

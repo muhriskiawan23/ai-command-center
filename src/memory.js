@@ -59,9 +59,13 @@ const neutralise = (value) => String(value).replace(/</g, "‹").replace(/>/g, "
 export function buildMemoryBlock(items) {
   const lines = [];
   let total = 0;
+  const seen = new Set();
   for (const item of items || []) {
     const line = `- ${neutralise(item.content)}`;
-    if (total + line.length > MEMORY_PROMPT_MAX_CHARS) break;
+    // Exact duplicate facts add no context; retain distinct facts and original order.
+    if (seen.has(line)) continue;
+    if (total + line.length + 1 > MEMORY_PROMPT_MAX_CHARS) break;
+    seen.add(line);
     total += line.length + 1;
     lines.push(line);
   }
@@ -79,24 +83,63 @@ const missingTable = (error) => /no such table/i.test(String(error?.message));
 // Never throws for a missing table (migration 0003 not applied yet): memory is simply unavailable and OFF.
 export async function getMemoryState(env, userId) {
   try {
-    const setting = await env.DB.prepare("SELECT memory_enabled FROM user_settings WHERE user_id = ?").bind(userId).first();
-    const rows = await env.DB.prepare("SELECT id, content, updated_at FROM user_memories WHERE user_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?").bind(userId, MEMORY_MAX_ITEMS).all();
-    return { available: true, enabled: Boolean(setting?.memory_enabled), items: rows.results || [] };
+    // Read opt-in and the bounded memory list in one SQLite snapshot.
+    // The disabled panel must still be able to list its saved items.
+    const rows = await env.DB.prepare(`WITH settings AS (
+      SELECT COALESCE((SELECT memory_enabled FROM user_settings WHERE user_id = ?), 0) AS memory_enabled
+    ), items AS (
+      SELECT id, content, updated_at, rowid AS memory_rowid FROM user_memories
+      WHERE user_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?
+    ) SELECT settings.memory_enabled, items.id, items.content, items.updated_at, items.memory_rowid
+      FROM settings LEFT JOIN items ON 1=1 ORDER BY items.updated_at DESC, items.memory_rowid DESC`)
+      .bind(userId, userId, MEMORY_MAX_ITEMS).all();
+    if (rows?.success !== true || !Array.isArray(rows.results) || !rows.results.length) throw new Error("memory_read_unavailable");
+    return { available: true, enabled: rows.results[0].memory_enabled === 1,
+      items: rows.results.filter(row => row.memory_rowid !== null).map(({id, content, updated_at}) => ({id, content, updated_at})) };
   } catch (error) {
     if (missingTable(error)) return { available: false, enabled: false, items: [] };
     throw error;
   }
 }
 
-export async function setMemoryEnabled(env, userId, enabled) {
+// D1 may return a result envelope without a confirmed successful write.
+// Never report a settings change or erasure on an unconfirmed outcome.
+function confirmedMemoryChanges(result, max = Number.MAX_SAFE_INTEGER) {
+  const changes = result?.meta?.changes;
+  if (result?.success !== true || !Number.isSafeInteger(changes) || changes < 0 || changes > max)
+    throw new Error("memory_write_unconfirmed");
+  return changes;
+}
+
+const MEMORY_SESSION_EXISTS = "EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > unixepoch())";
+function validateMemorySessionHash(sessionHash) {
+  if (sessionHash !== undefined && (typeof sessionHash !== "string" || !/^[a-f0-9]{64}$/.test(sessionHash))) throw new TypeError("invalid_memory_session");
+}
+async function memorySessionActive(env, userId, sessionHash) {
+  const session = await env.DB.prepare("SELECT 1 AS ok FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > unixepoch()").bind(sessionHash, userId).first();
+  return session?.ok === 1;
+}
+
+// The exact session must still exist in the same statement as each mutation.
+export async function setMemoryEnabled(env, userId, enabled, { sessionHash } = {}) {
+  validateMemorySessionHash(sessionHash);
   const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare(
-    "INSERT INTO user_settings (user_id, memory_enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET memory_enabled = excluded.memory_enabled, updated_at = excluded.updated_at"
-  ).bind(userId, enabled ? 1 : 0, now).run();
+  const guarded = sessionHash !== undefined;
+  const result = await env.DB.prepare(
+    "INSERT INTO user_settings (user_id, memory_enabled, updated_at) " +
+    (guarded ? "SELECT ?, ?, ? WHERE " + MEMORY_SESSION_EXISTS : "VALUES (?, ?, ?)") +
+    " ON CONFLICT(user_id) DO UPDATE SET memory_enabled = excluded.memory_enabled, updated_at = excluded.updated_at"
+  ).bind(userId, enabled ? 1 : 0, now, ...(guarded ? [sessionHash, userId] : [])).run();
+  const changes = confirmedMemoryChanges(result, 1);
+  if (guarded && changes === 0) return false;
+  if (changes !== 1) throw new Error("memory_write_unconfirmed");
+  if (guarded) return true;
 }
 
 // Returns { ok: true, item } or { ok: false, code, error }.
-export async function addMemory(env, userId, rawContent) {
+export async function addMemory(env, userId, rawContent, { requireEnabled = false, sessionHash = undefined } = {}) {
+  if (typeof requireEnabled !== "boolean") throw new TypeError("invalid_memory_consent_requirement");
+  if (sessionHash !== undefined && (typeof sessionHash !== 'string' || !/^[a-f0-9]{64}$/.test(sessionHash))) throw new TypeError('invalid_memory_session');
   const checked = validateMemoryContent(rawContent);
   if (!checked.ok) return checked;
   // One conditional INSERT makes the capacity check and write a single SQLite statement.
@@ -108,22 +151,43 @@ export async function addMemory(env, userId, rawContent) {
     "SELECT ?, ?, ?, ?, ? WHERE " +
     "(SELECT COUNT(*) FROM user_memories WHERE user_id = ?) < ? AND " +
     "NOT EXISTS (SELECT 1 FROM user_memories WHERE user_id = ? AND lower(content) = lower(?)) " +
+    (requireEnabled ? "AND EXISTS (SELECT 1 FROM user_settings WHERE user_id = ? AND memory_enabled = 1 AND typeof(memory_enabled) = 'integer') " : "") +
+    (sessionHash !== undefined ? "AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > unixepoch()) " : "") +
     "RETURNING id, content, updated_at"
-  ).bind(id, userId, checked.content, now, now, userId, MEMORY_MAX_ITEMS, userId, checked.content).first();
+  ).bind(id, userId, checked.content, now, now, userId, MEMORY_MAX_ITEMS, userId, checked.content, ...(requireEnabled ? [userId] : []), ...(sessionHash !== undefined ? [sessionHash, userId] : [])).first();
   if (inserted) return { ok: true, item: inserted };
 
+  // Do not disclose capacity/duplicate state to an invalidated chat session.
+  if (sessionHash !== undefined) {
+    const session = await env.DB.prepare('SELECT 1 AS ok FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > unixepoch()').bind(sessionHash,userId).first();
+    if (session?.ok !== 1) return {ok:false,code:'memory_session_revoked',error:'Sesi tidak aktif.'};
+  }
   // Explain why the atomic insert did not happen. These reads do not participate
   // in the capacity decision; they only select the appropriate API error.
+  if (requireEnabled) {
+    const setting = await env.DB.prepare("SELECT memory_enabled FROM user_settings WHERE user_id = ?").bind(userId).first();
+    if (setting?.memory_enabled !== 1) return { ok: false, code: "memory_disabled", error: "Memori tidak aktif." };
+  }
   const duplicate = await env.DB.prepare("SELECT id FROM user_memories WHERE user_id = ? AND lower(content) = lower(?)").bind(userId, checked.content).first();
   if (duplicate) return { ok: false, code: "memory_duplicate", error: "Hal itu sudah tersimpan di memori." };
   return { ok: false, code: "memory_full", error: `Memori penuh (maksimal ${MEMORY_MAX_ITEMS} butir). Hapus beberapa dulu.` };
 }
 
-export async function deleteMemory(env, userId, id) {
-  const result = await env.DB.prepare("DELETE FROM user_memories WHERE id = ? AND user_id = ?").bind(id, userId).run();
-  return Boolean(result.meta?.changes);
+export async function deleteMemory(env, userId, id, { sessionHash } = {}) {
+  validateMemorySessionHash(sessionHash);
+  const guarded = sessionHash !== undefined;
+  const result = await env.DB.prepare("DELETE FROM user_memories WHERE id = ? AND user_id = ?" +
+    (guarded ? " AND " + MEMORY_SESSION_EXISTS : "")).bind(id, userId, ...(guarded ? [sessionHash, userId] : [])).run();
+  const changes = confirmedMemoryChanges(result, 1);
+  if (guarded && changes === 0 && !(await memorySessionActive(env, userId, sessionHash))) return null;
+  return changes === 1;
 }
 
-export async function deleteAllMemories(env, userId) {
-  await env.DB.prepare("DELETE FROM user_memories WHERE user_id = ?").bind(userId).run();
+export async function deleteAllMemories(env, userId, { sessionHash } = {}) {
+  validateMemorySessionHash(sessionHash);
+  const guarded = sessionHash !== undefined;
+  const result = await env.DB.prepare("DELETE FROM user_memories WHERE user_id = ?" +
+    (guarded ? " AND " + MEMORY_SESSION_EXISTS : "")).bind(userId, ...(guarded ? [sessionHash, userId] : [])).run();
+  const changes = confirmedMemoryChanges(result);
+  if (guarded) return changes > 0 || await memorySessionActive(env, userId, sessionHash);
 }

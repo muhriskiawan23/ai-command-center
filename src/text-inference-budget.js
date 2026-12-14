@@ -25,9 +25,9 @@ export class TextInferenceBudgetError extends Error {
   }
 }
 
-export function withTextInferenceBudget(env, bucket = "other", identity = null) {
+export function withTextInferenceBudget(env, bucket = "other", identity = null, commercialMeter = null) {
   const configured = env.BOR_TEXT_AI_DAILY_USD_LIMIT;
-  if (!env.AI?.run || (configured === undefined && env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true")) return env;
+  if (!commercialMeter && (!env.AI?.run || (configured === undefined && env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true"))) return env;
 
   let limit = null;
   try {
@@ -43,7 +43,7 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null) 
       async run(model, payload, options) {
         // Vision uses a separate payload and quota. Meter each text call,
         // including retries, against the same account-wide text budget.
-        if (!payload?.messages) return env.AI.run(model, payload, options);
+        if (!payload?.messages && !commercialMeter) return env.AI.run(model, payload, options);
         const rates = RATES.get(model);
         const vision = model === NUMERIC_VISION_MODEL;
         const outputTokens = vision ? payload.max_completion_tokens : payload.max_tokens;
@@ -56,7 +56,7 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null) 
             throw new TextInferenceBudgetError("unavailable");
           }
         }
-        if (limit === null || !rates || !Array.isArray(payload.messages) ||
+        if (limit === null || !rates || !Array.isArray(payload?.messages) || !env.AI?.run ||
           !Number.isSafeInteger(outputTokens) || outputTokens < 1 ||
           !env.DB?.prepare) {
           throw new TextInferenceBudgetError("unavailable");
@@ -70,18 +70,32 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null) 
           inputRateMicroUsdPerMillion: rates[0],
           outputRateMicroUsdPerMillion: rates[1]
         }));
-        const trackReceipt = env.BOR_WORKERS_TEXT_SETTLEMENT_ENABLED === "true" && model === DEFAULT_MODEL_ID && !payload.tools?.length && !payload.stream && (bucket === "guest" || bucket === "user") && payload.messages.every(m => typeof m?.content === "string" && !m.tool_calls && m.role !== "tool");
+        const trackReceipt = (commercialMeter || env.BOR_WORKERS_TEXT_SETTLEMENT_ENABLED === "true") && model === DEFAULT_MODEL_ID && !payload.tools?.length && !payload.stream && (bucket === "guest" || bucket === "user") && payload.messages.every(m => typeof m?.content === "string" && !m.tool_calls && m.role !== "tool");
+        let paidMeter;
+        try { paidMeter = await commercialMeter?.(); }
+        catch { throw new TextInferenceBudgetError("unavailable"); }
+        const paidHold = await paidMeter?.reserve({model,payload,inputBound:bytes+TEMPLATE_ALLOWANCE,outputBound:outputTokens,minimumRates:rates});
+        if (paidMeter && !paidHold) throw new TextInferenceBudgetError("exhausted");
         let total;
         try {
           total = await reserveProviderBudget(env, usageDay(), "workers", COUNTER, reserved, limit, model === DEFAULT_MODEL_ID && !payload.tools?.length ? bucket : "other", identity, trackReceipt);
         } catch {
+          await paidHold?.releaseUndispatched();
           throw new TextInferenceBudgetError("unavailable");
         }
-        if (total === null) throw new TextInferenceBudgetError("exhausted");
+        if (total === null) {
+          await paidHold?.releaseUndispatched();
+          throw new TextInferenceBudgetError("exhausted");
+        }
         // Keep the reservation even if the provider errors. The provider may
         // already have billed the attempt when a timeout or disconnect occurs.
-        if (options?.signal?.aborted) throw options.signal.reason;
+        if (options?.signal?.aborted) {
+          await paidHold?.releaseUndispatched();
+          throw options.signal.reason;
+        }
+        paidHold?.markDispatched();
         const result = await env.AI.run(model, payload, options);
+        await paidHold?.complete(result);
         if (trackReceipt && !options?.signal?.aborted && typeof result?.response === "string" && result.response.trim()) {
           await settleMeasuredTextUsage(env, total, result, model, bytes + TEMPLATE_ALLOWANCE, outputTokens, rates);
         }

@@ -6,6 +6,7 @@ import {
 } from "./github-oauth.js";
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
 import { consumeUsage, usageDay } from "./daily-limits.js";
+import { parseExactStringToolArguments } from "./core/tool-arguments.js";
 
 const GITHUB_TOOL_INTENT = /\b(github|git hub|repositories|repository|repos?|pull request|pull requests|pr|git branch|git commit)\b/i;
 const GITHUB_TOOL_BUDGET_COUNTER = "provider:workers-ai:github-tools:global:micro-usd";
@@ -16,13 +17,13 @@ export const GITHUB_CHAT_TOOLS = Object.freeze([
   Object.freeze({
     name: "list_github_repositories",
     description: "List repositories available to the signed-in user's connected GitHub account. Use only when the user asks about their GitHub repositories or code.",
-    parameters: Object.freeze({ type: "object", properties: Object.freeze({}), required: Object.freeze([]) })
+    parameters: Object.freeze({ type: "object", additionalProperties: false, properties: Object.freeze({}), required: Object.freeze([]) })
   }),
   Object.freeze({
     name: "list_github_issues",
     description: "List open GitHub issues and pull requests from one repository available to the signed-in user's connected GitHub account.",
     parameters: Object.freeze({
-      type: "object",
+      type: "object", additionalProperties: false,
       properties: Object.freeze({ repository: Object.freeze({ type: "string", description: "Repository full name, selected from list_github_repositories." }) }),
       required: Object.freeze(["repository"])
     })
@@ -31,7 +32,7 @@ export const GITHUB_CHAT_TOOLS = Object.freeze([
     name: "read_github_file",
     description: "Read a text file from a repository available to the signed-in user's connected GitHub account. Read-only. Never use for secrets, credentials, or files unrelated to the user's request.",
     parameters: Object.freeze({
-      type: "object",
+      type: "object", additionalProperties: false,
       properties: Object.freeze({
         repository: Object.freeze({ type: "string", description: "Repository full name, selected from list_github_repositories." }),
         path: Object.freeze({ type: "string", description: "A file path inside the repository." })
@@ -103,24 +104,17 @@ export function pluginBudgetMessage(language = "en") {
   return copy[language] || copy.en;
 }
 
-function normalizeArguments(value) {
-  if (typeof value === "string") {
-    if (value.length > 4000) return null;
-    try { value = JSON.parse(value); } catch { return null; }
-  }
-  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
-
 export async function executeGitHubChatTool(user, env, name, rawArguments) {
   // Recheck authorization at execution time, not only when the tool was offered.
   // Model-produced tool calls are untrusted: disabled/revoked accounts must fail closed.
-  if (!GITHUB_CHAT_TOOLS.some((tool) => tool.name === name)) {
+  const tool = GITHUB_CHAT_TOOLS.find((tool) => tool.name === name);
+  if (!tool) {
     return { error: "That plugin action is not available." };
   }
   if (env?.BOR_GITHUB_CHAT_TOOLS_ENABLED !== "true" || !user?.id || !env?.DB?.prepare) {
     return { error: "The GitHub tool is disabled or the user is not signed in." };
   }
-  const args = normalizeArguments(rawArguments);
+  const args = parseExactStringToolArguments(rawArguments, tool.parameters);
   if (!args) return { error: "The plugin call had invalid arguments." };
   try {
     if (!(await hasGitHubChatConnection(user, env))) {

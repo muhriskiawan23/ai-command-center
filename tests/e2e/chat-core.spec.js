@@ -625,3 +625,71 @@ test("a reset immediately discards queued preview text and never animates replac
   await expect(page.locator(".message.assistant:not(#typing) .message-text strong")).toHaveText("Verified replacement.");
   await expect(page.locator(".live-answer-draft")).toHaveCount(0);
 });
+
+for(const streaming of [false,true]){
+  test("non-retryable provider result hides retry control ("+(streaming?"stream":"JSON")+")",async({page,app,context})=>{
+    await loginAs(context,app,ALICE);
+    await page.goto(app.url);
+    await expect(page.locator("#prompt")).toBeVisible();
+    let calls=0;
+    await page.route("**/api/chat",async route=>{
+      calls++;
+      const data={error:"Hasil permintaan AI belum dapat dipastikan. Jangan kirim ulang secara otomatis.",code:"ai_provider_reconciliation_required",retryable:false};
+      if(streaming)return route.fulfill({status:200,contentType:"application/x-ndjson",body:JSON.stringify({type:"result",status:503,data})+"\n"});
+      return route.fulfill({status:503,json:data});
+    });
+    await send(page,"Permintaan yang hasilnya belum pasti");
+    await expect(page.locator(".message.failed")).toContainText("belum dapat dipastikan");
+    await expect(page.locator(".retry-btn")).toHaveCount(0);
+    await expect(page.locator("#prompt")).toHaveValue("");
+    await expect(page.locator("#prompt")).toBeEditable();
+    expect(calls).toBe(1);
+    expect(app.db.sqlite.prepare("SELECT COUNT(*) n FROM messages").get().n).toBe(0);
+  });
+}
+test("non-retryable regeneration restores original turn without preparing a resend",async({page,app,context})=>{
+  await loginAs(context,app,ALICE);
+  await page.goto(app.url);
+  await expect(page.locator("#prompt")).toBeVisible();
+  await send(page,"Jawaban pertama");
+  await expect(page.locator(".regenerate-message")).toBeVisible();
+  const answer=await page.locator(".message.assistant .message-text").innerText();
+  let calls=0;
+  await page.route("**/api/chat",async route=>{
+    calls++;
+    return route.fulfill({status:503,json:{error:"Permintaan AI masih diproses. Jangan kirim ulang permintaan ini.",code:"ai_provider_in_flight",retryable:false}});
+  });
+  await page.locator(".regenerate-message").click();
+  await expect(page.locator("#toast")).toContainText("masih diproses");
+  await expect(page.locator(".message.assistant .message-text")).toHaveText(answer);
+  await expect(page.locator("#prompt")).toHaveValue("");
+  await expect(page.locator(".retry-btn")).toHaveCount(0);
+  await expect(page.locator("#prompt")).toBeEditable();
+  expect(calls).toBe(1);
+  expect(app.db.sqlite.prepare("SELECT COUNT(*) n FROM messages").get().n).toBe(2);
+});
+
+test("local attempt status check never resends a held chat",async({page,app,context})=>{
+ await loginAs(context,app,ALICE);
+ await page.goto(app.url);
+ await expect(page.locator("#prompt")).toBeVisible();
+ let calls=0,checks=0,requestId;
+ await page.route("**/api/chat",async route=>{
+  calls++;requestId=route.request().postDataJSON().requestId;
+  return route.fulfill({status:503,json:{error:"Hasil permintaan AI belum dapat dipastikan.",code:"ai_provider_reconciliation_required",retryable:false}});
+ });
+ await page.route("**/api/core/chat/attempt-status?*",async route=>{
+  checks++;expect(route.request().method()).toBe("GET");
+  expect(new URL(route.request().url()).searchParams.get("requestId")).toBe(requestId);
+  return route.fulfill({status:200,json:{version:1,status:checks===1?"held":"saved",providerOutcomeVerified:false,executionAuthorized:false}});
+ });
+ await send(page,"Permintaan yang tertahan");
+ await expect(page.locator(".attempt-status-btn")).toBeVisible();
+ await expect(page.locator(".retry-btn")).toHaveCount(0);
+ await page.locator(".attempt-status-btn").click();
+ await expect(page.locator(".attempt-status-result")).toContainText("Hasil provider belum terverifikasi");
+ await page.locator(".attempt-status-btn").click();
+ await expect(page.locator(".attempt-status-result")).toContainText("Jawaban tercatat di riwayat");
+ await expect(page.locator(".retry-btn")).toHaveCount(0);
+ expect(calls).toBe(1);expect(checks).toBe(2);
+});

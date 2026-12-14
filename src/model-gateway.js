@@ -1,16 +1,8 @@
+import {getTaskProfile} from "./core/task-profiles.js";
+export {TASK_PROFILES,taskProfileForAgent} from "./core/task-profiles.js";
+
 export const MODEL_ROUTING_POLICY_VERSION = "adaptive-v1";
 export const DEFAULT_MODEL_ID = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-
-export const TASK_PROFILES = Object.freeze({
-  fast_chat: Object.freeze({ requiredCapabilities: Object.freeze(["text"]) }),
-  deep_reasoning: Object.freeze({ requiredCapabilities: Object.freeze(["text"]) }),
-  research_synthesis: Object.freeze({ requiredCapabilities: Object.freeze(["text"]) }),
-  coding: Object.freeze({ requiredCapabilities: Object.freeze(["text"]) }),
-  translation: Object.freeze({ requiredCapabilities: Object.freeze(["text"]) }),
-  multimodal_vision: Object.freeze({ requiredCapabilities: Object.freeze(["text", "vision"]) }),
-  audio: Object.freeze({ requiredCapabilities: Object.freeze(["audio"]) }),
-  structured_extraction: Object.freeze({ requiredCapabilities: Object.freeze(["text", "structured-output"]) })
-});
 
 // Audited baseline only. Null/empty fields are deliberately unknown, not inferred.
 export const BASELINE_MODEL_CATALOG = Object.freeze([
@@ -173,8 +165,7 @@ export function evaluateModelCandidates({
   requirements = {},
   constraints = {}
 } = {}) {
-  const profile = TASK_PROFILES[task];
-  if (!profile) throw new TypeError(`Unknown task profile: ${task}`);
+  const profile = getTaskProfile(task);
   if (!Array.isArray(models)) throw new TypeError("models must be an array");
   validateRoutingInputs(requirements, constraints);
 
@@ -261,7 +252,33 @@ export function evaluateModelCandidates({
 export function selectModel(options = {}) {
   const evaluated = evaluateModelCandidates(options);
   if (!evaluated.eligible.length) throw new NoEligibleModelError(options.task, evaluated.rejected);
-  const selected = evaluated.eligible[0];
+  let selected = evaluated.eligible[0];
+  // Explicit server-side experimental policy only. Never trade unknown quality or
+  // reliability for lower cost, and never relax the existing approval/data gates.
+  const costPolicy = options.constraints?.costEfficiency;
+  if (costPolicy !== undefined) {
+    if (!costPolicy || typeof costPolicy !== "object" ||
+        !Number.isFinite(costPolicy.maxQualityDelta) || costPolicy.maxQualityDelta < 0 || costPolicy.maxQualityDelta > 0.02 ||
+        !Number.isFinite(costPolicy.maxReliabilityDelta) || costPolicy.maxReliabilityDelta < 0 || costPolicy.maxReliabilityDelta > 0.01 ||
+        !Number.isFinite(options.requirements?.minQualityScore) ||
+        !Number.isFinite(options.constraints?.maxCostUsd)) throw new TypeError("invalid cost-efficiency policy");
+    const task = options.task;
+    const bestQuality = selected.model.qualityScores?.[task];
+    const bestReliability = selected.model.reliability;
+    // Keep the normal selection if its evidence is incomplete.
+    if (finiteNumber(bestQuality) && finiteNumber(bestReliability) && finiteNumber(selected.estimatedCostUsd)) {
+      const alternatives = evaluated.eligible.filter(candidate =>
+        finiteNumber(candidate.model.qualityScores?.[task]) &&
+        candidate.model.qualityScores[task] >= bestQuality - costPolicy.maxQualityDelta &&
+        finiteNumber(candidate.model.reliability) &&
+        candidate.model.reliability >= bestReliability - costPolicy.maxReliabilityDelta &&
+        finiteNumber(candidate.estimatedCostUsd) &&
+        candidate.estimatedCostUsd < selected.estimatedCostUsd
+      );
+      alternatives.sort((a,b) => a.estimatedCostUsd-b.estimatedCostUsd || b.score-a.score || a.model.id.localeCompare(b.model.id));
+      if (alternatives.length) selected = alternatives[0];
+    }
+  }
   return {
     model: selected.model,
     policyVersion: evaluated.policyVersion,
@@ -271,27 +288,6 @@ export function selectModel(options = {}) {
   };
 }
 
-
-const AGENT_TASK_PROFILES = Object.freeze({
-  coordinator: "fast_chat",
-  researcher: "research_synthesis",
-  analyst: "deep_reasoning",
-  writer: "deep_reasoning",
-  fact_checker: "deep_reasoning",
-  strategist: "deep_reasoning",
-  coder: "coding",
-  planner: "deep_reasoning",
-  critic: "deep_reasoning",
-  summarizer: "fast_chat",
-  translator: "translation",
-  text_analyst: "deep_reasoning"
-});
-
-export function taskProfileForAgent(agentId) {
-  const task = AGENT_TASK_PROFILES[agentId];
-  if (!task) throw new TypeError(`Unknown agent task profile: ${agentId}`);
-  return task;
-}
 
 export function summarizeModelTrace(trace = []) {
   const selections = Array.isArray(trace) ? trace.filter((item) =>

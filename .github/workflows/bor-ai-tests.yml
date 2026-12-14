@@ -44,10 +44,8 @@ jobs:
       - name: Build Worker preview (no deployment)
         run: npm run preview
 
-      - name: Build isolated Duitku sandbox preview (no deployment)
-        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.duitku-sandbox.jsonc
-      - name: Build isolated billing staging preview (no deployment, disabled template)
-        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.billing-staging.jsonc
+      - name: Build isolated DANA sandbox preview (no deployment)
+        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.dana-sandbox.jsonc
 
   synthetic_chat_recovery:
     name: Synthetic journal rollback and replay (offline, no Cloudflare)
@@ -112,3 +110,13 @@ jobs:
             tail -n 100 /tmp/bor-local-journal-workerd.log
             exit 1
           fi
+
+      - name: Verify BOR Core start, cancellation and response acceptance in local D1
+        env:
+          CLOUDFLARE_API_TOKEN: ""
+          CLOUDFLARE_ACCOUNT_ID: ""
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          bor_core_wrangler="$RUNNER_TEMP/bor-core-wrangler"
+          npm install --prefix "$bor_core_wrangler" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+          node tests/fixtures/probe-core-cancelled-budget-d1.mjs "$bor_core_wrangler/node_modules/wrangler/wrangler-dist/cli.js"

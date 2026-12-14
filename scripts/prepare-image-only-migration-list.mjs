@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const migrationFiles = Object.freeze(['0012_image_jobs.sql','0016_image_chat_history.sql']);
 const rootDefault = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const finance = /\b(?:billing_[a-z0-9_]*|duitku|midtrans|synthetic_test|sandbox_payment_url|payment_verified|chargeback_verified)\b/i;
+const finance = /\b(?:billing_[a-z0-9_]*|dana(?:_[a-z0-9_]*)?|duitku(?:_[a-z0-9_]*)?|midtrans|synthetic_test|sandbox_payment_url|payment_verified|chargeback_verified)\b/i;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 export function prepareImageOnlyMigrationList({root=rootDefault}={}) {

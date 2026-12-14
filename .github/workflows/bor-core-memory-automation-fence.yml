@@ -1,0 +1,38 @@
+name: BOR Core memory and automation fence (NO DEPLOY)
+on:
+  push:
+    branches: [integration/core-memory-automation-fence-20261207, validation/core-memory-final-consent-fence-20261208, validation/billing-metering-tariff-fence-20261208]
+  pull_request:
+    branches: [integration/core-umi-context-consent-20261207, security/core-billing-session-fence-20261207]
+    paths:
+      - src/core/memory-bridge.js
+      - src/index.js
+      - src/core/automation/core-d1-automation-list.js
+      - tests/core-memory-bridge.test.js
+      - tests/core-automation-list.test.js
+      - .github/workflows/bor-core-memory-automation-fence.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Exact offline memory and automation regression
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_HEAD" ]]
+          node --check src/index.js
+          node --test tests/core-memory-bridge.test.js tests/core-memory-snapshot.test.js tests/core-memory-save-consent.test.mjs tests/core-memory-write-confirmation.test.mjs tests/core-automation-list.test.js tests/core-automation-journal-integration.test.js tests/core-automation-session.test.js

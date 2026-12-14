@@ -1,5 +1,8 @@
 # BOR AI — subscription, credit and payment architecture (draft, no launch authorization)
 
+> **Founder policy revision — 2026-12-12 WIB:** See [#606](https://github.com/muhriskiawan23/ai-command-center/issues/606), [#253](https://github.com/muhriskiawan23/ai-command-center/issues/253) and [#520](https://github.com/muhriskiawan23/ai-command-center/issues/520#issuecomment-7637314638). Blanket internal independent human security/privacy review and independent billing/finance attestation are **NOT REQUIRED BY INTERNAL POLICY — NOT INDEPENDENTLY ATTESTED**. Rp0 reviewer budget; recruitment stopped. Historical human-review requirements below are superseded only as to reviewer identity/attestation. All technical controls, independently verifiable provider-origin evidence, applicable external audit/legal/contractual obligations, residual-risk acceptance, G10 and exact-candidate founder approval remain mandatory. This does not mark any technical gate PASS or authorize deployment, paid calls, or commercial activation.
+
+
 Status: DESIGN ONLY. No checkout, paid API, migration or billing is enabled by this document.
 
 ## Existing implementation (verified against main)
@@ -69,5 +72,5 @@ For each tier, run conservative/base/stress scenarios from **verified** provider
 - Payment provider, supported methods, FX, fees, settlement, refund and tax policy verified.
 - No missing migrations; backups/rollback and reconciliation evidence recorded.
 - Paid API usage caps enforceable and tested, with customer-facing transparent balances.
-- Security, privacy, webhook and fraud controls independently reviewed.
+- Security, privacy, webhook and fraud controls technically reviewed against exact candidate evidence; no unresolved Critical/High or unassessed material risk.
 - Explicit owner sign-off for production checkout and subscription activation.

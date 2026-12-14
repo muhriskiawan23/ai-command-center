@@ -28,3 +28,28 @@ Revalidate bindings, secret presence (not secret values), migration compatibilit
 ## Voice hold
 
 Voice Assistant is postponed by the owner. The app status route must never contact the Voice service when `BOR_VOICE_ENABLED` is absent or is not exactly `true`. Staging explicitly sets `BOR_VOICE_ENABLED=false`. The paid Voice feature is not part of the V3 production release gate.
+
+## 4 December 2026 — live inventory gate (read-only)
+
+The original document above is historical. Exact candidate 504322a4196d1b23606b0e00db3fd83c66bff000 passed four GitHub Actions workflows, including the isolated V3 dry run. The separate live staging Worker exists; a read-only Cloudflare inventory showed its dedicated D1 and limiter, no public workers.dev or preview URLs, no staging custom domains, routes or scheduled triggers, expected disabled flags and zero caps, but an actual AI binding remains. The no-spend live gate is **not passed**. Production remains on its previous version. No settings changed during this audit.
+
+Before a future authorized staging release, use `node scripts/validate-v3-staging-inventory.mjs /path/to/redacted-inventory.json` from the exact reviewed checkout. Populate the local inventory from authenticated read-only settings, subdomain, complete domain/route lists, and schedules reads. Require all reads to succeed and all pages to be accounted for. Fields: `worker`, `ingressEnabled`, `previewsEnabled`, `routeCount`, `customDomainCount`, `scheduledTriggerCount`, `stagingDbId`, `productionDbId`, `bindings`. Each binding has name/type, D1 has id, rate limiter has namespace_id and simple limit/period, known plain-text flags have text. Secret records contain **only name and type**. Never save credential values or commit live inventories. Do not infer zero from failed or incomplete API reads. The validator compares against the canonical generator, denies extra bindings and verifies exact flag values. It does not collect or authenticate inventory evidence, validate schema/runtime/asset content, authorize deployment, or permit ingress. Record exact deployed version and repeat readback after any separately approved remediation. Protected ingress is a separate release decision; keep staging held until it is approved and tested. No production mutation or paid model use is authorized by this document.
+
+## Research to Studio D1 rehearsal
+
+Generate the rehearsal package from the reviewed checkout. Its baseline matches the 16 migration names observed in the isolated V3 staging ledger on 4 December 2026. The Core candidate contains the existing workspace, journal, evidence and response-link schemas in dependency order. The manifest records the checksum of every baseline file, the source components and the combined SQL.
+
+```bash
+bor_rehearsal="$(node scripts/prepare-core-research-staging.mjs)"
+npx --yes wrangler@4.165.0 d1 migrations apply DB --local \
+  --config "$bor_rehearsal/wrangler.baseline.jsonc" --persist-to "$bor_rehearsal/d1"
+npx --yes wrangler@4.165.0 d1 migrations apply DB --local \
+  --config "$bor_rehearsal/wrangler.candidate.jsonc" --persist-to "$bor_rehearsal/d1"
+npx --yes wrangler@4.165.0 d1 migrations list DB --local \
+  --config "$bor_rehearsal/wrangler.candidate.jsonc" --persist-to "$bor_rehearsal/d1"
+node --test tests/core-research-staging-package.test.js tests/core-chat-research.test.js
+```
+
+Both Wrangler configs bind the same synthetic local database. The candidate directory contains one additive SQL file. To verify preservation, the tests apply the candidate to a D1-shaped baseline with an existing synthetic answer and check the schema, rows and foreign keys. The Research browser scenario uses the same SQL bundle in its test database.
+
+The current rollout keeps `BOR_CORE_RESEARCH_HANDOFF_ENABLED` off. For any separately approved staging activation, confirm the current ledger, check for pre-existing `core_*` objects, verify the candidate checksum and finish the live binding and protected-ingress review. Model-backed chat needs real provider authorization to run on a live Worker. The no-spend browser scenario uses test fixtures. Deactivation uses the feature flag and retains the additive schema for investigation or reactivation.

@@ -12,8 +12,8 @@ const MUTATION=/(INSERT(?:\s+OR\s+(?:IGNORE|REPLACE|ABORT|FAIL|ROLLBACK))?\s+INT
 const KEY=(path,verb,table)=>path+'|'+verb.toUpperCase().replace(/\s+/g,' ')+'|'+table.toLowerCase();
 
 // Sources listed here are exactly the live, production-linked SQL writers
-// examined on 23 Nov 2026. billing-staging-worker is specifically EXCLUDED
-// because it has a separate isolated Worker DB, not app.getborai.com D1.
+// Includes Telegram replay admission and the isolated D1 recovery drill.
+// Retired Duitku staging writers are removed; production inventory is unchanged.
 // expected count means number of DISTINCT source SQL literals (not requests).
 const MATRIX=Object.freeze([
   ['src/index.js','INSERT INTO','users',1,'identity'],
@@ -42,6 +42,9 @@ const MATRIX=Object.freeze([
   // regular chat route. These counters matter for a safe recovery cutover.
   ['src/widget-api.js','INSERT INTO','daily_usage',1,'usage_budget'],
   ['src/widget-api.js','UPDATE','daily_usage',3,'usage_budget'],
+  // Telegram update claims use existing daily_usage retention. A rollback or
+  // stale restore must not re-admit an already dispatched update.
+  ['src/telegram.js','INSERT INTO','daily_usage',1,'telegram_replay_admission'],
   ['src/github-oauth.js','UPDATE','github_connections',1,'github_oauth'],
   ['src/github-oauth.js','DELETE FROM','github_oauth_states',2,'github_oauth'],
   ['src/github-oauth.js','INSERT INTO','github_oauth_states',1,'github_oauth'],
@@ -55,10 +58,6 @@ const MATRIX=Object.freeze([
   ['src/daily-limits.js','DELETE FROM','daily_usage',1,'usage_budget'],
   ['src/research.js','INSERT INTO','search_provider_usage',1,'usage_budget'],
   ['src/research.js','UPDATE','search_provider_usage',1,'usage_budget'],
-  // Isolated billing staging has its own D1 and is NOT connected to BOR AI
-  // production's DB binding. Explicitly listed to avoid accidental counts.
-  ['src/billing-staging-worker.js','INSERT INTO','users',1,'isolated_billing_staging'],
-  ['src/billing-staging-worker.js','INSERT INTO','sessions',1,'isolated_billing_staging'],
   // New closed recovery Worker binds only a disposable run-ID D1. It is NOT a
   // production chat writer. Pin all SQL sites rather than skipping source files.
   ['src/chat-journal-staging-d1-recovery-drill.js','INSERT INTO','users',1,'isolated_d1_recovery_staging'],
@@ -66,7 +65,7 @@ const MATRIX=Object.freeze([
   ['src/chat-journal-staging-d1-recovery-drill.js','INSERT INTO','messages',2,'isolated_d1_recovery_staging']
 ].map(([file,verb,table,expected,domain])=>Object.freeze({
   file,verb,table,expected,domain,
-  production:!['isolated_billing_staging','isolated_d1_recovery_staging'].includes(domain),
+  production:domain!=='isolated_d1_recovery_staging',
   coveredByActiveJournal:false
 })));
 
@@ -78,6 +77,7 @@ export const CURRENT_CUTOVER_BLOCKERS=Object.freeze([
   'no_original_integer_message_id_and_fk_stability_contract',
   'no_complete_user_session_memory_image_api_key_or_oauth_recovery_contract',
   'no_proof_that_restore_cannot_reactivate_consumed_or_revoked_recovery_codes',
+  'no_proof_that_restore_preserves_active_telegram_replay_claims',
   'no_history_backfill_with_deletion_privacy_and_retention_proof',
   'no_production_sql_export_and_nonproduction_full_fidelity_restore_proof',
   'no_cross_store_crash_consistency_replay_and_read_your_writes_at_scale',

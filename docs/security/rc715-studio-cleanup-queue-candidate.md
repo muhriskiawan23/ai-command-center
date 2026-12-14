@@ -1,0 +1,6 @@
+# RC715 Studio cleanup queue — isolated candidate
+Parent application SHA: 720bb30a4470f453dc32a3995181c5faca94b0f4. HOLD; no production deployment, migration or flag activation.
+The native SQL prototype passed 9/9 on QA (PR #715 comment 7552478229); the original QA schema was restored.
+This patch wires scoped cleanup into single/bulk conversation DELETE and last-turn replacement, using the existing session fence and atomic D1 batch. Default-off flag BOR_CORE_STUDIO_CLEANUP_QUEUE_ENABLED must be enabled together with the isolated staging schema. Do not enable with the legacy schema or install the queue with the old application.
+Six focused Node 22 SQLite tests on a minimized fixture passed locally before Git object creation; not full app, native Worker or hosted acceptance. Native SQL prototype alone does not prove application runtime.
+Remaining: full exact-tree local tests and actual Worker/native D1 batch validation including rollback on expiry/revocation, memory/automation retention, account erasure and other source-deletion paths, interrupted cleanup, queue bounds and no orphan records. No account deletion route was identified in src/index.js; do not claim account erasure is wired. Full independent security review and P0/G10 HOLD. No payment work.

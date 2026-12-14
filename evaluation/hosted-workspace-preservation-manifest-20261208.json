@@ -1,0 +1,165 @@
+{
+  "target": {
+    "name": "bor-ai-core-rehearsal-20261206",
+    "uuid": "7c16fff2-84b4-4fc1-b055-55823e880cb8"
+  },
+  "source": "pre-mutation read-only manifest; synthetic fixture; no raw rows",
+  "tables": [
+    {
+      "table": "conversations",
+      "count": 1,
+      "sha256": "9f24b7f5025f9818c1693f1b4183bcb9559c0a617eda68763b2eb8f93f0e1e30",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,user_id,title,created_at,updated_at)) payload FROM (SELECT id,user_id,title,created_at,updated_at FROM conversations WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY id,user_id,title,created_at,updated_at)"
+    },
+    {
+      "table": "core_artifact_versions",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,artifact_id,version,producer_task_id,producer_revision,digest)) payload FROM (SELECT user_id,workspace_id,artifact_id,version,producer_task_id,producer_revision,digest FROM core_artifact_versions WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,artifact_id,version,producer_task_id,producer_revision,digest)"
+    },
+    {
+      "table": "core_artifacts",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,user_id,workspace_id,task_id,kind,created_at)) payload FROM (SELECT id,user_id,workspace_id,task_id,kind,created_at FROM core_artifacts WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY id,user_id,workspace_id,task_id,kind,created_at)"
+    },
+    {
+      "table": "core_automation_consent_proposals",
+      "count": 1,
+      "sha256": "308f294aa6d21ae725f3f068d3fbb0987d3da45e35930fbe5eba4ea109922eea",
+      "sql": "SELECT count(*) n, json_group_array(json_array(consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,confirmed_at)) payload FROM (SELECT consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,confirmed_at FROM core_automation_consent_proposals WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,confirmed_at)"
+    },
+    {
+      "table": "core_automation_consent_receipts",
+      "count": 1,
+      "sha256": "187c1c265dac5d772f7548a7c2bd788ce0104be20115d436b90b4c2d0ada17b7",
+      "sql": "SELECT count(*) n, json_group_array(json_array(consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,consumed_at)) payload FROM (SELECT consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,consumed_at FROM core_automation_consent_receipts WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY consent_ref,user_id,workspace_id,intent_digest,issued_at,expires_at,consumed_at)"
+    },
+    {
+      "table": "core_automation_consents",
+      "count": 4,
+      "sha256": "5c81a99e37908da9d5707a83adfa55b238e54a2fb1fbdb1ded3981a8d23b7685",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at)) payload FROM (SELECT user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at FROM core_automation_consents WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at)"
+    },
+    {
+      "table": "core_automation_occurrences",
+      "count": 2,
+      "sha256": "dfd33f032cda343654536b73891d94f21bc0faa77299a16977858a298853e637",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,schedule_id,consent_version,due_at,task_id)) payload FROM (SELECT user_id,workspace_id,schedule_id,consent_version,due_at,task_id FROM core_automation_occurrences WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,schedule_id,consent_version,due_at,task_id)"
+    },
+    {
+      "table": "core_automation_retention_cursor",
+      "count": 1,
+      "sha256": "4bd1c64dd9132b907588f95ff5b1081c8d2a5dd91c96aacd6d12c3de271c2950",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,expires_at,consent_ref)) payload FROM (SELECT id,expires_at,consent_ref FROM core_automation_retention_cursor ORDER BY id,expires_at,consent_ref)"
+    },
+    {
+      "table": "core_automation_schedules",
+      "count": 4,
+      "sha256": "0f9edd8ab6d7bd876a1f5a48e5cffd731b9d08c2bc0424686f278ec96377f8fb",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due,revoked)) payload FROM (SELECT user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due,revoked FROM core_automation_schedules WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due,revoked)"
+    },
+    {
+      "table": "core_automation_tick_state",
+      "count": 1,
+      "sha256": "c3a45f56be50b476e499c8d4dfe9bf496ae4868728263d410794ef6ce41650c1",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,generation,cursor_json,lease_id,lease_until)) payload FROM (SELECT id,generation,cursor_json,lease_id,lease_until FROM core_automation_tick_state ORDER BY id,generation,cursor_json,lease_id,lease_until)"
+    },
+    {
+      "table": "core_chat_research",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(response_id,user_id,conversation_id,workspace_id,producer_task_id,studio_task_id,artifact_id,digest)) payload FROM (SELECT response_id,user_id,conversation_id,workspace_id,producer_task_id,studio_task_id,artifact_id,digest FROM core_chat_research WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY response_id,user_id,conversation_id,workspace_id,producer_task_id,studio_task_id,artifact_id,digest)"
+    },
+    {
+      "table": "core_forge_draft_admissions",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,task_id,run_id,start_revision,admission_json,finish_revision,receipt_ref,verified_head_sha,verified_pr_number,evidence_digest,evidence_observed_at)) payload FROM (SELECT user_id,workspace_id,task_id,run_id,start_revision,admission_json,finish_revision,receipt_ref,verified_head_sha,verified_pr_number,evidence_digest,evidence_observed_at FROM core_forge_draft_admissions WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,task_id,run_id,start_revision,admission_json,finish_revision,receipt_ref,verified_head_sha,verified_pr_number,evidence_digest,evidence_observed_at)"
+    },
+    {
+      "table": "core_research_evidence",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,artifact_id,version,evidence_json)) payload FROM (SELECT user_id,workspace_id,artifact_id,version,evidence_json FROM core_research_evidence WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,artifact_id,version,evidence_json)"
+    },
+    {
+      "table": "core_studio_reports",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,artifact_id,version,report_task_id,response_id,source_artifact_id,source_version,source_digest,report_text)) payload FROM (SELECT user_id,workspace_id,artifact_id,version,report_task_id,response_id,source_artifact_id,source_version,source_digest,report_text FROM core_studio_reports WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,artifact_id,version,report_task_id,response_id,source_artifact_id,source_version,source_digest,report_text)"
+    },
+    {
+      "table": "core_task_events",
+      "count": 3,
+      "sha256": "8ccfb61168867e7abb462c0c5f833e15362201a899db66c07d1385fe2fe7f1d7",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,task_id,revision,event_id,event_json)) payload FROM (SELECT user_id,workspace_id,task_id,revision,event_id,event_json FROM core_task_events WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,task_id,revision,event_id,event_json)"
+    },
+    {
+      "table": "core_task_journals",
+      "count": 2,
+      "sha256": "80987ea74f962c300425e4ce1bcb63da987e2f3b4bfaa84d8704ecb94add40da",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,task_id,plan_json,revision)) payload FROM (SELECT user_id,workspace_id,task_id,plan_json,revision FROM core_task_journals WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,task_id,plan_json,revision)"
+    },
+    {
+      "table": "core_task_outbox",
+      "count": 3,
+      "sha256": "fdc8463930ebc36b297643cf05e020ca2eeb1233063b828fca71010caa304386",
+      "sql": "SELECT count(*) n, json_group_array(json_array(user_id,workspace_id,task_id,revision,receipt_ref)) payload FROM (SELECT user_id,workspace_id,task_id,revision,receipt_ref FROM core_task_outbox WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY user_id,workspace_id,task_id,revision,receipt_ref)"
+    },
+    {
+      "table": "core_tasks",
+      "count": 2,
+      "sha256": "2380fccb5ac4b125a640238088de200b053770569fbdedadc9aa97091a96a8e3",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,user_id,workspace_id,request_id,created_at)) payload FROM (SELECT id,user_id,workspace_id,request_id,created_at FROM core_tasks WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY id,user_id,workspace_id,request_id,created_at)"
+    },
+    {
+      "table": "core_workspaces",
+      "count": 1,
+      "sha256": "d4e7e853c038bbb6fb1ff209dc45efde0376c13c00af28f32c8d74800778435e",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,user_id,title,created_at)) payload FROM (SELECT id,user_id,title,created_at FROM core_workspaces WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY id,user_id,title,created_at)"
+    },
+    {
+      "table": "messages",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,conversation_id,user_id,role,content,created_at)) payload FROM (SELECT id,conversation_id,user_id,role,content,created_at FROM messages WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY id,conversation_id,user_id,role,content,created_at)"
+    },
+    {
+      "table": "rehearsal_events",
+      "count": 33,
+      "sha256": "03dc7b92d3343767bf4209cc65b6752355125c3009b1b0899adeafb822471ec4",
+      "sql": "SELECT count(*) n, json_group_array(json_array(task_id,revision)) payload FROM (SELECT task_id,revision FROM rehearsal_events ORDER BY task_id,revision)"
+    },
+    {
+      "table": "rehearsal_outbox",
+      "count": 33,
+      "sha256": "f06b9cf0360497d65caaf63c6f276d9776bee5e86c70a66124dfca1b76b817ca",
+      "sql": "SELECT count(*) n, json_group_array(json_array(task_id,revision,receipt)) payload FROM (SELECT task_id,revision,receipt FROM rehearsal_outbox ORDER BY task_id,revision,receipt)"
+    },
+    {
+      "table": "rehearsal_reservations",
+      "count": 1,
+      "sha256": "9c548bd652f44a50e0ff5b4ce1fa8f325142047e57cca681d2c145e1b36125cd",
+      "sql": "SELECT count(*) n, json_group_array(json_array(task_id,units)) payload FROM (SELECT task_id,units FROM rehearsal_reservations ORDER BY task_id,units)"
+    },
+    {
+      "table": "rehearsal_tasks",
+      "count": 2,
+      "sha256": "19273ab98dcc8694d46b1c71b45c8c3522a2b58110a5ff6204d8896f7867c80d",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id)) payload FROM (SELECT id FROM rehearsal_tasks ORDER BY id)"
+    },
+    {
+      "table": "sessions",
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "sql": "SELECT count(*) n, json_group_array(json_array(token_hash,user_id,expires_at,created_at)) payload FROM (SELECT token_hash,user_id,expires_at,created_at FROM sessions WHERE user_id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY token_hash,user_id,expires_at,created_at)"
+    },
+    {
+      "table": "users",
+      "count": 1,
+      "sha256": "827818f91461d2864f2040cf19cca01798c4128a17c165cdb5943d4d5fe35295",
+      "sql": "SELECT count(*) n, json_group_array(json_array(id,email,name,picture,created_at,updated_at)) payload FROM (SELECT id,email,name,picture,created_at,updated_at FROM users WHERE id NOT IN ('qa-workspace-20261208-owner','qa-workspace-20261208-other') ORDER BY id,email,name,picture,created_at,updated_at)"
+    }
+  ]
+}

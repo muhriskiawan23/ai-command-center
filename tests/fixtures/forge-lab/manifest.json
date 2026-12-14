@@ -1,0 +1,11 @@
+{
+  "repository": "muhriskiawan23/bor-ai-coding-lab",
+  "commit": "e3253250d6026893156d04e3a66c97982292de61",
+  "files": {
+    "review-authority.mjs": "1dafe3e5ea42aa4be2a81eb18219993da6c8edf1",
+    "draft-publisher.mjs": "bccb6eb3c330a62b167e3ae02ead531995eee9b7",
+    "github-lab-adapter.mjs": "0785b55fd2ca58a1bd854f0d8c942e3b77eac95f",
+    "core-receipt-bridge.mjs": "7ef290a602d87bf39dc975a0bebae49040d715ec",
+    "core-receipt-contract.mjs": "57ed63a366e9fa2fca3c4c90c62ac2d7c4b2e55e"
+  }
+}

@@ -62,7 +62,10 @@ export async function handleDeveloperKeysRoute(request, env, url, deps) {
   }
 
   if (url.pathname === "/api/developer/keys" && request.method === "POST") {
-    const parsed = await request.json().catch(() => null);
+    if (typeof deps.readJsonRequest !== "function") return deps.json({ error: "Validasi request belum tersedia." }, 503);
+    const result = await deps.readJsonRequest(request, 4096);
+    if (result.error) return result.error;
+    const parsed = result.body;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return deps.json({ error: "Body JSON tidak valid." }, 400);
     const label = typeof parsed.label === "string" ? parsed.label.trim().slice(0, 60) : "";
     const origins = parsed.origins;
@@ -96,15 +99,25 @@ export async function handleDeveloperKeysRoute(request, env, url, deps) {
 export async function handlePublicChatRoute(request, env, deps) {
   const origin = request.headers.get("Origin") || "";
   if (request.method === "OPTIONS") {
-    if (!origin || origin.length > 300) return deps.json({ error: "Origin tidak valid." }, 403);
+    if (!validOrigin(origin)) return deps.json({ error: "Origin tidak valid." }, 403);
     return new Response(null, { status: 204, headers: corsHeaders(origin) });
   }
   if (request.method !== "POST") return deps.json({ error: "Metode HTTP tidak didukung." }, 405, { Allow: "POST, OPTIONS" });
   const fail = (message, status, extra = {}) => withCors(deps.json({ error: message }, status, extra), origin || "null");
   if (!validOrigin(origin)) return deps.json({ error: "Origin HTTPS yang valid wajib disertakan." }, 403);
-  const match = (request.headers.get("Authorization") || "").match(/^Bearer (borai_live_[A-Za-z0-9_-]{30,})$/);
+  const match = (request.headers.get("Authorization") || "").match(/^Bearer (borai_live_[A-Za-z0-9_-]{30,128})$/);
   if (!match) return fail("API key tidak valid atau tidak ditemukan.", 401);
   if (!env.DB) return fail("Database tidak tersedia.", 503);
+  // Reject abusive credential guesses before hashing or accessing D1.
+  // Missing or malfunctioning rate-limit admission must fail closed.
+  if (typeof deps.CHAT_LIMITER?.limit !== "function")
+    return fail("Pembatasan permintaan belum tersedia.", 503);
+  try {
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown-client";
+    const admission = await deps.CHAT_LIMITER.limit({ key: "widget-ip:" + ip });
+    if (admission?.success === false) return fail("Terlalu banyak permintaan. Coba lagi dalam satu menit.", 429, { "Retry-After": "60" });
+    if (admission?.success !== true) return fail("Pembatasan permintaan sedang bermasalah.", 503);
+  } catch { return fail("Pembatasan permintaan sedang bermasalah.", 503); }
 
   const keyHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(match[1]));
   const hash = [...new Uint8Array(keyHash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -116,6 +129,12 @@ export async function handlePublicChatRoute(request, env, deps) {
   try { allowed = JSON.parse(row.allowed_origins); } catch { return fail("Konfigurasi origin API key rusak.", 503); }
   if (!Array.isArray(allowed) || !allowed.includes(origin)) return fail("Origin ini tidak diizinkan untuk API key.", 403);
 
+  try {
+    const admission = await deps.CHAT_LIMITER.limit({ key: "widget-key:" + row.id });
+    if (admission?.success === false) return fail("Terlalu banyak permintaan. Coba lagi dalam satu menit.", 429, { "Retry-After": "60" });
+    if (admission?.success !== true) return fail("Pembatasan permintaan sedang bermasalah.", 503);
+  } catch { return fail("Pembatasan permintaan sedang bermasalah.", 503); }
+
   const parsed = await deps.readJsonRequest(request, 64 * 1024);
   if (parsed.error) return withCors(parsed.error, origin);
   const body = parsed.body;
@@ -124,15 +143,6 @@ export async function handlePublicChatRoute(request, env, deps) {
   if (message.length > 12000) return fail("Pesan maksimal 12.000 karakter.", 400);
   const agentId = body?.agent || "coordinator";
   if (typeof agentId !== "string" || !Object.hasOwn(deps.AGENTS, agentId)) return fail("Agent tidak dikenal.", 400);
-
-  if (deps.CHAT_LIMITER?.limit) {
-    try {
-      const ip = request.headers.get("CF-Connecting-IP") || "unknown-client";
-      const ipLimit = await deps.CHAT_LIMITER.limit({ key: "widget-ip:" + ip });
-      const keyLimit = ipLimit?.success ? await deps.CHAT_LIMITER.limit({ key: "widget-key:" + row.id }) : ipLimit;
-      if (!keyLimit?.success) return fail("Terlalu banyak permintaan. Coba lagi dalam satu menit.", 429, { "Retry-After": "60" });
-    } catch { return fail("Pembatasan permintaan sedang bermasalah.", 503); }
-  }
 
   if (isConfidentialityRequest(message)) return withCors(deps.json({
     response: confidentialityReply(body?.language, message), agent: deps.AGENTS[agentId].name,
@@ -172,7 +182,9 @@ export async function handlePublicChatRoute(request, env, deps) {
     const timeout = Number(env.AI_CALL_TIMEOUT_MS);
     const deadline = Date.now() + (Number.isFinite(timeout) && timeout > 0 ? timeout : 45000);
     const modelTrace = [];
-    const aiEnv = deps.withAiDeadline({ ...env, MODEL_TRACE: modelTrace }, deadline, request.signal);
+    const textEnv = deps.commercialTextEnvironment ?
+      await deps.commercialTextEnvironment({keyId:row.id,keyHash:hash,userId:row.user_id}) : env;
+    const aiEnv = deps.withAiDeadline({ ...textEnv, MODEL_TRACE: modelTrace }, deadline, request.signal);
     const generated = await deps.runAgent(aiEnv, agentId, message);
     const answer = typeof generated === "string" ? generated : generated?.response;
     if (typeof answer !== "string" || !answer.trim()) throw new Error("AI returned an empty response");

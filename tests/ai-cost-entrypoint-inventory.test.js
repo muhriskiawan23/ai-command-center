@@ -23,7 +23,9 @@ test("direct Workers AI calls in main Worker require paid-gate inventory review 
   // No provider dispatch is added; both the normal and pilot paths use env.AI.
   assert.match(main,/generated=await env\.AI\.run\(modelId,payload,previewCall\?\{onDraft:options\.onDraft,lunaLongOutput:true\}:undefined\)/);
   assert.match(main,/withTextProviderFailover\(withTextInferenceBudget\(rawTextEnv,textBucket,usage\.identitySubject\),fetch,textBucket,usage\.identitySubject\)/);
-  assert.match(main,/const streamPilot = env\.__borLunaStreamReady===true/);
+  // Commercial metering must never route paid text through the Luna preview.
+  assert.match(main,/const streamPilot = !commercialMeter&&env\.__borLunaStreamReady===true/);
+  assert.match(main,/const pooledEnv = commercialMeter\s*\? withTextInferenceBudget\(\{\.\.\.rawTextEnv, BOR_TEXT_LUNA_PRIMARY:"false", BOR_TEXT_BACKUP_ENABLED:"false"\}/);
   const provider=source("text-provider-failover.js");
   assert.match(provider,/let admittedTokens=payload\.max_tokens/);
   assert.match(provider,/await reserveProviderBudget\(env, day, "luna", COUNTER, costFor\(admittedTokens\)/);

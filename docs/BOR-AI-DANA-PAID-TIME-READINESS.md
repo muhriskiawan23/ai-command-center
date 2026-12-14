@@ -1,0 +1,2 @@
+## Native readiness paid-time fence
+The candidate QA probe now requires the 0003 paid timestamp, scoped merchant/client/reference and matching invoice, status and payment window. Legacy NULL observations and missing schema fail closed. The response contract and disabled payment paths are unchanged. Only a synthetic fixed-key readiness probe, not evidence of real provider settlement or independent D1 attestation. Added SQLite/Node HTTP regressions. Native Workerd remains a separate gate. No remote migration or deployment.

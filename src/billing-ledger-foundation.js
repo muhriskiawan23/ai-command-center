@@ -25,6 +25,18 @@ function nonempty(v,label,max=255){
   if(typeof v!=='string'||!v.trim()||v.length>max)throw new TypeError(label+' must be non-empty and bounded');
   return v;
 }
+// Only trusted server checkout code supplies this exact-session predicate.
+function checkoutSessionPredicate(fence,userId){
+  if(fence===undefined)return {sql:'',args:[]};
+  if(!fence||fence.userId!==userId||!/^([a-f0-9]{64})$/.test(fence.tokenHash||'')||
+     !Number.isSafeInteger(fence.createdAt)||!Number.isSafeInteger(fence.expiresAt)||
+     !Number.isSafeInteger(fence.checkedAt)||fence.checkedAt<0||fence.expiresAt<=fence.checkedAt||
+     typeof fence.databaseClock!=='boolean')throw new Error('authentication_required');
+  return {
+    sql:' AND EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.user_id=? AND s.created_at=? AND s.expires_at=? AND s.expires_at>'+ (fence.databaseClock?'MAX(?,unixepoch())':'?') +')',
+    args:[fence.tokenHash,userId,fence.createdAt,fence.expiresAt,fence.checkedAt]
+  };
+}
 const quoteColumns=[
   'id','user_id','sku','price_usd_micro','proposed_credits','tariff_version',
   'fx_rate_micro_idr_per_usd','fx_source','quoted_idr','gateway_method',
@@ -38,7 +50,7 @@ export async function readBillingQuote(db, quoteId, userId){
 }
 // Called ONLY by an eventual authenticated server-owned quote allocator after
 // approvals. Drafting a snapshot here does not create a Duitku invoice/charge.
-export async function createSyntheticBillingQuote(db,{quoteId,userId,...policy}){
+export async function createSyntheticBillingQuote(db,{quoteId,userId,sessionFence,...policy}){
   identifier(quoteId,'quoteId');owner(userId);
   const q=previewBillingQuote(policy);
   if(q.status!==BOR_BILLING_STATUS||q.checkoutEnabled!==false||q.passesMarginScreen!==true)
@@ -59,8 +71,13 @@ export async function createSyntheticBillingQuote(db,{quoteId,userId,...policy})
   ];
   const cols=quoteColumns.join(',');
   const place=quoteColumns.map(()=>'?').join(',');
-  await db.prepare('INSERT INTO billing_quotes('+cols+') SELECT '+place+' WHERE NOT EXISTS (SELECT 1 FROM billing_quotes WHERE id=?)')
-    .bind(...values,quoteId).run();
+  const fence=checkoutSessionPredicate(sessionFence,userId);
+  const write=await db.prepare('INSERT INTO billing_quotes('+cols+') SELECT '+place+' WHERE NOT EXISTS (SELECT 1 FROM billing_quotes WHERE id=?)'+fence.sql)
+    .bind(...values,quoteId,...fence.args).run();
+  if(sessionFence&&!write.meta?.changes){
+    const admitted=await db.prepare('SELECT 1 AS ok WHERE 1=1'+fence.sql).bind(...fence.args).first();
+    if(admitted?.ok!==1)throw new Error('authentication_required');
+  }
   const existing=await db.prepare('SELECT * FROM billing_quotes WHERE id=?').bind(quoteId).first();
   if(!existing||quoteColumns.some((key,i)=>existing[key]!==values[i]))
     throw new Error('quote_idempotency_conflict');
@@ -70,7 +87,7 @@ export async function createSyntheticBillingQuote(db,{quoteId,userId,...policy})
     warning:'FX snapshot persisted in billing_quotes; no Duitku checkout enabled.'
   });
 }
-export async function createSyntheticBillingOrder(db,{orderId,quoteId,userId,nowMs}){
+export async function createSyntheticBillingOrder(db,{orderId,quoteId,userId,nowMs,sessionFence}){
   identifier(orderId,'orderId');identifier(quoteId,'quoteId');owner(userId);natural(nowMs,'nowMs');
   // An order is a durable reference to an immutable, unexpired, owner-bound quote.
   // No provider API is called and no real invoice is issued.
@@ -79,9 +96,17 @@ export async function createSyntheticBillingOrder(db,{orderId,quoteId,userId,now
     if(found.quote_id!==quoteId||found.user_id!==userId)throw new Error('order_idempotency_conflict');
     return {orderId,quoteId,userId,status:found.status,duplicate:true,checkoutEnabled:false};
   }
-  await db.prepare("INSERT INTO billing_orders(id,quote_id,user_id,provider,status,created_at,updated_at) VALUES(?,?,?,'duitku','pending',?,?)")
-    .bind(orderId,quoteId,userId,nowMs,nowMs).run();
-  return {orderId,quoteId,userId,status:'pending',duplicate:false,checkoutEnabled:false};
+  const fence=checkoutSessionPredicate(sessionFence,userId);
+  const write=await db.prepare("INSERT INTO billing_orders(id,quote_id,user_id,provider,status,created_at,updated_at) SELECT ?,?,?,'duitku','pending',?,? WHERE 1=1"+fence.sql+" ON CONFLICT(id) DO NOTHING")
+    .bind(orderId,quoteId,userId,nowMs,nowMs,...fence.args).run();
+  if(write.meta?.changes===1)return {orderId,quoteId,userId,status:'pending',duplicate:false,checkoutEnabled:false};
+  if(sessionFence){
+    const admitted=await db.prepare('SELECT 1 AS ok WHERE 1=1'+fence.sql).bind(...fence.args).first();
+    if(admitted?.ok!==1)throw new Error('authentication_required');
+  }
+  const saved=await db.prepare('SELECT * FROM billing_orders WHERE id=?').bind(orderId).first();
+  if(!saved||saved.quote_id!==quoteId||saved.user_id!==userId)throw new Error('order_idempotency_conflict');
+  return {orderId,quoteId,userId,status:saved.status,duplicate:true,checkoutEnabled:false};
 }
 // Bind the invoice reference returned by a trusted *synthetic* gateway fixture.
 // No real Duitku checkout occurs; the reference is immutable once set.
@@ -104,15 +129,20 @@ export async function bindSyntheticInvoiceReference(db,{orderId,userId,providerR
 }
 export async function getBillingWalletAudit(db,userId){
   owner(userId);
-  const row=await db.prepare('SELECT available_credits,debt_credits FROM billing_wallets WHERE user_id=?')
-    .bind(userId).first();
-  const total=await db.prepare("SELECT COALESCE(SUM(delta),0) AS net FROM billing_credit_ledger WHERE user_id=?")
-    .bind(userId).first();
-  const available=row?.available_credits??0, debt=row?.debt_credits??0, net=total?.net??0;
+  // One SQL statement: projection and ledger must share a read snapshot.
+  const row=await db.prepare(`SELECT
+    COALESCE((SELECT available_credits FROM billing_wallets WHERE user_id=?),0) AS available_credits,
+    COALESCE((SELECT debt_credits FROM billing_wallets WHERE user_id=?),0) AS debt_credits,
+    COALESCE((SELECT SUM(delta) FROM billing_credit_ledger WHERE user_id=?),0) AS net`)
+    .bind(userId,userId,userId).first();
+  if(!row||![row.available_credits,row.debt_credits,row.net].every(Number.isSafeInteger)||
+     row.available_credits<0||row.debt_credits<0)
+    throw new Error('billing_wallet_snapshot_unavailable');
+  const available=row.available_credits, debt=row.debt_credits, net=row.net;
   return Object.freeze({
     userId,availableCredits:available,debtCredits:debt,netCredits:net,
     reconciled:available-debt===net,
-    spendingBlocked:debt>0 || available===0,
+    spendingBlocked:debt>0 || available===0 || available-debt!==net,
     billingStatus:BILLING_DISABLED,
     // Not equivalent to currently enabled chat quota or image-wallet credits.
     realCustomerBillingEnabled:false

@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {screenDanaProductionBillingHandoff as screen} from '../src/dana-production-billing-handoff.js';
+import {officialPlan,BOR_OFFICIAL_CATALOG_VERSION} from '../src/official-plan-catalog.js';
+const issuedMs=Date.parse('2026-12-10T12:00:00+07:00');
+function fixture(sku='basic',mode='hosted'){
+ const p=officialPlan(sku),amountIdr=Number(p.priceIdr);
+ return {nowMs:issuedMs+4000,notice:{authenticated:true,authorization:'not_granted',requiresAuthoritativeQuery:true,status:'00',currency:'IDR',orderId:'attempt',merchantId:'merchant',providerReference:'ref',amount:amountIdr+'.00'},invoice:{environment:'production',provider:'dana',catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,mode,state:'pending',refundHold:false,invoiceId:'invoice',ownerId:'owner',attemptId:'attempt',merchantId:'merchant',clientId:'client',providerReference:'ref',sku,amountIdr,priceMicroUsd:Math.round(Number(p.priceUsd)*1000000),grantUnits:p.credits*1000,issuedMs,expiresMs:issuedMs+900000},query:{environment:'production',status:'paid_candidate',authorization:'not_granted',requiresAtomicSettlement:true,orderId:'attempt',providerReference:'ref',merchantId:'merchant',clientId:'client',mode,amountIdr,currency:'IDR',paidAtMs:issuedMs+1000,completedMs:issuedMs+2000}};
+}
+for(const sku of ['basic','pro'])for(const mode of ['hosted','qris'])test(sku+' '+mode+' remains review only',()=>{const r=screen(fixture(sku,mode));assert.equal(r.result,'billing_review_candidate');assert.equal(r.commercialEntitlement,false);assert.equal(r.authorization,'not_granted');assert.equal(r.amountIdr,Number(officialPlan(sku).priceIdr));});
+for(const [name,mutate] of [
+ ['unsigned',f=>f.notice.authenticated=false],['cancelled notice',f=>f.notice.status='05'],['wrong invoice price',f=>f.invoice.amountIdr++],['wrong credit units',f=>f.invoice.grantUnits++],['wrong USD price',f=>f.invoice.priceMicroUsd++],['refund hold',f=>f.invoice.refundHold=true],['sandbox invoice',f=>f.invoice.environment='sandbox'],['sandbox query',f=>f.query.environment='sandbox'],['pending query',f=>f.query.status='pending'],['wrong provider reference',f=>f.query.providerReference='other'],['wrong client',f=>f.query.clientId='other'],['wrong amount',f=>f.query.amountIdr++],['expired payment',f=>f.query.paidAtMs=f.invoice.expiresMs],['stale catalog',f=>f.invoice.catalogVersion='old'],['already settled',f=>f.invoice.state='paid'],['wrong mode',f=>f.query.mode='qris']
+])test('hold '+name,()=>{const f=fixture();mutate(f);assert.equal(screen(f).result,'review_required');assert.equal(screen(f).commercialEntitlement,false);});

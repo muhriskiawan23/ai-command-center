@@ -52,7 +52,8 @@ export async function handleBillingShadowAccountRequest(request,env,{getSession}
   if(!user)return unavailable(401,'authentication_required');
   // A malformed verified-subject shape is not silently treated as another
   // tenant. Google OIDC 'sub' is a numeric stable ID; never substitute email.
-  if(typeof user.id!=='string'||!/^\d{6,255}$/.test(user.id))
+  const ownerId=user.id;
+  if(typeof ownerId!=='string'||!/^\d{6,255}$/.test(ownerId))
     return unavailable();
   if(env.BOR_BILLING_SHADOW_D1_NAME!==EXPECTED_DB||
     !env.BILLING_SHADOW_DB?.prepare||
@@ -61,7 +62,7 @@ export async function handleBillingShadowAccountRequest(request,env,{getSession}
     typeof env.CHAT_LIMITER?.limit!=='function')
     return unavailable();
   try{
-    const subject=await deriveShadowSubject(user.id,env.BOR_BILLING_SHADOW_PEPPER);
+    const subject=await deriveShadowSubject(ownerId,env.BOR_BILLING_SHADOW_PEPPER);
     // This is a *separate namespace key*, scoped to the authenticated user.
     // No IP/user-controlled header or raw Google subject is a limiter key.
     // A broken/missing limiter must never turn into an unbounded D1 lookup.
@@ -69,6 +70,9 @@ export async function handleBillingShadowAccountRequest(request,env,{getSession}
     if(quota?.success===false)
       return unavailable(429,'billing_shadow_rate_limited',{'Retry-After':'60'});
     if(quota?.success!==true)return unavailable();
+    // Reauthorize before any shadow D1 access; an awaited limiter may outlive the session.
+    if((await getSession(request,env))?.id!==ownerId)
+      return unavailable(401,'authentication_required');
     // Attestation prevents accidental use of the real chat D1 or the existing
     // Duitku sandbox D1 even if an operator misconfigures a binding name.
     const attestation=await env.BILLING_SHADOW_DB.prepare(
@@ -83,6 +87,9 @@ export async function handleBillingShadowAccountRequest(request,env,{getSession}
     ).bind(subject).first();
     const status=row?.status??'not_enrolled';
     if(!ALLOWED.has(status))return unavailable();
+    // Never release a status obtained for a revoked or replaced session.
+    if((await getSession(request,env))?.id!==ownerId)
+      return unavailable(401,'authentication_required');
     // This endpoint is a noncommercial readiness lookup. Deliberately no
     // real balance, plan, order, Google ID/email, subject hash or paid status.
     return respond(200,{

@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createAutomationSessionResolver} from '../src/core/automation-session.js';
+import {createAutomationConsentIssuer} from '../evaluation/core-automation-issuer.js';
+import {createAutomationConsentReceiptStore} from '../evaluation/core-automation-consent.js';
+import {createAutomationController} from '../evaluation/core-automation-controller.js';
+import {createAutomationSchedule} from '../evaluation/core-automation-schedule.js';
+const token='A'.repeat(43),other='B'.repeat(43),rotated='C'.repeat(43),origin='https://example.test';
+const request=(value=token)=>new Request(origin+'/automation',{method:'POST',headers:{Origin:origin,Cookie:'__Host-borai_session='+value}});
+const input={workspaceId:'workspace',scheduleId:'schedule',expectedVersion:0,intervalSeconds:60,firstDue:100,expiresAt:1000};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
+ db.exec(readFileSync(new URL('../migrations/0001_auth_and_chat.sql',import.meta.url),'utf8'));
+ for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-automation-schedule.sql','core-automation-consent.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ for(const u of ['owner','other'])db.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,0,0)').run(u,u+'@example.test');
+ db.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,0)').run('workspace','owner','Fixture');
+ for(const [v,u] of [[token,'owner'],[other,'other'],[rotated,'owner']])db.prepare('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,0,200)').run(createHash('sha256').update(v).digest('hex'),u);
+ let at=10;const now=()=>at;
+ const d1={prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args)??null};}};}};
+ const authenticateSession=createAutomationSessionResolver(d1,{now}),issuer=createAutomationConsentIssuer(db,{authenticateSession,now}),store=createAutomationConsentReceiptStore(db),service=createAutomationSchedule(db),controller=createAutomationController({service,authenticateSession,verifyConsent:store.consumeVerifiedConsent,now});
+ const count=name=>db.prepare('SELECT COUNT(*) n FROM core_automation_'+name).get().n;
+ return {db,issuer,controller,service,count,setClock:t=>{at=t;}};
+}
+const confirmed=p=>({...input,consentRef:p.consentRef,confirmed:true});
+test('prepare, confirm, create and scheduled review use the same exact intent',async t=>{const f=fixture(t);const p=await f.issuer.prepare(request(),input);assert.equal(p.maxCostMicroUsd,0);assert.equal(p.taskAction,'automations.review_due');assert.equal(f.count('consent_receipts'),0);assert.equal(await f.controller.create(request(),{...input,consentRef:p.consentRef}),null);assert.equal((await f.issuer.confirm(request(),confirmed(p))).consentRef,p.consentRef);assert.equal(await f.issuer.confirm(request(),confirmed(p)),null);assert.equal(await f.controller.create(request(),{...input,consentRef:p.consentRef}),1);assert.equal(await f.controller.create(request(),{...input,consentRef:p.consentRef}),null);assert.equal(f.count('schedules'),1);f.setClock(100);const task=f.service.enqueueDue({userId:'owner',workspaceId:'workspace',scheduleId:'schedule'},{expectedVersion:1,expectedDue:100,now:100});assert.equal((await f.controller.acknowledge(request(),{workspaceId:'workspace',scheduleId:'schedule',expectedVersion:1,expectedDue:100})).taskId,task.taskId);});
+test('foreign owner, rotated session and altered parameters cannot confirm',async t=>{const f=fixture(t);assert.equal(await f.issuer.prepare(request(other),input),null);const p=await f.issuer.prepare(request(),input);assert.equal(await f.issuer.confirm(request(other),confirmed(p)),null);assert.equal(await f.issuer.confirm(request(rotated),confirmed(p)),null);assert.equal(await f.issuer.confirm(request(),{...confirmed(p),intervalSeconds:120}),null);await assert.rejects(f.issuer.confirm(request(),{...confirmed(p),confirmed:false}),/explicit_confirmation_required/);assert.equal(f.count('consent_receipts'),0);assert.ok(await f.issuer.confirm(request(),confirmed(p)));});
+test('proposal expiry is exclusive and unauthenticated requests fail closed',async t=>{const f=fixture(t);const p=await f.issuer.prepare(request(),input);f.setClock(p.proposalExpiresAt);assert.equal(await f.issuer.confirm(request(),confirmed(p)),null);await assert.rejects(f.issuer.prepare(request('D'.repeat(43)),input),/authentication_required/);assert.equal(f.count('consent_receipts'),0);});
+test('receipt write failure rolls back proposal confirmation',async t=>{const f=fixture(t);const p=await f.issuer.prepare(request(),input);f.db.exec("CREATE TRIGGER deny_receipt BEFORE INSERT ON core_automation_consent_receipts BEGIN SELECT RAISE(ABORT,'fixture'); END;");await assert.rejects(f.issuer.confirm(request(),confirmed(p)));assert.equal(f.db.prepare('SELECT confirmed_at FROM core_automation_consent_proposals').get().confirmed_at,null);assert.equal(f.count('consent_receipts'),0);f.db.exec('DROP TRIGGER deny_receipt');assert.ok(await f.issuer.confirm(request(),confirmed(p)));});

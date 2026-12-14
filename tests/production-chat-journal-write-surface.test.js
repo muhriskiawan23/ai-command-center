@@ -14,8 +14,9 @@ test('production chat write surface is exhaustively pinned, source-only and NOT 
   assert.equal(report.productionJournalActive,false);
   assert.equal(report.safeToActivateProduction,false);
   assert.equal(report.productionCutoverBlocked,true);
-  assert.equal(report.reviewedSqlLiterals,66);
-  assert.equal(report.excludedIsolatedStagingSqlLiterals,6);
+  assert.equal(report.reviewedSqlLiterals,67);
+  assert.equal(report.domains.telegram_replay_admission,1);
+  assert.equal(report.excludedIsolatedStagingSqlLiterals,4);
   assert.equal(report.productionJournalCoveredSqlLiterals,0);
   assert.ok(report.distinctReviewedSites>=30);
   assert.equal(report.customerChatRead,false);
@@ -47,7 +48,7 @@ test('new chat D1 writer module fails inventory gate rather than silently going 
   const name='unreviewed-chat-bypass.js';
   assert.throws(()=>auditProductionChatJournalWriteSurface({
     srcNames:['index.js','image-jobs.js','memory.js','widget-api.js','github-oauth.js',
-      'daily-limits.js','research.js','billing-staging-worker.js',name],
+      'daily-limits.js','research.js',name],
     sourceOverrides:{['src/'+name]:'const fake = "DELETE FROM messages WHERE id = ?";'}
   }),/journal_write_coverage_inventory_drift:.*new_unreviewed_writer:src\/unreviewed-chat-bypass\.js\/DELETE FROM\/messages/);
 });
@@ -71,6 +72,7 @@ test('explicitly document unsupported INTEGER IDs, sessions, sources, image depe
   for(const key of [
     'no_original_integer_message_id_and_fk_stability_contract',
     'no_complete_user_session_memory_image_api_key_or_oauth_recovery_contract',
+    'no_proof_that_restore_preserves_active_telegram_replay_claims',
     'no_history_backfill_with_deletion_privacy_and_retention_proof',
     'no_production_sql_export_and_nonproduction_full_fidelity_restore_proof',
     'no_cross_store_crash_consistency_replay_and_read_your_writes_at_scale'
@@ -84,4 +86,11 @@ test('explicitly document unsupported INTEGER IDs, sessions, sources, image depe
   assert.match(app,/INSERT INTO answer_feedback/);
   assert.match(readFileSync('src/image-jobs.js','utf8'),/INSERT INTO conversations/);
   assert.equal(JOURNAL_WRITE_SURFACE_MATRIX.every(x=>x.coveredByActiveJournal===false),true);
+});
+
+test('additional Telegram replay writers still fail the reviewed-write inventory',()=>{
+  const path='src/telegram.js', source=readFileSync(path,'utf8');
+  assert.throws(()=>auditProductionChatJournalWriteSurface({
+    sourceOverrides:{[path]:source+'\nconst unreviewed = "INSERT INTO daily_usage(day, subject, units) VALUES (?, ?, ?)";\n'}
+  }),/journal_write_coverage_inventory_drift:.*src\/telegram\.js\/INSERT INTO\/daily_usage\(1->2\)/);
 });

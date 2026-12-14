@@ -7,6 +7,7 @@ function json(data, status = 200, headers = {}) {
 }
 function makeDb(userId = "google-user-1") {
   const calls = [];
+  let consumed = false;
   return {
     calls,
     prepare(sql) {
@@ -17,7 +18,15 @@ function makeDb(userId = "google-user-1") {
           if (sql.includes("SELECT user_id FROM github_oauth_states")) return { user_id: userId };
           return null;
         },
-        async run() { calls.push({ type: "run", sql, values: this.values }); return { success: true }; }
+        async run() {
+          calls.push({ type: "run", sql, values: this.values });
+          if (sql.includes("DELETE FROM github_oauth_states WHERE state_hash = ? AND user_id = ? AND expires_at > ?")) {
+            const changes = !consumed && this.values[1] === userId ? 1 : 0;
+            if (changes) consumed = true;
+            return { success: true, meta: { changes } };
+          }
+          return { success: true };
+        }
       };
       return statement;
     }
@@ -182,4 +191,37 @@ test("callback preserves GitHub 403 and logs safe diagnostic metadata only", asy
     globalThis.fetch = originalFetch;
     console.warn = originalWarn;
   }
+});
+
+test("concurrent OAuth callback replay reaches token exchange only once", async () => {
+  const bindings = env();
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url, options) => {
+    assert.match(String(url), /access_token$/);
+    assert.equal(options.redirect, "error");
+    calls++;
+    return json({ error: "bad_verification_code" });
+  };
+  try {
+    const url = "https://example.test/api/github/callback?code=fixture-code&state=random-state-token";
+    const call = () => handleGitHubOAuthRoute(new Request(url, {
+      headers: { Cookie: "__Host-borai_github_oauth_state=random-state-token" }
+    }), bindings, new URL(url), deps);
+    const results = await Promise.all([call(), call()]);
+    assert.deepEqual(results.map(r => r.headers.get("Location")).sort(), [
+      "/?github=error&reason=state_expired_or_session",
+      "/?github=error&reason=token_bad_verification_code"
+    ]);
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("OAuth state owned by another account cannot be consumed", async () => {
+  const bindings = env();
+  bindings.DB = makeDb("other-fixture-user");
+  const url = "https://example.test/api/github/callback?error=access_denied&state=random-state-token";
+  const request = new Request(url, { headers: { Cookie: "__Host-borai_github_oauth_state=random-state-token" } });
+  const response = await handleGitHubOAuthRoute(request, bindings, new URL(url), deps);
+  assert.equal(response.headers.get("Location"), "/?github=error&reason=state_expired_or_session");
 });

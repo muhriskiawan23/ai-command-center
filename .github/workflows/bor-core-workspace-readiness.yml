@@ -1,0 +1,19 @@
+name: BOR Core workspace readiness (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-workspace-readiness-20261208]
+    paths: [.github/workflows/bor-core-workspace-readiness.yml, src/core/task-journal-read.js, src/core/task-journal-route.js, tests/core-task-journal-read.test.js, tests/core-chat-research.test.js]
+permissions:
+  contents: read
+jobs:
+  readiness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: node --test tests/core-task-state.test.js tests/core-task-view.test.js tests/core-task-journal-read.test.js tests/core-task-journal.test.js tests/core-chat-research.test.js tests/core-automation-list.test.js tests/core-release-isolation.test.js

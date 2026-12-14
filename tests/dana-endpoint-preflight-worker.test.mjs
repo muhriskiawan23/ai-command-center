@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createDanaEndpointPreflightWorker} from '../src/dana-endpoint-preflight-worker.js';
+const origin='https://app.getborai.com';
+const req=(p,method='GET')=>new Request(origin+p,{method});
+const denyForward=()=>{throw Error('unexpected forward');};
+const worker=createDanaEndpointPreflightWorker({forward:denyForward});
+test('public return is read-only, strips query from refresh',async()=>{const r=await worker.fetch(req('/checkout/return?authCode=SECRET&status=paid'));assert.equal(r.status,200);const b=await r.text();assert.match(b,/Refresh Status/);assert.match(b,/href="\/checkout\/return"/);assert.doesNotMatch(b,/SECRET/);});
+test('notify rejects without acknowledging or writing',async()=>{assert.equal((await worker.fetch(req('/v1.0/debit/notify','POST'))).status,503);assert.equal((await worker.fetch(req('/v1.0/debit/notify'))).status,405);});
+test('notify rejects query',async()=>assert.equal((await worker.fetch(req('/v1.0/debit/notify?x=1','POST'))).status,400));
+test('wildcard sibling falls through with original request',async()=>{const original=req('/checkout/return-other?q=1');let n=0;const w=createDanaEndpointPreflightWorker({forward:r=>{n++;assert.equal(r,original);return new Response('origin');}});assert.equal(await (await w.fetch(original)).text(),'origin');assert.equal(n,1);});
+test('foreign origin never forwards',async()=>assert.equal((await worker.fetch(new Request('https://example.com/checkout/return'))).status,404));

@@ -330,93 +330,98 @@ export function createEgressProxyHandler({ token, resolver = dns, timeoutMs = 80
       res.writeHead(401).end();
       return;
     }
-    const chunks = [];
-    let size = 0;
-    const bodyTimeoutMs = Math.min(Math.max(timeoutMs, 1000), 10000);
-    let bodyTimer;
-    let bodyError;
-    // IncomingMessage is a Node Readable. Keep early iterator closure from
-    // destroying the socket so the handler can return a bounded 408/413 response.
-    const iterator = typeof req.iterator === "function"
-      ? req.iterator({ destroyOnReturn: false })
-      : req[Symbol.asyncIterator]();
-    try {
-      const deadline = new Promise((_, reject) => {
-        bodyTimer = setTimeout(() => reject(new Error("request_body_timeout")), bodyTimeoutMs);
-      });
-      while (true) {
-        const next = await Promise.race([iterator.next(), deadline]);
-        if (next.done) break;
-        const chunk = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
-        size += chunk.length;
-        if (size > MAX_REQUEST_BYTES) {
-          bodyError = "request_body_too_large";
-          break;
-        }
-        chunks.push(chunk);
-      }
-    } catch (error) {
-      bodyError = error?.message === "request_body_timeout" ? "request_body_timeout" : "request_body_aborted";
-    } finally {
-      if (bodyTimer) clearTimeout(bodyTimer);
-      if (bodyError) {
-        if (typeof iterator.return === "function") {
-          // Do not await iterator.return(): a stalled stream may never settle it.
-          Promise.resolve(iterator.return()).catch(() => {});
-        }
-        // Stop buffering the remainder. The response below closes this connection.
-        req.pause?.();
-      }
-    }
-    if (bodyError) {
-      const status = bodyError === "request_body_too_large" ? 413 : 408;
-      if (!req.aborted && !res.destroyed) {
-        res.shouldKeepAlive = false;
-        res.writeHead(status, { "cache-control": "no-store", connection: "close" }).end();
-      }
-      return;
-    }
-    let input;
-    try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
-    catch { res.writeHead(400, { "cache-control": "no-store" }).end(); return; }
-    if (!input || typeof input !== "object" || Array.isArray(input) || typeof input.url !== "string" || input.url.length > 4096) {
-      res.writeHead(400).end();
-      return;
-    }
+    // Admission covers the body reader as well as DNS and upstream work.
     if (activeRequests >= maxConcurrentRequests) {
-      res.writeHead(429, { "cache-control": "no-store", "retry-after": "1" })
+      req.pause?.();
+      res.shouldKeepAlive = false;
+      res.writeHead(429, { "cache-control": "no-store", "retry-after": "1", connection: "close" })
         .end(JSON.stringify({ error: "egress_busy" }));
       return;
     }
     activeRequests++;
     try {
-      const controller = new AbortController();
-      const onResponseClose = () => {
-        if (!res.writableEnded) controller.abort();
-      };
-      res.on?.("close", onResponseClose);
-      let result;
+      const chunks = [];
+      let size = 0;
+      const bodyTimeoutMs = Math.min(Math.max(timeoutMs, 1000), 10000);
+      let bodyTimer;
+      let bodyError;
+      // IncomingMessage is a Node Readable. Keep early iterator closure from
+      // destroying the socket so the handler can return a bounded 408/413 response.
+      const iterator = typeof req.iterator === "function"
+        ? req.iterator({ destroyOnReturn: false })
+        : req[Symbol.asyncIterator]();
       try {
-        result = await fetchPinned(input.url, { resolver, timeoutMs, request, signal: controller.signal });
+        const deadline = new Promise((_, reject) => {
+          bodyTimer = setTimeout(() => reject(new Error("request_body_timeout")), bodyTimeoutMs);
+        });
+        while (true) {
+          const next = await Promise.race([iterator.next(), deadline]);
+          if (next.done) break;
+          const chunk = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
+          size += chunk.length;
+          if (size > MAX_REQUEST_BYTES) {
+            bodyError = "request_body_too_large";
+            break;
+          }
+          chunks.push(chunk);
+        }
+      } catch (error) {
+        bodyError = error?.message === "request_body_timeout" ? "request_body_timeout" : "request_body_aborted";
       } finally {
-        res.off?.("close", onResponseClose);
-        res.removeListener?.("close", onResponseClose);
+        if (bodyTimer) clearTimeout(bodyTimer);
+        if (bodyError) {
+          if (typeof iterator.return === "function") {
+            // Do not await iterator.return(): a stalled stream may never settle it.
+            Promise.resolve(iterator.return()).catch(() => {});
+          }
+          // Stop buffering the remainder. The response below closes this connection.
+          req.pause?.();
+        }
       }
-      if (res.destroyed || res.writableEnded) return;
-      const payload = JSON.stringify({
-        status: result.status,
-        headers: result.headers,
-        bodyBase64: result.body.toString("base64"),
-        peerIp: result.peerIp,
-        transport: result.transport,
-        redirect: result.redirect
-      });
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(payload);
-    } catch (error) {
-      const reason = String(error?.message || "egress_failed").slice(0, 80);
-      if (!res.destroyed && !res.writableEnded) {
-        res.writeHead(502, { "content-type": "application/json", "cache-control": "no-store" })
-          .end(JSON.stringify({ error: reason }));
+      if (bodyError) {
+        const status = bodyError === "request_body_too_large" ? 413 : 408;
+        if (!req.aborted && !res.destroyed) {
+          res.shouldKeepAlive = false;
+          res.writeHead(status, { "cache-control": "no-store", connection: "close" }).end();
+        }
+        return;
+      }
+      let input;
+      try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+      catch { res.writeHead(400, { "cache-control": "no-store" }).end(); return; }
+      if (!input || typeof input !== "object" || Array.isArray(input) || typeof input.url !== "string" || input.url.length > 4096) {
+        res.writeHead(400).end();
+        return;
+      }
+      try {
+        const controller = new AbortController();
+        const onResponseClose = () => {
+          if (!res.writableEnded) controller.abort();
+        };
+        res.on?.("close", onResponseClose);
+        let result;
+        try {
+          result = await fetchPinned(input.url, { resolver, timeoutMs, request, signal: controller.signal });
+        } finally {
+          res.off?.("close", onResponseClose);
+          res.removeListener?.("close", onResponseClose);
+        }
+        if (res.destroyed || res.writableEnded) return;
+        const payload = JSON.stringify({
+          status: result.status,
+          headers: result.headers,
+          bodyBase64: result.body.toString("base64"),
+          peerIp: result.peerIp,
+          transport: result.transport,
+          redirect: result.redirect
+        });
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(payload);
+      } catch (error) {
+        const reason = String(error?.message || "egress_failed").slice(0, 80);
+        if (!res.destroyed && !res.writableEnded) {
+          res.writeHead(502, { "content-type": "application/json", "cache-control": "no-store" })
+            .end(JSON.stringify({ error: reason }));
+        }
       }
     } finally {
       activeRequests--;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BILLING_RELEASE_GATES,assessBillingRelease,auditBillingEconomics,auditMonthlyPortfolio} from '../src/billing-launch-audit.js';
+import {BILLING_RELEASE_GATES,assessBillingRelease,auditBillingEconomics,auditOfficialDanaEconomics,auditMonthlyPortfolio} from '../src/billing-launch-audit.js';
 
 const assumptions=Object.freeze({
   sku:'basic',credits:3000,fxIdrPerUsd:'18000.25',
@@ -26,7 +26,7 @@ test('production readiness always fails closed, even when caller asserts every c
   assert.equal(reported.status,'NO_GO');
   assert.equal(reported.productionActivationImplemented,false);
   assert.equal(reported.productionCheckoutEnabled,false);
-  assert.throws(()=>assessBillingRelease({duitkuMerchantApproved:'yes'}));
+  assert.throws(()=>assessBillingRelease({danaMerchantApproved:'yes'}));
   assert.throws(()=>assessBillingRelease({allowAllPayments:true}));
 });
 test('proposed Basic economics include VAT-inclusive fee once, model tokens, Tavily and reserves',()=>{
@@ -120,4 +120,31 @@ test('portfolio analysis reports monthly fixed-cost break-even as scenario, not 
   assert.throws(()=>auditMonthlyPortfolio({
     basicScenario:pro,proScenario:basic,basicSubscribers:1,proSubscribers:1,fixedOperatingCostIdr:1
   }));
+});
+
+test('DANA audit locks official prices, credits and rejects old gateway or overridden credits',()=>{
+ const {credits,creditFaceMicroUsd,...a}=assumptions;
+ const b=auditOfficialDanaEconomics({...a,gatewayMethod:'DANA_HOSTED'});
+ const p=auditOfficialDanaEconomics({...a,sku:'pro',gatewayMethod:'DANA_QRIS'});
+ assert.deepEqual([b.priceUsd,b.quotedIdr,b.credits,b.providerBudgetUsdMicro],['3.99','73381','500','500000']);
+ assert.deepEqual([p.priceUsd,p.quotedIdr,p.credits,p.providerBudgetUsdMicro],['9.99','183727','2000','2000000']);
+ assert.equal(b.feeContractVerified,false);assert.equal(p.liveCheckoutEnabled,false);
+ assert.throws(()=>auditOfficialDanaEconomics(a));
+ assert.throws(()=>auditOfficialDanaEconomics({...a,gatewayMethod:'DANA_QRIS',credits:1}));
+ assert.throws(()=>assessBillingRelease({duitkuMerchantApproved:true}));
+ assert.equal(assessBillingRelease(Object.create({danaMerchantApproved:true})).reviewedGates,0);
+});
+
+test('official DANA tax-exclusive contract scenario adds sourced tax exactly once',()=>{
+ const {credits,creditFaceMicroUsd,...a}=assumptions;
+ const input={...a,gatewayMethod:'DANA_HOSTED',gatewayFixedFeeIdr:0,gatewayPercentBps:130};
+ const exclusive=auditOfficialDanaEconomics({...input,gatewayFeesIncludeTax:false,gatewayFeeTaxIdr:123,gatewayFeeTaxSource:'synthetic tax fixture, not an invoice'});
+ const inclusive=auditOfficialDanaEconomics(input);
+ assert.equal(exclusive.gatewayFeeBaseIdr,'954');assert.equal(exclusive.gatewayFeeTaxIdr,'123');assert.equal(exclusive.gatewayFeeIdr,'1077');
+ assert.equal(BigInt(inclusive.contributionIdr)-BigInt(exclusive.contributionIdr),123n);
+ assert.equal(exclusive.feeContractVerified,false);assert.equal(exclusive.liveCheckoutEnabled,false);
+ assert.throws(()=>auditOfficialDanaEconomics({...input,gatewayFeesIncludeTax:false}));
+ assert.throws(()=>auditOfficialDanaEconomics({...input,gatewayFeesIncludeTax:false,gatewayFeeTaxIdr:123}));
+ assert.throws(()=>auditOfficialDanaEconomics({...input,gatewayFeesIncludeTax:false,gatewayFeeTaxIdr:-1,gatewayFeeTaxSource:'fixture'}));
+ assert.throws(()=>auditOfficialDanaEconomics({...input,gatewayFeeTaxIdr:123,gatewayFeeTaxSource:'fixture'}));
 });

@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {inspectProductionMigrations} from '../scripts/check-production-migration-isolation.mjs';
 import {createD1} from './e2e/harness.js';
 
 test('production D1 migration folder has only account/chat/image SQL, never synthetic billing',()=>{
-  const directory=new URL('../migrations/',import.meta.url).pathname;
+  const directory=fileURLToPath(new URL('../migrations/',import.meta.url));
   const report=inspectProductionMigrations(directory);
   assert.equal(report.safe,true);
   assert.equal(report.blockedFiles,0);
@@ -76,4 +77,22 @@ test('merging isolated migrations triggers read-only inventory and never applies
  assert.match(wf,/d1 migrations list bor-ai-chat --remote --config wrangler\.jsonc/);
  assert.doesNotMatch(wf,/^\s*(?:npx|wrangler)\b[^\n]*d1 migrations apply\b/m);
  assert.doesNotMatch(wf,/^\s*(?:npx|wrangler)\b[^\n]*deploy\b/m);
+});
+
+test('DANA sandbox SQL and filename are blocked from production chat migrations',()=>{
+  const root=mkdtempSync(join(tmpdir(),'bor-dana-mig-'));try{
+    const name='0001_opaque.sql',file=join(root,name);
+    for(const sql of [
+      'CREATE TABLE dana_sandbox_invoices(id TEXT);',
+      'CREATE UNIQUE INDEX dana_one_dispatched_attempt_per_invoice ON orders(id);',
+      'CREATE TABLE "DANA_SANDBOX_NOTIFY_QUERIES"(id TEXT);',
+      "INSERT INTO orders(provider) VALUES('dana');"
+    ]){
+      writeFileSync(file,sql);
+      assert.equal(inspectProductionMigrations(root).blockedFiles,1);
+    }
+    rmSync(file);
+    writeFileSync(join(root,'0001_dana.sql'),'SELECT 1;');
+    assert.equal(inspectProductionMigrations(root).safe,false);
+  }finally{rmSync(root,{recursive:true,force:true})}
 });

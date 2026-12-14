@@ -1,0 +1,131 @@
+name: BOR Core private hosted phase verification
+on:
+  push:
+    branches: [validation/core-hosted-qa-20261208]
+    paths: [.github/workflows/bor-core-private-hosted-phase.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  hosted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 29
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: One bounded private hosted synthetic run
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,re,time,sys
+          token=os.environ.get('CF_TOKEN','')
+          account=os.environ.get('CF_ACCOUNT','')
+          if not token or not re.fullmatch('[a-fA-F0-9]{32}',account): sys.exit('Credentials unavailable')
+          name='bor-ai-core-hosted-qa-20261208'
+          database='ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0'
+          version='03cdbb58-5014-4d2a-8dc3-f2307354cf14'
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          script='/workers/scripts/'+name
+          db='/d1/database/'+database
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def api(path,method='GET',body=None):
+              data=None if body is None else json.dumps(body).encode()
+              request=urllib.request.Request(base+path,data=data,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method=method)
+              try:
+                  with opener.open(request,timeout=20) as response: result=json.load(response)
+              except urllib.error.HTTPError as e:
+                  try: codes=[x.get('code') for x in json.loads(e.read()).get('errors',[])]
+                  except Exception: codes=[]
+                  raise RuntimeError('Management HTTP '+str(e.code)+' codes '+str(codes)) from None
+              if result.get('success') is not True: raise RuntimeError('Unconfirmed management result')
+              return result['result']
+          def query(sql,params=[]):
+              r=api(db+'/query','POST',{'sql':sql,'params':[str(x) for x in params]})
+              if len(r)!=1 or r[0].get('success') is not True: raise RuntimeError('D1 query not confirmed')
+              return r[0]
+          identity=api(db)
+          assert identity['name']==name and identity['uuid']==database
+          bindings=api(script+'/settings')['bindings']
+          assert len(bindings)==1 and bindings[0]['name']=='DB' and bindings[0]['type']=='d1' and (bindings[0].get('id') or bindings[0].get('database_id'))==database
+          ingress=api(script+'/subdomain')
+          assert ingress['enabled'] is False and ingress['previews_enabled'] is False
+          deploy=api(script+'/deployments?page=1&per_page=1')
+          deployments=deploy if isinstance(deploy,list) else deploy['deployments']
+          assert deployments[0]['versions']==[{'version_id':version,'percentage':100}]
+          assert api(script+'/schedules')['schedules']==[]
+          assert query('SELECT phase,state FROM hosted_qa_runs')['results']==[]
+          assert query('SELECT mode,expires_at FROM hosted_qa_private_control WHERE id=1')['results']==[{'mode':'off','expires_at':0}]
+          phases=['phase-one','phase-two','phase-core','phase-typed','phase-mixed','phase-gateway','phase-outbox','phase-outbox-recovery']
+          counts=[7,7,4,3,3,2,1,2]
+          deadline=int(time.time()*1000)+25*60*1000
+          armed=False
+          try:
+              assert isinstance(deadline,int) and 1700000000000<deadline<2000000000000
+              r=query("UPDATE hosted_qa_private_control SET mode='synthetic',expires_at="+str(deadline)+" WHERE id=1 AND mode='off' AND expires_at=0")
+              assert r['meta']['changes']==1
+              armed=True
+              api(script+'/schedules','PUT',[{'cron':'* * * * *'}])
+              print('Private scheduled QA armed; expiry epoch ms: '+str(deadline),flush=True)
+              previous=None
+              while int(time.time()*1000)<deadline:
+                  rows=query('SELECT phase,state,evidence_json FROM hosted_qa_runs ORDER BY phase')['results']
+                  status=[(r['phase'],r['state']) for r in rows]
+                  if status!=previous:
+                      print(json.dumps({'phaseStates':status}),flush=True)
+                      previous=status
+                  if any(r['state'] in ('failed','unconfirmed') for r in rows): raise RuntimeError('Hosted phase failed')
+                  if len(rows)==8 and all(r['state']=='passed' for r in rows):
+                      observed={r['phase']:json.loads(r['evidence_json']) for r in rows}
+                      assert set(observed)==set(phases)
+                      for phase,n in zip(phases,counts):
+                          e=observed[phase]
+                          assert e['candidate']=='060a2ba6439ec6e6e92d228cb0b4396696b75f28' and e['providerInvoked'] is False and len(e['cases'])==n
+                          print(json.dumps(e),flush=True)
+                      print('29 hosted synthetic checks PASS; no actual provider binding.',flush=True)
+                      break
+                  time.sleep(15)
+              else: raise RuntimeError('Deadline reached; hosted evidence incomplete')
+          finally:
+              if armed:
+                  try: query("UPDATE hosted_qa_private_control SET mode='off',expires_at=0 WHERE id=1")
+                  finally: api(script+'/schedules','PUT',[])
+                  assert api(script+'/schedules')['schedules']==[]
+                  print('QA disarmed and schedule removed.',flush=True)
+          PY
+      - name: Confirm cleanup even after failure
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,re
+          account=os.environ.get('CF_ACCOUNT','');token=os.environ.get('CF_TOKEN','')
+          if not token or not re.fullmatch('[a-fA-F0-9]{32}',account): raise SystemExit('Credentials unavailable')
+          name='bor-ai-core-hosted-qa-20261208';db='ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0'
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          def api(path,method='GET',body=None):
+              r=urllib.request.Request(base+path,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(r,timeout=20) as response: result=json.load(response)
+              assert result['success'] is True
+              return result['result']
+          assert api('/d1/database/'+db)['name']==name
+          s=api('/workers/scripts/'+name+'/settings')['bindings']
+          assert len(s)==1 and s[0]['name']=='DB' and (s[0].get('id') or s[0].get('database_id'))==db
+          # Refuse to disarm any different deployment or QA target.
+          d=api('/workers/scripts/'+name+'/deployments?page=1&per_page=1')
+          rows=d if isinstance(d,list) else d['deployments']
+          assert rows[0]['versions']==[{'version_id':'03cdbb58-5014-4d2a-8dc3-f2307354cf14','percentage':100}]
+          state=api('/d1/database/'+db+'/query','POST',{'sql':'SELECT mode,expires_at FROM hosted_qa_private_control WHERE id=1'})[0]['results']
+          if state!=[{'mode':'off','expires_at':0}]:
+              api('/d1/database/'+db+'/query','POST',{'sql':"UPDATE hosted_qa_private_control SET mode='off',expires_at=0 WHERE id=1",'params':[]})
+          if api('/workers/scripts/'+name+'/schedules')['schedules']:
+              api('/workers/scripts/'+name+'/schedules','PUT',[])
+          assert api('/workers/scripts/'+name+'/schedules')['schedules']==[]
+          ingress=api('/workers/scripts/'+name+'/subdomain')
+          assert ingress['enabled'] is False and ingress['previews_enabled'] is False
+          print('Verified private ingress and no remaining schedule.')
+          PY

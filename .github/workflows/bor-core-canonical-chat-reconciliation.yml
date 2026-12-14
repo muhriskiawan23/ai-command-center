@@ -1,0 +1,32 @@
+name: BOR Core canonical chat reconciliation (NO DEPLOY)
+on:
+  push:
+    branches: [validation/core-chat-canonical-reconciliation-20261209]
+    paths: [.github/workflows/bor-core-canonical-chat-reconciliation.yml, src/index.js, src/core/chat-attempt-claim.js, staging/core-chat-attempt-claims.sql, tests/core-chat-attempt-claim.test.js]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_BASE: fd76ccb1d540dbdfb10cda84f4f1b8c8d3cd5029
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Validate candidate scope and run focused tests
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$EXPECTED_BASE" HEAD
+          git diff --exit-code "$EXPECTED_BASE" HEAD -- public migrations tools package.json wrangler.jsonc tests/e2e/harness.js
+          node --check src/index.js
+          node --test tests/core-chat-attempt-claim.test.js tests/core-chat-research.test.js tests/gpt-oss-agent-tools.test.js tests/core-release-isolation.test.js tests/core-memory-session-race.test.js

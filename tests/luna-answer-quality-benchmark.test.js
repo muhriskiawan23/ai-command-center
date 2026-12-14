@@ -159,12 +159,15 @@ test("the full fixture fits the D1 Free limit with at least ten operations to sp
   assert.equal(response.status, 200);
   assert.equal((await response.json()).evidence.completedTurns.length, 7);
   assert.equal(f.calls.length, 14);
-  assert.equal(f.queries(), 30);
+  // The reservation-schema retention probe adds one D1 operation.
+  assert.equal(f.queries(), 31);
+  assert.ok(f.queries() <= MAX_BENCHMARK_D1_QUERIES);
+  assert.ok(50 - f.queries() >= 10);
   assert.equal(f.ledger().status, "completed");
 });
 
 test("individual D1 errors at every execution position preserve the one-shot cap", async t => {
-  for (let d1FailureAt = 1; d1FailureAt <= 30; d1FailureAt++) {
+  for (let d1FailureAt = 1; d1FailureAt <= 31; d1FailureAt++) {
     const f = setup(t, { d1FailureAt });
     const response = await f.run();
     const count = f.calls.length;

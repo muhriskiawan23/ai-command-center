@@ -1,8 +1,12 @@
 import { isConfidentialityRequest, confidentialityReply } from "./confidentiality.js";
 import { safeError } from "./safe-error.js";
+import { sha256Hex } from "./http.js";
+import { usageDay } from "./daily-limits.js";
 const MAX_UPDATE_BYTES = 64 * 1024;
 const MAX_MESSAGE_CHARS = 4000;
 const TELEGRAM_TEXT_LIMIT = 3900;
+const MAX_UPDATE_AGE_SECONDS = 48 * 60 * 60;
+const MAX_CLOCK_SKEW_SECONDS = 300;
 
 const COMMANDS = {
   "/start": "Halo! Gw BOR AI. Gw adalah AI assistant dengan kemampuan multi-agent untuk membantu menjawab pertanyaan, menganalisis informasi, menyusun tulisan, merencanakan pekerjaan, dan membantu coding.\n\nKirim pertanyaan atau instruksi untuk mulai. Gunakan /help untuk melihat perintah.\n\nCatatan: bot belum menyimpan riwayat percakapan Telegram. Jangan kirim password, API key, atau data sensitif.",
@@ -25,10 +29,65 @@ function commandName(text) {
   return first.split("@", 1)[0];
 }
 
+// Authenticate before reading. Bound actual bytes while streaming, not merely Content-Length.
+async function readUpdate(request) {
+  const length = request.headers.get("Content-Length");
+  if (length !== null && !/^\d+$/.test(length)) return { error: response({ error: "Ukuran update tidak valid." }, 400) };
+  if (length !== null && Number(length) > MAX_UPDATE_BYTES) return { error: response({ error: "Update terlalu besar." }, 413) };
+  if (!/^\s*application\/json(?:\s*;|\s*$)/i.test(request.headers.get("Content-Type") || "")) return { error: response({ error: "Content-Type harus application/json." }, 415) };
+  let reader;
+  try {
+    reader = request.body?.getReader();
+    if (!reader) return { error: response({ error: "Update tidak dapat dibaca." }, 400) };
+    const bytes = new Uint8Array(MAX_UPDATE_BYTES);
+    let used = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > MAX_UPDATE_BYTES - used) return { error: response({ error: "Update terlalu besar." }, 413) };
+      bytes.set(value, used);
+      used += value.byteLength;
+    }
+    return { update: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used))) };
+  } catch {
+    return { error: response({ error: "JSON update tidak valid." }, 400) };
+  } finally {
+    if (reader) {
+      try { void reader.cancel().catch(() => {}); } catch {}
+      try { reader.releaseLock(); } catch {}
+    }
+  }
+}
+
+// The message timestamp fixes the UTC partition across delivery retries.
+// Existing daily_usage retention keeps that partition for the full admission window.
+// Store only a namespaced hash of the bot ID and update ID, never message text,
+// sender ID or credentials. A committed claim is intentionally not refunded on
+// an ambiguous downstream failure: at-most-once dispatch, not guaranteed delivery.
+async function claimUpdate(env, token, update, now) {
+  const botId = /^([1-9][0-9]{0,19}):/.exec(token)?.[1];
+  if (!botId || !env.DB?.prepare) return "unavailable";
+  const date = update.message.date;
+  if (!validTelegramId(update.update_id) || !validTelegramId(date)) return "invalid";
+  if (date < now - MAX_UPDATE_AGE_SECONDS || date > now + MAX_CLOCK_SKEW_SECONDS) return "expired";
+  const day = usageDay(new Date(date * 1000));
+  try {
+    const subject = "telegram-update:" + await sha256Hex(JSON.stringify([botId, update.update_id]));
+    const row = await env.DB.prepare(
+      "INSERT INTO daily_usage(day, subject, units, updated_at) VALUES (?, ?, 1, ?) ON CONFLICT(day, subject) DO NOTHING RETURNING units"
+    ).bind(day, subject, now).first();
+    return row === null ? "duplicate" : row?.units === 1 ? "claimed" : "unavailable";
+  } catch (error) {
+    console.error("Telegram replay admission unavailable:", safeError(error));
+    return "unavailable";
+  }
+}
+
 async function sendTelegramMessage(token, chatId, text, fetcher) {
   const safeText = String(text || "Maaf, BOR AI belum bisa memberikan jawaban. Coba lagi.").slice(0, TELEGRAM_TEXT_LIMIT);
   const result = await fetcher(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, text: safeText, disable_web_page_preview: true })
   });
@@ -46,21 +105,34 @@ export async function handleTelegramWebhook(request, env, deps) {
   }
   if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) return response({ error: "Webhook tidak terautentikasi." }, 401);
 
-  const length = Number(request.headers.get("Content-Length") || 0);
-  if (Number.isFinite(length) && length > MAX_UPDATE_BYTES) return response({ error: "Update terlalu besar." }, 413);
-  let raw;
-  try { raw = await request.text(); } catch { return response({ error: "Update tidak dapat dibaca." }, 400); }
-  if (new TextEncoder().encode(raw).byteLength > MAX_UPDATE_BYTES) return response({ error: "Update terlalu besar." }, 413);
-  let update;
-  try { update = JSON.parse(raw); } catch { return response({ error: "JSON update tidak valid." }, 400); }
+  const parsed = await readUpdate(request);
+  if (parsed.error) return parsed.error;
+  const update = parsed.update;
 
   const message = update?.message;
   const chat = message?.chat;
   const sender = message?.from;
-  if (!validTelegramId(chat?.id) || !validTelegramId(sender?.id) || sender.is_bot || chat.type !== "private") {
+  if (!validTelegramId(chat?.id) || !validTelegramId(sender?.id) || chat.id !== sender.id || sender.is_bot || chat.type !== "private") {
     return response({ ok: true, ignored: true });
   }
   if (typeof message.text !== "string" || !message.text.trim()) return response({ ok: true, ignored: true });
+  // All actionable updates, including commands, require working admission.
+  // Do not send outbound replies for denied requests (prevents reply amplification).
+  if (typeof env.CHAT_LIMITER?.limit !== "function")
+    return response({ error: "Pembatasan permintaan belum tersedia." }, 503);
+  try {
+    const limited = await env.CHAT_LIMITER.limit({ key: `telegram:${sender.id}` });
+    if (limited?.success === false) return response({ ok: true, rateLimited: true });
+    if (limited?.success !== true) return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
+  } catch (error) {
+    console.error("Telegram rate limiter failed:", safeError(error));
+    return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
+  }
+  const claim = await claimUpdate(env, token, update, Math.floor(Date.now() / 1000));
+  if (claim === "invalid") return response({ error: "Identitas update tidak valid." }, 400);
+  if (claim === "expired") return response({ ok: true, expired: true });
+  if (claim === "duplicate") return response({ ok: true, duplicate: true });
+  if (claim !== "claimed") return response({ error: "Penyimpanan status update belum tersedia." }, 503);
   const text = message.text.trim();
   if (text.length > MAX_MESSAGE_CHARS) {
     try { await sendTelegramMessage(token, chat.id, "Pesan terlalu panjang. Batasnya 4.000 karakter per pesan.", deps.fetcher); }
@@ -82,19 +154,6 @@ export async function handleTelegramWebhook(request, env, deps) {
     try { await sendTelegramMessage(token, chat.id, "Perintah tidak dikenal. Gunakan /help untuk melihat daftar perintah BOR AI.", deps.fetcher); }
     catch (error) { console.error("Telegram unknown-command reply failed:", safeError(error)); }
     return response({ ok: true, unknownCommand: true });
-  }
-
-  if (env.CHAT_LIMITER?.limit) {
-    try {
-      const limited = await env.CHAT_LIMITER.limit({ key: `telegram:${sender.id}` });
-      if (!limited?.success) {
-        await sendTelegramMessage(token, chat.id, "Terlalu banyak permintaan. Tunggu sekitar satu menit lalu coba lagi.", deps.fetcher);
-        return response({ ok: true, rateLimited: true });
-      }
-    } catch (error) {
-      console.error("Telegram rate limiter failed:", safeError(error));
-      return response({ error: "Pembatasan permintaan sedang bermasalah." }, 503);
-    }
   }
 
   if (isConfidentialityRequest(text)) {
