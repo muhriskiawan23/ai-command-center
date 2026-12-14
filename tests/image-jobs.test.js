@@ -7,6 +7,7 @@ import { processImageJob, cleanupImageJobs } from '../src/image-jobs.js';
 import { imageIntent } from '../public/image-intent.js';
 const png=pngBytes();
 const photo='data:image/png;base64,'+png.toString('base64');
+const measuredUsage={input_tokens:20,output_tokens:30,total_tokens:50,input_tokens_details:{image_tokens:0,text_tokens:20}};
 function setup(){
  const db=createD1(); const user={id:'image-user',email:'image@example.test'}; const token=seedSession(db,user);
  db.sqlite.prepare('INSERT INTO image_wallets VALUES (?,?,?)').run(user.id,100,1);
@@ -14,7 +15,7 @@ function setup(){
  const env={DB:db,BOR_IMAGES_ENABLED:'true',OPENAI_API_KEY:'secret-never-leak',IMAGE_CREDITS_GENERATE:'10',IMAGE_CREDITS_EDIT:'12',IMAGE_TARIFF_VERSION:'test-v1',CHAT_LIMITER:{limit:async()=>({success:true})},
  OPENAI_IMAGE_MODEL:'gpt-image-2',IMAGE_PILOT_QUALITY:'low',IMAGE_PROVIDER_TOTAL_ATTEMPT_LIMIT:'10',
  IMAGE_FILES:{async put(key,bytes){files.set(key,Buffer.from(bytes));},async get(key){const value=files.get(key);return value?{body:value,size:value.length,httpMetadata:{contentType:({'png':'image/png','jpeg':'image/jpeg','webp':'image/webp'})[key.split('.').at(-1)]},arrayBuffer:async()=>value.buffer.slice(value.byteOffset,value.byteOffset+value.byteLength)}:null;},async delete(keys){for(const key of Array.isArray(keys)?keys:[keys])files.delete(key);}},
- IMAGE_QUEUE:{send:async body=>sent.push(body)},IMAGE_FETCHER:async(url,options)=>{calls.push({url,options});return Response.json({data:[{b64_json:png.toString('base64')}],usage:{input_tokens:20,output_tokens:30,total_tokens:50}});}};
+ IMAGE_QUEUE:{send:async body=>sent.push(body)},IMAGE_FETCHER:async(url,options)=>{calls.push({url,options});return Response.json({data:[{b64_json:png.toString('base64')}],usage:measuredUsage});}};
  const request=(path,body,headers={})=>new Request('https://bor.test'+path,{method:body?'POST':'GET',headers:{Cookie:'__Host-borai_session='+token,...(body?{'Content-Type':'application/json',Origin:'https://bor.test'}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
  const create=overrides=>worker.fetch(request('/api/images/jobs',{mode:'generate',prompt:'Buat poster',tariffVersion:'test-v1',maxCredits:overrides?.mode==='edit'?12:10,requestId:crypto.randomUUID(),...overrides}),env);
  return {db,env,files,sent,calls,request,create,close:()=>db.sqlite.close()};
@@ -37,7 +38,7 @@ test('job lifecycle reserves once, processes once, stores private downloadable b
  const completed=await (await worker.fetch(h.request('/api/images/jobs/'+job.id),h.env)).json();assert.equal(completed.status,'completed');assert.equal(completed.files[0].mimeType,'image/png');
  const download=await worker.fetch(h.request(completed.files[0].downloadUrl),h.env);assert.equal(download.status,200);assert.match(download.headers.get('Content-Disposition'),/^attachment/);assert.equal(download.headers.get('Cache-Control'),'private, no-store');assert.deepEqual(Buffer.from(await download.arrayBuffer()),png);
  const ledger=h.db.sqlite.prepare('SELECT * FROM image_credit_ledger').all();assert.equal(ledger.length,1);assert.equal(ledger[0].job_id,job.id);
- assert.equal(JSON.parse(h.db.sqlite.prepare('SELECT usage_json FROM image_jobs').get().usage_json).total_tokens,50);
+ assert.deepEqual(JSON.parse(h.db.sqlite.prepare('SELECT usage_json FROM image_jobs').get().usage_json),measuredUsage);
  }finally{h.close();}
 });
 test('edits send original pixels as multipart and delete source after completion',async()=>{
@@ -45,6 +46,27 @@ test('edits send original pixels as multipart and delete source after completion
  const follow=await h.create({mode:'edit',sourceJobId:job.id});assert.equal(follow.status,202);
  }finally{h.close();}
 });
+test('a valid image with unverifiable usage refunds the customer and holds the paid pilot',async()=>{
+ for(const usage of [undefined, {...measuredUsage,total_tokens:49}, {
+   ...measuredUsage,input_tokens_details:{image_tokens:1,text_tokens:20}
+ }]){
+   const h=setup();
+   try {
+     h.env.IMAGE_FETCHER=async()=>Response.json({data:[{b64_json:png.toString('base64')}],usage});
+     const job=await (await h.create()).json();
+     await processImageJob(h.env,job.id);
+     const row=h.db.sqlite.prepare('SELECT status,error_code,usage_json FROM image_jobs WHERE id=?').get(job.id);
+     assert.equal(row.status,'failed');
+     assert.equal(row.error_code,'image_provider_billing_unverified');
+     assert.equal(row.usage_json,null);
+     assert.equal(h.db.sqlite.prepare('SELECT provider_hold FROM image_pilot_meter').get().provider_hold,1);
+     assert.equal(h.db.sqlite.prepare('SELECT balance FROM image_wallets').get().balance,100);
+     assert.equal(h.files.size,0);
+     assert.equal((await h.create()).status,503);
+   } finally { h.close(); }
+ }
+});
+
 test('provider failures refund exactly once and hide provider secrets',async()=>{
  const h=setup();try{h.env.IMAGE_FETCHER=async()=>{throw Error('secret-never-leak private prompt');};const job=await (await h.create()).json();await processImageJob(h.env,job.id);await processImageJob(h.env,job.id);const failed=await (await worker.fetch(h.request('/api/images/jobs/'+job.id),h.env)).json();assert.equal(failed.status,'failed');assert.doesNotMatch(JSON.stringify(failed),/secret-never-leak/);assert.equal(h.db.sqlite.prepare('SELECT balance FROM image_wallets').get().balance,100);assert.equal(h.db.sqlite.prepare("SELECT COUNT(*) AS n FROM image_credit_ledger WHERE event='refund'").get().n,1);
  }finally{h.close();}

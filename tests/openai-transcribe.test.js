@@ -23,5 +23,11 @@ test('authorized transcription sends validated WAV and returns measured usage',a
  assert.equal(calls,1);assert.equal(result.text,'Halo');assert.equal(result.usage.seconds,1);
 });
 test('unconfirmed receipt never auto-retries or leaks provider response',async()=>{
- let calls=0;await assert.rejects(transcribeSpeech(env,{wav,operationId,claimDispatch:async()=>true,fetchImpl:async()=>{calls++;return Response.json({text:'private',usage:null})}}),/unconfirmed/);assert.equal(calls,1);
+ for(const usage of [null,{type:'duration',seconds:0},{type:'duration',seconds:2},
+  {type:'tokens',input_tokens:0,output_tokens:1,total_tokens:1}]){
+  let calls=0;
+  await assert.rejects(transcribeSpeech(env,{wav,operationId,claimDispatch:async()=>true,
+   fetchImpl:async()=>{calls++;return Response.json({text:'private',usage})}}),/unconfirmed/);
+  assert.equal(calls,1);
+ }
 });

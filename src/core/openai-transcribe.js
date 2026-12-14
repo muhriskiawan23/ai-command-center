@@ -21,14 +21,14 @@ export function validateWav(bytes){
  word(bytes,36)!=='data'||v.getUint32(40,true)!==bytes.length-44)throw Error('invalid_audio');
  return (bytes.length-44)/48000;
 }
-function usageOf(u){
+function usageOf(u,duration){
  const n=x=>Number.isSafeInteger(x)&&x>=0;
- if(u?.type==='tokens'&&n(u.input_tokens)&&n(u.output_tokens)&&n(u.total_tokens)&&u.total_tokens===u.input_tokens+u.output_tokens){
+ if(u?.type==='tokens'&&n(u.input_tokens)&&u.input_tokens>0&&n(u.output_tokens)&&n(u.total_tokens)&&u.total_tokens===u.input_tokens+u.output_tokens){
   const d=u.input_token_details;
   return {type:'tokens',input_tokens:u.input_tokens,output_tokens:u.output_tokens,total_tokens:u.total_tokens,
    ...(n(d?.audio_tokens)&&n(d?.text_tokens)&&d.audio_tokens+d.text_tokens===u.input_tokens?{input_token_details:{audio_tokens:d.audio_tokens,text_tokens:d.text_tokens}}:{})};
  }
- if(u?.type==='duration'&&Number.isFinite(u.seconds)&&u.seconds>=0&&u.seconds<=61)return {type:'duration',seconds:u.seconds};
+ if(u?.type==='duration'&&Number.isFinite(u.seconds)&&u.seconds>0&&u.seconds<=Math.ceil(duration))return {type:'duration',seconds:u.seconds};
  return null;
 }
 export async function transcribeSpeech(env,{wav,operationId,claimDispatch,fetchImpl=fetch}={}){
@@ -45,7 +45,7 @@ export async function transcribeSpeech(env,{wav,operationId,claimDispatch,fetchI
   const reader=res.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let body='',size=0;
   try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536){await reader.cancel();throw Error('response_too_large')}body+=decoder.decode(value,{stream:true});}body+=decoder.decode();}
   finally{reader.releaseLock();}
-  const result=JSON.parse(body),usage=usageOf(result.usage);
+  const result=JSON.parse(body),usage=usageOf(result.usage,duration);
   if(typeof result.text!=='string'||result.text.length>16000||!usage)throw Error('invalid_provider_receipt');
   return {text:result.text,usage,model:TRANSCRIBE_MODEL};
  }catch{throw Error('voice_provider_unconfirmed');}

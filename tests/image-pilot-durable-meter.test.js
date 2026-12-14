@@ -6,7 +6,9 @@ import {processImageJob} from '../src/image-jobs.js';
 import {createD1,seedSession} from './e2e/harness.js';
 
 const validPng=pngBytes();
-const okImage=()=>Response.json({data:[{b64_json:validPng.toString('base64')}],usage:{input_tokens:5,output_tokens:10,total_tokens:15}});
+const okImage=()=>Response.json({data:[{b64_json:validPng.toString('base64')}],usage:{
+  input_tokens:5,output_tokens:10,total_tokens:15,input_tokens_details:{image_tokens:0,text_tokens:5}
+}});
 function setup(limit='10'){
   const db=createD1();
   const user={id:'first-owner',email:'first@example.test'};

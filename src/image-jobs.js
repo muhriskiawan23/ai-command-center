@@ -268,6 +268,18 @@ async function boundedBytes(response, limit) {
   return bytes;
 }
 
+function imageUsage(usage) {
+  const { input_tokens, output_tokens, total_tokens, input_tokens_details } = usage ?? {};
+  const { image_tokens, text_tokens } = input_tokens_details ?? {};
+  const counts = [input_tokens, output_tokens, total_tokens, image_tokens, text_tokens];
+  if (counts.some(count => !Number.isSafeInteger(count) || count < 0) ||
+      output_tokens === 0 || total_tokens !== input_tokens + output_tokens ||
+      input_tokens !== image_tokens + text_tokens) {
+    throw new Error(BILLING_UNVERIFIED);
+  }
+  return { input_tokens, output_tokens, total_tokens, input_tokens_details: { image_tokens, text_tokens } };
+}
+
 export async function processImageJob(env,id) {
   if (!uuid.test(id || '')) return;
   // Never retry an already-started paid call. At-least-once queue delivery cannot double-charge.
@@ -305,11 +317,10 @@ export async function processImageJob(env,id) {
     if (typeof base64 !== 'string' || base64.length > MAX_OUTPUT*4/3+4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw new Error('invalid_provider_output');
     const bytes = Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
     if (bytes.length > MAX_OUTPUT || !imageSignature(bytes,MIME[row.output_format])) throw new Error('invalid_provider_output');
+    // Image and text inputs have different rates. An incomplete receipt cannot settle the pilot.
+    const usage = imageUsage(result.usage);
     outputKey = `images/${row.user_id}/${row.id}/output.${row.output_format}`;
     await env.IMAGE_FILES.put(outputKey,bytes,{httpMetadata:{contentType:MIME[row.output_format]}});
-    // Persist measured token counts only; never provider error bodies, prompts in logs, or keys.
-    const usage = {};
-    for (const key of ['input_tokens','output_tokens','total_tokens']) if (Number.isSafeInteger(result.usage?.[key]) && result.usage[key]>=0) usage[key]=result.usage[key];
     const updated = await env.DB.prepare("UPDATE image_jobs SET status='completed', output_key=?, output_bytes=?, usage_json=?, updated_at=? WHERE id=? AND status='processing'")
       .bind(outputKey,bytes.length,JSON.stringify(usage),nowSeconds(),id).run();
     if (!updated.meta?.changes) {
