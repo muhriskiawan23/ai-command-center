@@ -350,6 +350,7 @@ function resetCoreTasks(){
   closeStudioEvidence();
   workspaceMemoryEnabled=false;resetWorkspaceMemory();
   coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;coreAutomationsEnabled=false;clearCoreAutomationSchedules();
+  $("coreAutomationSchedulePaused").hidden=true;
   $("sidebarTasks").disabled=true;$("sidebarTasks").title="Coming soon";$("sidebarTasksState").textContent="Coming soon";
   $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";$("coreTasksCoverage").textContent="";$("coreTasksCoverage").hidden=true;
   $("coreTasksRefresh").disabled=false;
@@ -367,6 +368,7 @@ async function refreshCoreTasksAvailability(){
     workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
     if(memoryOpen)void loadWorkspaceMemory();
     coreAutomationsEnabled=coreTasksEnabled&&config.coreAutomationsEnabled===true;
+    $("coreAutomationSchedulePaused").hidden=config.coreAutomationTickEnabled===true;
     $("sidebarTasks").disabled=!coreTasksEnabled;
     $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan":"Coming soon";
     $("sidebarTasksState").textContent=coreTasksEnabled?"Riwayat":"Coming soon";
@@ -666,19 +668,45 @@ async function openStudioEvidence(conversationId,responseId){
         finally{if(active())button.disabled=false;}
       });
       item.append(button);list.append(item);
+      return item;
     }
     if(data.reportAvailable===true)addReportDownload("/api/core/studio/research-report","Unduh laporan cakupan riset");
     if(data.reportStoreAvailable===true){
-      const item=document.createElement("li"),save=document.createElement("button");
-      save.type="button";save.textContent="Simpan laporan sebagai artifact";
+      const path="/api/core/studio/saved-report";
+      const item=document.createElement("li"),save=document.createElement("button"),retry=document.createElement("button"),reportStatus=document.createElement("p");
+      reportStatus.setAttribute("role","status");
+      reportStatus.setAttribute("aria-label","Status laporan tersimpan");
+      save.type="button";save.textContent="Simpan laporan ke workspace";save.hidden=true;
+      retry.type="button";retry.textContent="Periksa ulang status laporan";retry.hidden=true;
+      item.append(save,retry,reportStatus);list.append(item);
+      const download=addReportDownload(path,"Unduh laporan tersimpan");
+      download.hidden=true;
+      const requestReport=method=>fetch(API+path+"?"+params,{
+        method,credentials:"same-origin",cache:"no-store",
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
+      });
+      function showSaved(saved){
+        save.hidden=saved;save.disabled=false;download.hidden=!saved;
+        reportStatus.textContent=saved?"Laporan tersimpan di workspace.":"";
+      }
+      async function checkSaved(){
+        retry.hidden=true;reportStatus.textContent="Memeriksa laporan tersimpan…";
+        try{
+          const response=await requestReport("HEAD");
+          if(!active())return;
+          if(response.status===401){expireSession();return;}
+          if(response.status===200||response.status===404){showSaved(response.status===200);return;}
+          throw Error("report status unavailable");
+        }catch{
+          if(active()){reportStatus.textContent="Status laporan belum dapat diperiksa.";retry.hidden=false;}
+        }
+      }
+      retry.addEventListener("click",checkSaved);
       save.addEventListener("click",async()=>{
         if(!active()||save.disabled)return;
-        save.disabled=true;status.textContent="Menyimpan laporan…";
+        save.disabled=true;reportStatus.textContent="Menyimpan laporan…";
         try{
-          const response=await fetch(API+"/api/core/studio/saved-report?"+params,{
-            method:"POST",credentials:"same-origin",cache:"no-store",
-            signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])
-          });
+          const response=await requestReport("POST");
           if(!active())return;
           if(response.status===401){expireSession();return;}
           if(!response.ok)throw Error("save unconfirmed");
@@ -687,11 +715,14 @@ async function openStudioEvidence(conversationId,responseId){
           if(result?.version!==1||artifact?.version!==1||artifact.taskId!=="chat-report:"+responseId||
              !/^studio-report:[a-f0-9]{64}$/.test(artifact.artifactId)||!(/^[a-f0-9]{64}$/).test(artifact.digest)||
              !Number.isSafeInteger(artifact.bytes)||artifact.bytes<1||artifact.bytes>16384)throw Error("save unconfirmed");
-          save.textContent="Artifact tersimpan";status.textContent="Laporan tersimpan pada workspace.";
-        }catch{if(active()){status.textContent="Penyimpanan belum terkonfirmasi. Buka ulang panel untuk memeriksa laporan tersimpan.";}}
+          showSaved(true);
+        }catch{
+          if(active()){
+            save.hidden=true;reportStatus.textContent="Penyimpanan belum terkonfirmasi. Periksa status sebelum mencoba lagi.";retry.hidden=false;
+          }
+        }
       });
-      item.append(save);list.append(item);
-      addReportDownload("/api/core/studio/saved-report","Unduh artifact tersimpan");
+      void checkSaved();
     }
     if(data.inspectionAvailable===true){
       const item=document.createElement("li"),button=document.createElement("button");

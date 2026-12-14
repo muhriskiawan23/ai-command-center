@@ -1356,7 +1356,10 @@ async function handleAuthRoute(request, env, url) {
       ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
       ...(env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && { coreChatWorkspaceMemoryEnabled: true }),
-      ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && { coreAutomationsEnabled: true })
+      ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && {
+        coreAutomationsEnabled: true,
+        coreAutomationTickEnabled: env.BOR_CORE_AUTOMATION_TICK_ENABLED === "true"
+      })
     });
   }
   const authRateLimit = async (scope) => {

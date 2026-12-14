@@ -113,10 +113,11 @@ export async function startHarness({ port = 0, googleClientId = "test-client.app
       const requestController = new AbortController();
       req.on("aborted", () => requestController.abort());
       res.on("close", () => { if (!res.writableEnded) requestController.abort(); });
-      // Test-only TLS termination simulation for the Studio inspection route.
+      // Test-only TLS termination simulation for selected authenticated routes.
       // Preserve foreign/missing Origin and never alter production Worker code.
       const tlsPath=new URL(base+req.url).pathname;
-      const simulateTls = req.method === "POST" && ((studioInspectionHttps&&tlsPath==="/api/core/studio/chat-evidence")||(workspaceMemoryHttps&&tlsPath==="/api/core/workspace/memory"));
+      const studioWrite = studioInspectionHttps && ["/api/core/studio/chat-evidence", "/api/core/studio/saved-report"].includes(tlsPath);
+      const simulateTls = req.method === "POST" && (studioWrite || (workspaceMemoryHttps && tlsPath === "/api/core/workspace/memory"));
       const workerBase = simulateTls ? base.replace(/^http:/, "https:") : base;
       const workerHeaders = new Headers(req.headers);
       if (simulateTls && workerHeaders.get("Origin") === base) workerHeaders.set("Origin", workerBase);
