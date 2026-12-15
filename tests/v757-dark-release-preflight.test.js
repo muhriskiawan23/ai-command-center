@@ -358,3 +358,25 @@ test('post-upload parity denies resource, ordinary value, missing secret and run
  const a=fresh().version;assert.equal(verifyV757DarkCandidate(a,structuredClone(a)).bindingCount,62);
  for(const change of [x=>x.resources.bindings.find(b=>b.name==='BOR_CORE_RELEASE_CONFIG').text='changed',x=>x.resources.bindings.find(b=>b.name==='IMAGE_QUEUE').queue_name='wrong',x=>x.resources.bindings=x.resources.bindings.filter(b=>b.name!=='BOR_OPENAI_AGENTS_API_KEY'),x=>x.resources.script_runtime.assets.serve_directly=false]){const b=structuredClone(a);change(b);assert.throws(()=>verifyV757DarkCandidate(a,b),/parity failed/);}
 });
+
+
+test('actual baseline generates complete upload config without stale quota variables',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {buildV757DarkWranglerConfig}=await import('../scripts/build-v757-dark-wrangler-config.mjs');
+ const source=JSON.parse(readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8'));
+ const snapshot=fresh(),config=buildV757DarkWranglerConfig(source,snapshot);
+ assert.equal(Object.keys(config.vars).length,38);
+ assert.equal(config.secrets.required.length,17);
+ assert.equal(config.keep_vars,true);
+ assert.equal(config.vars.BOR_FREE_QUOTA_PROFILE,'free-quota-v1');
+ assert.equal(config.vars.BOR_IMAGES_ENABLED,'false');
+ assert.equal(config.vars.BOR_VOICE_ENABLED,'false');
+ for(const name of ['BOR_WEB_SEARCH_USER_DAILY_CALLS','VISION_DAILY_LIMIT_GUEST','VISION_DAILY_LIMIT_USER','VISION_DAILY_LIMIT_GLOBAL','DANA_COMMERCIAL_MODE','BOR_CREATIVE_VOICE_ENABLED','BOR_OPENAI_AGENTS_ENABLED'])assert.ok(!Object.hasOwn(config.vars,name));
+ assert.deepEqual(config.r2_buckets,[{binding:'IMAGE_FILES',bucket_name:'bor-ai-images'}]);
+ assert.deepEqual(config.queues,{producers:[{binding:'IMAGE_QUEUE',queue:'bor-ai-image-jobs'}]});
+ assert.deepEqual(config.compatibility_flags,['enable_request_signal','fetch_redirect_error']);
+ for(const k of ['routes','route','triggers','unsafe'])assert.ok(!Object.hasOwn(config,k));
+ assert.equal(config.assets.html_handling,'auto-trailing-slash');
+ assert.equal(config.assets.not_found_handling,'none');
+ assert.throws(()=>buildV757DarkWranglerConfig({...source,name:'other'},snapshot),/source mismatch/);
+});
