@@ -1,0 +1,45 @@
+name: BOR AI compact v2 native local proof (NO DEPLOY)
+on:
+  pull_request:
+    paths:
+      - 'tests/fixtures/probe-compact-v2-native.mjs'
+      - 'evaluation/hosted-app-free-tier-worker.mjs'
+      - 'src/core/compact-release-config.js'
+      - 'src/core/automation/**'
+      - '.github/workflows/bor-compact-v2-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bor-compact-v2-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --check tests/fixtures/probe-compact-v2-native.mjs
+      - run: npm ci --no-audit --no-fund
+      - name: Install pinned local Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/bor-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+      - name: Execute disposable Workerd and D1 proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node tests/fixtures/probe-compact-v2-native.mjs "$RUNNER_TEMP/bor-native/node_modules/wrangler/wrangler-dist/cli.js"
