@@ -1,0 +1,79 @@
+name: BOR AI isolated creative release verification
+on:
+  pull_request:
+    branches:
+      - release/v753-free-quota-profile
+      - main
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'tests/**'
+      - 'migrations/**'
+      - 'tools/**'
+      - '.github/workflows/creative-release-offline.yml'
+  push:
+    branches:
+      - release/v757-creative-runtime
+      - release/v757-integrated-dark
+permissions:
+  contents: read
+concurrency:
+  group: creative-offline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+  creative-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e -- tests/e2e/creative-voice.spec.js tests/e2e/image-jobs.spec.js tests/e2e/image-chat-reload.spec.js
+  release-bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Compile Worker without upload
+        env:
+          CI: 'true'
+          WRANGLER_SEND_METRICS: 'false'
+        run: npx --yes wrangler@4.172.1 deploy --dry-run --outdir .wrangler/creative-candidate --config wrangler.jsonc
+      - name: Record source and bundle checksums
+        run: |
+          git rev-parse HEAD > .wrangler/creative-candidate/source-commit.txt
+          (cd .wrangler/creative-candidate && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creative-worker-dry-run
+          path: .wrangler/creative-candidate/
+          include-hidden-files: true
+          retention-days: 3
+          if-no-files-found: error

@@ -33,6 +33,7 @@ test('review proposal requires explicit second click; cancel never confirms',asy
  });
  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();await openTasks(page);
  const panel=page.locator('#coreAutomationSchedulePanel'),status=page.locator('#coreAutomationScheduleStatus');
+ await expect(panel.getByText('Eksekusi otomatis belum aktif.',{exact:false})).toBeVisible();
  await panel.getByRole('button',{name:'Ajukan review harian 7 hari'}).click();
  await expect(status).toHaveText('Periksa proposal sebelum menyetujui.');
  await expect(panel).toContainText('Biaya inference US$0; tanpa tindakan eksternal.');

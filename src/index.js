@@ -64,6 +64,8 @@ import { GPT_OSS_MODEL_ID, mayUseGptOss, reserveGptOssCall, extractModelAnswer, 
 import { planFeedbackForm, generateFormsScript } from "./form-draft.js";
 import { COMMUNICATION_NOTICE, CAPABILITY_NOTICE, AGENTS } from "./prompts.js";
 import { voiceAdmissionStatus } from "./voice-admission.mjs";
+import { handleCreativeVoice } from './core/creative-voice-route.js';
+import { voiceFeatures } from './core/creative-voice-meter.js';
 import { json, sha256Hex } from "./http.js";
 import { handleBillingShadowAccountRequest } from "./billing-account-shadow.js";
 import { dailyLimit, usageDay, secondsUntilNextUtcDay, consumeUsage, refundUsage, limitResponse, enforceDailyLimits, DAILY_LIMIT_DEFAULTS, MULTI_AGENT_UNITS, multiAgentDailyLimit, multiAgentSubject, reserveMultiAgentUsage, reserveFairChatAttempt, fileQuotaSubject, fileDailyLimit } from "./daily-limits.js";
@@ -330,7 +332,8 @@ async function serveAsset(request, env) {
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  const allowMicrophone = ['/','/index.html'].includes(new URL(request.url).pathname) && voiceFeatures(env).transcribe;
+  headers.set("Permissions-Policy", allowMicrophone ? "camera=(), microphone=(self), geolocation=()" : "camera=(), microphone=(), geolocation=()");
 
   if (/^text\/html(?:;|$)/i.test(headers.get("Content-Type") || "")) {
     headers.set(
@@ -1356,7 +1359,10 @@ async function handleAuthRoute(request, env, url) {
       ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
       ...(env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && { coreChatWorkspaceMemoryEnabled: true }),
-      ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && { coreAutomationsEnabled: true })
+      ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && {
+        coreAutomationsEnabled: true,
+        coreAutomationTickEnabled: env.BOR_CORE_AUTOMATION_TICK_ENABLED === "true"
+      })
     });
   }
   const authRateLimit = async (scope) => {
@@ -1961,6 +1967,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     if (url.pathname === "/internal/exa-smoke") return handleExaOwnerSmoke(request, rawTextEnv, getSession);
     if (url.pathname === "/api/voice/admission/status") {
       return voiceAdmissionStatus(request, env, { getSession, json });
+    }
+    if (url.pathname.startsWith('/api/voice/creative/')) {
+      return handleCreativeVoice(request, env, { getSession, sameOrigin, readJsonRequest, readRequestBytesWithinLimit });
     }
     if (url.pathname === "/api/billing/account") {
       // Read-only readiness shadow. OFF unless separately enabled and a

@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {readManagedAgentJournalPin} from '../src/core/managed-agent-journal-pin.js';
+const scope={userId:'111111',workspaceId:'ws',taskId:'task',stepId:'step',runId:'run',operationKey:'a'.repeat(64),sessionId:'sess_fixture',kind:'agent'};
+function setup(t){
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
+ raw.exec('PRAGMA foreign_keys=ON; CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,PRIMARY KEY(user_id,workspace_id,id));');
+ for(const name of ['core-task-journal.sql','core-managed-agent-session-pins.sql'])raw.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
+ const db={prepare(sql){return {bind(...params){return {all:()=>({success:true,results:raw.prepare(sql).all(...params)})};}};},async batch(stmts){raw.exec('BEGIN');try{const rows=stmts.map(s=>s.all());raw.exec('COMMIT');return rows;}catch(e){raw.exec('ROLLBACK');throw e;}}};
+ const plan=[{id:'step',capability:'agent',action:'agent.managed_session',dependsOn:[]}];
+ raw.prepare('INSERT INTO core_tasks VALUES(?,?,?)').run(scope.userId,scope.workspaceId,scope.taskId);
+ raw.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run(scope.userId,scope.workspaceId,scope.taskId,JSON.stringify(plan),1);
+ const event={type:'start',taskId:scope.taskId,expectedRevision:0,stepId:scope.stepId,runId:scope.runId,admissionRef:scope.operationKey};
+ raw.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(scope.userId,scope.workspaceId,scope.taskId,1,'start-event',JSON.stringify(event));
+ const insert=(s=scope)=>raw.prepare('INSERT INTO core_managed_agent_session_pins VALUES(?,?,?,?,?,?,?,?,?)').run(s.userId,s.workspaceId,s.taskId,s.stepId,s.runId,1,s.operationKey,s.sessionId,s.kind);
+ return {raw,db,insert};
+}
+test('exact journal pin required, reauthenticates, and never proves settlement or authorizes execution',async t=>{
+ const {db,raw,insert}=setup(t);
+ const auth={authenticateOwner:async()=>scope.userId};
+ assert.equal(await readManagedAgentJournalPin(db,scope,auth),null);
+ for(const patch of [{operationKey:'b'.repeat(64)},{runId:'wrong'},{kind:'forge'},{userId:'222222'}])assert.throws(()=>insert({...scope,...patch}),/journal start mismatch/);
+ insert();
+ const proof=await readManagedAgentJournalPin(db,scope,auth);
+ assert.equal(proof.authorization,'not_granted');assert.equal(proof.settlementVerified,false);assert.equal(proof.revision,1);
+ assert.throws(()=>raw.exec("UPDATE core_managed_agent_session_pins SET provider_session_id='sess_other'"),/immutable/);
+ for(const patch of [{sessionId:'sess_other'},{operationKey:'b'.repeat(64)},{stepId:'wrong'},{kind:'forge'},{workspaceId:'other'},{userId:'222222'}])assert.equal(await readManagedAgentJournalPin(db,{...scope,...patch},auth),null);
+ let calls=0;
+ assert.equal(await readManagedAgentJournalPin(db,scope,{authenticateOwner:async()=>++calls===1?scope.userId:null}),null);
+ const stop={type:'cancel_requested',taskId:scope.taskId,expectedRevision:1};
+ raw.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(scope.userId,scope.workspaceId,scope.taskId,2,'cancel-event',JSON.stringify(stop));
+ raw.exec('UPDATE core_task_journals SET revision=2');
+ assert.equal((await readManagedAgentJournalPin(db,scope,auth)).stopping,true);
+ const finish={type:'finish',taskId:scope.taskId,expectedRevision:2,stepId:scope.stepId,runId:scope.runId,receiptRef:'fixture-receipt',outcome:'uncertain'};
+ raw.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(scope.userId,scope.workspaceId,scope.taskId,3,'finish-event',JSON.stringify(finish));
+ raw.exec('UPDATE core_task_journals SET revision=3');
+ assert.equal(await readManagedAgentJournalPin(db,scope,auth),null);
+});

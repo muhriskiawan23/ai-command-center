@@ -1,0 +1,818 @@
+{
+  "schema": [
+    {
+      "type": "index",
+      "name": "dana_review_meter_hold_invoice",
+      "sql": "CREATE INDEX dana_review_meter_hold_invoice ON dana_review_meter_hold(invoice_id)"
+    },
+    {
+      "type": "table",
+      "name": "bor_commercial_identity",
+      "sql": "CREATE TABLE bor_commercial_identity (\n id INTEGER PRIMARY KEY CHECK(id=1),\n service TEXT NOT NULL CHECK(service='bor-dana-commercial-v1'),\n schema_version INTEGER NOT NULL CHECK(schema_version=1)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_commercial_notice",
+      "sql": "CREATE TABLE dana_commercial_notice (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_invoice(invoice_id),\n merchant_id TEXT NOT NULL, client_id TEXT NOT NULL, attempt_id TEXT NOT NULL,\n provider_reference TEXT NOT NULL, amount_idr INTEGER NOT NULL,\n signed_sha256 TEXT NOT NULL CHECK(length(signed_sha256)=64 AND signed_sha256 NOT GLOB '*[^0-9a-f]*'),\n received_ms INTEGER NOT NULL,\n UNIQUE(merchant_id,attempt_id),UNIQUE(merchant_id,provider_reference)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_commercial_payment_proof",
+      "sql": "CREATE TABLE dana_commercial_payment_proof (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_production_review_candidate(invoice_id),\n notice_sha256 TEXT NOT NULL CHECK(length(notice_sha256)=64 AND notice_sha256 NOT GLOB '*[^0-9a-f]*'),\n query_sha256 TEXT NOT NULL CHECK(length(query_sha256)=64 AND query_sha256 NOT GLOB '*[^0-9a-f]*'),\n paid_ms INTEGER NOT NULL, verified_ms INTEGER NOT NULL CHECK(verified_ms>=paid_ms),\n origin TEXT NOT NULL CHECK(origin='dana-production-signed-notify-query')\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_commercial_term_replacement",
+      "sql": "CREATE TABLE dana_commercial_term_replacement (\n prior_invoice TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_grant(invoice_id),\n upgrade_invoice TEXT NOT NULL UNIQUE REFERENCES dana_review_grant(invoice_id),\n replaced_ms INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_commercial_upgrade_offers",
+      "sql": "CREATE TABLE dana_commercial_upgrade_offers (\n offer_id TEXT PRIMARY KEY NOT NULL, source_term TEXT NOT NULL REFERENCES dana_review_grant(invoice_id),\n owner_id TEXT NOT NULL, merchant_id TEXT NOT NULL, client_id TEXT NOT NULL,\n remaining_units INTEGER NOT NULL CHECK(remaining_units BETWEEN 0 AND 500000),\n amount_idr INTEGER NOT NULL CHECK(amount_idr BETWEEN 110346 AND 183727),\n price_micro_usd INTEGER NOT NULL CHECK(price_micro_usd BETWEEN 6000000 AND 9990000),\n quoted_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL CHECK(expires_ms-quoted_ms=120000)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_commercial_upgrade_orders",
+      "sql": "CREATE TABLE dana_commercial_upgrade_orders (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_invoice(invoice_id) DEFERRABLE INITIALLY DEFERRED,\n offer_id TEXT NOT NULL UNIQUE REFERENCES dana_commercial_upgrade_offers(offer_id),\n accepted_ms INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_ledger_receipt",
+      "sql": "CREATE TABLE dana_ledger_receipt (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_grant(invoice_id),\n owner_id TEXT NOT NULL, merchant_id TEXT NOT NULL, provider_reference TEXT NOT NULL,\n sku TEXT NOT NULL CHECK(sku IN ('basic','pro','topup')), amount_idr INTEGER NOT NULL CHECK(amount_idr>0),\n grant_units INTEGER NOT NULL CHECK(grant_units>0), settled_ms INTEGER NOT NULL,\n UNIQUE(merchant_id,provider_reference)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_ledger_reversal",
+      "sql": "CREATE TABLE dana_ledger_reversal (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_ledger_receipt(invoice_id),\n event_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL CHECK(kind IN ('refund','chargeback')),\n amount_idr INTEGER NOT NULL CHECK(amount_idr>0), reversed_ms INTEGER NOT NULL,\n debt_units INTEGER NOT NULL CHECK(debt_units>=0)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_production_review_candidate",
+      "sql": "CREATE TABLE dana_production_review_candidate (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_production_review_claim(invoice_id),\n merchant_id TEXT NOT NULL, attempt_id TEXT NOT NULL, provider_reference TEXT NOT NULL,\n evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)),\n CHECK(json_extract(evidence_json,'$.commercialEntitlement') IS 0),\n CHECK(json_extract(evidence_json,'$.authorization') IS 'not_granted'),\n CHECK(json_extract(evidence_json,'$.invoiceId') IS invoice_id),\n CHECK(json_extract(evidence_json,'$.merchantId') IS merchant_id),\n CHECK(json_extract(evidence_json,'$.attemptId') IS attempt_id),\n CHECK(json_extract(evidence_json,'$.providerReference') IS provider_reference)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_production_review_claim",
+      "sql": "CREATE TABLE dana_production_review_claim (\n merchant_id TEXT NOT NULL, attempt_id TEXT NOT NULL, provider_reference TEXT NOT NULL,\n invoice_id TEXT NOT NULL UNIQUE, amount_idr INTEGER NOT NULL CHECK(amount_idr>0),\n PRIMARY KEY(merchant_id,attempt_id), UNIQUE(merchant_id,provider_reference)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_callback_reference_lease",
+      "sql": "CREATE TABLE dana_review_callback_reference_lease (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_create_dispatch(invoice_id),\n attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 6),\n lease_until_ms INTEGER NOT NULL,\n next_ms INTEGER NOT NULL CHECK(next_ms>=lease_until_ms),\n token TEXT NOT NULL UNIQUE\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_create_dispatch",
+      "sql": "CREATE TABLE dana_review_create_dispatch (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_invoice(invoice_id),\n owner_id TEXT NOT NULL, merchant_id TEXT NOT NULL, client_id TEXT NOT NULL,\n external_id TEXT NOT NULL UNIQUE CHECK(length(external_id) BETWEEN 1 AND 36),\n request_sha256 TEXT NOT NULL CHECK(length(request_sha256)=64 AND request_sha256 NOT GLOB '*[^0-9a-f]*'),\n dispatched_ms INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_create_observation",
+      "sql": "CREATE TABLE dana_review_create_observation (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_create_dispatch(invoice_id),\n provider_reference TEXT NOT NULL, artifact_sha256 TEXT NOT NULL CHECK(length(artifact_sha256)=64 AND artifact_sha256 NOT GLOB '*[^0-9a-f]*'),\n observed_ms INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_create_recovery",
+      "sql": "CREATE TABLE dana_review_create_recovery (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_create_dispatch(invoice_id),\n provider_reference TEXT NOT NULL CHECK(length(provider_reference) BETWEEN 1 AND 64),\n original_external_id TEXT NOT NULL,\n observed_ms INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_create_tracked",
+      "sql": "CREATE TABLE dana_review_create_tracked (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_invoice(invoice_id)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_grant",
+      "sql": "CREATE TABLE dana_review_grant (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_settlement(invoice_id),\n owner_id TEXT NOT NULL, grant_units INTEGER NOT NULL CHECK(grant_units>0),\n starts_ms INTEGER NOT NULL, ends_ms INTEGER NOT NULL CHECK(ends_ms>starts_ms), settled_ms INTEGER NOT NULL CHECK(settled_ms>=0 AND starts_ms>=settled_ms)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_hold",
+      "sql": "CREATE TABLE dana_review_hold (invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_production_review_claim(invoice_id), reason TEXT NOT NULL CHECK(reason IN ('refund','dispute'))) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_invoice",
+      "sql": "CREATE TABLE dana_review_invoice (\n invoice_id TEXT PRIMARY KEY NOT NULL, owner_id TEXT NOT NULL, sku TEXT NOT NULL CHECK(sku IN ('basic','pro','topup')),\n attempt_id TEXT NOT NULL UNIQUE, merchant_id TEXT NOT NULL, client_id TEXT NOT NULL,\n mode TEXT NOT NULL CHECK(mode IN ('hosted','qris')), catalog_version TEXT NOT NULL,\n price_micro_usd INTEGER NOT NULL, amount_idr INTEGER NOT NULL, grant_units INTEGER NOT NULL, fx TEXT NOT NULL CHECK(fx='18391'),\n issued_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL CHECK(expires_ms-issued_ms=900000),\n provider_reference TEXT, store_id TEXT, CHECK((mode='hosted' AND store_id IS NULL) OR (mode='qris' AND store_id IS NOT NULL AND length(store_id) BETWEEN 1 AND 64 AND length(attempt_id)<=25)), UNIQUE(merchant_id,provider_reference),\n CHECK((catalog_version='official-20261209-v1' AND sku='basic' AND price_micro_usd=3990000 AND amount_idr=73381 AND grant_units=500000)\n  OR (catalog_version='official-20261209-v1' AND sku='pro' AND price_micro_usd=9990000 AND amount_idr=183727 AND grant_units=2000000)\n  OR (catalog_version='topup-500-20261212-candidate' AND sku='topup' AND price_micro_usd=4490000 AND amount_idr=82576 AND grant_units=500000)\n  OR (catalog_version='upgrade-pro-20261212-v1' AND sku='pro' AND price_micro_usd BETWEEN 6000000 AND 9990000 AND amount_idr BETWEEN 110346 AND 183727 AND grant_units=2000000))\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_meter_hold",
+      "sql": "CREATE TABLE dana_review_meter_hold (\n request_id TEXT PRIMARY KEY NOT NULL CHECK(length(request_id) BETWEEN 1 AND 128),\n invoice_id TEXT NOT NULL REFERENCES dana_review_grant(invoice_id),\n owner_id TEXT NOT NULL,\n provider TEXT NOT NULL, model TEXT NOT NULL, rate_version TEXT NOT NULL,\n modality TEXT NOT NULL CHECK(modality IN ('text','image','voice','embedding','tool','external')),\n quote_json TEXT NOT NULL CHECK(json_valid(quote_json)),\n max_units INTEGER NOT NULL CHECK(max_units BETWEEN 1 AND 2000000),\n held_ms INTEGER NOT NULL CHECK(held_ms>=0)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_meter_outcome",
+      "sql": "CREATE TABLE dana_review_meter_outcome (\n request_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_meter_hold(request_id),\n invoice_id TEXT NOT NULL REFERENCES dana_review_grant(invoice_id), owner_id TEXT NOT NULL,\n provider TEXT NOT NULL, receipt_id TEXT NOT NULL CHECK(length(receipt_id) BETWEEN 1 AND 128),\n kind TEXT NOT NULL CHECK(kind IN ('measured','verified_no_charge')),\n units INTEGER NOT NULL CHECK((kind='measured' AND units>0) OR (kind='verified_no_charge' AND units=0)),\n final_ms INTEGER NOT NULL CHECK(final_ms>=0),\n UNIQUE(provider,receipt_id)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_recovery",
+      "sql": "CREATE TABLE dana_review_recovery (invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_production_review_claim(invoice_id),attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 6),lease_until_ms INTEGER NOT NULL,next_ms INTEGER NOT NULL CHECK(next_ms>=lease_until_ms),token TEXT NOT NULL) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_settlement",
+      "sql": "CREATE TABLE dana_review_settlement (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_production_review_candidate(invoice_id),\n merchant_id TEXT NOT NULL, provider_reference TEXT NOT NULL, owner_id TEXT NOT NULL, sku TEXT NOT NULL,\n UNIQUE(merchant_id,provider_reference)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_unpaid_closure",
+      "sql": "CREATE TABLE dana_review_unpaid_closure (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_invoice(invoice_id),\n merchant_id TEXT NOT NULL, client_id TEXT NOT NULL, attempt_id TEXT NOT NULL,\n provider_reference TEXT NOT NULL, amount_idr INTEGER NOT NULL,\n evidence_id TEXT NOT NULL UNIQUE, verified_ms INTEGER NOT NULL,\n CHECK(length(evidence_id) BETWEEN 1 AND 128), CHECK(amount_idr>0)\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_unsent_closure",
+      "sql": "CREATE TABLE dana_review_unsent_closure (\n invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES dana_review_create_tracked(invoice_id),\n owner_id TEXT NOT NULL, merchant_id TEXT NOT NULL, client_id TEXT NOT NULL, closed_ms INTEGER NOT NULL\n) STRICT"
+    },
+    {
+      "type": "table",
+      "name": "dana_review_usage",
+      "sql": "CREATE TABLE dana_review_usage (\n request_id TEXT PRIMARY KEY NOT NULL,\n invoice_id TEXT NOT NULL REFERENCES dana_review_grant(invoice_id),\n owner_id TEXT NOT NULL,\n units INTEGER NOT NULL CHECK(units>0),\n used_ms INTEGER NOT NULL CHECK(used_ms>=0)\n) STRICT"
+    },
+    {
+      "type": "trigger",
+      "name": "bor_commercial_identity_no_delete",
+      "sql": "CREATE TRIGGER bor_commercial_identity_no_delete BEFORE DELETE ON bor_commercial_identity BEGIN SELECT RAISE(ABORT,'immutable commercial identity'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "bor_commercial_identity_no_replace",
+      "sql": "CREATE TRIGGER bor_commercial_identity_no_replace BEFORE INSERT ON bor_commercial_identity WHEN EXISTS(SELECT 1 FROM bor_commercial_identity) BEGIN SELECT RAISE(ABORT,'immutable commercial identity'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "bor_commercial_identity_no_update",
+      "sql": "CREATE TRIGGER bor_commercial_identity_no_update BEFORE UPDATE ON bor_commercial_identity BEGIN SELECT RAISE(ABORT,'immutable commercial identity'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_callback_reference_lease_insert_guard",
+      "sql": "CREATE TRIGGER dana_callback_reference_lease_insert_guard BEFORE INSERT ON dana_review_callback_reference_lease BEGIN\n SELECT CASE WHEN NEW.attempts<>1 OR EXISTS(SELECT 1 FROM dana_review_callback_reference_lease WHERE invoice_id=NEW.invoice_id)\n OR NOT EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_create_dispatch d ON d.invoice_id=i.invoice_id WHERE i.invoice_id=NEW.invoice_id AND i.provider_reference IS NULL)\n THEN RAISE(ABORT,'invalid reference recovery lease') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_callback_reference_lease_no_delete",
+      "sql": "CREATE TRIGGER dana_callback_reference_lease_no_delete BEFORE DELETE ON dana_review_callback_reference_lease BEGIN SELECT RAISE(ABORT,'retained reference recovery lease'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_callback_reference_lease_update_guard",
+      "sql": "CREATE TRIGGER dana_callback_reference_lease_update_guard BEFORE UPDATE ON dana_review_callback_reference_lease BEGIN\n SELECT CASE WHEN NEW.invoice_id<>OLD.invoice_id OR NEW.attempts<>OLD.attempts+1 OR NEW.lease_until_ms<OLD.next_ms+60000 OR NEW.next_ms<NEW.lease_until_ms OR NEW.token=OLD.token\n THEN RAISE(ABORT,'invalid reference recovery retry') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_closed_conflict_grant_fence",
+      "sql": "CREATE TRIGGER dana_closed_conflict_grant_fence BEFORE INSERT ON dana_review_grant WHEN EXISTS(\n SELECT 1 FROM dana_review_invoice i JOIN dana_review_unpaid_closure x ON x.invoice_id=i.invoice_id JOIN dana_production_review_claim c ON c.invoice_id=i.invoice_id WHERE i.owner_id=NEW.owner_id\n) BEGIN SELECT RAISE(ABORT,'closed invoice conflict'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_closed_conflict_usage_fence",
+      "sql": "CREATE TRIGGER dana_closed_conflict_usage_fence BEFORE INSERT ON dana_review_usage WHEN EXISTS(\n SELECT 1 FROM dana_review_invoice i JOIN dana_review_unpaid_closure x ON x.invoice_id=i.invoice_id JOIN dana_production_review_claim c ON c.invoice_id=i.invoice_id WHERE i.owner_id=NEW.owner_id\n) BEGIN SELECT RAISE(ABORT,'closed invoice conflict'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_closed_invoice_candidate_fence",
+      "sql": "CREATE TRIGGER dana_closed_invoice_candidate_fence BEFORE INSERT ON dana_production_review_candidate WHEN EXISTS(SELECT 1 FROM dana_review_unpaid_closure WHERE invoice_id=NEW.invoice_id OR (merchant_id=NEW.merchant_id AND (attempt_id=NEW.attempt_id OR provider_reference=NEW.provider_reference))) BEGIN SELECT RAISE(ABORT,'closed invoice conflict'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_closed_invoice_settlement_fence",
+      "sql": "CREATE TRIGGER dana_closed_invoice_settlement_fence BEFORE INSERT ON dana_review_settlement WHEN EXISTS(SELECT 1 FROM dana_review_unpaid_closure WHERE invoice_id=NEW.invoice_id OR (merchant_id=NEW.merchant_id AND provider_reference=NEW.provider_reference)) BEGIN SELECT RAISE(ABORT,'closed invoice conflict'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_claim_fence",
+      "sql": "CREATE TRIGGER dana_commercial_claim_fence BEFORE INSERT ON dana_production_review_claim BEGIN\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_commercial_notice n WHERE n.invoice_id=NEW.invoice_id AND n.merchant_id=NEW.merchant_id AND n.attempt_id=NEW.attempt_id AND n.provider_reference=NEW.provider_reference AND n.amount_idr=NEW.amount_idr) THEN RAISE(ABORT,'authenticated production notice required') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_grant_fence",
+      "sql": "CREATE TRIGGER dana_commercial_grant_fence BEFORE INSERT ON dana_review_grant BEGIN\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_commercial_payment_proof p WHERE p.invoice_id=NEW.invoice_id AND p.verified_ms<=NEW.settled_ms) THEN RAISE(ABORT,'commercial grant proof required') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_notice_guard",
+      "sql": "CREATE TRIGGER dana_commercial_notice_guard BEFORE INSERT ON dana_commercial_notice BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_commercial_notice WHERE invoice_id=NEW.invoice_id OR (merchant_id=NEW.merchant_id AND (attempt_id=NEW.attempt_id OR provider_reference=NEW.provider_reference)))\n OR NOT EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_create_dispatch d ON d.invoice_id=i.invoice_id JOIN dana_review_create_tracked t ON t.invoice_id=i.invoice_id\n WHERE i.invoice_id=NEW.invoice_id AND i.merchant_id=NEW.merchant_id AND i.client_id=NEW.client_id AND i.attempt_id=NEW.attempt_id AND i.provider_reference=NEW.provider_reference AND i.amount_idr=NEW.amount_idr AND NEW.received_ms>=d.dispatched_ms\n AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure x WHERE x.invoice_id=i.invoice_id))\n THEN RAISE(ABORT,'commercial notice scope mismatch') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_notice_no_delete",
+      "sql": "CREATE TRIGGER dana_commercial_notice_no_delete BEFORE DELETE ON dana_commercial_notice BEGIN SELECT RAISE(ABORT,'immutable commercial notice'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_notice_no_update",
+      "sql": "CREATE TRIGGER dana_commercial_notice_no_update BEFORE UPDATE ON dana_commercial_notice BEGIN SELECT RAISE(ABORT,'immutable commercial notice'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_proof_guard",
+      "sql": "CREATE TRIGGER dana_commercial_proof_guard BEFORE INSERT ON dana_commercial_payment_proof BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_commercial_payment_proof WHERE invoice_id=NEW.invoice_id)\n OR NOT EXISTS(SELECT 1 FROM dana_commercial_notice n JOIN dana_production_review_candidate c ON c.invoice_id=n.invoice_id JOIN dana_review_invoice i ON i.invoice_id=n.invoice_id\n WHERE n.invoice_id=NEW.invoice_id AND n.signed_sha256=NEW.notice_sha256 AND n.merchant_id=c.merchant_id AND n.attempt_id=c.attempt_id AND n.provider_reference=c.provider_reference\n AND json_extract(c.evidence_json,'$.paidAtMs')=NEW.paid_ms AND json_extract(c.evidence_json,'$.amountIdr')=n.amount_idr\n AND json_extract(c.evidence_json,'$.ownerId')=i.owner_id AND json_extract(c.evidence_json,'$.clientId')=n.client_id AND NEW.verified_ms>=n.received_ms\n AND NOT EXISTS(SELECT 1 FROM dana_review_hold h WHERE h.invoice_id=n.invoice_id)\n AND NOT EXISTS(SELECT 1 FROM dana_review_unpaid_closure x WHERE x.invoice_id=n.invoice_id))\n THEN RAISE(ABORT,'authoritative commercial proof required') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_proof_no_delete",
+      "sql": "CREATE TRIGGER dana_commercial_proof_no_delete BEFORE DELETE ON dana_commercial_payment_proof BEGIN SELECT RAISE(ABORT,'immutable commercial proof'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_proof_no_update",
+      "sql": "CREATE TRIGGER dana_commercial_proof_no_update BEFORE UPDATE ON dana_commercial_payment_proof BEGIN SELECT RAISE(ABORT,'immutable commercial proof'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_commercial_settlement_fence",
+      "sql": "CREATE TRIGGER dana_commercial_settlement_fence BEFORE INSERT ON dana_review_settlement BEGIN\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_commercial_payment_proof p WHERE p.invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'commercial settlement proof required') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_grant_guard",
+      "sql": "CREATE TRIGGER dana_grant_guard BEFORE INSERT ON dana_review_grant\nBEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_hold WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'refund hold') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.settled_ms) THEN RAISE(ABORT,'prior refund hold') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM bor_commercial_subscription_terms o JOIN dana_review_settlement n ON n.invoice_id=NEW.invoice_id WHERE o.user_id=NEW.owner_id AND o.ends_ms>NEW.settled_ms AND o.sku='basic' AND n.sku='pro')\n  AND NOT EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'cross plan') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'already granted') END;\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.owner_id=NEW.owner_id AND NEW.grant_units=CASE s.sku WHEN 'basic' THEN 500000 WHEN 'pro' THEN 2000000 WHEN 'topup' THEN 500000 END) THEN RAISE(ABORT,'grant mismatch') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.sku='topup')\n  AND (NEW.starts_ms<>NEW.settled_ms OR NEW.ends_ms-NEW.starts_ms<>31536000000) THEN RAISE(ABORT,'bad topup period') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id AND s.sku IN ('basic','pro'))\n  AND (NEW.ends_ms-NEW.starts_ms<>2592000000 OR NEW.starts_ms<>max(NEW.settled_ms,COALESCE((SELECT max(t.ends_ms) FROM bor_commercial_subscription_terms t WHERE t.user_id=NEW.owner_id AND NOT EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id WHERE o.invoice_id=NEW.invoice_id AND q.source_term=t.order_id)),0))) THEN RAISE(ABORT,'bad period') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_grant_no_delete",
+      "sql": "CREATE TRIGGER dana_grant_no_delete BEFORE DELETE ON dana_review_grant BEGIN SELECT RAISE(ABORT,'immutable grant'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_grant_no_update",
+      "sql": "CREATE TRIGGER dana_grant_no_update BEFORE UPDATE ON dana_review_grant BEGIN SELECT RAISE(ABORT,'immutable grant'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_hold_no_delete",
+      "sql": "CREATE TRIGGER dana_hold_no_delete BEFORE DELETE ON dana_review_hold BEGIN SELECT RAISE(ABORT,'immutable hold'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_hold_no_replace",
+      "sql": "CREATE TRIGGER dana_hold_no_replace BEFORE INSERT ON dana_review_hold WHEN EXISTS(SELECT 1 FROM dana_review_hold WHERE invoice_id=NEW.invoice_id) BEGIN SELECT RAISE(ABORT,'immutable hold'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_hold_no_update",
+      "sql": "CREATE TRIGGER dana_hold_no_update BEFORE UPDATE ON dana_review_hold BEGIN SELECT RAISE(ABORT,'immutable hold'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_invoice_bind_guard",
+      "sql": "CREATE TRIGGER dana_invoice_bind_guard BEFORE UPDATE ON dana_review_invoice WHEN OLD.provider_reference IS NOT NULL OR NEW.provider_reference IS NULL OR NEW.invoice_id IS NOT OLD.invoice_id OR NEW.owner_id IS NOT OLD.owner_id OR NEW.sku IS NOT OLD.sku OR NEW.attempt_id IS NOT OLD.attempt_id OR NEW.merchant_id IS NOT OLD.merchant_id OR NEW.client_id IS NOT OLD.client_id OR NEW.mode IS NOT OLD.mode OR NEW.store_id IS NOT OLD.store_id OR NEW.catalog_version IS NOT OLD.catalog_version OR NEW.price_micro_usd IS NOT OLD.price_micro_usd OR NEW.amount_idr IS NOT OLD.amount_idr OR NEW.grant_units IS NOT OLD.grant_units OR NEW.fx IS NOT OLD.fx OR NEW.issued_ms IS NOT OLD.issued_ms OR NEW.expires_ms IS NOT OLD.expires_ms BEGIN SELECT RAISE(ABORT,'immutable invoice'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_invoice_insert_guard",
+      "sql": "CREATE TRIGGER dana_invoice_insert_guard BEFORE INSERT ON dana_review_invoice BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id OR attempt_id=NEW.attempt_id) THEN RAISE(ABORT,'duplicate invoice') END;\n SELECT CASE WHEN NEW.provider_reference IS NOT NULL THEN RAISE(ABORT,'bind after create') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_invoice i WHERE i.owner_id=NEW.owner_id AND NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=i.invoice_id) AND NOT EXISTS(SELECT 1 FROM dana_review_unpaid_closure x WHERE x.invoice_id=i.invoice_id) AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure x WHERE x.invoice_id=i.invoice_id)) THEN RAISE(ABORT,'unresolved order') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_unpaid_closure x ON x.invoice_id=i.invoice_id JOIN dana_production_review_claim c ON c.invoice_id=i.invoice_id WHERE i.owner_id=NEW.owner_id) THEN RAISE(ABORT,'closed invoice conflict') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.issued_ms) THEN RAISE(ABORT,'prior refund hold') END;\n SELECT CASE WHEN NEW.catalog_version<>'upgrade-pro-20261212-v1' AND EXISTS(SELECT 1 FROM bor_commercial_subscription_terms s WHERE s.user_id=NEW.owner_id AND s.ends_ms>NEW.issued_ms AND s.sku='basic' AND NEW.sku='pro') THEN RAISE(ABORT,'cross plan') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_invoice_no_delete",
+      "sql": "CREATE TRIGGER dana_invoice_no_delete BEFORE DELETE ON dana_review_invoice BEGIN SELECT RAISE(ABORT,'immutable invoice'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_grant_clock",
+      "sql": "CREATE TRIGGER dana_ledger_grant_clock BEFORE INSERT ON dana_review_grant BEGIN\n SELECT CASE WHEN NEW.settled_ms<(SELECT json_extract(evidence_json,'$.paidAtMs') FROM dana_production_review_candidate WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'settlement before payment') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_invoice_fence",
+      "sql": "CREATE TRIGGER dana_ledger_invoice_fence BEFORE INSERT ON dana_review_settlement BEGIN\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_production_review_candidate c ON c.invoice_id=i.invoice_id JOIN dana_production_review_claim k ON k.invoice_id=i.invoice_id WHERE i.invoice_id=NEW.invoice_id AND i.owner_id=NEW.owner_id AND i.sku=NEW.sku AND i.merchant_id=NEW.merchant_id AND i.provider_reference=NEW.provider_reference AND k.merchant_id=i.merchant_id AND k.attempt_id=i.attempt_id AND k.provider_reference=i.provider_reference AND k.amount_idr=i.amount_idr AND c.attempt_id=i.attempt_id AND c.merchant_id=i.merchant_id AND c.provider_reference=i.provider_reference AND json_extract(c.evidence_json,'$.clientId') IS i.client_id AND json_extract(c.evidence_json,'$.mode') IS i.mode AND json_extract(c.evidence_json,'$.catalogVersion') IS i.catalog_version AND json_extract(c.evidence_json,'$.issuedMs') IS i.issued_ms AND json_extract(c.evidence_json,'$.expiresMs') IS i.expires_ms AND json_type(c.evidence_json,'$.paidAtMs')='integer' AND json_extract(c.evidence_json,'$.paidAtMs')>=i.issued_ms AND json_extract(c.evidence_json,'$.paidAtMs')<i.expires_ms) THEN RAISE(ABORT,'invoice evidence mismatch') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_receipt_apply",
+      "sql": "CREATE TRIGGER dana_ledger_receipt_apply AFTER INSERT ON dana_review_grant BEGIN\n INSERT INTO dana_ledger_receipt SELECT NEW.invoice_id,NEW.owner_id,s.merchant_id,s.provider_reference,s.sku,i.amount_idr,NEW.grant_units,NEW.settled_ms FROM dana_review_settlement s JOIN dana_review_invoice i ON i.invoice_id=s.invoice_id WHERE s.invoice_id=NEW.invoice_id;\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_ledger_receipt WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'missing receipt') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_receipt_guard",
+      "sql": "CREATE TRIGGER dana_ledger_receipt_guard BEFORE INSERT ON dana_ledger_receipt BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_ledger_receipt WHERE invoice_id=NEW.invoice_id OR (merchant_id=NEW.merchant_id AND provider_reference=NEW.provider_reference)) OR NOT EXISTS(\n SELECT 1 FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id JOIN dana_review_invoice i ON i.invoice_id=g.invoice_id\n WHERE g.invoice_id=NEW.invoice_id AND g.owner_id=NEW.owner_id AND s.owner_id=g.owner_id AND i.owner_id=g.owner_id AND s.merchant_id=NEW.merchant_id AND s.provider_reference=NEW.provider_reference AND s.sku=NEW.sku AND i.sku=s.sku AND i.amount_idr=NEW.amount_idr AND i.grant_units=NEW.grant_units AND g.grant_units=NEW.grant_units AND g.settled_ms=NEW.settled_ms\n ) THEN RAISE(ABORT,'receipt mismatch') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_receipt_no_delete",
+      "sql": "CREATE TRIGGER dana_ledger_receipt_no_delete BEFORE DELETE ON dana_ledger_receipt BEGIN SELECT RAISE(ABORT,'immutable receipt'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_receipt_no_update",
+      "sql": "CREATE TRIGGER dana_ledger_receipt_no_update BEFORE UPDATE ON dana_ledger_receipt BEGIN SELECT RAISE(ABORT,'immutable receipt'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_reversal_apply",
+      "sql": "CREATE TRIGGER dana_ledger_reversal_apply AFTER INSERT ON dana_ledger_reversal BEGIN\n INSERT INTO dana_review_hold(invoice_id,reason) SELECT NEW.invoice_id,CASE NEW.kind WHEN 'refund' THEN 'refund' ELSE 'dispute' END WHERE NOT EXISTS(SELECT 1 FROM dana_review_hold WHERE invoice_id=NEW.invoice_id);\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_hold WHERE invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'missing reversal hold') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_reversal_guard",
+      "sql": "CREATE TRIGGER dana_ledger_reversal_guard BEFORE INSERT ON dana_ledger_reversal BEGIN\n SELECT CASE WHEN length(NEW.event_id)<1 OR length(NEW.event_id)>128 OR EXISTS(SELECT 1 FROM dana_ledger_reversal WHERE invoice_id=NEW.invoice_id OR event_id=NEW.event_id) OR NOT EXISTS(\n SELECT 1 FROM dana_ledger_receipt r WHERE r.invoice_id=NEW.invoice_id AND r.amount_idr=NEW.amount_idr AND NEW.reversed_ms>=r.settled_ms AND NEW.reversed_ms>=COALESCE((SELECT max(used_ms) FROM dana_review_usage WHERE invoice_id=r.invoice_id),0) AND NEW.debt_units=COALESCE((SELECT sum(units) FROM dana_review_usage WHERE invoice_id=r.invoice_id),0) AND NEW.debt_units<=r.grant_units\n ) THEN RAISE(ABORT,'reversal mismatch') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_reversal_no_delete",
+      "sql": "CREATE TRIGGER dana_ledger_reversal_no_delete BEFORE DELETE ON dana_ledger_reversal BEGIN SELECT RAISE(ABORT,'immutable reversal'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_reversal_no_update",
+      "sql": "CREATE TRIGGER dana_ledger_reversal_no_update BEFORE UPDATE ON dana_ledger_reversal BEGIN SELECT RAISE(ABORT,'immutable reversal'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_reversed_owner_grant",
+      "sql": "CREATE TRIGGER dana_ledger_reversed_owner_grant BEFORE INSERT ON dana_review_grant WHEN EXISTS(\n SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=NEW.owner_id\n) BEGIN SELECT RAISE(ABORT,'owner reversal review'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_reversed_owner_invoice",
+      "sql": "CREATE TRIGGER dana_ledger_reversed_owner_invoice BEFORE INSERT ON dana_review_invoice WHEN EXISTS(\n SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=NEW.owner_id\n) BEGIN SELECT RAISE(ABORT,'owner reversal review'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_ledger_reversed_owner_usage",
+      "sql": "CREATE TRIGGER dana_ledger_reversed_owner_usage BEFORE INSERT ON dana_review_usage WHEN EXISTS(\n SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=NEW.owner_id\n) BEGIN SELECT RAISE(ABORT,'owner reversal review'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_hold_guard",
+      "sql": "CREATE TRIGGER dana_meter_hold_guard BEFORE INSERT ON dana_review_meter_hold BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_meter_hold WHERE request_id=NEW.request_id)\n OR EXISTS(SELECT 1 FROM dana_review_usage WHERE request_id=NEW.request_id)\n OR NOT EXISTS(SELECT 1 FROM dana_review_meter_balance b JOIN dana_ledger_receipt r ON r.invoice_id=b.invoice_id AND r.owner_id=b.owner_id WHERE b.invoice_id=NEW.invoice_id AND b.owner_id=NEW.owner_id AND NEW.held_ms>=b.starts_ms AND NEW.held_ms<b.ends_ms AND NEW.max_units<=b.grant_units-b.spent_units-b.held_units)\n OR EXISTS(SELECT 1 FROM dana_review_grant g JOIN dana_review_hold h ON h.invoice_id=g.invoice_id WHERE g.owner_id=NEW.owner_id AND g.ends_ms>NEW.held_ms)\n OR EXISTS(SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=NEW.owner_id)\n OR EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_unpaid_closure x ON x.invoice_id=i.invoice_id JOIN dana_production_review_claim k ON k.invoice_id=i.invoice_id WHERE i.owner_id=NEW.owner_id)\n OR EXISTS(SELECT 1 FROM dana_commercial_term_replacement r WHERE r.prior_invoice=NEW.invoice_id)\n OR EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id\n    WHERE q.source_term=NEW.invoice_id\n    AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure c WHERE c.invoice_id=o.invoice_id)\n    AND NOT EXISTS(SELECT 1 FROM dana_review_unpaid_closure c WHERE c.invoice_id=o.invoice_id))\n OR EXISTS(SELECT 1 FROM dana_review_meter_hold h LEFT JOIN dana_review_meter_outcome o ON o.request_id=h.request_id WHERE h.invoice_id=NEW.invoice_id AND (h.held_ms>NEW.held_ms OR o.final_ms>NEW.held_ms))\n THEN RAISE(ABORT,'meter hold not eligible') END;\n SELECT CASE WHEN json_extract(NEW.quote_json,'$.provider') IS NOT NEW.provider OR json_extract(NEW.quote_json,'$.model') IS NOT NEW.model OR json_extract(NEW.quote_json,'$.version') IS NOT NEW.rate_version OR json_extract(NEW.quote_json,'$.modality') IS NOT NEW.modality OR json_extract(NEW.quote_json,'$.maxUnitsCost') IS NOT NEW.max_units THEN RAISE(ABORT,'meter quote mismatch') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_hold_no_delete",
+      "sql": "CREATE TRIGGER dana_meter_hold_no_delete BEFORE DELETE ON dana_review_meter_hold BEGIN SELECT RAISE(ABORT,'immutable meter hold'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_hold_no_update",
+      "sql": "CREATE TRIGGER dana_meter_hold_no_update BEFORE UPDATE ON dana_review_meter_hold BEGIN SELECT RAISE(ABORT,'immutable meter hold'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_outcome_apply",
+      "sql": "CREATE TRIGGER dana_meter_outcome_apply AFTER INSERT ON dana_review_meter_outcome WHEN NEW.kind='measured' BEGIN\n INSERT INTO dana_review_usage(request_id,invoice_id,owner_id,units,used_ms) VALUES(NEW.request_id,NEW.invoice_id,NEW.owner_id,NEW.units,NEW.final_ms);\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_usage WHERE request_id=NEW.request_id AND invoice_id=NEW.invoice_id AND owner_id=NEW.owner_id AND units=NEW.units AND used_ms=NEW.final_ms) THEN RAISE(ABORT,'meter debit missing') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_outcome_guard",
+      "sql": "CREATE TRIGGER dana_meter_outcome_guard BEFORE INSERT ON dana_review_meter_outcome BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_meter_outcome WHERE request_id=NEW.request_id OR (provider=NEW.provider AND receipt_id=NEW.receipt_id))\n OR NOT EXISTS(SELECT 1 FROM dana_review_meter_hold h WHERE h.request_id=NEW.request_id AND h.invoice_id=NEW.invoice_id AND h.owner_id=NEW.owner_id AND h.provider=NEW.provider AND NEW.units<=h.max_units AND NEW.final_ms>=h.held_ms)\n THEN RAISE(ABORT,'meter outcome not eligible') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_outcome_no_delete",
+      "sql": "CREATE TRIGGER dana_meter_outcome_no_delete BEFORE DELETE ON dana_review_meter_outcome BEGIN SELECT RAISE(ABORT,'immutable meter outcome'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_outcome_no_update",
+      "sql": "CREATE TRIGGER dana_meter_outcome_no_update BEFORE UPDATE ON dana_review_meter_outcome BEGIN SELECT RAISE(ABORT,'immutable meter outcome'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_meter_usage_fence",
+      "sql": "CREATE TRIGGER dana_meter_usage_fence BEFORE INSERT ON dana_review_usage BEGIN\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_meter_outcome o JOIN dana_review_meter_hold h ON h.request_id=o.request_id WHERE o.request_id=NEW.request_id AND o.kind='measured' AND o.invoice_id=NEW.invoice_id AND o.owner_id=NEW.owner_id AND o.units=NEW.units AND o.final_ms=NEW.used_ms AND h.max_units>=NEW.units) THEN RAISE(ABORT,'meter outcome required') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_candidate_guard",
+      "sql": "CREATE TRIGGER dana_review_candidate_guard BEFORE INSERT ON dana_production_review_candidate\nBEGIN\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_production_review_claim c WHERE c.invoice_id=NEW.invoice_id AND c.merchant_id=NEW.merchant_id AND c.attempt_id=NEW.attempt_id AND c.provider_reference=NEW.provider_reference AND c.amount_idr=json_extract(NEW.evidence_json,'$.amountIdr')) THEN RAISE(ABORT,'claim mismatch') END;\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_production_review_candidate c WHERE c.invoice_id=NEW.invoice_id) THEN RAISE(ABORT,'candidate already exists') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_candidate_no_delete",
+      "sql": "CREATE TRIGGER dana_review_candidate_no_delete BEFORE DELETE ON dana_production_review_candidate BEGIN SELECT RAISE(ABORT,'immutable evidence'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_candidate_no_update",
+      "sql": "CREATE TRIGGER dana_review_candidate_no_update BEFORE UPDATE ON dana_production_review_candidate BEGIN SELECT RAISE(ABORT,'immutable evidence'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_claim_insert_guard",
+      "sql": "CREATE TRIGGER dana_review_claim_insert_guard BEFORE INSERT ON dana_production_review_claim\nWHEN EXISTS(SELECT 1 FROM dana_production_review_claim c WHERE c.invoice_id=NEW.invoice_id OR (c.merchant_id=NEW.merchant_id AND (c.attempt_id=NEW.attempt_id OR c.provider_reference=NEW.provider_reference)))\nBEGIN SELECT RAISE(IGNORE); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_claim_no_delete",
+      "sql": "CREATE TRIGGER dana_review_claim_no_delete BEFORE DELETE ON dana_production_review_claim BEGIN SELECT RAISE(ABORT,'immutable claim'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_claim_no_update",
+      "sql": "CREATE TRIGGER dana_review_claim_no_update BEFORE UPDATE ON dana_production_review_claim BEGIN SELECT RAISE(ABORT,'immutable claim'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_bind_fence",
+      "sql": "CREATE TRIGGER dana_review_create_bind_fence BEFORE UPDATE ON dana_review_invoice WHEN NEW.provider_reference IS NOT NULL BEGIN\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_create_observation o JOIN dana_review_create_dispatch d ON d.invoice_id=o.invoice_id WHERE o.invoice_id=NEW.invoice_id AND o.provider_reference=NEW.provider_reference AND d.owner_id=NEW.owner_id AND d.merchant_id=NEW.merchant_id AND d.client_id=NEW.client_id) AND NOT EXISTS(SELECT 1 FROM dana_review_create_recovery r JOIN dana_review_create_dispatch d ON d.invoice_id=r.invoice_id WHERE r.invoice_id=NEW.invoice_id AND r.provider_reference=NEW.provider_reference AND d.owner_id=NEW.owner_id AND d.merchant_id=NEW.merchant_id AND d.client_id=NEW.client_id) THEN RAISE(ABORT,'create observation required') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_dispatch_guard",
+      "sql": "CREATE TRIGGER dana_review_create_dispatch_guard BEFORE INSERT ON dana_review_create_dispatch BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_create_dispatch WHERE invoice_id=NEW.invoice_id OR external_id=NEW.external_id)\n OR NOT EXISTS(SELECT 1 FROM dana_review_invoice i WHERE i.invoice_id=NEW.invoice_id AND i.owner_id=NEW.owner_id AND i.merchant_id=NEW.merchant_id AND i.client_id=NEW.client_id AND i.provider_reference IS NULL AND NEW.dispatched_ms>=i.issued_ms AND NEW.dispatched_ms<i.expires_ms AND NEW.dispatched_ms/1000<i.expires_ms/1000)\n THEN RAISE(ABORT,'create dispatch not eligible') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_dispatch_no_delete",
+      "sql": "CREATE TRIGGER dana_review_create_dispatch_no_delete BEFORE DELETE ON dana_review_create_dispatch BEGIN SELECT RAISE(ABORT,'immutable dispatch'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_dispatch_no_update",
+      "sql": "CREATE TRIGGER dana_review_create_dispatch_no_update BEFORE UPDATE ON dana_review_create_dispatch BEGIN SELECT RAISE(ABORT,'immutable dispatch'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_observation_apply",
+      "sql": "CREATE TRIGGER dana_review_create_observation_apply AFTER INSERT ON dana_review_create_observation BEGIN\n UPDATE dana_review_invoice SET provider_reference=NEW.provider_reference WHERE invoice_id=NEW.invoice_id AND provider_reference IS NULL;\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id AND provider_reference=NEW.provider_reference) THEN RAISE(ABORT,'reference binding failed') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_observation_guard",
+      "sql": "CREATE TRIGGER dana_review_create_observation_guard BEFORE INSERT ON dana_review_create_observation BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_create_observation WHERE invoice_id=NEW.invoice_id) OR NOT EXISTS(\n SELECT 1 FROM dana_review_create_dispatch d JOIN dana_review_invoice i ON i.invoice_id=d.invoice_id\n WHERE d.invoice_id=NEW.invoice_id AND i.provider_reference IS NULL AND NEW.observed_ms>=d.dispatched_ms\n AND length(NEW.provider_reference) BETWEEN 1 AND 64\n ) THEN RAISE(ABORT,'create observation not eligible') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_observation_no_delete",
+      "sql": "CREATE TRIGGER dana_review_create_observation_no_delete BEFORE DELETE ON dana_review_create_observation BEGIN SELECT RAISE(ABORT,'immutable observation'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_observation_no_update",
+      "sql": "CREATE TRIGGER dana_review_create_observation_no_update BEFORE UPDATE ON dana_review_create_observation BEGIN SELECT RAISE(ABORT,'immutable observation'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_recovery_apply",
+      "sql": "CREATE TRIGGER dana_review_create_recovery_apply AFTER INSERT ON dana_review_create_recovery BEGIN\n UPDATE dana_review_invoice SET provider_reference=NEW.provider_reference WHERE invoice_id=NEW.invoice_id AND provider_reference IS NULL;\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id AND provider_reference=NEW.provider_reference) THEN RAISE(ABORT,'reference recovery failed') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_recovery_guard",
+      "sql": "CREATE TRIGGER dana_review_create_recovery_guard BEFORE INSERT ON dana_review_create_recovery BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_create_recovery WHERE invoice_id=NEW.invoice_id) OR NOT EXISTS(\n SELECT 1 FROM dana_review_create_dispatch d JOIN dana_review_invoice i ON i.invoice_id=d.invoice_id\n WHERE d.invoice_id=NEW.invoice_id AND d.external_id=NEW.original_external_id AND i.provider_reference IS NULL\n AND NEW.observed_ms>=d.dispatched_ms AND NOT EXISTS(SELECT 1 FROM dana_review_create_observation o WHERE o.invoice_id=i.invoice_id)\n AND NOT EXISTS(SELECT 1 FROM dana_review_unsent_closure x WHERE x.invoice_id=i.invoice_id)\n ) THEN RAISE(ABORT,'create recovery not eligible') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_recovery_no_delete",
+      "sql": "CREATE TRIGGER dana_review_create_recovery_no_delete BEFORE DELETE ON dana_review_create_recovery BEGIN SELECT RAISE(ABORT,'immutable recovery'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_recovery_no_update",
+      "sql": "CREATE TRIGGER dana_review_create_recovery_no_update BEFORE UPDATE ON dana_review_create_recovery BEGIN SELECT RAISE(ABORT,'immutable recovery'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_track",
+      "sql": "CREATE TRIGGER dana_review_create_track AFTER INSERT ON dana_review_invoice BEGIN\n INSERT INTO dana_review_create_tracked VALUES(NEW.invoice_id);\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_track_guard",
+      "sql": "CREATE TRIGGER dana_review_create_track_guard BEFORE INSERT ON dana_review_create_tracked WHEN EXISTS(SELECT 1 FROM dana_review_create_tracked WHERE invoice_id=NEW.invoice_id) BEGIN SELECT RAISE(ABORT,'immutable tracked invoice'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_track_no_delete",
+      "sql": "CREATE TRIGGER dana_review_create_track_no_delete BEFORE DELETE ON dana_review_create_tracked BEGIN SELECT RAISE(ABORT,'immutable tracked invoice'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_create_track_no_update",
+      "sql": "CREATE TRIGGER dana_review_create_track_no_update BEFORE UPDATE ON dana_review_create_tracked BEGIN SELECT RAISE(ABORT,'immutable tracked invoice'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_unsent_candidate_fence",
+      "sql": "CREATE TRIGGER dana_review_unsent_candidate_fence BEFORE INSERT ON dana_production_review_candidate WHEN EXISTS(SELECT 1 FROM dana_review_unsent_closure WHERE invoice_id=NEW.invoice_id) BEGIN SELECT RAISE(ABORT,'unsent invoice conflict'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_unsent_closure_guard",
+      "sql": "CREATE TRIGGER dana_review_unsent_closure_guard BEFORE INSERT ON dana_review_unsent_closure BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_unsent_closure WHERE invoice_id=NEW.invoice_id) OR NOT EXISTS(\n SELECT 1 FROM dana_review_invoice i JOIN dana_review_create_tracked t ON t.invoice_id=i.invoice_id WHERE i.invoice_id=NEW.invoice_id AND i.owner_id=NEW.owner_id AND i.merchant_id=NEW.merchant_id AND i.client_id=NEW.client_id AND i.provider_reference IS NULL AND NEW.closed_ms>=i.expires_ms\n AND NOT EXISTS(SELECT 1 FROM dana_review_create_dispatch d WHERE d.invoice_id=i.invoice_id)\n AND NOT EXISTS(SELECT 1 FROM dana_production_review_claim c WHERE c.invoice_id=i.invoice_id OR (c.merchant_id=i.merchant_id AND c.attempt_id=i.attempt_id))\n AND NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=i.invoice_id)\n ) THEN RAISE(ABORT,'unsent closure not eligible') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_unsent_closure_no_delete",
+      "sql": "CREATE TRIGGER dana_review_unsent_closure_no_delete BEFORE DELETE ON dana_review_unsent_closure BEGIN SELECT RAISE(ABORT,'immutable unsent closure'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_unsent_closure_no_update",
+      "sql": "CREATE TRIGGER dana_review_unsent_closure_no_update BEFORE UPDATE ON dana_review_unsent_closure BEGIN SELECT RAISE(ABORT,'immutable unsent closure'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_review_unsent_dispatch_fence",
+      "sql": "CREATE TRIGGER dana_review_unsent_dispatch_fence BEFORE INSERT ON dana_review_create_dispatch WHEN EXISTS(SELECT 1 FROM dana_review_unsent_closure WHERE invoice_id=NEW.invoice_id) BEGIN SELECT RAISE(ABORT,'unsent invoice closed'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_settlement_guard",
+      "sql": "CREATE TRIGGER dana_settlement_guard BEFORE INSERT ON dana_review_settlement\nBEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_settlement s WHERE s.invoice_id=NEW.invoice_id OR (s.merchant_id=NEW.merchant_id AND s.provider_reference=NEW.provider_reference)) THEN RAISE(ABORT,'already settled') END;\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_production_review_candidate c WHERE c.invoice_id=NEW.invoice_id AND c.merchant_id=NEW.merchant_id AND c.provider_reference=NEW.provider_reference AND json_extract(c.evidence_json,'$.ownerId') IS NEW.owner_id AND json_extract(c.evidence_json,'$.sku') IS NEW.sku) THEN RAISE(ABORT,'evidence mismatch') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_settlement_no_delete",
+      "sql": "CREATE TRIGGER dana_settlement_no_delete BEFORE DELETE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_settlement_no_update",
+      "sql": "CREATE TRIGGER dana_settlement_no_update BEFORE UPDATE ON dana_review_settlement BEGIN SELECT RAISE(ABORT,'immutable settlement'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_term_replacement_no_delete",
+      "sql": "CREATE TRIGGER dana_term_replacement_no_delete BEFORE DELETE ON dana_commercial_term_replacement BEGIN SELECT RAISE(ABORT,'immutable term replacement'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_term_replacement_no_update",
+      "sql": "CREATE TRIGGER dana_term_replacement_no_update BEFORE UPDATE ON dana_commercial_term_replacement BEGIN SELECT RAISE(ABORT,'immutable term replacement'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_unpaid_closure_guard",
+      "sql": "CREATE TRIGGER dana_unpaid_closure_guard BEFORE INSERT ON dana_review_unpaid_closure BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_unpaid_closure WHERE invoice_id=NEW.invoice_id OR evidence_id=NEW.evidence_id) OR NOT EXISTS(\n SELECT 1 FROM dana_review_invoice i WHERE i.invoice_id=NEW.invoice_id AND i.merchant_id=NEW.merchant_id AND i.client_id=NEW.client_id AND i.attempt_id=NEW.attempt_id AND i.provider_reference=NEW.provider_reference AND i.amount_idr=NEW.amount_idr AND NEW.verified_ms>=i.expires_ms\n AND NOT EXISTS(SELECT 1 FROM dana_production_review_claim c WHERE c.invoice_id=i.invoice_id OR (c.merchant_id=i.merchant_id AND (c.attempt_id=i.attempt_id OR c.provider_reference=i.provider_reference)))\n AND NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=i.invoice_id)\n ) THEN RAISE(ABORT,'unpaid closure not eligible') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_unpaid_closure_no_delete",
+      "sql": "CREATE TRIGGER dana_unpaid_closure_no_delete BEFORE DELETE ON dana_review_unpaid_closure BEGIN SELECT RAISE(ABORT,'immutable unpaid closure'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_unpaid_closure_no_update",
+      "sql": "CREATE TRIGGER dana_unpaid_closure_no_update BEFORE UPDATE ON dana_review_unpaid_closure BEGIN SELECT RAISE(ABORT,'immutable unpaid closure'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_invoice_guard",
+      "sql": "CREATE TRIGGER dana_upgrade_invoice_guard BEFORE INSERT ON dana_review_invoice WHEN NEW.catalog_version='upgrade-pro-20261212-v1' BEGIN\n SELECT CASE WHEN NOT EXISTS(\n  SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id\n  JOIN bor_commercial_subscription_terms t ON t.order_id=q.source_term AND t.user_id=q.owner_id AND t.sku='basic'\n  JOIN dana_review_invoice old ON old.invoice_id=t.order_id\n  JOIN dana_review_meter_balance b ON b.invoice_id=t.order_id AND b.owner_id=t.user_id\n  WHERE o.invoice_id=NEW.invoice_id AND o.accepted_ms=NEW.issued_ms AND NEW.issued_ms>=q.quoted_ms AND NEW.issued_ms<q.expires_ms\n   AND q.owner_id=NEW.owner_id AND q.merchant_id=NEW.merchant_id AND q.client_id=NEW.client_id\n   AND old.merchant_id=q.merchant_id AND old.client_id=q.client_id\n   AND q.amount_idr=NEW.amount_idr AND q.price_micro_usd=NEW.price_micro_usd\n   AND t.starts_ms<=NEW.issued_ms AND NEW.expires_ms<=t.ends_ms\n   AND b.held_units=0 AND b.grant_units-b.spent_units=q.remaining_units\n   AND NOT EXISTS(SELECT 1 FROM bor_commercial_subscription_terms f WHERE f.user_id=t.user_id AND f.starts_ms>NEW.issued_ms)\n   AND NOT EXISTS(SELECT 1 FROM dana_ledger_reversal v JOIN dana_ledger_receipt r ON r.invoice_id=v.invoice_id WHERE r.owner_id=t.user_id)\n ) THEN RAISE(ABORT,'upgrade offer changed') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_offer_immutable_delete",
+      "sql": "CREATE TRIGGER dana_upgrade_offer_immutable_delete BEFORE DELETE ON dana_commercial_upgrade_offers BEGIN SELECT RAISE(ABORT,'immutable upgrade offer'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_offer_immutable_update",
+      "sql": "CREATE TRIGGER dana_upgrade_offer_immutable_update BEFORE UPDATE ON dana_commercial_upgrade_offers BEGIN SELECT RAISE(ABORT,'immutable upgrade offer'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_offer_no_replace",
+      "sql": "CREATE TRIGGER dana_upgrade_offer_no_replace BEFORE INSERT ON dana_commercial_upgrade_offers\n WHEN EXISTS(SELECT 1 FROM dana_commercial_upgrade_offers WHERE offer_id=NEW.offer_id) BEGIN SELECT RAISE(ABORT,'immutable upgrade offer'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_order_immutable_delete",
+      "sql": "CREATE TRIGGER dana_upgrade_order_immutable_delete BEFORE DELETE ON dana_commercial_upgrade_orders BEGIN SELECT RAISE(ABORT,'immutable upgrade order'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_order_immutable_update",
+      "sql": "CREATE TRIGGER dana_upgrade_order_immutable_update BEFORE UPDATE ON dana_commercial_upgrade_orders BEGIN SELECT RAISE(ABORT,'immutable upgrade order'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_order_insert_guard",
+      "sql": "CREATE TRIGGER dana_upgrade_order_insert_guard BEFORE INSERT ON dana_commercial_upgrade_orders\n WHEN EXISTS(SELECT 1 FROM dana_commercial_upgrade_orders WHERE invoice_id=NEW.invoice_id OR offer_id=NEW.offer_id)\n OR EXISTS(SELECT 1 FROM dana_review_invoice WHERE invoice_id=NEW.invoice_id) BEGIN SELECT RAISE(ABORT,'immutable upgrade order'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_replace_after_grant",
+      "sql": "CREATE TRIGGER dana_upgrade_replace_after_grant AFTER INSERT ON dana_review_grant\n WHEN EXISTS(SELECT 1 FROM dana_review_invoice i WHERE i.invoice_id=NEW.invoice_id AND i.catalog_version='upgrade-pro-20261212-v1') BEGIN\n INSERT INTO dana_commercial_term_replacement\n SELECT q.source_term,NEW.invoice_id,NEW.settled_ms FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id WHERE o.invoice_id=NEW.invoice_id;\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_commercial_term_replacement WHERE upgrade_invoice=NEW.invoice_id) THEN RAISE(ABORT,'upgrade replacement missing') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_upgrade_replacement_guard",
+      "sql": "CREATE TRIGGER dana_upgrade_replacement_guard BEFORE INSERT ON dana_commercial_term_replacement BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_commercial_term_replacement WHERE prior_invoice=NEW.prior_invoice OR upgrade_invoice=NEW.upgrade_invoice)\n  OR NOT EXISTS(\n  SELECT 1 FROM dana_commercial_upgrade_orders o JOIN dana_commercial_upgrade_offers q ON q.offer_id=o.offer_id\n   JOIN dana_review_invoice i ON i.invoice_id=o.invoice_id AND i.catalog_version='upgrade-pro-20261212-v1'\n   JOIN dana_review_grant n ON n.invoice_id=i.invoice_id AND n.owner_id=q.owner_id\n   JOIN dana_review_grant p ON p.invoice_id=q.source_term AND p.owner_id=q.owner_id\n   JOIN dana_commercial_payment_proof proof ON proof.invoice_id=n.invoice_id\n   WHERE o.invoice_id=NEW.upgrade_invoice AND q.source_term=NEW.prior_invoice AND n.starts_ms=n.settled_ms\n    AND n.settled_ms=NEW.replaced_ms AND proof.paid_ms<p.ends_ms\n ) THEN RAISE(ABORT,'upgrade replacement evidence required') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_usage_guard",
+      "sql": "CREATE TRIGGER dana_usage_guard BEFORE INSERT ON dana_review_usage BEGIN\n SELECT CASE WHEN EXISTS(SELECT 1 FROM dana_review_usage WHERE request_id=NEW.request_id) THEN RAISE(ABORT,'duplicate usage') END;\n SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=NEW.invoice_id AND g.owner_id=NEW.owner_id AND NEW.used_ms>=g.starts_ms AND NEW.used_ms<g.ends_ms AND NOT EXISTS(SELECT 1 FROM dana_review_hold h JOIN dana_review_grant held ON held.invoice_id=h.invoice_id WHERE held.owner_id=NEW.owner_id AND held.ends_ms>NEW.used_ms) AND NEW.units<=g.grant_units-COALESCE((SELECT sum(u.units) FROM dana_review_usage u WHERE u.invoice_id=g.invoice_id),0)) THEN RAISE(ABORT,'usage not eligible') END;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_usage_no_delete",
+      "sql": "CREATE TRIGGER dana_usage_no_delete BEFORE DELETE ON dana_review_usage BEGIN SELECT RAISE(ABORT,'immutable usage'); END"
+    },
+    {
+      "type": "trigger",
+      "name": "dana_usage_no_update",
+      "sql": "CREATE TRIGGER dana_usage_no_update BEFORE UPDATE ON dana_review_usage BEGIN SELECT RAISE(ABORT,'immutable usage'); END"
+    },
+    {
+      "type": "view",
+      "name": "bor_commercial_credit_lots",
+      "sql": "CREATE VIEW bor_commercial_credit_lots AS\n SELECT g.invoice_id AS order_id,g.owner_id AS user_id,s.sku,g.starts_ms,min(g.ends_ms,COALESCE(x.replaced_ms,g.ends_ms)) AS ends_ms,g.grant_units,g.settled_ms,p.paid_ms\n FROM dana_review_grant g JOIN dana_review_settlement s ON s.invoice_id=g.invoice_id AND s.owner_id=g.owner_id\n JOIN dana_commercial_payment_proof p ON p.invoice_id=g.invoice_id JOIN dana_ledger_receipt r ON r.invoice_id=g.invoice_id AND r.owner_id=g.owner_id\n LEFT JOIN dana_commercial_term_replacement x ON x.prior_invoice=g.invoice_id"
+    },
+    {
+      "type": "view",
+      "name": "bor_commercial_subscription_terms",
+      "sql": "CREATE VIEW bor_commercial_subscription_terms AS\n SELECT * FROM bor_commercial_credit_lots WHERE sku IN ('basic','pro')"
+    },
+    {
+      "type": "view",
+      "name": "dana_ledger_review_debt",
+      "sql": "CREATE VIEW dana_ledger_review_debt AS SELECT r.owner_id,sum(v.debt_units) AS debt_units FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id GROUP BY r.owner_id"
+    },
+    {
+      "type": "view",
+      "name": "dana_review_credit_ledger",
+      "sql": "CREATE VIEW dana_review_credit_ledger AS\n SELECT invoice_id,owner_id,grant_units AS delta_units,settled_ms AS event_ms,'grant' AS kind,invoice_id AS event_id FROM dana_review_grant\n UNION ALL SELECT invoice_id,owner_id,-units,used_ms,'usage',request_id FROM dana_review_usage"
+    },
+    {
+      "type": "view",
+      "name": "dana_review_meter_balance",
+      "sql": "CREATE VIEW dana_review_meter_balance AS\n SELECT g.invoice_id,g.owner_id,g.starts_ms,g.ends_ms,g.grant_units,\n COALESCE((SELECT sum(u.units) FROM dana_review_usage u WHERE u.invoice_id=g.invoice_id),0) AS spent_units,\n COALESCE((SELECT sum(h.max_units) FROM dana_review_meter_hold h WHERE h.invoice_id=g.invoice_id AND NOT EXISTS(SELECT 1 FROM dana_review_meter_outcome o WHERE o.request_id=h.request_id)),0) AS held_units\n FROM dana_review_grant g"
+    }
+  ],
+  "counts": {
+    "bor_commercial_identity": 1,
+    "dana_commercial_notice": 0,
+    "dana_commercial_payment_proof": 0,
+    "dana_commercial_term_replacement": 0,
+    "dana_commercial_upgrade_offers": 0,
+    "dana_commercial_upgrade_orders": 0,
+    "dana_ledger_receipt": 0,
+    "dana_ledger_reversal": 0,
+    "dana_production_review_candidate": 0,
+    "dana_production_review_claim": 0,
+    "dana_review_callback_reference_lease": 0,
+    "dana_review_create_dispatch": 0,
+    "dana_review_create_observation": 0,
+    "dana_review_create_recovery": 0,
+    "dana_review_create_tracked": 0,
+    "dana_review_grant": 0,
+    "dana_review_hold": 0,
+    "dana_review_invoice": 0,
+    "dana_review_meter_hold": 0,
+    "dana_review_meter_outcome": 0,
+    "dana_review_recovery": 0,
+    "dana_review_settlement": 0,
+    "dana_review_unpaid_closure": 0,
+    "dana_review_unsent_closure": 0,
+    "dana_review_usage": 0
+  },
+  "identity": [
+    {
+      "id": 1,
+      "service": "bor-dana-commercial-v1",
+      "schema_version": 1
+    }
+  ],
+  "workerBindings": [
+    {
+      "name": "ai-command-center",
+      "databaseIds": [
+        "d71231a9-9a04-471c-b904-d1bc843940aa"
+      ]
+    },
+    {
+      "name": "bor-ai-answer-quality-preview",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-billing-staging",
+      "databaseIds": [
+        "437ad1fb-2715-40f6-a6a8-71808c2e916a"
+      ]
+    },
+    {
+      "name": "bor-ai-chat-backup-isolated",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-chat-journal-staging",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-ci-only",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-commercial-billing-private-staging",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-core-hosted-qa-20261208",
+      "databaseIds": [
+        "ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0"
+      ]
+    },
+    {
+      "name": "bor-ai-dana-endpoint-preflight",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-dana-pilot-private",
+      "databaseIds": [
+        "437ad1fb-2715-40f6-a6a8-71808c2e916a"
+      ]
+    },
+    {
+      "name": "bor-ai-dana-sandbox",
+      "databaseIds": [
+        "ed5c502e-41dd-4273-89a6-89ccbe615521"
+      ]
+    },
+    {
+      "name": "bor-ai-dana-uat-qa",
+      "databaseIds": [
+        "ed5c502e-41dd-4273-89a6-89ccbe615521"
+      ]
+    },
+    {
+      "name": "bor-ai-duitku-sandbox",
+      "databaseIds": [
+        "0744f4c0-7980-4de1-977d-d8bbd51fe395"
+      ]
+    },
+    {
+      "name": "bor-ai-luna-staging",
+      "databaseIds": [
+        "9a95595b-4e69-422f-89f5-58fed3a4e07f"
+      ]
+    },
+    {
+      "name": "bor-ai-marketing-favicon-preview",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-midtrans-sandbox",
+      "databaseIds": [
+        "1393239b-0c2e-431c-9f64-da8b8e96114b"
+      ]
+    },
+    {
+      "name": "bor-ai-paddle-sandbox",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-public-policies",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-railway-egress-probe",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-reader-tls-compat-staging",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-recovery-stage-20261128",
+      "databaseIds": [
+        "b31dc935-ad1d-44c0-8839-e7e804ba77bd"
+      ]
+    },
+    {
+      "name": "bor-ai-v3-app-staging",
+      "databaseIds": [
+        "b3df3d18-d572-428d-bce5-c1442a71f90f"
+      ]
+    },
+    {
+      "name": "bor-ai-voice-isolated",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-voice-qa",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-voice-staging",
+      "databaseIds": []
+    },
+    {
+      "name": "bor-ai-workspace-hosted-qa-20261208",
+      "databaseIds": [
+        "7c16fff2-84b4-4fc1-b055-55823e880cb8"
+      ]
+    },
+    {
+      "name": "bor-core-phase-one-qa-9d3f38f8",
+      "databaseIds": [
+        "c91e1f6f-f787-4016-b0d5-ec1a6f58865e"
+      ]
+    }
+  ],
+  "quarantine": {
+    "name": "bor-ai-commercial-billing-private-staging",
+    "versionId": "825814e7-13e1-48be-b56b-51535772a43d",
+    "bindingCount": 0,
+    "routes": 0,
+    "schedules": 0,
+    "workersDev": false,
+    "previews": false
+  }
+}
