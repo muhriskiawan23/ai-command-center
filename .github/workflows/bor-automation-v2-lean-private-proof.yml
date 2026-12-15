@@ -117,13 +117,22 @@ jobs:
           try:
               changed=True
               api(modern,'PATCH',{'observability':{'enabled':True,'head_sampling_rate':1,'logs':{'enabled':True,'head_sampling_rate':1,'invocation_logs':True,'persist':True,'destinations':[]},'traces':{'enabled':False}}})
-              ob=api(modern)['observability']
-              assert ob['enabled'] and ob['logs']['enabled'] and ob['logs']['invocation_logs'] and not ob['logs']['destinations']
+              def log_ready(ob):
+                  return ob['enabled'] is True and ob['logs']['enabled'] is True and ob['logs']['invocation_logs'] is True and ob['logs']['head_sampling_rate']==1 and not ob['logs']['destinations'] and not ob['traces']['destinations']
+              # Read-after-write may return the old settings during propagation.
+              # Never register a trigger without confirmed invocation logging.
+              for _ in range(8):
+                  ob=api(modern)['observability']
+                  if log_ready(ob): break
+                  time.sleep(4)
+              print(json.dumps({'event':'observability_preflight','enabled':ob['enabled'],'logsEnabled':ob['logs']['enabled'],'invocationLogs':ob['logs']['invocation_logs'],'sampling':ob['logs']['head_sampling_rate'],'externalDestinations':bool(ob['logs']['destinations'] or ob['traces']['destinations'])}),flush=True)
+              assert log_ready(ob), 'Invocation logging not confirmed; no deployment or cron'
               deployed=True
               deploy(version)
               private()
               assert api(script+'/schedules')['schedules']==[]
               assert gate()==arm and int(time.time())<deadline-60
+              assert log_ready(api(modern)['observability']), 'Logging not retained after deploy'
               scheduled=True
               api(script+'/schedules','PUT',[{'cron':cron}])
               print(json.dumps({'event':'private_cron_registered','qaVersion':version,'runId':run,'expiresAt':deadline}),flush=True)
