@@ -1,0 +1,193 @@
+name: BOR AI one-shot hosted single-checkpoint Automation QA (NO PRODUCTION)
+on:
+  push:
+    branches: [validation/automation-v2-hosted-20261215]
+    paths: [.github/workflows/bor-automation-single-private-proof.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-automation-v2-private-qa
+  cancel-in-progress: false
+jobs:
+  proof:
+    if: github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/validation/automation-v2-hosted-20261215'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Run exact private QA version under one short operator lease
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,json,os,re,time,urllib.request,urllib.error
+          account=os.environ['CF_ACCOUNT'];token=os.environ['CF_TOKEN']
+          assert re.fullmatch('[a-fA-F0-9]{32}',account) and token
+          root='https://api.cloudflare.com/client/v4/accounts/'+account
+          name='bor-core-phase-one-qa-9d3f38f8'
+          script='/workers/scripts/'+name
+          modern='/workers/workers/889ebaf1e857464ab88ba2ae2ae83f22'
+          dbid='c91e1f6f-f787-4016-b0d5-ec1a6f58865e'
+          db='/d1/database/'+dbid
+          old='c8a95ccb-2b2e-466c-b0e8-80836f3a435b'
+          version='1be04071-1add-441f-86a3-f8074e112166'
+          prod='32cc771f-3e48-48bf-8eb5-228ee4952631'
+          run='qa-v2-07196f4976683d1644a2c8b1'
+          cron='7,17,27,37,47,57 * * * *'
+          digest='0b9bdbf425157cdd867a6ad52ef3c313b3880beaa37d9602049b8c0a2cf41746'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def api(path,method='GET',body=None):
+              req=urllib.request.Request(root+path,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              try:
+                  with opener.open(req,timeout=25) as r: data=json.load(r)
+              except urllib.error.HTTPError as e:
+                  # Report only API codes and recognized diagnostic categories, never raw headers/body.
+                  try:
+                      errors=json.loads(e.read()).get('errors',[])
+                      codes=[str(x.get('code','unknown')) for x in errors]
+                      messages=' '.join(str(x.get('message','')).lower() for x in errors)
+                      categories=[k for k in ('too many','not authorized','foreign key','constraint','no such table','malformed json','syntax error','statement','batch','sqlite_auth','already exists') if k in messages]
+                  except Exception:
+                      codes=[]; categories=[]
+                  raise RuntimeError('Management '+method+' HTTP '+str(e.code)+' codes='+','.join(codes)+' categories='+','.join(categories)) from None
+              assert data['success'] is True
+              return data['result']
+          def active(path):
+              d=api(path+'/deployments?page=1&per_page=1')
+              return (d if isinstance(d,list) else d['deployments'])[0]['versions']
+          def traffic(v): return [{'version_id':v,'percentage':100}]
+          def query(sql):
+              r=api(db+'/query','POST',{'sql':sql})
+              assert len(r)==1 and r[0]['success'] is True
+              return r[0]['results']
+          def deploy(v):
+              api(script+'/deployments','POST',{'strategy':'percentage','versions':traffic(v),'annotations':{'workers/message':'isolated-automation-v2-proof:'+v}})
+              assert active(script)==traffic(v)
+          def private():
+              assert active('/workers/scripts/ai-command-center')==traffic(prod)
+              assert api(script+'/subdomain')=={'enabled':False,'previews_enabled':False}
+              w=api(modern+'/references')
+              assert w['name']==name and w['references'] and all(not x for x in w['references'].values())
+              assert api(db)['name']==name
+          private()
+          assert active(script)==traffic(old)
+          assert api(script+'/schedules')['schedules']==[]
+          v=api(modern+'/versions/'+version+'?include=modules')
+          assert v['id']==version and v['main_module']=='index.js' and v['compatibility_date']=='2026-10-28' and v['compatibility_flags']==['nodejs_compat'] and not v['urls']
+          b={x['name']:x for x in v['bindings']}
+          assert set(b)=={'DB','QA_RUN_ID'} and b['DB']['type']=='d1' and (b['DB'].get('database_id') or b['DB'].get('id'))==dbid
+          assert b['QA_RUN_ID']['type']=='plain_text' and b['QA_RUN_ID']['text']==run
+          assert len(v['modules'])==1 and v['modules'][0]['name']=='index.js' and hashlib.sha256(base64.b64decode(v['modules'][0]['content_base64'],validate=True)).hexdigest()==digest
+          historical=query('SELECT * FROM hosted_app_qa_control')
+          stages=query('SELECT * FROM hosted_app_qa_stage_progress')
+          assert len(historical)==len(stages)==1 and historical[0]['candidate']=='1199cd15ad54ee1b409063db10ec69d9057c3b9b' and historical[0]['mode']=='passed' and historical[0]['expires_at']==0 and stages[0]['stage']==9
+          def gate():
+              if query("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name='hosted_automation_single_control'")==[{'n':0}]: return None
+              r=query('SELECT run_id,mode,expires_at,expected_generation,receipt FROM hosted_automation_single_control WHERE id=1')
+              assert len(r)<=1
+              return r[0] if r else None
+          # Preparation is independently authorized and performed through the
+          # isolated D1 management API. This job cannot alter fixture rows.
+          original=query('SELECT * FROM hosted_automation_v2_cpu_control')
+          assert len(original)==1 and original[0]['run_id']=='qa-v2-bd75ef585a9f6d7d2f97e4ba' and original[0]['mode']=='passed' and original[0]['expires_at']==0
+          assert json.loads(original[0]['receipt'])=={'run':'qa-v2-bd75ef585a9f6d7d2f97e4ba','scanned':32,'created':3,'blocked':29,'calls':10,'statements':33,'externalDispatch':False}
+          def archived():
+              return {row['table_name']:json.loads(row['payload']) for row in query('SELECT table_name,payload FROM hosted_qa_v3_archive_snapshot ORDER BY table_name')}
+          saved=archived()
+          assert {k:len(v) for k,v in saved.items()}=={'core_tasks':3,'core_task_journals':3,'core_automation_occurrences':3,'core_automation_schedules':32,'core_automation_consents':3,'core_automation_tick_state':1}
+          assert saved['core_automation_tick_state'][0]['generation']==4
+          assert all(row['user_id']=='qa-v2-cpu-owner' and row['workspace_id']=='qa-v2-cpu-workspace' for table,rows in saved.items() if table!='core_automation_tick_state' for row in rows)
+          lean=query('SELECT * FROM hosted_automation_v2_lean_control')
+          assert len(lean)==1 and lean[0]['run_id']=='qa-v2-5f3c4b45000de41d356b957f' and lean[0]['mode']=='passed' and lean[0]['expires_at']==0 and lean[0]['expected_generation']==4
+          assert json.loads(lean[0]['receipt'])=={'run':'qa-v2-5f3c4b45000de41d356b957f','scanned':32,'created':3,'blocked':29,'externalDispatch':False,'probe':'lean'}
+          def archived_v4():
+              return {row['table_name']:json.loads(row['payload']) for row in query('SELECT table_name,payload FROM hosted_qa_v4_archive_snapshot ORDER BY table_name')}
+          saved_v4=archived_v4()
+          assert {k:len(v) for k,v in saved_v4.items()}=={'core_tasks':3,'core_task_journals':3,'core_automation_occurrences':3,'core_automation_schedules':32,'core_automation_consents':3,'core_automation_tick_state':1}
+          assert saved_v4['core_automation_tick_state'][0]['generation']==5
+          assert all(row['user_id']=='qa-v2-cpu-owner' and row['workspace_id']=='qa-v2-cpu-workspace' for table,rows in saved_v4.items() if table!='core_automation_tick_state' for row in rows)
+          # Propagation can take 15 minutes, plus the next 10-minute tick.
+          # Start with the expired, unclaimed gate. No work can be created.
+          inactive=gate()
+          assert inactive and inactive['run_id']==run and inactive['mode']=='armed' and inactive['expected_generation']==5 and inactive['receipt'] is None
+          assert inactive['expires_at']<=int(time.time())
+          assert query('SELECT generation,cursor_json,lease_id,lease_until FROM core_automation_tick_state')==[{'generation':5,'cursor_json':None,'lease_id':None,'lease_until':None}]
+          assert query("SELECT (SELECT count(*) FROM users) users,(SELECT count(*) FROM sessions WHERE expires_at>unixepoch()) sessions,(SELECT count(*) FROM core_workspaces) workspaces,(SELECT count(*) FROM core_workspaces WHERE id='qa-v2-cpu-workspace' AND user_id='qa-v2-cpu-owner') owned,(SELECT count(*) FROM core_tasks) tasks,(SELECT count(*) FROM core_automation_schedules) schedules,(SELECT count(*) FROM core_automation_schedules WHERE user_id='qa-v2-cpu-owner' AND workspace_id='qa-v2-cpu-workspace' AND revoked=0 AND next_due<=unixepoch()) due,(SELECT count(*) FROM core_automation_consents) consents,(SELECT count(*) FROM core_automation_occurrences) occurrences")==[{'users':3,'sessions':0,'workspaces':1,'owned':1,'tasks':0,'schedules':32,'due':32,'consents':3,'occurrences':0}]
+          assert query('PRAGMA foreign_key_check')==[]
+          obs=api(modern)['observability']
+          assert obs['enabled'] is False and obs['logs']['enabled'] is False and not obs['logs'].get('destinations',[]) and not obs['traces'].get('destinations',[])
+          changed=False; deployed=False; scheduled=False
+          try:
+              changed=True
+              api(modern,'PATCH',{'observability':{'enabled':True,'head_sampling_rate':1,'logs':{'enabled':True,'head_sampling_rate':1,'invocation_logs':True,'persist':True,'destinations':[]},'traces':{'enabled':False,'destinations':[]}}})
+              def log_ready(ob):
+                  return ob['enabled'] is True and ob['logs']['enabled'] is True and ob['logs']['invocation_logs'] is True and ob['logs']['head_sampling_rate']==1 and ob['traces']['enabled'] is False and not ob['logs'].get('destinations',[]) and not ob['traces'].get('destinations',[])
+              # Read-after-write may return the old settings during propagation.
+              # Never register a trigger without confirmed invocation logging.
+              for _ in range(8):
+                  ob=api(modern)['observability']
+                  if log_ready(ob): break
+                  time.sleep(4)
+              print(json.dumps({'event':'observability_preflight','enabled':ob['enabled'],'logsEnabled':ob['logs']['enabled'],'invocationLogs':ob['logs']['invocation_logs'],'sampling':ob['logs']['head_sampling_rate'],'externalDestinations':bool(ob['logs'].get('destinations',[]) or ob['traces'].get('destinations',[]))}),flush=True)
+              assert log_ready(ob), 'Invocation logging not confirmed; no deployment or cron'
+              deployed=True
+              deploy(version)
+              private()
+              assert api(script+'/schedules')['schedules']==[]
+              assert gate()==inactive and inactive['expires_at']<=int(time.time())
+              assert log_ready(api(modern)['observability']), 'Logging not retained after deploy'
+              scheduled=True
+              api(script+'/schedules','PUT',[{'cron':cron}])
+              registered=int(time.time())
+              print(json.dumps({'event':'private_cron_propagation_probe','qaVersion':version,'runId':run,'registeredAt':registered,'armBy':registered+1620,'executionArmed':False}),flush=True)
+              # Operator renews ONLY after observing an invocation of this
+              # exact version during the expired-gate propagation probe.
+              arm=None
+              while int(time.time())<registered+1620:
+                  g=gate()
+                  if g!=inactive:
+                      assert g['run_id']==run and g['expected_generation']==5 and g['mode']=='armed' and g['receipt'] is None
+                      assert 60<=g['expires_at']-int(time.time())<=900
+                      arm=g
+                      break
+                  time.sleep(8)
+              assert arm is not None, 'No operator lease after propagation proof; no execution'
+              deadline=arm['expires_at']
+              print(json.dumps({'event':'operator_lease_observed','expiresAt':deadline}),flush=True)
+              while int(time.time())<deadline:
+                  g=gate()
+                  assert g['run_id']==run
+                  if g['mode']=='passed':
+                      r=json.loads(g['receipt'])
+                      assert g['expires_at']==0 and r=={'run':run,'scanned':30,'created':1,'blocked':29,'externalDispatch':False,'probe':'single-checkpoint'}
+                      assert query('SELECT * FROM hosted_app_qa_control')==historical and query('SELECT * FROM hosted_app_qa_stage_progress')==stages
+                      assert query('PRAGMA foreign_key_check')==[]
+                      assert query('SELECT * FROM hosted_automation_v2_cpu_control')==original
+                      assert archived()==saved and archived_v4()==saved_v4
+                      assert query('SELECT * FROM hosted_automation_v2_lean_control')==lean
+                      print(json.dumps({'event':'hosted_receipt_confirmed','qaVersion':version,'receipt':r,'hosted':True,'hostedCpuVerified':False}),flush=True)
+                      break
+                  assert g['mode'] in ('armed','running'), 'Terminal or ambiguous QA failure; no retry'
+                  time.sleep(12)
+              else:
+                  raise RuntimeError('Lease expired without confirmed hosted receipt; do not retry')
+          finally:
+              # Never leave recurring execution armed. No cleanup writes to D1.
+              if scheduled:
+                  assert active(script)==traffic(version)
+                  api(script+'/schedules','PUT',[])
+                  assert api(script+'/schedules')['schedules']==[]
+              if deployed:
+                  a=active(script)
+                  assert a in (traffic(old),traffic(version))
+                  if a==traffic(version): deploy(old)
+              if changed:
+                  api(modern,'PATCH',{'observability':obs})
+                  assert api(modern)['observability']['enabled'] is False
+              private()
+              assert active(script)==traffic(old) and api(script+'/schedules')['schedules']==[]
+              print('Private trigger removed; original QA version and observability restored; production unchanged.',flush=True)
+          PY
