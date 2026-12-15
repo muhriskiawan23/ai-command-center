@@ -7,11 +7,12 @@ const account='a'.repeat(32),root='/accounts/'+account;
 const ledger='802872fb-25a6-4275-a9c7-08c1a2a744e2';
 const staging='bor-ai-commercial-billing-private-staging',active='825814e7-13e1-48be-b56b-51535772a43d';
 const zone='b'.repeat(32);
-function mock({dirty=false,bound=false,preview=false,truncated=false,drift=false,d1Incomplete=false,domainsIncomplete=false,activeDrift=false,missingTraffic=false}={}){
+function mock({dirty=false,bound=false,preview=false,truncated=false,drift=false,d1Incomplete=false,domainsIncomplete=false,activeDrift=false,missingTraffic=false,postBinding=false}={}){
  const seen=[];
  const ok=result=>({success:true,result});
  const page=result=>({...ok(result),result_info:{page:1,total_count:result.length,total_pages:1}});
  const workerNames=[staging,'ai-command-center',...Array.from({length:25},(_,i)=>'test-worker-'+i)];
+ if(postBinding)workerNames.push('bor-social-agent');
  const prefix=root+'/workers/scripts/'+staging;
  const request=async(method,path,body)=>{
   seen.push({method,path,sql:body?.sql});
@@ -36,7 +37,7 @@ function mock({dirty=false,bound=false,preview=false,truncated=false,drift=false
   }
   assert.equal(method,'GET');
   if(path===root+'/d1/database?per_page=100')return {...ok([{uuid:ledger,name:'bor-ai-commercial-billing-staging'},...Array.from({length:9},(_,i)=>({uuid:'mock-'+i}))]),result_info:{page:1,count:10,per_page:100,total_count:d1Incomplete?11:10}};
-  if(path===root+'/workers/scripts?per_page=100')return ok(workerNames.slice(0,truncated?26:27).map(id=>({id})));
+  if(path===root+'/workers/scripts?per_page=100')return ok(workerNames.slice(0,truncated?workerNames.length-1:workerNames.length).map(id=>({id})));
   if(path.endsWith('/settings'))return ok({bindings:bound&&path.includes('test-worker-0')?[{name:'DB',type:'d1',database_id:ledger}]:[]});
   const workerPath=workerNames.find(n=>path.startsWith(root+'/workers/scripts/'+n+'/'));
   if(workerPath&&workerPath!==staging){
@@ -108,15 +109,15 @@ test('separate zone credential is used exclusively for the exact GET routes endp
 });
 
 test('post-binding inventory checks deployed versions, not latest settings',async()=>{
- const {request,seen}=mock();
+ const {request,seen}=mock({postBinding:true});
  const {result}=await collectLedgerEvidence({request,account,postBinding:true});
- assert.equal(result.workers,27);assert.equal(result.authorized,false);
+ assert.equal(result.workers,28);assert.equal(result.authorized,false);
  assert.ok(!seen.some(x=>x.path.endsWith('/settings')));
  assert.ok(seen.some(x=>x.path.includes('/ai-command-center/versions/')));
 });
 test('post-binding inventory fails closed on active ledger access, missing traffic or traffic drift',async()=>{
  for(const flags of [{bound:true},{activeDrift:true},{missingTraffic:true}]){
-  const {request}=mock(flags);
+  const {request}=mock({...flags,postBinding:true});
   await assert.rejects(collectLedgerEvidence({request,account,postBinding:true}));
  }
 });
