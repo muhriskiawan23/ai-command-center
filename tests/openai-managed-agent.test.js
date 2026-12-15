@@ -73,3 +73,29 @@ test('root turn evidence requires owner authorization and exact session binding'
  const failed=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async url=>url.endsWith('/'+sessionId)?fixture():turn({status:'failed'})});
  assert.equal((await failed.inspectTurn({sessionId,operationKey,turnId})).status,'failed');
 });
+
+
+test('initial root discovery never dispatches another turn and rejects incomplete or ambiguous history',async()=>{
+ const root={object:'agent.session.turn',session_id:sessionId,id:'turn_root',subagent_id:null,status:'completed'};
+ const child={...root,id:'turn_child',subagent_id:'subagent_fixture'};
+ const list=(data=[root,child],overrides={})=>Response.json({object:'list',data,has_more:false,...overrides});
+ let calls=0;
+ const transport=(history,authorizeRead=async x=>x.sessionId===sessionId&&x.operationKey===operationKey)=>createManagedAgentTransport(env,{
+  authorizeRead,fetchImpl:async(url,init)=>{
+   calls++;assert.equal(init.method,'GET');
+   if(url.endsWith('/'+sessionId))return fixture({status:'idle'});
+   assert.equal(url,'https://api.openai.com/v1/agents/sessions/'+sessionId+'/turns?limit=100');
+   return history();
+  }
+ });
+ const t=transport(()=>list());
+ await assert.rejects(t.discoverInitialTurn({sessionId,operationKey:'b'.repeat(64)}),/denied/);
+ assert.equal(calls,0);
+ assert.deepEqual(await t.discoverInitialTurn({sessionId,operationKey}),{sessionId,turnId:'turn_root',status:'completed'});
+ assert.equal(calls,2);
+ for(const history of [()=>list([],{}),()=>list([child]),()=>list([root,{...root,id:'turn_other'}]),()=>list([root,root]),()=>list([root,{...child,session_id:'sess_other'}]),()=>list([root],{has_more:true}),()=>list([root],{has_more:undefined}),()=>list([{...root,status:'idle'}]),()=>list([{...root,subagent_id:undefined}])]){
+  await assert.rejects(transport(history).discoverInitialTurn({sessionId,operationKey}),/unconfirmed/);
+ }
+ const wrong=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async()=>fixture({metadata:{bor_operation:'b'.repeat(64)}})});
+ await assert.rejects(wrong.discoverInitialTurn({sessionId,operationKey}),/unconfirmed/);
+});
