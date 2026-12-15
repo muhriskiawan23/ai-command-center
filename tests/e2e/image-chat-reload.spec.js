@@ -17,7 +17,7 @@ test('owner generates from chat, reloads the same conversation and edits the pri
      get:async key=>{const bytes=files.get(key);return bytes?{body:bytes,size:bytes.length,httpMetadata:{contentType:({'png':'image/png','jpeg':'image/jpeg','webp':'image/webp'})[key.split('.').at(-1)]},arrayBuffer:async()=>bytes}:null;},
      delete:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])files.delete(key);}
    },
-   IMAGE_FETCHER:async()=>Response.json({data:[{b64_json:png.toString('base64')}]}),
+   IMAGE_FETCHER:async()=>Response.json({data:[{b64_json:png.toString('base64')}],usage:{input_tokens:1,output_tokens:1,total_tokens:2,input_tokens_details:{image_tokens:0,text_tokens:1}}}),
    IMAGE_QUEUE:{send:async ({id})=>{setTimeout(()=>processImageJob(app.env,id),20);}}
  });
  await loginAs(context,app,{id:'image-chat-reload',email:'image-chat-reload@example.test'});
@@ -67,7 +67,7 @@ test('uploaded photo plus an edit prompt routes to image edit and survives chat 
      get:async key=>{const bytes=files.get(key);return bytes?{body:bytes,size:bytes.length,httpMetadata:{contentType:({'png':'image/png','jpeg':'image/jpeg','webp':'image/webp'})[key.split('.').at(-1)]},arrayBuffer:async()=>bytes}:null;},
      delete:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])files.delete(key);}
    },
-   IMAGE_FETCHER:async(url,options)=>{providerCalls.push({url,options});return Response.json({data:[{b64_json:png.toString('base64')}]});},
+   IMAGE_FETCHER:async(url,options)=>{providerCalls.push({url,options});return Response.json({data:[{b64_json:png.toString('base64')}],usage:{input_tokens:1,output_tokens:1,total_tokens:2,input_tokens_details:{image_tokens:0,text_tokens:1}}});},
    IMAGE_QUEUE:{send:async ({id})=>{setTimeout(()=>processImageJob(app.env,id),20);}}
  });
  await loginAs(context,app,{id:'photo-edit-chat',email:'photo-edit-chat@example.test'});
