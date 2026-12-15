@@ -7,7 +7,7 @@ const account='a'.repeat(32),root='/accounts/'+account;
 const ledger='802872fb-25a6-4275-a9c7-08c1a2a744e2';
 const staging='bor-ai-commercial-billing-private-staging',active='825814e7-13e1-48be-b56b-51535772a43d';
 const zone='b'.repeat(32);
-function mock({dirty=false,bound=false,preview=false,truncated=false,drift=false}={}){
+function mock({dirty=false,bound=false,preview=false,truncated=false,drift=false,d1Incomplete=false,domainsIncomplete=false}={}){
  const seen=[];
  const ok=result=>({success:true,result});
  const page=result=>({...ok(result),result_info:{page:1,total_count:result.length,total_pages:1}});
@@ -35,14 +35,14 @@ function mock({dirty=false,bound=false,preview=false,truncated=false,drift=false
    return ok([{success:true,results:result}]);
   }
   assert.equal(method,'GET');
-  if(path===root+'/d1/database?per_page=100')return page([{uuid:ledger,name:'bor-ai-commercial-billing-staging'},...Array.from({length:9},(_,i)=>({uuid:'mock-'+i}))]);
-  if(path===root+'/workers/scripts?per_page=100')return page(workerNames.slice(0,truncated?26:27).map(id=>({id})));
+  if(path===root+'/d1/database?per_page=100')return {...ok([{uuid:ledger,name:'bor-ai-commercial-billing-staging'},...Array.from({length:9},(_,i)=>({uuid:'mock-'+i}))]),result_info:{page:1,count:10,per_page:100,total_count:d1Incomplete?11:10}};
+  if(path===root+'/workers/scripts?per_page=100')return ok(workerNames.slice(0,truncated?26:27).map(id=>({id})));
   if(path.endsWith('/settings'))return ok({bindings:bound&&path.includes('test-worker-0')?[{name:'DB',type:'d1',database_id:ledger}]:[]});
   if(path===prefix+'/deployments?per_page=1')return ok({deployments:[{versions:[{version_id:drift?'wrong':active,percentage:100}]}]});
   if(path===prefix+'/versions/'+active)return ok({id:active,resources:{bindings:[]}});
   if(path===prefix+'/subdomain')return ok({enabled:false,previews_enabled:preview});
-  if(path===prefix+'/schedules')return ok([]);
-  if(path===root+'/workers/domains')return ok([]);
+  if(path===prefix+'/schedules')return ok({schedules:[]});
+  if(path===root+'/workers/domains')return {...ok([{service:'other-worker'}]),result_info:{page:1,count:1,per_page:1,total_count:domainsIncomplete?2:1}};
   if(path==='/zones?account.id='+account+'&per_page=50')return page([{id:zone}]);
   if(path==='/zones/'+zone+'/workers/routes')return ok([]);
   throw Error('unexpected mock request');
@@ -58,7 +58,7 @@ test('fresh ledger metadata collector only uses GET and bounded SELECT',async()=
  assert.ok(seen.every(x=>x.method==='GET'||x.sql.startsWith('SELECT ')));
 });
 test('fresh collector fails closed on dirty ledger, active access, staging drift and incomplete inventory',async()=>{
- for(const flags of [{dirty:true},{bound:true},{preview:true},{truncated:true},{drift:true}]){
+ for(const flags of [{dirty:true},{bound:true},{preview:true},{truncated:true},{drift:true},{d1Incomplete:true},{domainsIncomplete:true}]){
   const {request}=mock(flags);
   await assert.rejects(collectLedgerEvidence({request,account}));
  }
