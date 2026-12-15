@@ -55,4 +55,5 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ZONE_ROUTES_READ_TOKEN: ${{ secrets.CLOUDFLARE_ZONE_ROUTES_READ_TOKEN }}
         run: node scripts/v758-ledger-live-preflight.mjs
