@@ -1,6 +1,7 @@
 // Read-only Cloudflare evidence collection. No deploy, schema change or provider dispatch.
 import { expectedCommercialSchema, assertCommercialLedgerPromotion } from './commercial-ledger-promotion-preflight.mjs';
 import { prepareV758LedgerBinding, verifyV758LedgerBinding } from './v758-ledger-binding-preflight.mjs';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const ledger='802872fb-25a6-4275-a9c7-08c1a2a744e2';
@@ -164,9 +165,45 @@ export async function planLiveLedgerBinding({request,account,source,onStage=()=>
   ledgerSchemaSha256:result.schemaSha256,objects:result.objects,tables:result.tables,workers:result.workers,
   authorized:false,pending:result.pending};
 }
+// Verify the modern inventory independently of legacy script enumeration.
+export async function verifyModernV759Evidence({request,account,legacyNames}){
+ const root='/accounts/'+account+'/workers/workers';
+ const listPath=root+'?page=1&per_page=100';
+ const initial=await request('GET',listPath);
+ const modern=complete(initial,rows(initial.result,'modern Worker inventory'),'incomplete modern Worker inventory');
+ ok(modern.length===29&&new Set(modern.map(w=>w.name)).size===29&&new Set(modern.map(w=>w.id)).size===29,'modern inventory drift');
+ ok(Array.isArray(legacyNames)&&legacyNames.length===28&&new Set(legacyNames).size===28&&legacyNames.every(n=>modern.some(w=>w.name===n)),'legacy/modern inventory mismatch');
+ const extra=modern.filter(w=>!legacyNames.includes(w.name));
+ const emptyId='66be30ac6aed4521be9a0c0e53e1a08b';
+ ok(extra.length===1&&extra[0].id===emptyId&&extra[0].name==='bor-ai-python-analysis'&&extra[0].deployed_on===null,'unexpected modern-only Worker');
+ const p=root+'/'+emptyId;
+ const get=async path=>(await request('GET',path)).result;
+ const container=await get(p);
+ ok(container.id===emptyId&&container.name===extra[0].name&&container.deployed_on===null&&container.subdomain?.enabled===false&&container.subdomain?.previews_enabled===false,'modern-only container drift');
+ const refs=await get(p+'/references');
+ const expectedRefs=['workers','domains','dispatch_namespace_outbounds','durable_objects','queues'];
+ ok(refs.id===emptyId&&refs.name===container.name&&Object.keys(refs.references??{}).length===expectedRefs.length&&expectedRefs.every(k=>Array.isArray(refs.references[k])&&refs.references[k].length===0),'modern-only container references');
+ const history=await request('GET',p+'/versions?page=1&per_page=100');
+ ok(complete(history,rows(history.result,'modern-only version inventory'),'incomplete modern-only versions').length===0,'unexpected modern-only version');
+ const prod=modern.find(w=>w.name===production);
+ ok(prod?.id==='67f8e31e57a4460d8ce6cbf87f9c4b24','modern production identity');
+ const moduleDigest='6147f18cafd30b68623739bc346398baee6c14cfea3aef9f38fba4c55987c8cf';
+ for(const id of [dark,bound]){
+  const v=await get(root+'/'+prod.id+'/versions/'+id+'?include=modules');
+  ok(v.id===id&&v.main_module==='index.js'&&Array.isArray(v.modules)&&v.modules.length===1,'exact module inventory');
+  const mod=v.modules[0];
+  ok(mod.name==='index.js'&&mod.content_type==='application/javascript+module'&&typeof mod.content_base64==='string'&&mod.content_base64.length===1467548,'module metadata mismatch');
+  const bytes=Buffer.from(mod.content_base64,'base64');
+  ok(bytes.length===1100659&&bytes.toString('base64')===mod.content_base64&&createHash('sha256').update(bytes).digest('hex')===moduleDigest,'exact module digest mismatch');
+ }
+ const final=await request('GET',listPath);
+ const end=complete(final,rows(final.result,'modern recheck'),'incomplete modern recheck');
+ const identity=items=>items.map(w=>[w.id,w.name,w.deployed_on]).sort((a,b)=>a[0].localeCompare(b[0]));
+ ok(JSON.stringify(identity(modern))===JSON.stringify(identity(end)),'modern inventory changed during verification');
+ return {modernWorkers:29,undeployedContainers:1,moduleSha256:moduleDigest,moduleBytes:1100659,authorized:false};
+}
 // Explicit post-binding mode: verifies the exact inactive v759 delta. Never
-// changes a binding or authorizes traffic. Legacy inventory is scoped to
-// deployed scripts; undeployed modern-only containers need separate review.
+// changes a binding or authorizes traffic. Both inventory APIs must agree.
 export async function verifyLiveV759Binding({request,account,onStage=()=>{}}){
  const root='/accounts/'+account+'/workers/scripts/'+production;
  const get=async path=>(await request('GET',root+path)).result;
@@ -181,13 +218,14 @@ export async function verifyLiveV759Binding({request,account,onStage=()=>{}}){
  ok(candidate?.id===bound&&candidate.number===759&&candidate.annotations?.['workers/message']==='inactive-ledger-binding-only-from-v758; live-preflight-49497143260','exact v759 required');
  const subdomain=await get('/subdomain');
  ok(subdomain?.enabled===true&&subdomain?.previews_enabled===false,'production subdomain drift');
- const {result}=await collectLedgerEvidence({request,account,onStage,postBinding:true});
+ const {evidence,result}=await collectLedgerEvidence({request,account,onStage,postBinding:true});
+ const modern=await verifyModernV759Evidence({request,account,legacyNames:evidence.workerBindings.map(w=>w.name)});
  onStage('production-recheck');
  const currentDeployment=(await get('/deployments?per_page=1'))?.deployments?.[0];
  const endVersions=await get('/versions?per_page=1');
  ok((endVersions?.items??endVersions?.versions??endVersions)?.[0]?.id===bound,'latest v759 changed');
  const verified=verifyV758LedgerBinding({snapshot:{deployment,version},latest:previous,candidate,currentDeployment});
- return {activeVersion:version.id,latestVersion:candidate.id,...verified,ledgerSchemaSha256:result.schemaSha256,objects:result.objects,tables:result.tables,workers:result.workers,inventoryScope:'deployed-legacy-scripts',pending:[...result.pending,'modern-only container inventory and exact module digest recheck']};
+ return {activeVersion:version.id,latestVersion:candidate.id,...verified,ledgerSchemaSha256:result.schemaSha256,objects:result.objects,tables:result.tables,workers:result.workers,...modern,inventoryScope:'legacy-and-modern',pending:result.pending};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let stage='configuration';

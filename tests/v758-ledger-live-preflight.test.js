@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {collectLedgerEvidence,createReadOnlyRequester,safeDiagnostic} from '../scripts/v758-ledger-live-preflight.mjs';
+import {collectLedgerEvidence,createReadOnlyRequester,safeDiagnostic,verifyModernV759Evidence} from '../scripts/v758-ledger-live-preflight.mjs';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/commercial-ledger-d1-snapshot-20261215.json',import.meta.url),'utf8'));
 const account='a'.repeat(32),root='/accounts/'+account;
 const ledger='802872fb-25a6-4275-a9c7-08c1a2a744e2';
@@ -119,5 +119,37 @@ test('post-binding inventory fails closed on active ledger access, missing traff
  for(const flags of [{bound:true},{activeDrift:true},{missingTraffic:true}]){
   const {request}=mock({...flags,postBinding:true});
   await assert.rejects(collectLedgerEvidence({request,account,postBinding:true}));
+ }
+});
+
+// No private production bundle is embedded in tests. Synthetic metadata must
+// reach the digest gate, then be rejected if even one byte differs.
+test('modern postbinding proof rejects incomplete inventories, unexpected containers, history and modified module bytes',async()=>{
+ const root='/accounts/'+account+'/workers/workers';
+ const prodId='67f8e31e57a4460d8ce6cbf87f9c4b24',emptyId='66be30ac6aed4521be9a0c0e53e1a08b';
+ const legacyNames=['ai-command-center',...Array.from({length:27},(_,i)=>'worker-'+i)];
+ const empty={id:emptyId,name:'bor-ai-python-analysis',deployed_on:null,subdomain:{enabled:false,previews_enabled:false}};
+ const workers=legacyNames.map((name,i)=>({name,id:i===0?prodId:String(i).padStart(32,'0'),deployed_on:'2026-12-15T00:00:00Z'})).concat(empty);
+ const refs={workers:[],domains:[],dispatch_namespace_outbounds:[],durable_objects:[],queues:[]};
+ for(const mode of ['incomplete','missing','unexpected','references','history','digest']){
+  const seen=[];
+  const request=async(method,path)=>{
+   assert.equal(method,'GET');seen.push(path);
+   if(path===root+'?page=1&per_page=100'){
+    const result=mode==='missing'?workers.slice(1):mode==='unexpected'?workers.map(w=>w.id===emptyId?{...w,name:'unexpected'}:w):workers;
+    return {result,result_info:{page:1,per_page:100,count:result.length,total_count:mode==='incomplete'?30:result.length}};
+   }
+   if(path===root+'/'+emptyId)return {result:empty};
+   if(path===root+'/'+emptyId+'/references')return {result:{...empty,references:{...refs,workers:mode==='references'?[{}]:[]}}};
+   if(path===root+'/'+emptyId+'/versions?page=1&per_page=100'){
+    const result=mode==='history'?[{}]:[];
+    return {result,result_info:{page:1,per_page:100,count:result.length,total_count:result.length}};
+   }
+   if(path===root+'/'+prodId+'/versions/bf95756d-dff1-4861-b469-20bae22f045b?include=modules')return {result:{id:'bf95756d-dff1-4861-b469-20bae22f045b',main_module:'index.js',modules:[{name:'index.js',content_type:'application/javascript+module',content_base64:Buffer.alloc(1100659).toString('base64')}]}};
+   throw Error('unexpected request');
+  };
+  const errors={incomplete:/incomplete modern Worker inventory/,missing:/modern inventory drift/,unexpected:/unexpected modern-only Worker/,references:/modern-only container references/,history:/unexpected modern-only version/,digest:/exact module digest mismatch/};
+  await assert.rejects(verifyModernV759Evidence({request,account,legacyNames}),errors[mode]);
+  if(mode==='digest')assert.ok(seen.some(p=>p.includes('?include=modules')));
  }
 });
