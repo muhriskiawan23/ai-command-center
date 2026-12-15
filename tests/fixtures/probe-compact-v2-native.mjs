@@ -32,8 +32,8 @@ try{
  await writeFile(config,JSON.stringify({name:'bor-compact-v2-native-local',main:join(root,'evaluation/hosted-app-free-tier-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,d1_databases:[{binding:'DB',database_name:'bor-compact-v2-native-local',database_id:id,remote:false}]}));
  execFileSync(process.execPath,[cli,'deploy','--dry-run','--experimental-auto-create=false','--config',config,'--outdir',out],{cwd:root,stdio:'inherit',env:{...process.env,WRANGLER_SEND_METRICS:'false'}});
  const names=await readdir(out);
- const scripts=names.filter(n=>/\\.m?js$/.test(n));
- assert.equal(scripts.length,1,'unexpected bundle module count');
+ const scripts=names.filter(n=>n.endsWith('.js')||n.endsWith('.mjs'));
+ assert.equal(scripts.length,1,'unexpected bundle module count: '+JSON.stringify(names));
  const script=join(out,scripts[0]),bytes=await readFile(script);
  const digest=createHash('sha256').update(bytes).digest('hex');
  mf=new Miniflare({host:'127.0.0.1',port:0,cf:false,modulesRoot:out,modules:[{type:'ESModule',path:script,contents:bytes.toString('utf8')}],compatibilityDate:'2026-10-28',compatibilityFlags:['nodejs_compat'],d1Databases:{DB:id},d1Persist:false,outboundService:()=>{denied++;throw Error('qa_external_network_denied')}});
