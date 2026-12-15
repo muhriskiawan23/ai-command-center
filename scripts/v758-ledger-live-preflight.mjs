@@ -94,7 +94,8 @@ export async function collectLedgerEvidence({request,account,onStage=()=>{},post
  const workers=rows(listing.result,'worker inventory');
  // Workers list may omit pagination metadata; pin exact expected count and reject any duplicate.
  if(listing.result_info)complete(listing,workers,'incomplete Worker inventory');
- ok(workers.length===27&&new Set(workers.map(w=>w.id)).size===27&&workers.some(w=>w.id===staging)&&workers.some(w=>w.id===production),'unexpected Worker inventory');
+ const expectedCount=postBinding?28:27;
+ ok(workers.length===expectedCount&&new Set(workers.map(w=>w.id)).size===expectedCount&&workers.some(w=>w.id===staging)&&workers.some(w=>w.id===production),'unexpected Worker inventory');
  const workerBindings=[];
  for(const w of workers){
   ok(/^[a-zA-Z0-9_-]+$/.test(w.id),'invalid Worker name');
@@ -136,7 +137,7 @@ export async function collectLedgerEvidence({request,account,onStage=()=>{},post
   routes:routes.filter(x=>x.script===staging).length+domains.filter(x=>x.service===staging).length};
  const evidence={schema,counts,identity,workerBindings,quarantine};
  onStage('ledger-validation');
- const result=assertCommercialLedgerPromotion(evidence);
+ const result=assertCommercialLedgerPromotion(evidence,{postBinding});
  return {evidence,result};
 }
 export async function planLiveLedgerBinding({request,account,source,onStage=()=>{}}){
