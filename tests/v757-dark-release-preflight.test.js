@@ -459,3 +459,38 @@ test('strict diff diagnostics report fixed field names but never values',async()
  assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'Binding conflicts with an existing remote secret.'}).strictReasons,['secret_name_conflict']);
  assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'vars: private-value'}).strictDiffFields,[]);
 });
+
+test('v758 exact inactive ledger plan preserves all settings and never authorizes dispatch',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {prepareV758LedgerBinding}=await import('../scripts/v758-ledger-binding-preflight.mjs');
+ const source=JSON.parse(readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8'));
+ const evidence=JSON.parse(readFileSync(new URL('./fixtures/commercial-ledger-d1-snapshot-20261215.json',import.meta.url),'utf8'));
+ const snapshot=fresh(),latest=structuredClone(snapshot.version);
+ latest.id='bf95756d-dff1-4861-b469-20bae22f045b';latest.number=758;
+ latest.annotations={'workers/message':'dark-github-sha:1e4632c0ac688b37a54deb1ed1eabf1381a4d4ca'};
+ const args={source,evidence,snapshot,latest};
+ const plan=prepareV758LedgerBinding(args);
+ assert.equal(plan.expectedBindingCount,63);assert.equal(plan.authorized,false);
+ assert.equal(plan.ledgerSchemaSha256,'98d844b34f6d978b1267291c33891636988e0efea2ff4687aacb245cab2a22a4');
+ assert.deepEqual(plan.config.d1_databases,[{binding:'DB',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa'},{binding:'DANA_COMMERCIAL_DB',database_id:'802872fb-25a6-4275-a9c7-08c1a2a744e2'}]);
+ assert.equal(plan.config.vars.BOR_IMAGES_ENABLED,'false');assert.equal(plan.config.vars.BOR_VOICE_ENABLED,'false');
+ assert.equal(plan.config.secrets.required.length,17);
+ for(const key of ['DANA_COMMERCIAL_MODE','BOR_CREATIVE_VOICE_ENABLED','BOR_OPENAI_AGENTS_ENABLED'])assert.ok(!Object.hasOwn(plan.config.vars,key));
+ for(const change of [x=>x.latest.id=x.snapshot.version.id,x=>x.latest.annotations['workers/message']='unexpected',x=>x.latest.resources.bindings.find(b=>b.name==='BOR_VOICE_ENABLED').text='true',x=>x.evidence.counts.dana_review_grant=1,x=>x.evidence.quarantine.previews=true,x=>x.evidence.workerBindings[0].databaseIds.push('802872fb-25a6-4275-a9c7-08c1a2a744e2')]){
+  const bad=structuredClone(args);change(bad);assert.throws(()=>prepareV758LedgerBinding(bad));
+ }
+});
+test('v758 ledger candidate accepts only the exact extra binding and unchanged traffic',async()=>{
+ const {verifyV758LedgerBinding}=await import('../scripts/v758-ledger-binding-preflight.mjs');
+ const snapshot=fresh(),latest=structuredClone(snapshot.version);
+ latest.id='bf95756d-dff1-4861-b469-20bae22f045b';latest.number=758;
+ latest.annotations={'workers/message':'dark-github-sha:1e4632c0ac688b37a54deb1ed1eabf1381a4d4ca'};
+ const candidate=structuredClone(latest);candidate.id='10000000-0000-4000-8000-000000000001';candidate.number=759;
+ const id='802872fb-25a6-4275-a9c7-08c1a2a744e2';
+ candidate.resources.bindings.push({name:'DANA_COMMERCIAL_DB',type:'d1',id,database_id:id});
+ const args={snapshot,latest,candidate,currentDeployment:structuredClone(snapshot.deployment)};
+ assert.deepEqual(verifyV758LedgerBinding(args),{bindingCount:63,activeTrafficUnchanged:true,authorized:false});
+ for(const change of [x=>x.currentDeployment.versions[0].percentage=99,x=>x.candidate.id=x.latest.id,x=>x.candidate.resources.bindings.at(-1).id='wrong',x=>x.candidate.resources.bindings.push({name:'extra',type:'plain_text',text:'true'}),x=>x.candidate.resources.bindings.find(b=>b.name==='BOR_IMAGES_ENABLED').text='true',x=>x.candidate.resources.bindings.find(b=>b.name==='BOR_OPENAI_AGENTS_API_KEY').type='plain_text',x=>x.candidate.resources.script_runtime.assets.serve_directly=false]){
+  const bad=structuredClone(args);change(bad);assert.throws(()=>verifyV758LedgerBinding(bad));
+ }
+});
