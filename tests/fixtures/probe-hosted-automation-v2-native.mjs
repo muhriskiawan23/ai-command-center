@@ -26,7 +26,7 @@ const run='qa-v2-0123456789abcdef01234567',owner='qa-v2-cpu-owner',scope='qa-v2-
 const CONTROL=`CREATE TABLE ${control}(id INTEGER PRIMARY KEY CHECK(id=1),run_id TEXT NOT NULL,mode TEXT NOT NULL,expires_at INTEGER NOT NULL,expected_generation INTEGER NOT NULL,receipt TEXT)`;
 let mf,denied=0;
 try{
- await writeFile(config,JSON.stringify({name:'bor-hosted-v2-local',main:join(root,direct?'src/core/automation/review-scheduler-worker.js':dedicated?'evaluation/hosted-review-scheduler-worker.mjs':v3?'evaluation/hosted-automation-v3-worker.mjs':single?'evaluation/hosted-automation-single-worker.mjs':lean?'evaluation/hosted-automation-v2-lean-worker.mjs':'evaluation/hosted-automation-v2-cpu-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,vars:direct?{BOR_REVIEW_SCHEDULER_PROFILE:'disabled'}:{QA_RUN_ID:run},d1_databases:[{binding:'DB',database_name:'bor-hosted-v2-local',database_id:id,remote:false}]}));
+ await writeFile(config,JSON.stringify({name:'bor-hosted-v2-local',main:join(root,direct?'src/core/automation/review-scheduler-entrypoint.js':dedicated?'evaluation/hosted-review-scheduler-worker.mjs':v3?'evaluation/hosted-automation-v3-worker.mjs':single?'evaluation/hosted-automation-single-worker.mjs':lean?'evaluation/hosted-automation-v2-lean-worker.mjs':'evaluation/hosted-automation-v2-cpu-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,vars:direct?{BOR_REVIEW_SCHEDULER_PROFILE:'disabled'}:{QA_RUN_ID:run},d1_databases:[{binding:'DB',database_name:'bor-hosted-v2-local',database_id:id,remote:false}]}));
  execFileSync(process.execPath,[cli,'deploy','--dry-run','--experimental-auto-create=false','--config',config,'--outdir',out],{cwd:root,stdio:'inherit'});
  const names=await readdir(out),scripts=names.filter(n=>n.endsWith('.js')||n.endsWith('.mjs'));
  assert.equal(scripts.length,1);const script=join(out,scripts[0]),bytes=await readFile(script),digest=createHash('sha256').update(bytes).digest('hex');
@@ -75,7 +75,7 @@ try{
   assert.equal(await count('core_task_journals'),3);assert.equal(await count('core_task_events'),0);
   assert.deepEqual(await gate(),before);assert.deepEqual(await historical(),saved);
   assert.equal((await worker.fetch('https://qa.invalid/')).status,404);assert.equal(denied,0);
-  const manifest={scope:'exact-direct-review-scheduler-native-local-bundle',sourceCommit,bundleSha256:digest,entrypoint:'index.js',sourceEntrypoint:'src/core/automation/review-scheduler-worker.js',hosted:false,hostedCpuVerified:false,externalDispatch:false,syntheticTasks:3,replayDuplicate:false,historyUnchanged:true,deployAuthorized:false};
+  const manifest={scope:'exact-direct-review-scheduler-native-local-bundle',sourceCommit,bundleSha256:digest,entrypoint:'index.js',sourceEntrypoint:'src/core/automation/review-scheduler-entrypoint.js',hosted:false,hostedCpuVerified:false,externalDispatch:false,syntheticTasks:3,replayDuplicate:false,historyUnchanged:true,deployAuthorized:false};
   await mkdir(artifact,{recursive:false});await copyFile(script,join(artifact,'index.js'));await writeFile(join(artifact,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
   console.log(JSON.stringify(manifest,null,2));
  }else{
