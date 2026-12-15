@@ -41,10 +41,14 @@ jobs:
       - name: Verify pinned Wrangler upload CLI (help only, no credentials)
         run: |
           help="$(npx --yes wrangler@4.172.1 versions upload --help)"
-          for flag in --strict --keep-vars --config --message; do
+          for flag in --strict --keep-vars --config --message --dry-run --outdir; do
             grep -Fq -- "$flag" <<< "$help" || { echo "Missing required upload CLI flag: $flag"; exit 1; }
           done
       - run: node --test tests/v757-dark-release-preflight.test.js
+      - name: Bundle generated fixture with Wrangler (no credentials, no upload)
+        env:
+          BOR_V757_OFFLINE_BUNDLE: '1'
+        run: node --test --test-name-pattern='Wrangler can bundle the generated inactive config' tests/v757-dark-release-preflight.test.js
       - run: npm run check
       - run: npm test
   upload:
