@@ -8,6 +8,7 @@ on:
       - 'evaluation/hosted-automation-v3-worker.mjs'
       - 'evaluation/hosted-review-scheduler-worker.mjs'
       - 'src/core/automation/review-scheduler-worker.js'
+      - 'src/core/automation/review-scheduler-entrypoint.js'
       - 'src/core/compact-release-config.js'
       - 'src/core/automation-runtime.js'
       - 'src/core/automation/core-d1-automation-tick.js'
