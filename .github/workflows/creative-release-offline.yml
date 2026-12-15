@@ -3,6 +3,7 @@ on:
   pull_request:
     branches:
       - release/v753-free-quota-profile
+      - main
     paths:
       - 'src/**'
       - 'public/**'
@@ -13,6 +14,7 @@ on:
   push:
     branches:
       - release/v757-creative-runtime
+      - release/v757-integrated-dark
 permissions:
   contents: read
 concurrency:
