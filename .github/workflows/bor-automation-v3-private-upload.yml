@@ -1,0 +1,139 @@
+name: BOR AI isolated compact v3 Automation QA upload (NO DEPLOY)
+on:
+  workflow_dispatch:
+    inputs:
+      confirmed_v5_receipt:
+        description: 'Exact successful v5 QA receipt and CPU evidence reviewed (separate gate)'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bor-automation-v2-private-qa
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: inputs.confirmed_v5_receipt == true && github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/validation/automation-v2-hosted-20261215'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Verify artifact and upload only inactive private QA version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64,hashlib,io,json,os,re,urllib.request,urllib.error,urllib.parse,zipfile
+          owner='muhriskiawan23/ai-command-center'
+          account=os.environ['CF_ACCOUNT']; cf=os.environ['CF_TOKEN']; gh=os.environ['GH_TOKEN']
+          assert re.fullmatch('[a-fA-F0-9]{32}',account) and cf and gh, 'Existing credentials unavailable'
+          root='https://api.cloudflare.com/client/v4/accounts/'+account
+          github='https://api.github.com/repos/'+owner
+          name='bor-core-phase-one-qa-9d3f38f8'
+          dbid='c91e1f6f-f787-4016-b0d5-ec1a6f58865e'
+          script='/workers/scripts/'+name
+          modern='/workers/workers/889ebaf1e857464ab88ba2ae2ae83f22'
+          old='c8a95ccb-2b2e-466c-b0e8-80836f3a435b'
+          previous='1be04071-1add-441f-86a3-f8074e112166'
+          production='32cc771f-3e48-48bf-8eb5-228ee4952631'
+          source='f0b8fa0be6f0d6d744a3294f7542a78f55724c0f'
+          sha='af5995853abf8607bce94606b75ab0ae2fd2c67a844a7a1bd7d6266d6155a0da'
+          archive_sha='30f5ff4eeee00eb46808c311fde3867012ad9c40016d886c1360f65361d4114a'
+          run='qa-v2-f0b8fa0be6f0d6d744a3294f'
+          message='private-automation-v3-qa:'+source
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def request(url,token,method='GET',body=None):
+              headers={'Authorization':'Bearer '+token,'Accept':'application/json'}
+              if body is not None: headers['Content-Type']='application/json'
+              req=urllib.request.Request(url,method=method,headers=headers,data=None if body is None else json.dumps(body).encode())
+              try:
+                  with opener.open(req,timeout=40) as r: return json.load(r)
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError('Management request failed: '+method+' HTTP '+str(e.code)) from None
+          def api(path,method='GET',body=None):
+              data=request(root+path,cf,method,body)
+              assert data['success'] is True
+              return data['result']
+          def active(path):
+              d=api(path+'/deployments?page=1&per_page=1')
+              return (d if isinstance(d,list) else d['deployments'])[0]['versions']
+          def query(sql):
+              data=api('/d1/database/'+dbid+'/query','POST',{'sql':sql})
+              assert len(data)==1 and data[0]['success'] is True
+              return data[0]['results']
+          def preflight():
+              assert active('/workers/scripts/ai-command-center')==[{'version_id':production,'percentage':100}]
+              assert active(script)==[{'version_id':old,'percentage':100}]
+              # Legacy settings reflects latest upload, not the deployed version.
+              # Read the exact deployed version after confirming 100% active traffic.
+              s=api(modern+'/versions/'+old)['bindings']
+              assert len(s)==1 and s[0]['name']=='DB' and s[0]['type']=='d1' and (s[0].get('database_id') or s[0].get('id'))==dbid
+              assert api(script+'/subdomain')=={'enabled':False,'previews_enabled':False}
+              assert api(script+'/schedules')['schedules']==[]
+              w=api(modern+'/references')
+              assert w['name']==name and w['references'] and all(not x for x in w['references'].values())
+              assert api('/d1/database/'+dbid)['name']==name
+              assert query("SELECT candidate,mode,expires_at FROM hosted_app_qa_control")==[{'candidate':'1199cd15ad54ee1b409063db10ec69d9057c3b9b','mode':'passed','expires_at':0}]
+              assert query("SELECT stage FROM hosted_app_qa_stage_progress")==[{'stage':9}]
+              checkpoint=query('SELECT generation,cursor_json,lease_id,lease_until FROM core_automation_tick_state')
+              assert len(checkpoint)==1 and checkpoint[0]['generation']==6 and checkpoint[0]['lease_id'] is None and checkpoint[0]['lease_until'] is None
+              cursor=json.loads(checkpoint[0]['cursor_json'])
+              assert len(cursor)==4 and type(cursor[0]) is int and cursor[1:]==['qa-v2-cpu-owner','qa-v2-cpu-workspace','fixture-29']
+              assert query("SELECT (SELECT count(*) FROM users) users,(SELECT count(*) FROM sessions WHERE expires_at>unixepoch()) sessions,(SELECT count(*) FROM core_workspaces) workspaces,(SELECT count(*) FROM core_tasks) tasks,(SELECT count(*) FROM core_automation_schedules) schedules,(SELECT count(*) FROM core_automation_consents) consents,(SELECT count(*) FROM core_automation_occurrences) occurrences,(SELECT count(*) FROM core_task_journals) journals,(SELECT count(*) FROM core_task_events) events,(SELECT count(*) FROM sqlite_schema WHERE name='hosted_automation_v3_control') new_control")==[{'users':3,'sessions':0,'workspaces':1,'tasks':1,'schedules':32,'consents':3,'occurrences':1,'journals':1,'events':0,'new_control':0}]
+              assert query('PRAGMA foreign_key_check')==[]
+              assert query("SELECT run_id,mode,expires_at,expected_generation FROM hosted_automation_v2_cpu_control")==[{'run_id':'qa-v2-bd75ef585a9f6d7d2f97e4ba','mode':'passed','expires_at':0,'expected_generation':3}]
+              assert query("SELECT count(*) n FROM core_workspaces WHERE id='qa-v2-cpu-workspace' AND user_id='qa-v2-cpu-owner'")==[{'n':1}]
+              assert query("SELECT run_id,mode,expires_at,expected_generation FROM hosted_automation_v2_lean_control")==[{'run_id':'qa-v2-5f3c4b45000de41d356b957f','mode':'passed','expires_at':0,'expected_generation':4}]
+              assert query("SELECT count(*) n FROM hosted_qa_v3_archive_snapshot")==[{'n':6}]
+              assert query("SELECT run_id,mode,expires_at,expected_generation,receipt FROM hosted_automation_single_control")==[{'run_id':'qa-v2-07196f4976683d1644a2c8b1','mode':'passed','expires_at':0,'expected_generation':5,'receipt':'{"run":"qa-v2-07196f4976683d1644a2c8b1","scanned":30,"created":1,"blocked":29,"externalDispatch":false,"probe":"single-checkpoint"}'}]
+              assert query("SELECT count(*) n FROM hosted_qa_v4_archive_snapshot")==[{'n':6}]
+              assert api(modern)['observability']['enabled'] is False
+          meta=request(github+'/actions/artifacts/16883487282',gh)
+          assert meta['id']==16883487282 and not meta['expired'] and meta['digest']=='sha256:'+archive_sha and meta['size_in_bytes']==284622
+          assert meta['workflow_run']['head_sha']==source and meta['workflow_run']['id']==49549983462
+          ci=request(github+'/actions/runs/49549983462',gh)
+          assert ci['head_sha']==source and ci['status']=='completed' and ci['conclusion']=='success'
+          req=urllib.request.Request(github+'/actions/artifacts/16883487282/zip',headers={'Authorization':'Bearer '+gh})
+          try:
+              with opener.open(req,timeout=40) as r: raw=r.read(300000)
+          except urllib.error.HTTPError as e:
+              assert e.code in (301,302,303,307,308)
+              loc=e.headers['Location']; url=urllib.parse.urlparse(loc)
+              assert url.scheme=='https' and url.hostname and not url.username and not url.password
+              # Follow the GitHub-issued signed URL without forwarding credentials.
+              with urllib.request.urlopen(urllib.request.Request(loc),timeout=40) as r: raw=r.read(300000)
+          assert len(raw)==284622 and hashlib.sha256(raw).hexdigest()==archive_sha
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              assert sorted(z.namelist())==['index.js','manifest.json'] and z.getinfo('index.js').file_size==1115919
+              data=z.read('index.js'); manifest=json.loads(z.read('manifest.json'))
+          assert hashlib.sha256(data).hexdigest()==sha and manifest['bundleSha256']==sha and manifest['sourceCommit']==source
+          assert manifest['receipt']=={'run':'qa-v2-0123456789abcdef01234567','scanned':30,'created':1,'blocked':29,'externalDispatch':False,'probe':'compact-v3-app'}
+          assert manifest['scope']=='private-synthetic-hosted-compact-v3-app-bundle'
+          assert manifest['hosted'] is False and manifest['hostedCpuVerified'] is False and manifest['terminalReplay'] is True and manifest['historyUnchanged'] is True
+          print('Artifact exact-source and digest verification PASS',flush=True)
+          preflight()
+          latest=api(modern+'/versions/latest')
+          if latest['id']==previous:
+              result=api(modern+'/versions?deploy=false','POST',{'main_module':'index.js','compatibility_date':'2026-10-28','compatibility_flags':['nodejs_compat'],'bindings':[{'name':'DB','type':'d1','database_id':dbid},{'name':'QA_RUN_ID','type':'plain_text','text':run}],'modules':[{'name':'index.js','content_type':'application/javascript+module','content_base64':base64.b64encode(data).decode()}],'annotations':{'workers/message':message}})
+              version=result['id']
+          else:
+              assert latest.get('annotations',{}).get('workers/message')==message, 'Unexpected QA version drift'
+              version=latest['id']
+          assert version not in (old,previous)
+          check=api(modern+'/versions/'+version+'?include=modules')
+          assert check['id']==version and check['main_module']=='index.js' and check['annotations']['workers/message']==message
+          assert check['compatibility_date']=='2026-10-28' and check['compatibility_flags']==['nodejs_compat']
+          b={x['name']:x for x in check['bindings']}
+          assert set(b)=={'DB','QA_RUN_ID'} and b['DB']['type']=='d1' and (b['DB'].get('database_id') or b['DB'].get('id'))==dbid
+          assert b['QA_RUN_ID']['type']=='plain_text' and b['QA_RUN_ID']['text']==run
+          assert len(check['modules'])==1 and check['modules'][0]['name']=='index.js' and hashlib.sha256(base64.b64decode(check['modules'][0]['content_base64'],validate=True)).hexdigest()==sha
+          assert not check['urls']
+          preflight()
+          print(json.dumps({'qaVersion':version,'sourceCommit':source,'bundleSha256':sha,'runId':run,'deployed':False,'hostedCpuVerified':False,'productionUnchanged':True}),flush=True)
+          PY
