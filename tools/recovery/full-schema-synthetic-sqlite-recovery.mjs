@@ -19,7 +19,7 @@ export const REVIEWED_MIGRATIONS=Object.freeze([
   '0011_search_provider_usage.sql','0012_image_jobs.sql',
   '0016_image_chat_history.sql','0017_web_search_v2_usage.sql',
   '0018_web_search_v2_user_usage.sql','0019_account_recovery_codes.sql',
-  '0030_exa_search_provider_usage.sql'
+  '0030_exa_search_provider_usage.sql','0040_image_commercial_jobs.sql'
 ]);
 
 function ensureReviewedMigrations(){
@@ -114,7 +114,8 @@ export function createFullSchemaSyntheticFixture(){
       'synthetic/no-real-r2-object.png',345,3,'synthetic-tariff-v1',
       null,'{"synthetic":true}',t,t,t+86400,'synthetic-chat-one');
 
-    if(one(db,'SELECT balance FROM image_wallets WHERE user_id=?',user)?.balance!==6 ||
+    if(one(db,'SELECT credit_source FROM image_jobs WHERE id=?','synthetic-image-job')?.credit_source!=='image_wallet' ||
+       one(db,'SELECT balance FROM image_wallets WHERE user_id=?',user)?.balance!==6 ||
        one(db,'SELECT admitted_count FROM image_pilot_meter WHERE singleton=1')?.admitted_count!==1 ||
        one(db,'SELECT COUNT(*) AS n FROM image_credit_ledger WHERE user_id=?',user)?.n!==2 ||
        one(db,'SELECT COUNT(*) AS n FROM messages')?.n!==4)
