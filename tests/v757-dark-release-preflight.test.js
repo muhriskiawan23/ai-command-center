@@ -494,3 +494,28 @@ test('v758 ledger candidate accepts only the exact extra binding and unchanged t
   const bad=structuredClone(args);change(bad);assert.throws(()=>verifyV758LedgerBinding(bad));
  }
 });
+
+test('compact v3 candidate retains all 62 active bindings except the explicit profile delta',async()=>{
+ const {prepareCompactV3Candidate,verifyCompactV3Candidate}=await import('../scripts/compact-v3-release-boundary.mjs');
+ const {PHASE_ONE_FLAGS,MEMORY_FLAG}=await import('../src/core/compact-release-config.js');
+ const snapshot=fresh();
+ const binding=v=>v.resources.bindings.find(b=>b.name==='BOR_CORE_RELEASE_CONFIG');
+ binding(snapshot.version).text=JSON.stringify({version:1,enabled:[...PHASE_ONE_FLAGS,MEMORY_FLAG]});
+ const plan=prepareCompactV3Candidate(snapshot);
+ assert.equal(plan.authorized,false);assert.equal(plan.uploadAuthorized,false);assert.equal(plan.cronAuthorized,false);
+ const candidate=structuredClone(snapshot.version);candidate.id='11111111-2222-4333-8444-555555555555';candidate.number=760;binding(candidate).text=plan.profile;
+ const input={snapshot,candidate,currentDeployment:snapshot.deployment,schedules:[]};
+ const result=verifyCompactV3Candidate(input);
+ assert.equal(result.bindingCount,62);assert.equal(result.configurationOnly,true);assert.equal(result.commercialLedgerBound,false);
+ for(const mutate of [
+  x=>x.candidate.resources.bindings.push({name:'DANA_COMMERCIAL_DB',type:'d1',database_id:'802872fb-25a6-4275-a9c7-08c1a2a744e2'}),
+  x=>x.candidate.resources.bindings.find(b=>b.name==='BOR_IMAGES_ENABLED').text='true',
+  x=>x.candidate.resources.bindings.find(b=>b.name==='BOR_FREE_QUOTA_PROFILE').text='wrong',
+  x=>binding(x.candidate).text=JSON.stringify({version:3,enabled:['BOR_CORE_AUTOMATION_TICK_ENABLED']}),
+  x=>x.candidate.resources.script_runtime.assets.serve_directly=false,
+  x=>x.schedules.push({cron:'7,17,27,37,47,57 * * * *'}),
+  x=>x.currentDeployment={versions:[{version_id:x.candidate.id,percentage:100}]},
+  x=>x.candidate.id='9c0cef7b-e21d-4723-8a96-b205440088ef'
+ ]){const bad=structuredClone(input);mutate(bad);assert.throws(()=>verifyCompactV3Candidate(bad));}
+ assert.ok(!JSON.stringify(result).includes('fixture-not-live'));
+});
