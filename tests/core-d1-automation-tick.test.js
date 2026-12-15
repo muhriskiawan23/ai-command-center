@@ -251,3 +251,32 @@ test('dedicated scheduler uses existing shared D1 checkpoint, single budget and 
  assert.equal((await run()).created,1);assert.equal((await run()).created,1);assert.equal(f.count(),3);assert.equal(retries,3);
  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('experimental eight-row scheduler preserves cursor fairness, one enqueue and no retries',async t=>{
+ const {default:worker,REVIEW_SCHEDULER_CRON}=await import('../src/core/automation/review-scheduler-worker.js');
+ const f=fixture(t);
+ for(let i=0;i<32;i++){const name='scan8:'+String(i).padStart(2,'0');f.add(name);if(i<29)f.db.prepare('DELETE FROM core_automation_consents WHERE schedule_id=?').run(name);}
+ const env={DB:f.api,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-experiment'};
+ let noRetries=0;
+ const run=async()=>{const jobs=[];worker.scheduled({cron:REVIEW_SCHEDULER_CRON,noRetry(){noRetries++;}},env,{waitUntil:p=>jobs.push(p)});assert.equal(jobs.length,1);return jobs[0];};
+ const statements=()=>f.reads()+f.batches.reduce((a,b)=>a+b,0);
+ for(let i=0;i<6;i++){
+  const before=statements(),r=await run();
+  const expected=i<3?[8,8,0,0]:i===3?[6,5,1,0]:[1,0,1,0];
+  assert.deepEqual([r.scanned,r.blocked,r.created,r.unconfirmed],expected);
+  assert.equal(statements()-before,i<3?6:15);
+  assert.equal(f.db.prepare('SELECT lease_id FROM core_automation_tick_state').get().lease_id,null);
+ }
+ assert.equal(f.count(),3);assert.equal(noRetries,6);
+ assert.deepEqual(f.db.prepare('SELECT schedule_id FROM core_automation_occurrences ORDER BY schedule_id').all().map(r=>r.schedule_id),['scan8:29','scan8:30','scan8:31']);
+ assert.equal((await run()).scanned,0);
+ assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('experimental scheduler profile still denies unknown profile and mixed binding surface',async()=>{
+ const {default:worker,REVIEW_SCHEDULER_CRON}=await import('../src/core/automation/review-scheduler-worker.js');
+ const ctx={waitUntil(){assert.fail('unexpected dispatch')}};
+ for(const env of [{BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-experiment-typo',get DB(){assert.fail('unexpected DB access')}},{BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-experiment',EXTRA:'no',get DB(){assert.fail('unexpected DB access')}}]){
+  worker.scheduled({cron:REVIEW_SCHEDULER_CRON,noRetry(){}},env,ctx);
+ }
+});

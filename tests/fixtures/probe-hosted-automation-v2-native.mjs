@@ -10,8 +10,8 @@ import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-resea
 import {loadCoreStudioReportStagingMigration} from '../../scripts/prepare-core-studio-report-staging.mjs';
 import {CONTROL_SQL,SOURCE_ANCHOR} from '../../evaluation/hosted-app-free-tier-worker.mjs';
 const cli=process.argv[2],artifact=process.argv[3],mode=process.argv[4]??'metered';
-assert.ok(['metered','lean','single','v3','dedicated','direct'].includes(mode));
-const direct=mode==='direct',dedicated=mode==='dedicated',v3=mode==='v3',single=mode==='single'||v3||dedicated,lean=mode==='lean',control=direct?'direct_scheduler_fixture_control':dedicated?'hosted_review_scheduler_control':v3?'hosted_automation_v3_control':single?'hosted_automation_single_control':lean?'hosted_automation_v2_lean_control':'hosted_automation_v2_cpu_control';
+assert.ok(['metered','lean','single','v3','dedicated','direct','direct-scan8'].includes(mode));
+const scan8=mode==='direct-scan8',direct=mode==='direct'||scan8,dedicated=mode==='dedicated',v3=mode==='v3',single=mode==='single'||v3||dedicated,lean=mode==='lean',control=direct?'direct_scheduler_fixture_control':dedicated?'hosted_review_scheduler_control':v3?'hosted_automation_v3_control':single?'hosted_automation_single_control':lean?'hosted_automation_v2_lean_control':'hosted_automation_v2_cpu_control';
 assert.ok(cli?.startsWith('/')&&artifact?.startsWith('/'));
 assert.ok(!process.env.CLOUDFLARE_API_TOKEN&&!process.env.CLOUDFLARE_ACCOUNT_ID);
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -30,7 +30,7 @@ try{
  execFileSync(process.execPath,[cli,'deploy','--dry-run','--experimental-auto-create=false','--config',config,'--outdir',out],{cwd:root,stdio:'inherit'});
  const names=await readdir(out),scripts=names.filter(n=>n.endsWith('.js')||n.endsWith('.mjs'));
  assert.equal(scripts.length,1);const script=join(out,scripts[0]),bytes=await readFile(script),digest=createHash('sha256').update(bytes).digest('hex');
- mf=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:0,cf:false,modulesRoot:out,modules:[{type:'ESModule',path:script,contents:bytes.toString('utf8')}],compatibilityDate:'2026-10-28',compatibilityFlags:['nodejs_compat'],bindings:direct?{BOR_REVIEW_SCHEDULER_PROFILE:'review-single-v1'}:{QA_RUN_ID:run},d1Databases:{DB:id},d1Persist:false,outboundService:()=>{denied++;throw Error('qa_external_network_denied')}}));
+ mf=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:0,cf:false,modulesRoot:out,modules:[{type:'ESModule',path:script,contents:bytes.toString('utf8')}],compatibilityDate:'2026-10-28',compatibilityFlags:['nodejs_compat'],bindings:direct?{BOR_REVIEW_SCHEDULER_PROFILE:scan8?'review-single-scan8-experiment':'review-single-v1'}:{QA_RUN_ID:run},d1Databases:{DB:id},d1Persist:false,outboundService:()=>{denied++;throw Error('qa_external_network_denied')}}));
  const db=await mf.getD1Database('DB'),worker=await mf.getWorker();
  const migrations=(await readdir(join(root,'migrations'))).filter(x=>x.endsWith('.sql')).sort();
  const load=p=>readFile(join(root,p),'utf8');
@@ -63,19 +63,21 @@ try{
   assert.equal(await count('core_tasks'),0);
   // Only the actual production entrypoint is bundled. No evaluation wrapper, remote database,
   // provider binding, or real credentials. Three eligible schedules should enqueue individually.
-  for(let i=1;i<=3;i++){
+  const expectedCounts=scan8?[0,0,0,1,2,3]:[1,2,3];
+  for(let i=1;i<=expectedCounts.length;i++){
    const r=await worker.scheduled({cron});assert.equal(r.outcome,'ok');assert.equal(r.noRetry,true);
    const cp=await checkpoint();assert.equal(cp.generation,initial.generation+i);
    assert.equal(cp.lease_id,null);assert.equal(cp.lease_until,null);
-   assert.equal(await count('core_tasks'),i);assert.equal(await count('core_automation_occurrences'),i);
-   assert.equal(await count('core_task_journals'),i);assert.equal(await count('core_task_events'),0);
+   const expected=expectedCounts[i-1];
+   assert.equal(await count('core_tasks'),expected);assert.equal(await count('core_automation_occurrences'),expected);
+   assert.equal(await count('core_task_journals'),expected);assert.equal(await count('core_task_events'),0);
   }
   const replay=await worker.scheduled({cron});assert.equal(replay.outcome,'ok');assert.equal(replay.noRetry,true);
   assert.equal(await count('core_tasks'),3);assert.equal(await count('core_automation_occurrences'),3);
   assert.equal(await count('core_task_journals'),3);assert.equal(await count('core_task_events'),0);
   assert.deepEqual(await gate(),before);assert.deepEqual(await historical(),saved);
   assert.equal((await worker.fetch('https://qa.invalid/')).status,404);assert.equal(denied,0);
-  const manifest={scope:'exact-direct-review-scheduler-native-local-bundle',sourceCommit,bundleSha256:digest,entrypoint:'index.js',sourceEntrypoint:'src/core/automation/review-scheduler-entrypoint.js',hosted:false,hostedCpuVerified:false,externalDispatch:false,syntheticTasks:3,replayDuplicate:false,historyUnchanged:true,deployAuthorized:false};
+  const manifest={scope:scan8?'experimental-scan8-direct-review-scheduler-native-local-bundle':'exact-direct-review-scheduler-native-local-bundle',profile:scan8?'review-single-scan8-experiment':'review-single-v1',observedTaskCounts:expectedCounts,sourceCommit,bundleSha256:digest,entrypoint:'index.js',sourceEntrypoint:'src/core/automation/review-scheduler-entrypoint.js',hosted:false,hostedCpuVerified:false,externalDispatch:false,syntheticTasks:3,replayDuplicate:false,historyUnchanged:true,deployAuthorized:false};
   await mkdir(artifact,{recursive:false});await copyFile(script,join(artifact,'index.js'));await writeFile(join(artifact,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
   console.log(JSON.stringify(manifest,null,2));
  }else{

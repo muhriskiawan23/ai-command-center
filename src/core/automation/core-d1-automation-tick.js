@@ -8,7 +8,7 @@ const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 // Internal evaluation selector only; deployed callers retain the v2 default.
 // One eligible attempt consumes nine statements; a checkpoint tick then
 // uses at most 15 statements (16 if independent retention is enabled).
-export const AUTOMATION_TICK_BUDGETS=Object.freeze({v2:Object.freeze({attempts:3,scan:32}),single:Object.freeze({attempts:1,scan:32})});
+export const AUTOMATION_TICK_BUDGETS=Object.freeze({v2:Object.freeze({attempts:3,scan:32}),single:Object.freeze({attempts:1,scan:32}),reviewScan8:Object.freeze({attempts:1,scan:8})});
 export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000),checkpoint=null,budget='v2'}={}){
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
  if(!Object.hasOwn(AUTOMATION_TICK_BUDGETS,budget))throw Error('invalid_tick_budget');
