@@ -46,3 +46,22 @@ test('profile works alongside release flags without changing payment gates or bi
   for(const key of DEFERRED_FLAGS)assert.equal(resolved[key],'false');
   assert.equal(resolved.DANA_COMMERCIAL_MODE,'disabled');
 });
+
+
+test('v753 profile preserves workspace memory and cleanup for every feature subset',async()=>{
+ const {PHASE_ONE_FLAGS,MEMORY_FLAG,SAFETY_FLAGS,CLEANUP_SCHEMA_BINDING,CLEANUP_SCHEMA_VERSION}=await import('../src/core/compact-release-config.js');
+ const flags=[...PHASE_ONE_FLAGS,MEMORY_FLAG];
+ assert.equal(flags.length,10);
+ for(let mask=0;mask<1024;mask++){
+   const enabled=flags.filter((_,i)=>mask&(1<<i));
+   const common={DB:{},BOR_IMAGES_ENABLED:'false',BOR_VOICE_ENABLED:'false',
+     [COMPACT_RELEASE_BINDING]:JSON.stringify({version:1,enabled}),
+     [CLEANUP_SCHEMA_BINDING]:CLEANUP_SCHEMA_VERSION};
+   const baseline=resolveCompactReleaseEnv({...common,...expected});
+   const packed=resolveCompactReleaseEnv({...common,[FREE_QUOTA_BINDING]:FREE_QUOTA_VERSION});
+   const {[FREE_QUOTA_BINDING]:profile,...rest}=packed;
+   assert.deepEqual(rest,baseline);
+   for(const key of SAFETY_FLAGS)assert.equal(rest[key],'true');
+   assert.equal(rest[MEMORY_FLAG],enabled.includes(MEMORY_FLAG)?'true':'false');
+ }
+});
