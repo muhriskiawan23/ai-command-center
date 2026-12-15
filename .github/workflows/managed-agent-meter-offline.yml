@@ -1,0 +1,36 @@
+name: Managed Agent commercial meter offline verification
+on:
+  push:
+    branches:
+      - release/v757-agent-meter
+  pull_request:
+    branches:
+      - release/v757-integrated-dark
+    paths:
+      - 'src/core/managed-agent-meter.js'
+      - 'src/core/openai-managed-agent.js'
+      - 'tests/dana-commercial-notify-runtime.test.mjs'
+      - 'tests/openai-managed-agent.test.js'
+      - 'commercial/billing/migrations/**'
+      - '.github/workflows/managed-agent-meter-offline.yml'
+permissions:
+  contents: read
+concurrency:
+  group: agent-meter-offline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ledger-and-transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/openai-managed-agent.test.js tests/dana-commercial-notify-runtime.test.mjs
+      - run: npm run check
+      - run: npm test
