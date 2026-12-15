@@ -10,8 +10,8 @@ import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-resea
 import {loadCoreStudioReportStagingMigration} from '../../scripts/prepare-core-studio-report-staging.mjs';
 import {CONTROL_SQL,SOURCE_ANCHOR} from '../../evaluation/hosted-app-free-tier-worker.mjs';
 const cli=process.argv[2],artifact=process.argv[3],mode=process.argv[4]??'metered';
-assert.ok(['metered','lean','single'].includes(mode));
-const single=mode==='single',lean=mode==='lean',control=single?'hosted_automation_single_control':lean?'hosted_automation_v2_lean_control':'hosted_automation_v2_cpu_control';
+assert.ok(['metered','lean','single','v3'].includes(mode));
+const v3=mode==='v3',single=mode==='single'||v3,lean=mode==='lean',control=v3?'hosted_automation_v3_control':single?'hosted_automation_single_control':lean?'hosted_automation_v2_lean_control':'hosted_automation_v2_cpu_control';
 assert.ok(cli?.startsWith('/')&&artifact?.startsWith('/'));
 assert.ok(!process.env.CLOUDFLARE_API_TOKEN&&!process.env.CLOUDFLARE_ACCOUNT_ID);
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -26,7 +26,7 @@ const run='qa-v2-0123456789abcdef01234567',owner='qa-v2-cpu-owner',scope='qa-v2-
 const CONTROL=`CREATE TABLE ${control}(id INTEGER PRIMARY KEY CHECK(id=1),run_id TEXT NOT NULL,mode TEXT NOT NULL,expires_at INTEGER NOT NULL,expected_generation INTEGER NOT NULL,receipt TEXT)`;
 let mf,denied=0;
 try{
- await writeFile(config,JSON.stringify({name:'bor-hosted-v2-local',main:join(root,single?'evaluation/hosted-automation-single-worker.mjs':lean?'evaluation/hosted-automation-v2-lean-worker.mjs':'evaluation/hosted-automation-v2-cpu-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,vars:{QA_RUN_ID:run},d1_databases:[{binding:'DB',database_name:'bor-hosted-v2-local',database_id:id,remote:false}]}));
+ await writeFile(config,JSON.stringify({name:'bor-hosted-v2-local',main:join(root,v3?'evaluation/hosted-automation-v3-worker.mjs':single?'evaluation/hosted-automation-single-worker.mjs':lean?'evaluation/hosted-automation-v2-lean-worker.mjs':'evaluation/hosted-automation-v2-cpu-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,vars:{QA_RUN_ID:run},d1_databases:[{binding:'DB',database_name:'bor-hosted-v2-local',database_id:id,remote:false}]}));
  execFileSync(process.execPath,[cli,'deploy','--dry-run','--experimental-auto-create=false','--config',config,'--outdir',out],{cwd:root,stdio:'inherit'});
  const names=await readdir(out),scripts=names.filter(n=>n.endsWith('.js')||n.endsWith('.mjs'));
  assert.equal(scripts.length,1);const script=join(out,scripts[0]),bytes=await readFile(script),digest=createHash('sha256').update(bytes).digest('hex');
@@ -57,11 +57,11 @@ try{
  const off=await worker.scheduled({cron:'* * * * *'});assert.equal(off.outcome,'ok');assert.deepEqual(await gate(),before);
  const result=await worker.scheduled({cron});assert.equal(result.outcome,'ok');assert.equal(result.noRetry,true);
  const after=await gate();assert.equal(after.mode,'passed');assert.equal(after.expires_at,0);
- const receipt=JSON.parse(after.receipt);assert.equal(receipt.created,single?1:3);assert.equal(receipt.scanned,single?30:32);assert.equal(receipt.blocked,29);assert.equal(receipt.externalDispatch,false);if(single)assert.equal(receipt.probe,'single-checkpoint');else if(lean)assert.equal(receipt.probe,'lean');else assert.ok(receipt.calls<=33&&receipt.statements<=33);
+ const receipt=JSON.parse(after.receipt);assert.equal(receipt.created,single?1:3);assert.equal(receipt.scanned,single?30:32);assert.equal(receipt.blocked,29);assert.equal(receipt.externalDispatch,false);if(single)assert.equal(receipt.probe,v3?'compact-v3-app':'single-checkpoint');else if(lean)assert.equal(receipt.probe,'lean');else assert.ok(receipt.calls<=33&&receipt.statements<=33);
  assert.deepEqual(await historical(),saved);assert.equal((await db.prepare('SELECT count(*) n FROM core_task_events').first()).n,0);
  const replay=await worker.scheduled({cron});assert.equal(replay.outcome,'ok');assert.equal(replay.noRetry,true);assert.deepEqual(await gate(),after);
  assert.equal((await worker.fetch('https://qa.invalid/')).status,404);assert.equal(denied,0);
- const manifest={scope:single?'private-synthetic-hosted-single-checkpoint-bundle':lean?'private-synthetic-hosted-v2-lean-bundle':'private-synthetic-hosted-v2-bundle',sourceCommit,bundleSha256:digest,entrypoint:'index.js',receipt,hosted:false,hostedCpuVerified:false,externalDispatch:false,terminalReplay:true,historyUnchanged:true};
+ const manifest={scope:v3?'private-synthetic-hosted-compact-v3-app-bundle':single?'private-synthetic-hosted-single-checkpoint-bundle':lean?'private-synthetic-hosted-v2-lean-bundle':'private-synthetic-hosted-v2-bundle',sourceCommit,bundleSha256:digest,entrypoint:'index.js',receipt,hosted:false,hostedCpuVerified:false,externalDispatch:false,terminalReplay:true,historyUnchanged:true};
  await mkdir(artifact,{recursive:false});await copyFile(script,join(artifact,'index.js'));await writeFile(join(artifact,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
  console.log(JSON.stringify(manifest,null,2));
 }finally{try{await mf?.dispose()}finally{await rm(dir,{recursive:true,force:true})}}
