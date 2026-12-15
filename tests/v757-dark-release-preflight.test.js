@@ -1,0 +1,360 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareV757DarkRelease,verifyV757DarkCandidate} from '../scripts/v757-dark-release-preflight.mjs';
+// Captured binding metadata; ordinary plain-text settings replaced by synthetic placeholders.
+const baseline={
+  "deployment": {
+    "versions": [
+      {
+        "version_id": "32cc771f-3e48-48bf-8eb5-228ee4952631",
+        "percentage": 100
+      }
+    ]
+  },
+  "version": {
+    "id": "32cc771f-3e48-48bf-8eb5-228ee4952631",
+    "number": 757,
+    "resources": {
+      "bindings": [
+        {
+          "name": "AI",
+          "project": "<catalog>",
+          "type": "ai"
+        },
+        {
+          "name": "ASSETS",
+          "type": "assets"
+        },
+        {
+          "name": "BOR_ACCOUNT_RECOVERY_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_ACCOUNT_RECOVERY_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "BOR_CORE_CLEANUP_SCHEMA_READY",
+          "text": "memory-studio-v1",
+          "type": "plain_text"
+        },
+        {
+          "name": "BOR_CORE_RELEASE_CONFIG",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_EXA_SEARCH_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_FEEDBACK_REPORT_OWNER_ID",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_FREE_FEATURE_ISOLATION",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_FREE_QUOTA_PROFILE",
+          "text": "free-quota-v1",
+          "type": "plain_text"
+        },
+        {
+          "name": "BOR_GITHUB_CHAT_TOOLS_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_GPT_OSS_DAILY_USD_LIMIT",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_GPT_OSS_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_GUEST_SESSION_SECRET",
+          "type": "secret_text"
+        },
+        {
+          "name": "BOR_IMAGE_OPENAI_API_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "BOR_IMAGES_ENABLED",
+          "text": "false",
+          "type": "plain_text"
+        },
+        {
+          "name": "BOR_LUNA_BROWSER_STREAM_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_LUNA_PROVIDER_STREAM_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_OPENAI_AGENTS_API_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "BOR_PLUGIN_TOOL_DAILY_USD_LIMIT",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_SEPARATE_ATTACHMENT_QUOTA",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_SEPARATE_MULTI_AGENT_QUOTA",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_SEPARATE_WEB_SEARCH_QUOTA",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_SIGNED_GUEST_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_TEXT_AI_DAILY_USD_LIMIT",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_TEXT_BACKUP_API_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "BOR_TEXT_BACKUP_DAILY_USD_LIMIT",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_TEXT_BACKUP_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_TEXT_LUNA_PRIMARY",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_TIERED_SEARCH_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_VISION_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_VOICE_ENABLED",
+          "text": "false",
+          "type": "plain_text"
+        },
+        {
+          "name": "BOR_VOICE_OPENAI_API_KEY",
+          "type": "secret_text"
+        },
+        {
+          "environment": "production",
+          "name": "BOR_VOICE_STATUS",
+          "service": "bor-ai-voice-staging",
+          "type": "service"
+        },
+        {
+          "name": "BOR_WEB_SEARCH_GOOGLE_ELIGIBILITY_APPROVED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_WEB_SEARCH_KILL_SWITCH",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_WEB_SEARCH_MODE",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_WEB_SEARCH_OPENAI_CALL_MICRO_USD",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_WEB_SEARCH_OPENAI_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "BOR_WEB_SEARCH_OPENAI_MODEL",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "BOR_WEB_SEARCH_PILOT_USER_IDS",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "CHAT_LIMITER",
+          "namespace_id": "947231001",
+          "simple": {
+            "limit": 20,
+            "period": 60
+          },
+          "type": "ratelimit"
+        },
+        {
+          "database_id": "d71231a9-9a04-471c-b904-d1bc843940aa",
+          "id": "d71231a9-9a04-471c-b904-d1bc843940aa",
+          "name": "DB",
+          "type": "d1"
+        },
+        {
+          "name": "EGRESS_PROXY_TOKEN",
+          "type": "secret_text"
+        },
+        {
+          "name": "EXA_API_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "GITHUB_APP_CLIENT_ID",
+          "type": "secret_text"
+        },
+        {
+          "name": "GITHUB_APP_CLIENT_SECRET",
+          "type": "secret_text"
+        },
+        {
+          "name": "GITHUB_APP_REDIRECT_URI",
+          "type": "secret_text"
+        },
+        {
+          "name": "GITHUB_TOKEN_ENCRYPTION_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "GOOGLE_CLIENT_ID",
+          "type": "secret_text"
+        },
+        {
+          "bucket_name": "bor-ai-images",
+          "name": "IMAGE_FILES",
+          "type": "r2_bucket"
+        },
+        {
+          "name": "IMAGE_QUEUE",
+          "queue_name": "bor-ai-image-jobs",
+          "type": "queue"
+        },
+        {
+          "name": "SEARCH_DAILY_ATTEMPT_LIMIT_EXA",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "SEARCH_PROVIDER",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "SEARCH_SHARED_BUDGET_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "TAVILY_API_KEY",
+          "type": "secret_text"
+        },
+        {
+          "name": "TAVILY_EXTRACT_DAILY_URL_LIMIT",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "TELEGRAM_BOT_TOKEN",
+          "type": "secret_text"
+        },
+        {
+          "name": "TELEGRAM_WEBHOOK_SECRET",
+          "type": "secret_text"
+        },
+        {
+          "name": "URL_READER_ENABLED",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        },
+        {
+          "name": "URL_READER_PROVIDER",
+          "type": "plain_text",
+          "text": "fixture-not-live"
+        }
+      ],
+      "script_runtime": {
+        "assets": {
+          "html_handling": "auto-trailing-slash",
+          "not_found_handling": "none",
+          "static_routing": {
+            "user_worker": [
+              "/",
+              "/index.html"
+            ]
+          },
+          "serve_directly": true,
+          "raw_run_worker_first": [
+            "/",
+            "/index.html"
+          ],
+          "base_path": "/"
+        },
+        "compatibility_date": "2026-10-28",
+        "compatibility_flags": [
+          "enable_request_signal",
+          "fetch_redirect_error"
+        ],
+        "usage_model": "standard"
+      }
+    }
+  }
+};
+const fresh=()=>structuredClone(baseline);
+test('v757 dark release inherits all 62 bindings without returning any values or enabling features',()=>{
+ const plan=prepareV757DarkRelease(fresh());
+ assert.equal(plan.bindingCount,62);assert.equal(plan.countedVariables,55);assert.equal(plan.remainingVariables,9);assert.equal(plan.authorized,false);
+ assert.equal(plan.bindings.length,62);assert.ok(plan.bindings.every(b=>b.type==='inherit'&&Object.keys(b).length===2));
+ for(const name of ['BOR_IMAGE_OPENAI_API_KEY','BOR_VOICE_OPENAI_API_KEY','BOR_OPENAI_AGENTS_API_KEY','IMAGE_FILES','IMAGE_QUEUE','BOR_FREE_QUOTA_PROFILE'])assert.ok(plan.bindings.some(b=>b.name===name));
+ assert.ok(!plan.bindings.some(b=>b.name==='DANA_COMMERCIAL_DB'));
+ assert.ok(!JSON.stringify(plan).includes('fixture-not-live'));
+});
+test('rejects active version, creative flags, resource and runtime drift',()=>{
+ for(const change of [x=>x.deployment.versions[0].percentage=99,x=>x.version.number++,x=>x.version.resources.bindings.pop(),x=>x.version.resources.bindings.find(b=>b.name==='BOR_IMAGES_ENABLED').text='true',x=>x.version.resources.bindings.find(b=>b.name==='BOR_VOICE_ENABLED').text='true',x=>x.version.resources.bindings.find(b=>b.name==='IMAGE_FILES').bucket_name='wrong',x=>x.version.resources.script_runtime.compatibility_flags.pop()]){const x=fresh();change(x);assert.throws(()=>prepareV757DarkRelease(x),/baseline mismatch/);}
+});
+test('post-upload parity denies resource, ordinary value, missing secret and runtime drift',()=>{
+ const a=fresh().version;assert.equal(verifyV757DarkCandidate(a,structuredClone(a)).bindingCount,62);
+ for(const change of [x=>x.resources.bindings.find(b=>b.name==='BOR_CORE_RELEASE_CONFIG').text='changed',x=>x.resources.bindings.find(b=>b.name==='IMAGE_QUEUE').queue_name='wrong',x=>x.resources.bindings=x.resources.bindings.filter(b=>b.name!=='BOR_OPENAI_AGENTS_API_KEY'),x=>x.resources.script_runtime.assets.serve_directly=false]){const b=structuredClone(a);change(b);assert.throws(()=>verifyV757DarkCandidate(a,b),/parity failed/);}
+});
