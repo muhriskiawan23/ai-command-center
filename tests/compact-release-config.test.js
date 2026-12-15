@@ -23,3 +23,21 @@ test('all Worker entrypoints normalize compact configuration before dispatch', (
   assert.match(source, /async scheduled\(event, env, ctx\) \{\s*env = resolveCompactReleaseEnv\(env\)/);
   assert.match(source, /async fetch\(request, env\) \{\s*env = resolveCompactReleaseEnv\(env\)/);
 });
+
+// The opt-in review profile must never enable a paid or external execution path.
+test('compact v2 review tick is opt-in and requires the automation HTTP feature',()=>{
+ const tick='BOR_CORE_AUTOMATION_TICK_ENABLED', auto='BOR_CORE_AUTOMATIONS_ENABLED';
+ const v2=flags=>JSON.stringify({version:2,enabled:flags});
+ const env={DB:{},[S]:V};
+ for(const raw of [packed([auto,tick]),v2([tick]),v2([auto,tick,tick]),v2([auto,tick,'BOR_CORE_AUTOMATION_RETENTION_ENABLED']),v2([auto,tick,'DANA_COMMERCIAL_METERING_ENABLED']),v2([auto,tick,'BOR_FORGE_STAGING_ENABLED']),v2([auto,tick,'BOR_CORE_DURABLE_CHAT_ADMISSION'])])check(resolve({...env,[C]:raw}),[],true);
+ for(const flags of [[],[auto],enabled])check(resolve({...env,[C]:v2(flags)}),flags,true);
+ const active=resolve({...env,[C]:v2([...enabled,tick])});
+ for(const k of enabled)assert.equal(active[k],'true',k);
+ for(const k of DEFERRED_FLAGS)assert.equal(active[k],k===tick?'true':'false',k);
+ assert.equal(active.DANA_COMMERCIAL_MODE,'disabled');
+ assert.equal(active.DB,env.DB);
+ for(const k of SAFETY_FLAGS)assert.equal(active[k],'true');
+ check(resolve({...env,[C]:v2([auto,tick]),[tick]:'true'}),[],true);
+ check(resolve({...env,[C]:v2([auto,tick]),[S]:'wrong'}));
+ check(resolve({...env,[C]:packed(enabled)}),enabled,true);
+});
