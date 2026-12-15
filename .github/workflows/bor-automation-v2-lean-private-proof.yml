@@ -103,7 +103,8 @@ jobs:
           arm=None
           for _ in range(24):
               arm=gate()
-              if arm is not None: break
+              if arm is not None and arm['mode']=='armed' and arm['expires_at']-int(time.time())>=100: break
+              assert arm is None or (arm['mode']=='armed' and arm['receipt'] is None), 'Unexpected terminal state'
               time.sleep(5)
           assert arm and arm['run_id']==run and arm['mode']=='armed' and arm['expected_generation']==4 and arm['receipt'] is None
           deadline=arm['expires_at']
@@ -112,20 +113,20 @@ jobs:
           assert query("SELECT (SELECT count(*) FROM users) users,(SELECT count(*) FROM sessions WHERE expires_at>unixepoch()) sessions,(SELECT count(*) FROM core_workspaces) workspaces,(SELECT count(*) FROM core_workspaces WHERE id='qa-v2-cpu-workspace' AND user_id='qa-v2-cpu-owner') owned,(SELECT count(*) FROM core_tasks) tasks,(SELECT count(*) FROM core_automation_schedules) schedules,(SELECT count(*) FROM core_automation_schedules WHERE user_id='qa-v2-cpu-owner' AND workspace_id='qa-v2-cpu-workspace' AND revoked=0 AND next_due<=unixepoch()) due,(SELECT count(*) FROM core_automation_consents) consents,(SELECT count(*) FROM core_automation_occurrences) occurrences")==[{'users':3,'sessions':0,'workspaces':1,'owned':1,'tasks':0,'schedules':32,'due':32,'consents':3,'occurrences':0}]
           assert query('PRAGMA foreign_key_check')==[]
           obs=api(modern)['observability']
-          assert obs['enabled'] is False and obs['logs']['enabled'] is False and not obs['logs']['destinations'] and not obs['traces']['destinations']
+          assert obs['enabled'] is False and obs['logs']['enabled'] is False and not obs['logs'].get('destinations',[]) and not obs['traces'].get('destinations',[])
           changed=False; deployed=False; scheduled=False
           try:
               changed=True
-              api(modern,'PATCH',{'observability':{'enabled':True,'head_sampling_rate':1,'logs':{'enabled':True,'head_sampling_rate':1,'invocation_logs':True,'persist':True,'destinations':[]},'traces':{'enabled':False}}})
+              api(modern,'PATCH',{'observability':{'enabled':True,'head_sampling_rate':1,'logs':{'enabled':True,'head_sampling_rate':1,'invocation_logs':True,'persist':True,'destinations':[]},'traces':{'enabled':False,'destinations':[]}}})
               def log_ready(ob):
-                  return ob['enabled'] is True and ob['logs']['enabled'] is True and ob['logs']['invocation_logs'] is True and ob['logs']['head_sampling_rate']==1 and not ob['logs']['destinations'] and not ob['traces']['destinations']
+                  return ob['enabled'] is True and ob['logs']['enabled'] is True and ob['logs']['invocation_logs'] is True and ob['logs']['head_sampling_rate']==1 and ob['traces']['enabled'] is False and not ob['logs'].get('destinations',[]) and not ob['traces'].get('destinations',[])
               # Read-after-write may return the old settings during propagation.
               # Never register a trigger without confirmed invocation logging.
               for _ in range(8):
                   ob=api(modern)['observability']
                   if log_ready(ob): break
                   time.sleep(4)
-              print(json.dumps({'event':'observability_preflight','enabled':ob['enabled'],'logsEnabled':ob['logs']['enabled'],'invocationLogs':ob['logs']['invocation_logs'],'sampling':ob['logs']['head_sampling_rate'],'externalDestinations':bool(ob['logs']['destinations'] or ob['traces']['destinations'])}),flush=True)
+              print(json.dumps({'event':'observability_preflight','enabled':ob['enabled'],'logsEnabled':ob['logs']['enabled'],'invocationLogs':ob['logs']['invocation_logs'],'sampling':ob['logs']['head_sampling_rate'],'externalDestinations':bool(ob['logs'].get('destinations',[]) or ob['traces'].get('destinations',[]))}),flush=True)
               assert log_ready(ob), 'Invocation logging not confirmed; no deployment or cron'
               deployed=True
               deploy(version)
