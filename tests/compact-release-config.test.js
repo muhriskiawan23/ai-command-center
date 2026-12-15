@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { resolveCompactReleaseEnv as resolve, COMPACT_RELEASE_BINDING as C, CLEANUP_SCHEMA_BINDING as S, CLEANUP_SCHEMA_VERSION as V, PHASE_ONE_FLAGS, MEMORY_FLAG, SAFETY_FLAGS, DEFERRED_FLAGS } from '../src/core/compact-release-config.js';
+import { resolveCompactReleaseEnv as resolve, COMPACT_RELEASE_BINDING as C, CLEANUP_SCHEMA_BINDING as S, CLEANUP_SCHEMA_VERSION as V, PHASE_ONE_FLAGS, MEMORY_FLAG, SAFETY_FLAGS, DEFERRED_FLAGS, SINGLE_ATTEMPT_FLAG } from '../src/core/compact-release-config.js';
 const enabled = [...PHASE_ONE_FLAGS, MEMORY_FLAG];
 const packed = flags => JSON.stringify({version:1,enabled:flags});
 const check = (env, flags=[], ready=false) => {
@@ -40,4 +40,30 @@ test('compact v2 review tick is opt-in and requires the automation HTTP feature'
  check(resolve({...env,[C]:v2([auto,tick]),[tick]:'true'}),[],true);
  check(resolve({...env,[C]:v2([auto,tick]),[S]:'wrong'}));
  check(resolve({...env,[C]:packed(enabled)}),enabled,true);
+});
+
+test('compact v3 derives single-attempt budget only from explicit valid review profile',()=>{
+ const auto='BOR_CORE_AUTOMATIONS_ENABLED',tick='BOR_CORE_AUTOMATION_TICK_ENABLED';
+ const v=(version,flags)=>JSON.stringify({version,enabled:flags});
+ const env={DB:{},[S]:V};
+ for(const version of [1,2,3]){
+  for(const flags of [[],[auto]]){
+   const r=resolve({...env,[C]:v(version,flags)});
+   check(r,flags,true);assert.equal(r[SINGLE_ATTEMPT_FLAG],'false');
+  }
+ }
+ const r=resolve({...env,[C]:v(3,[...enabled,tick])});
+ assert.equal(r[SINGLE_ATTEMPT_FLAG],'true');assert.equal(r[tick],'true');
+ for(const k of enabled)assert.equal(r[k],'true');
+ for(const k of SAFETY_FLAGS)assert.equal(r[k],'true');
+ for(const k of DEFERRED_FLAGS)assert.equal(r[k],k===tick?'true':'false');
+ assert.equal(r.DANA_COMMERCIAL_MODE,'disabled');assert.equal(r.DB,env.DB);
+ assert.equal(resolve({...env,[C]:v(2,[auto,tick])})[SINGLE_ATTEMPT_FLAG],'false');
+ for(const raw of [v(3,[tick]),v(3,[auto,tick,SINGLE_ATTEMPT_FLAG]),v(3,[auto,tick,tick]),v(3,[auto,tick,'BOR_CORE_AUTOMATION_RETENTION_ENABLED']),v(3,[auto,tick,'DANA_COMMERCIAL_NOTIFY_ENABLED']),v(4,[auto,tick])]){
+  const x=resolve({...env,[C]:raw});check(x,[],true);assert.equal(x[SINGLE_ATTEMPT_FLAG],'false');
+ }
+ for(const direct of ['true','false']){
+  const x=resolve({...env,[C]:v(3,[auto,tick]),[SINGLE_ATTEMPT_FLAG]:direct});check(x,[],true);assert.equal(x[SINGLE_ATTEMPT_FLAG],'false');
+ }
+ const wrong=resolve({...env,[S]:'wrong',[C]:v(3,[auto,tick])});check(wrong);assert.equal(wrong[SINGLE_ATTEMPT_FLAG],'false');
 });
