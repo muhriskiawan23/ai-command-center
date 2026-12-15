@@ -231,3 +231,23 @@ test('normalized scheduled entrypoint selects v3 single budget; caller cannot ov
  assert.equal((await run(env(3),'v2')).created,1);assert.equal(f.count(),5);
  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('dedicated review Worker denies HTTP, wrong cron, mixed bindings and absent profile before D1 access',async()=>{
+ const {default:worker,REVIEW_SCHEDULER_CRON}=await import('../src/core/automation/review-scheduler-worker.js');
+ const event={cron:REVIEW_SCHEDULER_CRON,noRetry(){}},ctx={waitUntil(){assert.fail('unexpected scheduler dispatch')}};
+ assert.equal((await worker.fetch()).status,404);
+ const db=()=>{assert.fail('unexpected D1 access')};
+ for(const env of [{get DB(){return db()}},{BOR_REVIEW_SCHEDULER_PROFILE:'disabled',get DB(){return db()}},{BOR_REVIEW_SCHEDULER_PROFILE:'review-single-v1',EXTRA:'no',get DB(){return db()}}])worker.scheduled(event,env,ctx);
+ const env={BOR_REVIEW_SCHEDULER_PROFILE:'review-single-v1',get DB(){return db()}};
+ worker.scheduled({cron:'* * * * *',noRetry(){}},env,ctx);
+ worker.scheduled({cron:REVIEW_SCHEDULER_CRON},env,ctx);
+});
+test('dedicated scheduler uses existing shared D1 checkpoint, single budget and no retry',async t=>{
+ const {default:worker,REVIEW_SCHEDULER_CRON}=await import('../src/core/automation/review-scheduler-worker.js');
+ const f=fixture(t);for(let i=0;i<32;i++){const name='d:'+String(i).padStart(2,'0');f.add(name);if(i<29)f.db.prepare('DELETE FROM core_automation_consents WHERE schedule_id=?').run(name);}
+ const env={DB:f.api,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-v1'};
+ let retries=0;const run=async()=>{const jobs=[];worker.scheduled({cron:REVIEW_SCHEDULER_CRON,noRetry(){retries++;}},env,{waitUntil:p=>jobs.push(p)});assert.equal(jobs.length,1);return jobs[0];};
+ const first=await run();assert.deepEqual([first.scanned,first.created,first.blocked,first.unconfirmed],[30,1,29,0]);assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0),15);
+ assert.equal((await run()).created,1);assert.equal((await run()).created,1);assert.equal(f.count(),3);assert.equal(retries,3);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
