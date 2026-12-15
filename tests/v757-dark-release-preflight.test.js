@@ -392,3 +392,45 @@ test('inactive upload failure diagnostics disclose only fixed categories and num
  assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'Unknown argument: keep-vars'}).categories,['unsupported_cli_argument']);
  assert.equal(classifyDarkUploadFailure({status:null,error:new Error('private path'),signal:'SIGTERM'}).spawnFailure,true);
 });
+
+
+test('Wrangler can bundle the generated inactive config without credentials or upload',{skip:process.env.BOR_V757_OFFLINE_BUNDLE!=='1',timeout:180000},async()=>{
+ const {readFileSync,writeFileSync,mkdtempSync,rmSync,unlinkSync}=await import('node:fs');
+ const {spawnSync}=await import('node:child_process');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {buildV757DarkWranglerConfig}=await import('../scripts/build-v757-dark-wrangler-config.mjs');
+ const {classifyDarkUploadFailure}=await import('../scripts/v757-dark-release-preflight.mjs');
+ const source=JSON.parse(readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8'));
+ const config=buildV757DarkWranglerConfig(source,fresh());
+ const scratch=mkdtempSync(join(tmpdir(),'bor-v757-bundle-'));
+ const path='wrangler.v757-offline-fixture.generated.jsonc';
+ let created=false;
+ try{
+  writeFileSync(path,JSON.stringify(config),{flag:'wx',mode:0o600});created=true;
+  // Explicit environment allowlist; never forward production or GitHub credentials.
+  const env={PATH:process.env.PATH,HOME:scratch,CI:'true',WRANGLER_SEND_METRICS:'false',CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV:'false'};
+  const result=spawnSync('npx',['--yes','wrangler@4.172.1','versions','upload','--config',path,'--strict','--keep-vars','--dry-run','--outdir',join(scratch,'bundle')],{encoding:'utf8',timeout:150000,maxBuffer:8*1024*1024,env});
+  assert.equal(result.status,0,JSON.stringify({stage:'offline_bundle',...classifyDarkUploadFailure(result)}));
+ }finally{
+  if(created)unlinkSync(path);
+  rmSync(scratch,{recursive:true,force:true});
+ }
+});
+
+
+test('classifies upstream Wrangler remote aborts without exposing remote settings',async()=>{
+ const {classifyDarkUploadFailure}=await import('../scripts/v757-dark-release-preflight.mjs');
+ const cases=[
+  ['The local configuration differs from the remote configuration of your Worker. Aborting the upload operation because of conflicts. private-value','strict_config_difference'],
+  ['Unable to fetch bindings, routes, or services metadata from the dashboard. private-value','remote_metadata_read'],
+  ['A request to the Cloudflare API (/private-path) failed. [code: 10013] private-value','cloudflare_api_failure'],
+  ['TypeError: fetch failed; write EPIPE private-value','network_or_registry'],
+ ];
+ for(const [stderr,category] of cases){
+  const result=classifyDarkUploadFailure({status:1,stderr});
+  assert.ok(result.categories.includes(category));
+  assert.ok(!JSON.stringify(result).includes('private-'));
+ }
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:cases[2][0]}).providerCodes,[10013]);
+});
