@@ -9,6 +9,42 @@ const production='ai-command-center';
 const dark='bf95756d-dff1-4861-b469-20bae22f045b';
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ok=(condition,label)=>{if(!condition)throw Error(label);};
+// Never include request URLs, provider messages, SQL, identifiers or credential values.
+const stages=new Set(['configuration','production-baseline','d1-inventory','d1-schema','d1-counts','d1-identity','worker-inventory','worker-settings','staging-deployment','staging-version','staging-subdomain','staging-schedules','custom-domains','zone-inventory','zone-routes','ledger-validation','binding-plan','production-recheck','unknown']);
+export function safeDiagnostic(stage,error){
+ const status=error?.safeHttpStatus;
+ return {stage:stages.has(stage)?stage:'unknown',kind:Number.isInteger(status)&&status>=100&&status<=599?'http':error?.safeKind==='api'?'api':error?.safeKind==='network'?'network':'validation',...(Number.isInteger(status)&&status>=100&&status<=599?{httpStatus:status}:{})};
+}
+function endpointStage(path,body){
+ const p=path.split('?')[0];
+ if(p.endsWith('/query'))return body?.sql?.startsWith('SELECT type,name,sql')||body?.sql?.startsWith('SELECT count(*) AS n FROM sqlite_schema')?'d1-schema':body?.sql?.startsWith('SELECT id,service,')?'d1-identity':'d1-counts';
+ if(p.endsWith('/d1/database'))return 'd1-inventory';
+ if(p.endsWith('/workers/scripts'))return 'worker-inventory';
+ if(p.endsWith('/settings'))return 'worker-settings';
+ if(p.endsWith('/workers/domains'))return 'custom-domains';
+ if(p==='/zones')return 'zone-inventory';
+ if(p.endsWith('/workers/routes'))return 'zone-routes';
+ if(p.includes('/'+staging+'/')){
+  if(p.endsWith('/deployments'))return 'staging-deployment';
+  if(p.includes('/versions/'))return 'staging-version';
+  if(p.endsWith('/subdomain'))return 'staging-subdomain';
+  if(p.endsWith('/schedules'))return 'staging-schedules';
+ }
+ return 'production-baseline';
+}
+export function createReadOnlyRequester({account,token,fetchImpl=fetch,onStage=()=>{}}){
+ return async(method,path,body)=>{
+  onStage(endpointStage(path,body));
+  ok(method==='GET'||(method==='POST'&&path==='/accounts/'+account+'/d1/database/'+ledger+'/query'&&typeof body?.sql==='string'&&body.sql.startsWith('SELECT ')&&!body.sql.includes(';')),'read-only method guard');
+  let r;
+  try{r=await fetchImpl('https://api.cloudflare.com/client/v4'+path,{method,headers:{Authorization:'Bearer '+token,Accept:'application/json','Content-Type':'application/json'},body:method==='POST'?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw Object.assign(Error('request failed'),{safeKind:'network'});}
+  if(!r.ok)throw Object.assign(Error('request failed'),{safeHttpStatus:r.status});
+  let json;
+  try{json=await r.json();}catch{throw Object.assign(Error('invalid response'),{safeKind:'api'});}
+  if(json.success!==true)throw Object.assign(Error('request refused'),{safeKind:'api'});
+  return json;
+ };
+}
 function rows(value,label){
  ok(Array.isArray(value),label);return value;
 }
@@ -20,7 +56,7 @@ function complete(response,items,label){
   (info.count===undefined||info.count===items.length),label);
  return items;
 }
-export async function collectLedgerEvidence({request,account}){
+export async function collectLedgerEvidence({request,account,onStage=()=>{}}){
  ok(typeof request==='function'&&/^[0-9a-f]{32}$/.test(account),'read-only collector configuration');
  const root='/accounts/'+account;
  const get=async path=>(await request('GET',path)).result;
@@ -80,10 +116,11 @@ export async function collectLedgerEvidence({request,account}){
   schedules:rows(schedules?.schedules??schedules,'staging schedules').length,
   routes:routes.filter(x=>x.script===staging).length+domains.filter(x=>x.service===staging).length};
  const evidence={schema,counts,identity,workerBindings,quarantine};
+ onStage('ledger-validation');
  const result=assertCommercialLedgerPromotion(evidence);
  return {evidence,result};
 }
-export async function planLiveLedgerBinding({request,account,source}){
+export async function planLiveLedgerBinding({request,account,source,onStage=()=>{}}){
  const root='/accounts/'+account+'/workers/scripts/'+production;
  const get=async path=>(await request('GET',root+path)).result;
  const deployment=(await get('/deployments?per_page=1'))?.deployments?.[0];
@@ -95,9 +132,11 @@ export async function planLiveLedgerBinding({request,account,source}){
  const latest=await get('/versions/'+dark);
  const subdomain=await get('/subdomain');
  ok(subdomain?.enabled===true&&subdomain?.previews_enabled===false,'production subdomain drift');
- const {evidence,result}=await collectLedgerEvidence({request,account});
+ const {evidence,result}=await collectLedgerEvidence({request,account,onStage});
+ onStage('binding-plan');
  const plan=prepareV758LedgerBinding({source,snapshot:{deployment,version},latest,evidence});
  // Recheck deployment/versions after the bounded metadata collection.
+ onStage('production-recheck');
  const end=(await get('/deployments?per_page=1'))?.deployments?.[0];
  const endVersions=await get('/versions?per_page=1');
  ok(JSON.stringify(end?.versions)===JSON.stringify(deployment.versions)&&(endVersions?.items??endVersions?.versions??endVersions)?.[0]?.id===dark,'production changed during preflight');
@@ -106,21 +145,16 @@ export async function planLiveLedgerBinding({request,account,source}){
   authorized:false,pending:result.pending};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ let stage='configuration';
+ const onStage=value=>{stage=value;};
  try{
   const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN;
   ok(/^[a-f0-9]{32}$/.test(account??'')&&token,'credentials unavailable');
-  const request=async(method,path,body)=>{
-   // Only the pinned D1 SELECT endpoint is allowed to use POST; no mutation API.
-   ok(method==='GET'||(method==='POST'&&path==='/accounts/'+account+'/d1/database/'+ledger+'/query'&&typeof body?.sql==='string'&&body.sql.startsWith('SELECT ')&&!body.sql.includes(';')),'read-only method guard');
-   const r=await fetch('https://api.cloudflare.com/client/v4'+path,{method,headers:{Authorization:'Bearer '+token,Accept:'application/json','Content-Type':'application/json'},body:method==='POST'?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(20000)});
-   ok(r.ok,'Cloudflare preflight HTTP '+r.status);
-   const json=await r.json();ok(json.success===true,'Cloudflare preflight refused');return json;
-  };
+  const request=createReadOnlyRequester({account,token,onStage});
   const source=JSON.parse(readFileSync('wrangler.jsonc','utf8'));
-  console.log(JSON.stringify(await planLiveLedgerBinding({request,account,source})));
- }catch{
-  // No provider payload, token or private configuration in logs.
-  console.error('Live ledger preflight failed closed; inspect approved metadata scope.');
+  console.log(JSON.stringify(await planLiveLedgerBinding({request,account,source,onStage})));
+ }catch(error){
+  console.error(JSON.stringify({event:'live_ledger_preflight_failed',...safeDiagnostic(stage,error)}));
   process.exitCode=1;
  }
 }
