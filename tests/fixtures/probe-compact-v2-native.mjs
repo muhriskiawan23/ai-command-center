@@ -18,7 +18,7 @@ assert.ok(cli&&cli.startsWith('/'),'absolute installed Wrangler CLI required');
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const sourceCommit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
 assert.match(sourceCommit,/^[a-f0-9]{40}$/);
-if(process.env.GITHUB_SHA)assert.equal(sourceCommit,process.env.GITHUB_SHA);
+if(process.env.EXPECTED_HEAD)assert.equal(sourceCommit,process.env.EXPECTED_HEAD);
 assert.ok(!process.env.CLOUDFLARE_API_TOKEN&&!process.env.CLOUDFLARE_ACCOUNT_ID,'no remote credentials allowed');
 const require=createRequire(pathToFileURL(cli));
 const {Miniflare}=await import(pathToFileURL(require.resolve('miniflare')).href);
