@@ -14,7 +14,10 @@ function rows(value,label){
 }
 function complete(response,items,label){
  const info=response.result_info;
- ok(info?.page===1&&info.total_count===items.length&&info.total_pages===1,label);
+ // D1 and Domains omit total_pages; require a consistent complete first page.
+ ok(info?.page===1&&info.total_count===items.length&&
+  (info.total_pages===1||(info.total_pages===undefined&&Number.isInteger(info.per_page)&&info.per_page>=items.length))&&
+  (info.count===undefined||info.count===items.length),label);
  return items;
 }
 export async function collectLedgerEvidence({request,account}){
@@ -66,7 +69,8 @@ export async function collectLedgerEvidence({request,account}){
  const version=await get(prefix+'/versions/'+active[0].version_id);
  const subdomain=await get(prefix+'/subdomain');
  const schedules=await get(prefix+'/schedules');
- const domains=rows(await get(root+'/workers/domains'),'custom domains inventory');
+ const domainsResponse=await request('GET',root+'/workers/domains');
+ const domains=complete(domainsResponse,rows(domainsResponse.result,'custom domains inventory'),'incomplete custom domains inventory');
  const zonesResponse=await request('GET','/zones?account.id='+account+'&per_page=50');
  const zones=complete(zonesResponse,rows(zonesResponse.result,'zone inventory'),'incomplete zone inventory');
  ok(zones.length===1&&/^[a-f0-9]{32}$/.test(zones[0].id),'zone inventory mismatch');
