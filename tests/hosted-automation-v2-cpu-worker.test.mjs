@@ -6,6 +6,7 @@ import {loadCoreResearchStagingMigration} from '../scripts/prepare-core-research
 import {loadCoreStudioReportStagingMigration} from '../scripts/prepare-core-studio-report-staging.mjs';
 import {CONTROL_SQL,SOURCE_ANCHOR} from '../evaluation/hosted-app-free-tier-worker.mjs';
 import worker from '../evaluation/hosted-automation-v2-cpu-worker.mjs';
+import lean from '../evaluation/hosted-automation-v2-lean-worker.mjs';
 import {AUTOMATION_REVIEW_CRON} from '../src/core/automation-runtime.js';
 const run='qa-v2-0123456789abcdef01234567';
 function fixture(t){
@@ -51,4 +52,41 @@ test('hosted probe refuses extra bindings, wrong lease, wrong cron and foreign w
  f.db.sqlite.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run('foreign-workspace','foreign','Foreign',now);
  await worker.scheduled(event,f.env);
  assert.deepEqual(f.read(),before);assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM core_tasks').get().n,0);
+});
+
+function leanFixture(t){
+ const f=fixture(t);
+ f.db.sqlite.exec('CREATE TABLE hosted_automation_v2_lean_control AS SELECT * FROM hosted_automation_v2_cpu_control');
+ return {...f,leanRead:()=>f.db.sqlite.prepare('SELECT * FROM hosted_automation_v2_lean_control').get()};
+}
+test('lean CPU probe preserves full workload and terminal receipt, with native D1 binding',async t=>{
+ const f=leanFixture(t),old=f.read(),historical=f.history();let noRetry=0;
+ const event={cron:AUTOMATION_REVIEW_CRON,noRetry(){noRetry++}};
+ await lean.scheduled(event,f.env);
+ const after=f.leanRead();
+ assert.equal(after.mode,'passed');assert.equal(after.expires_at,0);
+ assert.deepEqual(JSON.parse(after.receipt),{run,scanned:32,created:3,blocked:29,externalDispatch:false,probe:'lean'});
+ assert.deepEqual(f.read(),old);assert.deepEqual(f.history(),historical);
+ assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM core_task_journals WHERE revision=0').get().n,3);
+ assert.deepEqual(f.db.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+ await lean.scheduled(event,f.env);assert.deepEqual(f.leanRead(),after);assert.equal(noRetry,2);
+ assert.equal((await lean.fetch()).status,404);
+});
+test('lean atomic claim rejects extra bindings, stale expiry, wrong run, foreign scope and wrong checkpoint',async t=>{
+ const f=leanFixture(t),event={cron:AUTOMATION_REVIEW_CRON,noRetry(){}};
+ await lean.scheduled(event,{...f.env,AI:{}});await lean.scheduled(event,{...f.env,QA_RUN_ID:'qa-v2-ffffffffffffffffffffffff'});
+ await lean.scheduled({cron:'* * * * *',noRetry(){}},f.env);
+ await lean.scheduled({cron:AUTOMATION_REVIEW_CRON},f.env);
+ const expiry=f.leanRead().expires_at;
+ f.db.sqlite.exec('UPDATE hosted_automation_v2_lean_control SET expires_at=0');
+ await lean.scheduled(event,f.env);assert.equal(f.leanRead().mode,'armed');
+ f.db.sqlite.prepare('UPDATE hosted_automation_v2_lean_control SET expires_at=?,expected_generation=1').run(expiry);
+ await lean.scheduled(event,f.env);assert.equal(f.leanRead().mode,'armed');
+ f.db.sqlite.exec('UPDATE hosted_automation_v2_lean_control SET expected_generation=0');
+ const now=Math.floor(Date.now()/1000);
+ f.db.sqlite.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)').run('foreign','foreign@example.invalid',now,now);
+ f.db.sqlite.prepare('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)').run('foreign-workspace','foreign','Foreign',now);
+ const before=f.leanRead();
+ await lean.scheduled(event,f.env);assert.deepEqual(f.leanRead(),before);
+ assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM core_tasks').get().n,0);
 });

@@ -9,7 +9,9 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
 import {loadCoreStudioReportStagingMigration} from '../../scripts/prepare-core-studio-report-staging.mjs';
 import {CONTROL_SQL,SOURCE_ANCHOR} from '../../evaluation/hosted-app-free-tier-worker.mjs';
-const cli=process.argv[2],artifact=process.argv[3];
+const cli=process.argv[2],artifact=process.argv[3],mode=process.argv[4]??'metered';
+assert.ok(['metered','lean'].includes(mode));
+const lean=mode==='lean',control=lean?'hosted_automation_v2_lean_control':'hosted_automation_v2_cpu_control';
 assert.ok(cli?.startsWith('/')&&artifact?.startsWith('/'));
 assert.ok(!process.env.CLOUDFLARE_API_TOKEN&&!process.env.CLOUDFLARE_ACCOUNT_ID);
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -21,10 +23,10 @@ const {Miniflare,convertV4MiniflareOptions}=await import(pathToFileURL(require.r
 const {unstable_splitSqlQuery}=await import(pathToFileURL(cli).href);
 const dir=await mkdtemp(join(tmpdir(),'bor-hosted-v2-')),out=join(dir,'bundle'),config=join(dir,'wrangler.json'),id=randomUUID();
 const run='qa-v2-0123456789abcdef01234567',owner='qa-v2-cpu-owner',scope='qa-v2-cpu-workspace',cron='7,17,27,37,47,57 * * * *';
-const CONTROL="CREATE TABLE hosted_automation_v2_cpu_control(id INTEGER PRIMARY KEY CHECK(id=1),run_id TEXT NOT NULL,mode TEXT NOT NULL,expires_at INTEGER NOT NULL,expected_generation INTEGER NOT NULL,receipt TEXT)";
+const CONTROL=`CREATE TABLE ${control}(id INTEGER PRIMARY KEY CHECK(id=1),run_id TEXT NOT NULL,mode TEXT NOT NULL,expires_at INTEGER NOT NULL,expected_generation INTEGER NOT NULL,receipt TEXT)`;
 let mf,denied=0;
 try{
- await writeFile(config,JSON.stringify({name:'bor-hosted-v2-local',main:join(root,'evaluation/hosted-automation-v2-cpu-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,vars:{QA_RUN_ID:run},d1_databases:[{binding:'DB',database_name:'bor-hosted-v2-local',database_id:id,remote:false}]}));
+ await writeFile(config,JSON.stringify({name:'bor-hosted-v2-local',main:join(root,lean?'evaluation/hosted-automation-v2-lean-worker.mjs':'evaluation/hosted-automation-v2-cpu-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,vars:{QA_RUN_ID:run},d1_databases:[{binding:'DB',database_name:'bor-hosted-v2-local',database_id:id,remote:false}]}));
  execFileSync(process.execPath,[cli,'deploy','--dry-run','--experimental-auto-create=false','--config',config,'--outdir',out],{cwd:root,stdio:'inherit'});
  const names=await readdir(out),scripts=names.filter(n=>n.endsWith('.js')||n.endsWith('.mjs'));
  assert.equal(scripts.length,1);const script=join(out,scripts[0]),bytes=await readFile(script),digest=createHash('sha256').update(bytes).digest('hex');
@@ -39,7 +41,7 @@ try{
  const now=Math.floor(Date.now()/1000),due=now-5;
  const seed=[
   p("INSERT INTO hosted_app_qa_control VALUES(1,?,'passed',0,?)",SOURCE_ANCHOR,'historical-evidence'),
-  p("INSERT INTO hosted_automation_v2_cpu_control VALUES(1,?,'armed',?,0,NULL)",run,now+600),
+  p(`INSERT INTO ${control} VALUES(1,?,'armed',?,0,NULL)`,run,now+600),
   p('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)',owner,'qa-v2-cpu@example.invalid',now,now),
   p('INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES(?,?,?,?)',scope,owner,'Synthetic QA only',now)
  ];
@@ -49,17 +51,17 @@ try{
   if(i>=29)seed.push(p('INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at) VALUES(?,?,?,1,?,60,?,?,?)',owner,scope,sid,ref,now-65,due,now+600));
  }
  assert.ok((await db.batch(seed)).every(x=>x.success===true));
- const gate=()=>db.prepare('SELECT * FROM hosted_automation_v2_cpu_control').first();
+ const gate=()=>db.prepare(`SELECT * FROM ${control}`).first();
  const historical=()=>db.prepare('SELECT * FROM hosted_app_qa_control').first();
  const saved=await historical(),before=await gate();
  const off=await worker.scheduled({cron:'* * * * *'});assert.equal(off.outcome,'ok');assert.deepEqual(await gate(),before);
  const result=await worker.scheduled({cron});assert.equal(result.outcome,'ok');assert.equal(result.noRetry,true);
  const after=await gate();assert.equal(after.mode,'passed');assert.equal(after.expires_at,0);
- const receipt=JSON.parse(after.receipt);assert.equal(receipt.created,3);assert.equal(receipt.scanned,32);assert.equal(receipt.blocked,29);assert.equal(receipt.externalDispatch,false);assert.ok(receipt.calls<=33&&receipt.statements<=33);
+ const receipt=JSON.parse(after.receipt);assert.equal(receipt.created,3);assert.equal(receipt.scanned,32);assert.equal(receipt.blocked,29);assert.equal(receipt.externalDispatch,false);if(lean)assert.equal(receipt.probe,'lean');else assert.ok(receipt.calls<=33&&receipt.statements<=33);
  assert.deepEqual(await historical(),saved);assert.equal((await db.prepare('SELECT count(*) n FROM core_task_events').first()).n,0);
  const replay=await worker.scheduled({cron});assert.equal(replay.outcome,'ok');assert.equal(replay.noRetry,true);assert.deepEqual(await gate(),after);
  assert.equal((await worker.fetch('https://qa.invalid/')).status,404);assert.equal(denied,0);
- const manifest={scope:'private-synthetic-hosted-v2-bundle',sourceCommit,bundleSha256:digest,entrypoint:'index.js',receipt,hosted:false,hostedCpuVerified:false,externalDispatch:false,terminalReplay:true,historyUnchanged:true};
+ const manifest={scope:lean?'private-synthetic-hosted-v2-lean-bundle':'private-synthetic-hosted-v2-bundle',sourceCommit,bundleSha256:digest,entrypoint:'index.js',receipt,hosted:false,hostedCpuVerified:false,externalDispatch:false,terminalReplay:true,historyUnchanged:true};
  await mkdir(artifact,{recursive:false});await copyFile(script,join(artifact,'index.js'));await writeFile(join(artifact,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
  console.log(JSON.stringify(manifest,null,2));
 }finally{try{await mf?.dispose()}finally{await rm(dir,{recursive:true,force:true})}}
