@@ -417,3 +417,20 @@ test('Wrangler can bundle the generated inactive config without credentials or u
   rmSync(scratch,{recursive:true,force:true});
  }
 });
+
+
+test('classifies upstream Wrangler remote aborts without exposing remote settings',async()=>{
+ const {classifyDarkUploadFailure}=await import('../scripts/v757-dark-release-preflight.mjs');
+ const cases=[
+  ['The local configuration differs from the remote configuration of your Worker. Aborting the upload operation because of conflicts. private-value','strict_config_difference'],
+  ['Unable to fetch bindings, routes, or services metadata from the dashboard. private-value','remote_metadata_read'],
+  ['A request to the Cloudflare API (/private-path) failed. [code: 10013] private-value','cloudflare_api_failure'],
+  ['TypeError: fetch failed; write EPIPE private-value','network_or_registry'],
+ ];
+ for(const [stderr,category] of cases){
+  const result=classifyDarkUploadFailure({status:1,stderr});
+  assert.ok(result.categories.includes(category));
+  assert.ok(!JSON.stringify(result).includes('private-'));
+ }
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:cases[2][0]}).providerCodes,[10013]);
+});
