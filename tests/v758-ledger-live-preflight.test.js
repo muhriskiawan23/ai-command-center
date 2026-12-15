@@ -43,7 +43,7 @@ function mock({dirty=false,bound=false,preview=false,truncated=false,drift=false
   if(path===prefix+'/subdomain')return ok({enabled:false,previews_enabled:preview});
   if(path===prefix+'/schedules')return ok({schedules:[]});
   if(path===root+'/workers/domains')return {...ok([{service:'other-worker'}]),result_info:{page:1,count:1,per_page:1,total_count:domainsIncomplete?2:1}};
-  if(path==='/zones?account.id='+account+'&per_page=50')return page([{id:zone}]);
+  if(path==='/zones?account.id='+account+'&per_page=50')return page([{id:zone,name:'getborai.com'}]);
   if(path==='/zones/'+zone+'/workers/routes')return ok([]);
   throw Error('unexpected mock request');
  };
@@ -77,4 +77,22 @@ test('safe live diagnostics reveal only allowlisted stage and HTTP status',async
  const guarded=createReadOnlyRequester({account,token:'test-secret',fetchImpl:async()=>{called=true;}});
  await assert.rejects(guarded('POST',root+'/workers/scripts',{sql:'SELECT 1'}));
  assert.equal(called,false);
+});
+
+test('separate zone credential is used exclusively for the exact GET routes endpoint',async()=>{
+ const calls=[];
+ const request=createReadOnlyRequester({account,token:'deployment-test-token',zoneRoutesToken:'route-test-token',fetchImpl:async(url,opts)=>{
+  calls.push({url,method:opts.method,auth:opts.headers.Authorization});
+  return {ok:true,json:async()=>({success:true,result:[]})};
+ }});
+ const route='/zones/'+zone+'/workers/routes';
+ await request('GET',route);
+ await request('GET',root+'/workers/scripts');
+ await request('GET','/zones?account.id='+account);
+ await request('POST',root+'/d1/database/'+ledger+'/query',{sql:'SELECT 1'});
+ await request('GET',route+'?other=1');
+ await assert.rejects(request('PUT',route,{}));
+ assert.deepEqual(calls.map(x=>x.auth),['Bearer route-test-token','Bearer deployment-test-token','Bearer deployment-test-token','Bearer deployment-test-token','Bearer deployment-test-token']);
+ const fallback=createReadOnlyRequester({account,token:'deployment-test-token',fetchImpl:async(url,opts)=>{assert.equal(opts.headers.Authorization,'Bearer deployment-test-token');return {ok:true,json:async()=>({success:true,result:[]})};}});
+ await fallback('GET',route);
 });
