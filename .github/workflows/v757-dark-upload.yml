@@ -6,6 +6,7 @@ on:
   pull_request:
     branches:
       - release/v757-integrated-dark
+      - main
     paths:
       - 'scripts/build-v757-dark-wrangler-config.mjs'
       - 'scripts/v757-dark-upload.mjs'
@@ -37,6 +38,12 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
+      - name: Verify pinned Wrangler upload CLI (help only, no credentials)
+        run: |
+          help="$(npx --yes wrangler@4.172.1 versions upload --help)"
+          for flag in --strict --keep-vars --config --message; do
+            grep -Fq -- "$flag" <<< "$help" || { echo "Missing required upload CLI flag: $flag"; exit 1; }
+          done
       - run: node --test tests/v757-dark-release-preflight.test.js
       - run: npm run check
       - run: npm test

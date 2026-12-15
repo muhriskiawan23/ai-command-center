@@ -30,3 +30,25 @@ export function verifyV757DarkCandidate(active,candidate){
  if(parity.bindingCount!==62||JSON.stringify(active.resources.script_runtime)!==JSON.stringify(candidate.resources.script_runtime))throw Error('v757 dark candidate parity failed');
  return {...parity,authorized:false};
 }
+
+// Report only fixed categories and numeric provider error codes. Never print child output,
+// live binding values, command arguments, paths, API credentials, or Wrangler debug logs.
+export function classifyDarkUploadFailure(result={}){
+ const message=[result.stdout,result.stderr].filter(v=>typeof v==='string').join('\n').slice(-262144).replace(/\x1b\[[0-9;]*m/g,'');
+ const categories=[];
+ const checks=[
+  ['unsupported_cli_argument',/unknown arguments?|unknown option|unrecognized option/i],
+  ['strict_config_difference',/destructive (?:change|configuration)|strict mode|strict-mode|configuration mismatch/i],
+  ['cloudflare_permission',/authentication error|not authorized|unauthorized|permission denied|forbidden|HTTP 403|HTTP 401/i],
+  ['asset_upload',/assets? (?:upload|manifest|session)|uploading assets/i],
+  ['binding_validation',/binding[s]?.{0,100}(?:invalid|missing|not found|required|limit)|(?:invalid|missing|unknown).{0,100}binding/i],
+  ['secret_requirement',/required secrets?|secrets? (?:are|is) missing|secrets? not found/i],
+  ['migration_gate',/durable object migration|pending migration/i],
+  ['quota_or_capacity',/quota exceeded|limit exceeded|too many|maximum number/i],
+  ['network_or_registry',/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|npm error code E/i],
+  ['config_validation',/processing wrangler configuration|invalid configuration|configuration file.{0,100}error/i],
+ ];
+ for(const [label,pattern] of checks)if(pattern.test(message))categories.push(label);
+ const codes=[...new Set([...message.matchAll(/\b(?:code|error code)\s*[:=]\s*["']?(\d{4,6})\b/gi)].map(m=>Number(m[1])))].slice(0,8);
+ return {exitCode:Number.isInteger(result.status)?result.status:null,processSignal:['SIGTERM','SIGKILL','SIGINT'].includes(result.signal)?result.signal:null,spawnFailure:!!result.error,categories:categories.length?categories:['unclassified'],providerCodes:codes};
+}

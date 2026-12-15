@@ -380,3 +380,15 @@ test('actual baseline generates complete upload config without stale quota varia
  assert.equal(config.assets.not_found_handling,'none');
  assert.throws(()=>buildV757DarkWranglerConfig({...source,name:'other'},snapshot),/source mismatch/);
 });
+
+test('inactive upload failure diagnostics disclose only fixed categories and numeric provider codes',async()=>{
+ const {classifyDarkUploadFailure}=await import('../scripts/v757-dark-release-preflight.mjs');
+ const result=classifyDarkUploadFailure({status:1,stderr:'Authentication error [code: 10000] private-token-DO-NOT-PRINT',stdout:'strict mode: destructive change, value=private-value'});
+ assert.deepEqual(result.categories,['strict_config_difference','cloudflare_permission']);
+ assert.deepEqual(result.providerCodes,[10000]);
+ assert.equal(result.exitCode,1);
+ assert.ok(!JSON.stringify(result).includes('private-'));
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'opaque private text'}).categories,['unclassified']);
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'Unknown argument: keep-vars'}).categories,['unsupported_cli_argument']);
+ assert.equal(classifyDarkUploadFailure({status:null,error:new Error('private path'),signal:'SIGTERM'}).spawnFailure,true);
+});
