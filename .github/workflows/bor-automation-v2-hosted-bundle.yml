@@ -6,6 +6,8 @@ on:
       - 'evaluation/hosted-automation-v2-lean-worker.mjs'
       - 'evaluation/hosted-automation-single-worker.mjs'
       - 'evaluation/hosted-automation-v3-worker.mjs'
+      - 'evaluation/hosted-review-scheduler-worker.mjs'
+      - 'src/core/automation/review-scheduler-worker.js'
       - 'src/core/compact-release-config.js'
       - 'src/core/automation-runtime.js'
       - 'src/core/automation/core-d1-automation-tick.js'
@@ -76,5 +78,14 @@ jobs:
         with:
           name: bor-hosted-v3-${{ env.EXPECTED_HEAD }}
           path: ${{ runner.temp }}/bor-hosted-v3-artifact/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Build and execute dedicated scheduler evaluation on native D1
+        run: node tests/fixtures/probe-hosted-automation-v2-native.mjs "$RUNNER_TEMP/bor-native/node_modules/wrangler/wrangler-dist/cli.js" "$RUNNER_TEMP/bor-hosted-dedicated-artifact" dedicated
+      - name: Retain dedicated scheduler proof bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bor-hosted-dedicated-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/bor-hosted-dedicated-artifact/
           if-no-files-found: error
           retention-days: 3
