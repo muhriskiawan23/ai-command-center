@@ -38,14 +38,16 @@ export function classifyDarkUploadFailure(result={}){
  const categories=[];
  const checks=[
   ['unsupported_cli_argument',/unknown arguments?|unknown option|unrecognized option/i],
-  ['strict_config_difference',/destructive (?:change|configuration)|strict mode|strict-mode|configuration mismatch/i],
+  ['strict_config_difference',/destructive (?:change|configuration)|strict mode|strict-mode|configuration mismatch|differs from the remote configuration|aborting the upload operation because of conflicts|aborting the deployment because of conflicts/i],
+  ['remote_metadata_read',/unable to fetch bindings, routes, or services metadata|failed to fetch (?:worker|script|service|route|domain) (?:settings|metadata|bindings)/i],
+  ['cloudflare_api_failure',/a request to the Cloudflare API[^\n]*failed|incompletebody|worker validation failed/i],
   ['cloudflare_permission',/authentication error|not authorized|unauthorized|permission denied|forbidden|HTTP 403|HTTP 401/i],
   ['asset_upload',/assets? (?:upload|manifest|session)|uploading assets/i],
   ['binding_validation',/binding[s]?.{0,100}(?:invalid|missing|not found|required|limit)|(?:invalid|missing|unknown).{0,100}binding/i],
   ['secret_requirement',/required secrets?|secrets? (?:are|is) missing|secrets? not found/i],
   ['migration_gate',/durable object migration|pending migration/i],
   ['quota_or_capacity',/quota exceeded|limit exceeded|too many|maximum number/i],
-  ['network_or_registry',/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|npm error code E/i],
+  ['network_or_registry',/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|fetch failed|npm error code E/i],
   ['config_validation',/processing wrangler configuration|invalid configuration|configuration file.{0,100}error/i],
  ];
  for(const [label,pattern] of checks)if(pattern.test(message))categories.push(label);
