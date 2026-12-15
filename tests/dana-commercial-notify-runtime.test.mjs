@@ -448,3 +448,42 @@ test('commercial image commits one measured debit and resumes publishing without
  assert.equal(result.billedCredits,310);
  assert.equal(db.sqlite.prepare('SELECT unsettled_calls FROM image_pilot_meter').get().unsettled_calls,0);
 });
+
+
+test('managed agent pilot reserves once against real settled credit, across agent and Forge',async t=>{
+ const s=setup(t);
+ const {createManagedAgentMeter}=await import('../src/core/managed-agent-meter.js');
+ const {createManagedAgentTransport}=await import('../src/core/openai-managed-agent.js');
+ const env={DANA_COMMERCIAL_DB:s.db,DANA_COMMERCIAL_MODE:'production-authorized-v1',
+  DANA_PRODUCTION_MERCHANT_ID:merchantId,DANA_PRODUCTION_CLIENT_ID:clientId,
+  BOR_OPENAI_AGENTS_ENABLED:'true',BOR_OPENAI_AGENTS_METER_PROFILE:'managed-agent-owner-pilot-v1',
+  BOR_OPENAI_AGENTS_MAX_CENTS:'1',BOR_OPENAI_AGENTS_API_KEY:'fixture-key',
+  BOR_OPENAI_AGENTS_MODEL:'fixture-model',BOR_OPENAI_AGENTS_PILOT_OWNER_ID:owner};
+ const id=crypto.randomUUID();
+ for(const patch of [{BOR_OPENAI_AGENTS_ENABLED:'false'},{BOR_OPENAI_AGENTS_MAX_CENTS:'2'},{BOR_OPENAI_AGENTS_METER_PROFILE:undefined},{BOR_OPENAI_AGENTS_PILOT_OWNER_ID:'222222'},{DANA_COMMERCIAL_MODE:'disabled'}])
+  assert.equal(await createManagedAgentMeter({...env,...patch},owner,'agent',id,()=>start),null);
+ const meter=await createManagedAgentMeter(env,owner,'agent',id,()=>start);
+ const claim={operationKey:meter.operationKey,kind:'agent',limitCents:1};
+ assert.equal(await meter.claimDispatch(claim),false);
+ const invoice=await s.reserve();
+ assert.equal((await s.engine.accept(s.request(invoice))).providerAck,true);
+ assert.equal(await meter.claimDispatch({...claim,limitCents:2}),false);
+ assert.equal(await meter.claimDispatch({...claim,kind:'forge'}),false);
+ let calls=0;
+ const transport=createManagedAgentTransport(env,{claimDispatch:meter.claimDispatch,fetchImpl:async(url,req)=>{
+  calls++;
+  assert.equal(req.method,'POST');
+  assert.equal(s.count('dana_review_meter_hold'),1);
+  return new Response('uncertain',{status:503});
+ }});
+ await assert.rejects(transport.start({...claim,input:'Synthetic task'}),/unconfirmed/);
+ await assert.rejects(transport.start({...claim,input:'Synthetic task'}),/denied/);
+ const forge=await createManagedAgentMeter(env,owner,'forge',crypto.randomUUID(),()=>start);
+ assert.equal(await forge.claimDispatch({operationKey:forge.operationKey,kind:'forge',limitCents:1}),false);
+ assert.equal(calls,1);
+ assert.equal(s.count('dana_review_meter_outcome'),0);
+ const balance=s.raw.prepare('SELECT spent_units,held_units FROM dana_review_meter_balance').get();
+ assert.equal(balance.spent_units,0);
+ assert.equal(balance.held_units,10000);
+ assert.equal(typeof meter.settle,'undefined');
+});
