@@ -44,7 +44,15 @@ jobs:
               try:
                   with opener.open(req,timeout=25) as r: data=json.load(r)
               except urllib.error.HTTPError as e:
-                  raise RuntimeError('Management '+method+' HTTP '+str(e.code)) from None
+                  # Report only API codes and recognized diagnostic categories, never raw headers/body.
+                  try:
+                      errors=json.loads(e.read()).get('errors',[])
+                      codes=[str(x.get('code','unknown')) for x in errors]
+                      messages=' '.join(str(x.get('message','')).lower() for x in errors)
+                      categories=[k for k in ('too many','not authorized','foreign key','constraint','no such table','malformed json','syntax error','statement','batch','sqlite_auth','already exists') if k in messages]
+                  except Exception:
+                      codes=[]; categories=[]
+                  raise RuntimeError('Management '+method+' HTTP '+str(e.code)+' codes='+','.join(codes)+' categories='+','.join(categories)) from None
               assert data['success'] is True
               return data['result']
           def active(path):
@@ -102,7 +110,8 @@ jobs:
           statements=["SELECT json(CASE WHEN "+condition+" THEN 'null' ELSE 'invalid baseline' END)"]
           for table,backup in archive.items():
               statements.append(f'CREATE TABLE {backup} AS SELECT * FROM {table}')
-              statements.append(f"SELECT json(CASE WHEN (SELECT count(*) FROM {backup})=(SELECT count(*) FROM {table}) THEN 'null' ELSE 'archive mismatch' END)")
+          archived_counts=' AND '.join(f"(SELECT count(*) FROM {backup})=(SELECT count(*) FROM {table})" for table,backup in archive.items())
+          statements.append("SELECT json(CASE WHEN "+archived_counts+" THEN 'null' ELSE 'archive mismatch' END)")
           statements.extend([
               f"DELETE FROM core_tasks WHERE user_id='{owner}' AND workspace_id='{scope}'",
               f"DELETE FROM core_automation_schedules WHERE user_id='{owner}' AND workspace_id='{scope}'",
@@ -115,6 +124,8 @@ jobs:
               if i>=29: statements.append(f"INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at) VALUES('{owner}','{scope}','{sid}',1,'{ref}',60,{now-65},{now-5},{now+1000})")
           statements.append(f"INSERT INTO hosted_automation_v2_lean_control VALUES(1,'{run}','armed',{now+880},4,NULL)")
           # A single D1 transactional batch; any mismatch stops without retry.
+          assert len(statements)<=50, 'D1 batch exceeds conservative 50-statement cap'
+          print(f'Preparing atomic QA fixture archive and seed: {len(statements)} statements',flush=True)
           result=api(db+'/query','POST',{'batch':[{'sql':sql} for sql in statements]})
           assert len(result)==len(statements) and all(x['success'] is True for x in result)
           saved={table:query('SELECT * FROM '+backup) for table,backup in archive.items()}
