@@ -178,3 +178,44 @@ test('review-only automation creates no provider holds or expenses with fully co
  f.add('funded-review');assert.equal((await runD1AutomationCheckpoint(f.env,{now:()=>f.at})).created,1);assert.deepEqual(snapshot(),before);
  assert.equal(f.db.prepare('SELECT count(*) n FROM company_expense_receipts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM company_credit_holds').get().n,0);
 });
+
+test('single-attempt evaluation bounds checkpoint cost and preserves ordered continuation',async t=>{
+ const f=fixture(t);
+ for(let i=0;i<32;i++)f.add('single:'+String(i).padStart(2,'0'));
+ f.db.exec("UPDATE core_automation_consents SET expires_at=first_due+1 WHERE schedule_id<'single:29'");
+ const statements=()=>f.reads()+f.batches.reduce((a,b)=>a+b,0);
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'single'});
+ for(let i=0;i<3;i++){
+  const before=statements(),out=await run();
+  assert.deepEqual([out.scanned,out.blocked,out.created,out.unconfirmed],i===0?[30,29,1,0]:[1,0,1,0]);
+  assert.equal(statements()-before,15);
+  assert.equal(f.count(),i+1);
+  assert.equal(f.db.prepare('SELECT lease_id FROM core_automation_tick_state').get().lease_id,null);
+ }
+ const before=statements();
+ assert.equal((await run()).scanned,0);
+ assert.equal(statements()-before,6);
+ assert.equal(f.db.prepare('SELECT cursor_json FROM core_automation_tick_state').get().cursor_json,null);
+ assert.deepEqual(f.db.prepare('SELECT schedule_id FROM core_automation_occurrences ORDER BY schedule_id').all().map(r=>r.schedule_id),['single:29','single:30','single:31']);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('single-attempt budget consumes failed eligible attempt and resumes without skipping next owner',async t=>{
+ const f=fixture(t);const a=f.add('a');f.add('b');
+ const beforeBatch=f.api.batch;let calls=0;
+ f.api.batch=async items=>{if(++calls===2)f.service.revoke(a,1);return beforeBatch.call(f.api,items);};
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'single'});
+ const r=await run();assert.deepEqual([r.scanned,r.unconfirmed,r.created],[1,1,0]);
+ assert.equal(f.count(),0);
+ assert.equal((await run()).created,1);
+ assert.equal(f.db.prepare('SELECT schedule_id FROM core_automation_occurrences').get().schedule_id,'b');
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('invalid evaluation budget fails closed before database access; default disabled unchanged',async t=>{
+ const f=fixture(t);f.add('a');
+ await assert.rejects(runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'invalid'}),/invalid_tick_budget/);
+ await assert.rejects(tickD1AutomationReviews(f.env,{now:()=>f.at,budget:'invalid'}),/invalid_tick_budget/);
+ assert.equal(f.reads(),0);assert.equal(f.batches.length,0);
+ f.env.BOR_CORE_AUTOMATION_TICK_ENABLED='false';
+ assert.equal(await runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'single'}),null);
+ assert.equal(f.reads(),0);
+});
