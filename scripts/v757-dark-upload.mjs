@@ -3,7 +3,7 @@
 import {readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {buildV757DarkWranglerConfig} from './build-v757-dark-wrangler-config.mjs';
-import {prepareV757DarkRelease,verifyV757DarkCandidate} from './v757-dark-release-preflight.mjs';
+import {prepareV757DarkRelease,verifyV757DarkCandidate,classifyDarkUploadFailure} from './v757-dark-release-preflight.mjs';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const expectedSha=process.env.BOR_APPROVED_SHA;
 if(process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_EVENT_NAME!=='workflow_dispatch'||process.env.BOR_DARK_UPLOAD_CONFIRMATION!=='CONFIRM_INACTIVE_V757_CANDIDATE_ONLY'||!/^[a-f0-9]{40}$/.test(expectedSha??'')||process.env.GITHUB_SHA!==expectedSha)throw Error('main-only exact commit consent required');
@@ -33,7 +33,10 @@ let created=false;
 try{
  writeFileSync(path,JSON.stringify(config),{flag:'wx',mode:0o600});created=true;
  const command=spawnSync('npx',['--yes','wrangler@4.172.1','versions','upload','--config',path,'--strict','--keep-vars','--message','dark-github-sha:'+expectedSha],{encoding:'utf8',maxBuffer:8*1024*1024,env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false',WRANGLER_OUTPUT_FILE_PATH:output}});
- if(command.status!==0)throw Error('inactive upload failed; inspect Cloudflare versions before retry');
+ if(command.status!==0){
+  console.error(JSON.stringify({stage:'inactive_upload',...classifyDarkUploadFailure(command)}));
+  throw Error('inactive upload failed; inspect Cloudflare versions before retry');
+ }
  const entry=readFileSync(output,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).find(x=>x.type==='version-upload');
  const candidate=entry?.version_id;
  if(!uuid.test(candidate??'')||candidate===snapshot.version.id)throw Error('upload receipt invalid');
