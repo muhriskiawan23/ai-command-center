@@ -66,7 +66,9 @@ jobs:
           def preflight():
               assert active('/workers/scripts/ai-command-center')==[{'version_id':production,'percentage':100}]
               assert active(script)==[{'version_id':old,'percentage':100}]
-              s=api(script+'/settings')['bindings']
+              # Legacy settings reflects latest upload, not the deployed version.
+              # Read the exact deployed version after confirming 100% active traffic.
+              s=api(modern+'/versions/'+old)['bindings']
               assert len(s)==1 and s[0]['name']=='DB' and s[0]['type']=='d1' and (s[0].get('database_id') or s[0].get('id'))==dbid
               assert api(script+'/subdomain')=={'enabled':False,'previews_enabled':False}
               assert api(script+'/schedules')['schedules']==[]
