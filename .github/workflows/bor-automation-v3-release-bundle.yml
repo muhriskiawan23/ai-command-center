@@ -1,0 +1,64 @@
+name: BOR AI compact v3 exact-main bundle (NO UPLOAD)
+on:
+  push:
+    branches: [validation/automation-v2-hosted-20261215]
+    paths: [.github/workflows/bor-automation-v3-release-bundle.yml]
+permissions:
+  contents: read
+jobs:
+  bundle:
+    if: github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/validation/automation-v2-hosted-20261215'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_SOURCE: f1af3f583722bc581b29739f3bef4ea3fff7172f
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Build exact application source, offline only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test tests/compact-release-config.test.js tests/core-d1-automation-tick.test.js tests/core-automation-runtime-cron.test.js
+          npx --yes wrangler@4.172.1 deploy --dry-run --config wrangler.jsonc --outdir "$RUNNER_TEMP/bor-v3-release-build"
+      - name: Retain exact module and public-source digest manifest
+        run: |
+          python3 - <<'PY'
+          import pathlib,hashlib,json,os,shutil
+          src=pathlib.Path(os.environ['RUNNER_TEMP'])/'bor-v3-release-build'
+          dst=pathlib.Path(os.environ['RUNNER_TEMP'])/'bor-v3-release-artifact'
+          dst.mkdir()
+          modules=[p for p in src.iterdir() if p.is_file() and p.suffix in ('.js','.mjs')]
+          assert len(modules)==1
+          module=modules[0]
+          data=module.read_bytes()
+          public=pathlib.Path('public')
+          files=[]
+          for p in sorted(public.rglob('*')):
+              assert not p.is_symlink()
+              if p.is_file():
+                  b=p.read_bytes()
+                  files.append({'path':p.relative_to(public).as_posix(),'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
+          assert files
+          manifest={'sourceCommit':os.environ['EXPECTED_SOURCE'],'entrypoint':'index.js','bundleBytes':len(data),'bundleSha256':hashlib.sha256(data).hexdigest(),'publicSourceFiles':len(files),'publicSourceManifestSha256':hashlib.sha256(json.dumps(files,separators=(',',':'),ensure_ascii=True).encode()).hexdigest(),'scope':'offline-exact-main-application-build','uploaded':False,'authorized':False,'hostedCpuVerified':False,'liveAssetParityVerified':False}
+          shutil.copyfile(module,dst/'index.js')
+          (dst/'public-source-manifest.json').write_text(json.dumps(files,indent=2)+'\n')
+          (dst/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          print(json.dumps(manifest))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bor-v3-exact-main-${{ env.EXPECTED_SOURCE }}
+          path: ${{ runner.temp }}/bor-v3-release-artifact/
+          if-no-files-found: error
+          retention-days: 3
