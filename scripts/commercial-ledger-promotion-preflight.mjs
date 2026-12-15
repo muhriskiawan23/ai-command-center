@@ -10,7 +10,7 @@ const migration = new URL('../commercial/billing/migrations/0001_dana_commercial
 function normalizeSQL(sql) {
   // SQLite may discard this exact explanatory comment in D1 metadata.
   // Do not strip or collapse arbitrary SQL strings/whitespace.
-  return sql.replace(/^\s*-- Downgrade is queued behind every paid period; active Basic to Pro requires a separate prorated contract\.\r?\n/m,'\n')
+  return sql.replace(/^[ \t]*-- Downgrade is queued behind every paid period; active Basic to Pro requires a separate prorated contract\.\r?\n/m,'')
     .replace(/\r\n/g,'\n').trim().replace(/;$/,'');
 }
 function schemaMap(rows) {
