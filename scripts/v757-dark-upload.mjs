@@ -15,7 +15,12 @@ async function get(path){
  if(!res.ok)throw Error('Cloudflare preflight HTTP '+res.status);
  const json=await res.json();if(json.success!==true)throw Error('Cloudflare preflight failed');return json.result;
 }
+async function assertSubdomainParity(){
+ const state=await get('/subdomain');
+ if(state?.enabled!==true||state?.previews_enabled!==false)throw Error('v757 subdomain baseline mismatch');
+}
 async function baseline(){
+ await assertSubdomainParity();
  const deployment=(await get('/deployments?per_page=1'))?.deployments?.[0];
  const active=deployment?.versions?.[0]?.version_id;
  if(!uuid.test(active??''))throw Error('active version unavailable');

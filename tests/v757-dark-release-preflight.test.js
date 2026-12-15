@@ -368,6 +368,8 @@ test('actual baseline generates complete upload config without stale quota varia
  assert.equal(Object.keys(config.vars).length,38);
  assert.equal(config.secrets.required.length,17);
  assert.equal(config.keep_vars,true);
+ assert.equal(config.workers_dev,true);
+ assert.equal(config.preview_urls,false);
  assert.equal(config.vars.BOR_FREE_QUOTA_PROFILE,'free-quota-v1');
  assert.equal(config.vars.BOR_IMAGES_ENABLED,'false');
  assert.equal(config.vars.BOR_VOICE_ENABLED,'false');

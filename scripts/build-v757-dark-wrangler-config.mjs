@@ -12,6 +12,9 @@ export function buildV757DarkWranglerConfig(source, snapshot) {
  const required=snapshot.version.resources.bindings.filter(b=>b.type==='secret_text').map(b=>b.name).sort();
  // Never merge source.vars: it contains legacy quotas that conflict with the compact profile.
  return {$schema:source.$schema,name:source.name,main:source.main,
+ // Preserve the verified live subdomain configuration. With no routes, Wrangler
+ // defaults preview_urls to true; the live Worker has previews disabled.
+ workers_dev:true,preview_urls:false,
  compatibility_date:plan.compatibility_date,compatibility_flags:plan.compatibility_flags,
  ai:{binding:'AI',remote:true},previews:{ai:{binding:'AI'}},
  assets:{directory:'./public',binding:'ASSETS',run_worker_first:plan.assetsConfig.run_worker_first,html_handling:plan.assetsConfig.html_handling,not_found_handling:plan.assetsConfig.not_found_handling},
