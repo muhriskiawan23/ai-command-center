@@ -4,6 +4,9 @@ on:
     paths:
       - 'evaluation/hosted-automation-v2-cpu-worker.mjs'
       - 'evaluation/hosted-automation-v2-lean-worker.mjs'
+      - 'evaluation/hosted-automation-single-worker.mjs'
+      - 'src/core/automation/core-d1-automation-tick.js'
+      - 'src/core/automation/core-d1-automation-checkpoint.js'
       - 'tests/hosted-automation-v2-cpu-worker.test.mjs'
       - 'tests/fixtures/probe-hosted-automation-v2-native.mjs'
       - '.github/workflows/bor-automation-v2-hosted-bundle.yml'
@@ -52,5 +55,14 @@ jobs:
         with:
           name: bor-hosted-v2-lean-${{ env.EXPECTED_HEAD }}
           path: ${{ runner.temp }}/bor-hosted-v2-lean-artifact/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Build and execute single-checkpoint evaluation on native D1
+        run: node tests/fixtures/probe-hosted-automation-v2-native.mjs "$RUNNER_TEMP/bor-native/node_modules/wrangler/wrangler-dist/cli.js" "$RUNNER_TEMP/bor-hosted-single-artifact" single
+      - name: Retain single-checkpoint evaluation bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bor-hosted-single-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/bor-hosted-single-artifact/
           if-no-files-found: error
           retention-days: 3

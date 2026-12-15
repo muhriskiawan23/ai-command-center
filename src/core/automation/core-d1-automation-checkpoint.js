@@ -1,7 +1,7 @@
 // Internal durable tick coordination, evaluated locally. No cron is registered.
 // A failed or abandoned invocation leaves the lease to expire; a retry starts
 // from the last committed cursor. The enqueue transaction prevents duplicates.
-import {tickD1AutomationReviews} from './core-d1-automation-tick.js';
+import {tickD1AutomationReviews,AUTOMATION_TICK_BUDGETS} from './core-d1-automation-tick.js';
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 function parseCursor(text){
@@ -11,8 +11,9 @@ function parseCursor(text){
  if(!Array.isArray(value)||value.length!==4||!time(value[0])||!value.slice(1).every(id)||JSON.stringify(value)!==text)throw Error('invalid_tick_checkpoint');
  return value;
 }
-export async function runD1AutomationCheckpoint(env,{now=()=>Math.floor(Date.now()/1000)}={}){
+export async function runD1AutomationCheckpoint(env,{now=()=>Math.floor(Date.now()/1000),budget='v2'}={}){
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
+ if(!Object.hasOwn(AUTOMATION_TICK_BUDGETS,budget))throw Error('invalid_tick_budget');
  const db=env.DB,t=now();
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function'||!time(t)||!time(t+90))throw Error('automation_tick_unavailable');
  const p=(sql,...args)=>db.prepare(sql).bind(...args);
@@ -28,7 +29,7 @@ export async function runD1AutomationCheckpoint(env,{now=()=>Math.floor(Date.now
   p(`UPDATE core_automation_tick_state SET generation=?,lease_id=?,lease_until=? WHERE ${exact} AND unixepoch()>=? AND unixepoch()<=? AND (lease_until IS NULL OR lease_until<=unixepoch())`,g,lease,until,old.generation,old.cursor_json,old.lease_id,old.lease_until,t,t+5),
   guard(`EXISTS (SELECT 1 FROM core_automation_tick_state WHERE ${exact})`,g,old.cursor_json,lease,until)
  ]);
- const out=await tickD1AutomationReviews(env,{cursor,now:()=>t,checkpoint:Object.freeze({generation:g,cursorJson:old.cursor_json,leaseId:lease,leaseUntil:until})});
+ const out=await tickD1AutomationReviews(env,{cursor,now:()=>t,budget,checkpoint:Object.freeze({generation:g,cursorJson:old.cursor_json,leaseId:lease,leaseUntil:until})});
  if(!out)throw Error('tick_checkpoint_unconfirmed');
  const next=out.nextCursor===null?null:JSON.stringify(out.nextCursor);parseCursor(next);
  // Opt-in maintenance: remove at most 32 abandoned proposals after a 24-hour

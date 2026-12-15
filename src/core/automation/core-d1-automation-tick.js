@@ -5,10 +5,14 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 // Six checkpoint/scan statements plus up to three nine-statement enqueues;
 // 33 statements, or 34 with retention. This is not a Worker CPU guarantee.
-const LIMIT=3;
-const SCAN_LIMIT=32;
-export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000),checkpoint=null}={}){
+// Internal evaluation selector only; deployed callers retain the v2 default.
+// One eligible attempt consumes nine statements; a checkpoint tick then
+// uses at most 15 statements (16 if independent retention is enabled).
+export const AUTOMATION_TICK_BUDGETS=Object.freeze({v2:Object.freeze({attempts:3,scan:32}),single:Object.freeze({attempts:1,scan:32})});
+export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000),checkpoint=null,budget='v2'}={}){
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
+ if(!Object.hasOwn(AUTOMATION_TICK_BUDGETS,budget))throw Error('invalid_tick_budget');
+ const {attempts:LIMIT,scan:SCAN_LIMIT}=AUTOMATION_TICK_BUDGETS[budget];
  const db=env.DB,t=now();
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function'||!time(t))throw Error('automation_tick_unavailable');
  if(cursor!==null&&(!Array.isArray(cursor)||cursor.length!==4||!time(cursor[0])||!cursor.slice(1).every(id)))throw Error('invalid_tick_cursor');
