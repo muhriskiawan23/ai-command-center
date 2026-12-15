@@ -5,6 +5,8 @@ import {readFileSync} from 'node:fs';
 import {createAutomationSchedule} from '../evaluation/core-automation-schedule.js';
 import {runD1AutomationCheckpoint} from '../evaluation/core-d1-automation-checkpoint.js';
 import {tickD1AutomationReviews} from '../evaluation/core-d1-automation-tick.js';
+import {resolveCompactReleaseEnv} from '../src/core/compact-release-config.js';
+import {AUTOMATION_REVIEW_CRON,maybeHandleAutomationScheduled} from '../src/core/automation-runtime.js';
 const scope={userId:'owner',workspaceId:'workspace',scheduleId:'schedule'};
 function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('owner');");
@@ -218,4 +220,14 @@ test('invalid evaluation budget fails closed before database access; default dis
  f.env.BOR_CORE_AUTOMATION_TICK_ENABLED='false';
  assert.equal(await runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'single'}),null);
  assert.equal(f.reads(),0);
+});
+
+test('normalized scheduled entrypoint selects v3 single budget; caller cannot override v2 or v3',async t=>{
+ const f=fixture(t);for(const n of ['a','b','c','d','e'])f.add(n);
+ const env=version=>resolveCompactReleaseEnv({DB:f.api,BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_RELEASE_CONFIG:JSON.stringify({version,enabled:['BOR_CORE_AUTOMATIONS_ENABLED','BOR_CORE_AUTOMATION_TICK_ENABLED']})});
+ const run=async (e,budget)=>{const jobs=[];assert.equal(maybeHandleAutomationScheduled({cron:AUTOMATION_REVIEW_CRON},e,{waitUntil:p=>jobs.push(p)},{now:()=>f.at,budget}),true);assert.equal(jobs.length,1);return await jobs[0];};
+ assert.equal((await run(env(3),'v2')).created,1);assert.equal(f.count(),1);
+ assert.equal((await run(env(2),'single')).created,3);assert.equal(f.count(),4);
+ assert.equal((await run(env(3),'v2')).created,1);assert.equal(f.count(),5);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });

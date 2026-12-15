@@ -36,7 +36,9 @@ const admitted = [...PHASE_ONE_FLAGS, MEMORY_FLAG];
 export const REVIEW_TICK_FLAG = 'BOR_CORE_AUTOMATION_TICK_ENABLED';
 const admittedV2 = [...admitted, REVIEW_TICK_FLAG];
 const allFlags = [...admitted, ...SAFETY_FLAGS, ...DEFERRED_FLAGS];
-const controlled = [...allFlags, 'DANA_COMMERCIAL_MODE'];
+// Internal derived budget selection; never accepted as a direct compact input.
+export const SINGLE_ATTEMPT_FLAG = 'BOR_CORE_AUTOMATION_SINGLE_ATTEMPT';
+const controlled = [...allFlags, SINGLE_ATTEMPT_FLAG, 'DANA_COMMERCIAL_MODE'];
 export const INITIAL_COMPACT_RELEASE_CONFIG = '{"version":1,"enabled":[]}';
 
 // Explicit, versioned snapshot of the existing Free production quota values.
@@ -76,6 +78,7 @@ export function resolveCompactReleaseEnv(env) {
   const schemaReady = env[CLEANUP_SCHEMA_BINDING] === CLEANUP_SCHEMA_VERSION;
   const overrides = Object.fromEntries(allFlags.map(key => [key, 'false']));
   overrides.DANA_COMMERCIAL_MODE = 'disabled';
+  overrides[SINGLE_ATTEMPT_FLAG] = 'false';
   // Once the paired schema is installed, feature rollback must not disable cleanup.
   // This operator-managed latch is independent of the feature list, not a schema probe.
   if (schemaReady) for (const key of SAFETY_FLAGS) overrides[key] = 'true';
@@ -84,12 +87,14 @@ export function resolveCompactReleaseEnv(env) {
       const parsed = JSON.parse(raw);
       if (parsed && Object.getPrototypeOf(parsed) === Object.prototype &&
           Object.keys(parsed).length === 2 && Object.hasOwn(parsed, 'version') &&
-          Object.hasOwn(parsed, 'enabled') && [1, 2].includes(parsed.version) &&
-          Array.isArray(parsed.enabled) && parsed.enabled.length <= (parsed.version === 2 ? admittedV2.length : admitted.length) &&
+          Object.hasOwn(parsed, 'enabled') && [1, 2, 3].includes(parsed.version) &&
+          Array.isArray(parsed.enabled) && parsed.enabled.length <= (parsed.version >= 2 ? admittedV2.length : admitted.length) &&
           new Set(parsed.enabled).size === parsed.enabled.length &&
-          parsed.enabled.every(key => (parsed.version === 2 ? admittedV2 : admitted).includes(key)) &&
+          parsed.enabled.every(key => (parsed.version >= 2 ? admittedV2 : admitted).includes(key)) &&
           (!parsed.enabled.includes(REVIEW_TICK_FLAG) || parsed.enabled.includes('BOR_CORE_AUTOMATIONS_ENABLED'))) {
         for (const key of parsed.enabled) overrides[key] = 'true';
+        // v3 preserves the v2 allowlist but caps eligible attempts at one.
+        if (parsed.version === 3 && parsed.enabled.includes(REVIEW_TICK_FLAG)) overrides[SINGLE_ATTEMPT_FLAG] = 'true';
       }
     } catch { /* malformed feature config leaves only latched safety controls on */ }
   }
