@@ -32,12 +32,15 @@ function endpointStage(path,body){
  }
  return 'production-baseline';
 }
-export function createReadOnlyRequester({account,token,fetchImpl=fetch,onStage=()=>{}}){
+export function createReadOnlyRequester({account,token,zoneRoutesToken,fetchImpl=fetch,onStage=()=>{}}){
  return async(method,path,body)=>{
   onStage(endpointStage(path,body));
   ok(method==='GET'||(method==='POST'&&path==='/accounts/'+account+'/d1/database/'+ledger+'/query'&&typeof body?.sql==='string'&&body.sql.startsWith('SELECT ')&&!body.sql.includes(';')),'read-only method guard');
+  // A separate least-privilege token is used only for the exact read-only routes endpoint.
+  const routesOnly=method==='GET'&&/^\/zones\/[a-f0-9]{32}\/workers\/routes$/.test(path);
+  const credential=routesOnly&&zoneRoutesToken?zoneRoutesToken:token;
   let r;
-  try{r=await fetchImpl('https://api.cloudflare.com/client/v4'+path,{method,headers:{Authorization:'Bearer '+token,Accept:'application/json','Content-Type':'application/json'},body:method==='POST'?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw Object.assign(Error('request failed'),{safeKind:'network'});}
+  try{r=await fetchImpl('https://api.cloudflare.com/client/v4'+path,{method,headers:{Authorization:'Bearer '+credential,Accept:'application/json','Content-Type':'application/json'},body:method==='POST'?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw Object.assign(Error('request failed'),{safeKind:'network'});}
   if(!r.ok)throw Object.assign(Error('request failed'),{safeHttpStatus:r.status});
   let json;
   try{json=await r.json();}catch{throw Object.assign(Error('invalid response'),{safeKind:'api'});}
@@ -109,7 +112,7 @@ export async function collectLedgerEvidence({request,account,onStage=()=>{}}){
  const domains=complete(domainsResponse,rows(domainsResponse.result,'custom domains inventory'),'incomplete custom domains inventory');
  const zonesResponse=await request('GET','/zones?account.id='+account+'&per_page=50');
  const zones=complete(zonesResponse,rows(zonesResponse.result,'zone inventory'),'incomplete zone inventory');
- ok(zones.length===1&&/^[a-f0-9]{32}$/.test(zones[0].id),'zone inventory mismatch');
+ ok(zones.length===1&&zones[0].name==='getborai.com'&&/^[a-f0-9]{32}$/.test(zones[0].id),'zone inventory mismatch');
  const routes=rows(await get('/zones/'+zones[0].id+'/workers/routes'),'route inventory');
  const quarantine={name:staging,versionId:version.id,bindingCount:rows(version.resources?.bindings,'staging bindings').length,
   workersDev:subdomain.enabled,previews:subdomain.previews_enabled,
@@ -150,7 +153,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN;
   ok(/^[a-f0-9]{32}$/.test(account??'')&&token,'credentials unavailable');
-  const request=createReadOnlyRequester({account,token,onStage});
+  const request=createReadOnlyRequester({account,token,zoneRoutesToken:process.env.CLOUDFLARE_ZONE_ROUTES_READ_TOKEN,onStage});
   const source=JSON.parse(readFileSync('wrangler.jsonc','utf8'));
   console.log(JSON.stringify(await planLiveLedgerBinding({request,account,source,onStage})));
  }catch(error){
