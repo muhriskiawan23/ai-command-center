@@ -1,4 +1,5 @@
 import { json } from '../http.js';
+import { getDanaCommercialAccountContext } from '../dana-commercial-notify-runtime.js';
 import { createVoiceMeter, voiceFeatures } from './creative-voice-meter.js';
 import { speechEvents, synthesizeSpeech } from './openai-speech.js';
 import { pcmToWav, transcribeSpeech, validateWav } from './openai-transcribe.js';
@@ -37,7 +38,16 @@ export async function handleCreativeVoice(request, env, {getSession, sameOrigin,
     const user = await getSession(request, env);
     if (!user) return json({error:'voice_auth_required'},401);
     const features = voiceFeatures(env);
-    if (kind === 'status') return json(features);
+    if (kind === 'status') {
+      // A configured flag is not proof of a usable commercial ledger.
+      // This checks only identity and merchant configuration; never dispatches
+      // a provider request or exposes a secret, credit balance or DB metadata.
+      if (features.speech || features.transcribe) {
+        try { await getDanaCommercialAccountContext(env); }
+        catch { return json({speech:false,transcribe:false}); }
+      }
+      return json(features);
+    }
     if (!features[kind] || !env.CHAT_LIMITER?.limit) return json({error:'voice_unavailable'},503);
     const quota = await env.CHAT_LIMITER.limit({key:'creative-voice:'+user.id});
     if (!quota?.success) return json({error:'voice_rate_limit'},429,{'Retry-After':'60'});
