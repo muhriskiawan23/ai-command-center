@@ -77,6 +77,35 @@ export function createManagedAgentTransport(env,{fetchImpl=fetch,claimDispatch,a
       // Idle is not proof of task success; turn evidence must be obtained separately.
       return row;
     },
+    // Recover the initial root turn of a one-shot session without submitting
+    // input again. Multiple roots or incomplete history require reconciliation.
+    // This does not grant authorization to continue, settle, or cancel a session.
+    async discoverInitialTurn({sessionId,operationKey}={}) {
+      const c=config(env);
+      if(!validId(sessionId)||!validOperation(operationKey)||
+         typeof authorizeRead!=='function'||
+         await authorizeRead({sessionId,operationKey})!==true)
+        throw fail('managed_agent_read_denied');
+      const url=endpoint+'/'+encodeURIComponent(sessionId);
+      const session=await request(fetchImpl,c.key,url,{method:'GET'});
+      if(session.id!==sessionId||session.operationKey!==operationKey)
+        throw fail('managed_agent_provider_unconfirmed');
+      const list=await requestJson(fetchImpl,c.key,url+'/turns?limit=100',{method:'GET'});
+      if(list?.object!=='list'||list.has_more!==false||!Array.isArray(list.data)||list.data.length>100)
+        throw fail('managed_agent_provider_unconfirmed');
+      const seen=new Set(), roots=[];
+      for(const row of list.data){
+        if(row?.object!=='agent.session.turn'||row.session_id!==sessionId||
+           typeof row.id!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(row.id)||
+           seen.has(row.id)||!(row.subagent_id===null||typeof row.subagent_id==='string')||
+           !['queued','in_progress','waiting','completed','failed','cancelled'].includes(row.status))
+          throw fail('managed_agent_provider_unconfirmed');
+        seen.add(row.id);
+        if(row.subagent_id===null)roots.push(row);
+      }
+      if(roots.length!==1)throw fail('managed_agent_provider_unconfirmed');
+      return {sessionId,turnId:roots[0].id,status:roots[0].status};
+    },
     // Root turn evidence is separate from session status and is never a billing receipt.
     async inspectTurn({sessionId,operationKey,turnId}={}) {
       const c=config(env);
