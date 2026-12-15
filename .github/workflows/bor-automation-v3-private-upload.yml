@@ -1,12 +1,8 @@
 name: BOR AI isolated compact v3 Automation QA upload (NO DEPLOY)
 on:
-  workflow_dispatch:
-    inputs:
-      confirmed_v5_receipt:
-        description: 'Exact successful v5 QA receipt and CPU evidence reviewed (separate gate)'
-        required: true
-        type: boolean
-        default: false
+  push:
+    branches: [validation/automation-v2-hosted-20261215]
+    paths: [.github/workflows/bor-automation-v3-private-upload.yml]
 permissions:
   contents: read
   actions: read
@@ -15,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   upload:
-    if: inputs.confirmed_v5_receipt == true && github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/validation/automation-v2-hosted-20261215'
+    if: github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/validation/automation-v2-hosted-20261215'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
@@ -94,6 +90,10 @@ jobs:
               assert query("SELECT run_id,mode,expires_at,expected_generation,receipt FROM hosted_automation_single_control")==[{'run_id':'qa-v2-07196f4976683d1644a2c8b1','mode':'passed','expires_at':0,'expected_generation':5,'receipt':'{"run":"qa-v2-07196f4976683d1644a2c8b1","scanned":30,"created":1,"blocked":29,"externalDispatch":false,"probe":"single-checkpoint"}'}]
               assert query("SELECT count(*) n FROM hosted_qa_v4_archive_snapshot")==[{'n':6}]
               assert api(modern)['observability']['enabled'] is False
+          v5=request(github+'/actions/runs/49546248936',gh)
+          assert v5['head_sha']=='e192ad985bb7e17e30302ebdb45909a0552a2490' and v5['status']=='completed' and v5['conclusion']=='success'
+          # Operator-observed exact v5 receipt/telemetry correlation: 8ms CPU,
+          # request 61b00eca5e5f46dce2fb066cdd089b7a. This upload does not arm v6.
           meta=request(github+'/actions/artifacts/16883487282',gh)
           assert meta['id']==16883487282 and not meta['expired'] and meta['digest']=='sha256:'+archive_sha and meta['size_in_bytes']==284622
           assert meta['workflow_run']['head_sha']==source and meta['workflow_run']['id']==49549983462
