@@ -370,6 +370,7 @@ test('actual baseline generates complete upload config without stale quota varia
  assert.equal(config.keep_vars,true);
  assert.equal(config.workers_dev,true);
  assert.equal(config.preview_urls,false);
+ assert.deepEqual(config.d1_databases,[{binding:'DB',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa'}]);
  assert.equal(config.vars.BOR_FREE_QUOTA_PROFILE,'free-quota-v1');
  assert.equal(config.vars.BOR_IMAGES_ENABLED,'false');
  assert.equal(config.vars.BOR_VOICE_ENABLED,'false');
@@ -435,4 +436,26 @@ test('classifies upstream Wrangler remote aborts without exposing remote setting
   assert.ok(!JSON.stringify(result).includes('private-'));
  }
  assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:cases[2][0]}).providerCodes,[10013]);
+});
+
+
+test('strict diff diagnostics report fixed field names but never values',async()=>{
+ const {classifyDarkUploadFailure}=await import('../scripts/v757-dark-release-preflight.mjs');
+ const result=classifyDarkUploadFailure({status:1,stderr:[
+  'The local configuration being used (generated from your local configuration file) differs from the remote configuration of your Worker set via the Cloudflare Dashboard:',
+  '  d1_databases: [',
+  '+    database_name: "private-db-name"',
+  '+    migrations_dir: "private-path"',
+  '  ]',
+  '-  vars: { PRIVATE: "private-secret" }',
+  '+  random_private_field: "private-value"',
+  'Uploading the Worker will override the remote configuration with your local one.',
+  'strict mode'
+ ].join('\n')});
+ assert.deepEqual(result.strictReasons,['dashboard_config_diff']);
+ assert.deepEqual(result.strictDiffFields,['d1_databases','database_name','migrations_dir','vars']);
+ assert.ok(!JSON.stringify(result).includes('private'));
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'You are about to upload a Worker that was last updated via the script API.'}).strictReasons,['script_api_origin']);
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'Binding conflicts with an existing remote secret.'}).strictReasons,['secret_name_conflict']);
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'vars: private-value'}).strictDiffFields,[]);
 });
