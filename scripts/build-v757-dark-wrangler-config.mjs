@@ -18,7 +18,10 @@ export function buildV757DarkWranglerConfig(source, snapshot) {
  compatibility_date:plan.compatibility_date,compatibility_flags:plan.compatibility_flags,
  ai:{binding:'AI',remote:true},previews:{ai:{binding:'AI'}},
  assets:{directory:'./public',binding:'ASSETS',run_worker_first:plan.assetsConfig.run_worker_first,html_handling:plan.assetsConfig.html_handling,not_found_handling:plan.assetsConfig.not_found_handling},
- d1_databases:[{binding:'DB',database_name:'bor-ai-chat',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa',migrations_dir:'migrations'}],
+ // Match Wrangler's remote metadata mapper exactly. Optional name and migration
+ // directory are local-only and turn the D1 array entry into a strict diff.
+ // The verified database ID is sufficient; this workflow never runs migrations.
+ d1_databases:[{binding:'DB',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa'}],
  services:[{binding:'BOR_VOICE_STATUS',service:'bor-ai-voice-staging',environment:'production'}],
  ratelimits:[{name:'CHAT_LIMITER',namespace_id:'947231001',simple:{limit:20,period:60}}],
  r2_buckets:[{binding:'IMAGE_FILES',bucket_name:'bor-ai-images'}],

@@ -51,6 +51,19 @@ export function classifyDarkUploadFailure(result={}){
   ['config_validation',/processing wrangler configuration|invalid configuration|configuration file.{0,100}error/i],
  ];
  for(const [label,pattern] of checks)if(pattern.test(message))categories.push(label);
+ // Distinguish the specific upstream confirmation gate without returning any text.
+ const strictReasons=[];
+ if(/local configuration being used[\s\S]{0,400}differs from the remote configuration|local configuration differs from the remote configuration/i.test(message))strictReasons.push('dashboard_config_diff');
+ if(/last updated via the script API/i.test(message))strictReasons.push('script_api_origin');
+ if(/conflict[s]? with (?:an )?existing remote secret/i.test(message))strictReasons.push('secret_name_conflict');
+ if(/workflow[s]?.{0,100}conflict|conflict[s]?.{0,100}workflow/i.test(message))strictReasons.push('workflow_conflict');
+ // json-diff's formatted field lines are scanned only inside the dashboard warning.
+ // Fixed labels only, including when a value resembles an arbitrary field name.
+ const fields=['workers_dev','preview_urls','compatibility_date','compatibility_flags','placement','limits','observability','tail_consumers','d1_databases','database_name','database_id','migrations_dir','migrations_table','services','r2_buckets','queues','ratelimits','assets','ai','vars','routes','triggers'];
+ const start=message.indexOf('differs from the remote configuration of your Worker');
+ const end=message.indexOf('Uploading the Worker will override',start);
+ const diff=start>=0&&end>start?message.slice(start,end):'';
+ const strictDiffFields=fields.filter(field=>new RegExp('(?:^|\\n)[\\s+\\-]*"?'+field+'"?\\s*:', 'm').test(diff));
  const codes=[...new Set([...message.matchAll(/\b(?:code|error code)\s*[:=]\s*["']?(\d{4,6})\b/gi)].map(m=>Number(m[1])))].slice(0,8);
- return {exitCode:Number.isInteger(result.status)?result.status:null,processSignal:['SIGTERM','SIGKILL','SIGINT'].includes(result.signal)?result.signal:null,spawnFailure:!!result.error,categories:categories.length?categories:['unclassified'],providerCodes:codes};
+ return {exitCode:Number.isInteger(result.status)?result.status:null,processSignal:['SIGTERM','SIGKILL','SIGINT'].includes(result.signal)?result.signal:null,spawnFailure:!!result.error,categories:categories.length?categories:['unclassified'],providerCodes:codes,strictReasons,strictDiffFields};
 }
