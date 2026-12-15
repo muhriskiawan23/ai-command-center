@@ -31,15 +31,15 @@ jobs:
           node-version: 22
       - name: Verify exact source
         env:
-          GITHUB_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --check tests/fixtures/probe-compact-v2-native.mjs
       - run: npm ci --no-audit --no-fund
       - name: Install pinned local Wrangler
         run: npm install --prefix "$RUNNER_TEMP/bor-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
       - name: Execute disposable Workerd and D1 proof
         env:
-          GITHUB_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node tests/fixtures/probe-compact-v2-native.mjs "$RUNNER_TEMP/bor-native/node_modules/wrangler/wrangler-dist/cli.js"
