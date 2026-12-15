@@ -3,6 +3,7 @@
 import {handleD1AutomationList} from './automation/core-d1-automation-list.js';
 import {handleD1AutomationRoute} from './automation/core-d1-automation-route.js';
 import {runD1AutomationCheckpoint} from './automation/core-d1-automation-checkpoint.js';
+import {COMPACT_RELEASE_BINDING,SINGLE_ATTEMPT_FLAG} from './compact-release-config.js';
 export const AUTOMATION_REVIEW_CRON='7,17,27,37,47,57 * * * *';
 export function maybeHandleAutomationHttp(request,env,options){
  const path=new URL(request.url).pathname;
@@ -16,6 +17,9 @@ export function maybeHandleAutomationScheduled(event,env,ctx,options){
  if(event?.cron!==AUTOMATION_REVIEW_CRON)return false;
  // Claim this dedicated cron even when disabled; do not fall through to image cleanup.
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return true;
- ctx.waitUntil(runD1AutomationCheckpoint(env,options));
+ // The production entrypoint normalizes compact configuration first.
+ // Do not accept a caller-supplied budget or a legacy direct selector.
+ const budget=typeof env[COMPACT_RELEASE_BINDING]==='string'&&env[SINGLE_ATTEMPT_FLAG]==='true'?'single':'v2';
+ ctx.waitUntil(runD1AutomationCheckpoint(env,{...options,budget}));
  return true;
 }
