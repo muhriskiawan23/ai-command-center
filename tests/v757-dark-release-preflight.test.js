@@ -519,3 +519,30 @@ test('compact v3 candidate retains all 62 active bindings except the explicit pr
  ]){const bad=structuredClone(input);mutate(bad);assert.throws(()=>verifyCompactV3Candidate(bad));}
  assert.ok(!JSON.stringify(result).includes('fixture-not-live'));
 });
+
+test('dedicated scheduler plan preserves the exact v757 app and starts dark',async()=>{
+ const {prepareDedicatedScheduler,SCHEDULER_NAME,SCHEDULER_DIGEST}=await import('../scripts/dedicated-scheduler-release-boundary.mjs');
+ const {PHASE_ONE_FLAGS,MEMORY_FLAG}=await import('../src/core/compact-release-config.js');
+ const snapshot=fresh();
+ snapshot.version.resources.bindings.find(b=>b.name==='BOR_CORE_RELEASE_CONFIG').text=JSON.stringify({version:1,enabled:[...PHASE_ONE_FLAGS,MEMORY_FLAG]});
+ const input={snapshot,mainSchedules:[],workerInventory:['ai-command-center','bor-core-phase-one-qa-9d3f38f8']};
+ const before=structuredClone(input);
+ const plan=prepareDedicatedScheduler(input);
+ assert.deepEqual(input,before);
+ assert.equal(plan.name,SCHEDULER_NAME);assert.equal(plan.bundleSha256,SCHEDULER_DIGEST);
+ assert.deepEqual(plan.bindings,[{name:'DB',type:'d1',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa'},{name:'BOR_REVIEW_SCHEDULER_PROFILE',type:'plain_text',text:'disabled'}]);
+ assert.equal(plan.workersDev,false);assert.equal(plan.previewsEnabled,false);
+ assert.deepEqual(plan.routes,[]);assert.deepEqual(plan.schedules,[]);
+ assert.equal(plan.uploadAuthorized,false);assert.equal(plan.cronAuthorized,false);
+ for(const change of [x=>x.mainSchedules.push({cron:'* * * * *'}),x=>x.workerInventory.push(SCHEDULER_NAME),x=>x.workerInventory.push('ai-command-center'),x=>x.snapshot.version.resources.bindings.find(b=>b.name==='BOR_CORE_RELEASE_CONFIG').text='{"version":3,"enabled":[]}',x=>x.snapshot.deployment.versions[0].percentage=50]){
+  const bad=structuredClone(input);change(bad);assert.throws(()=>prepareDedicatedScheduler(bad));
+ }
+});
+test('dedicated scheduler refuses unknown module bytes and unsafe ingress',async()=>{
+ const {verifyDedicatedDarkCandidate,SCHEDULER_NAME,SCHEDULER_DIGEST}=await import('../scripts/dedicated-scheduler-release-boundary.mjs');
+ const input={plan:{name:SCHEDULER_NAME,bundleSha256:SCHEDULER_DIGEST,authorized:false,uploadAuthorized:false,cronAuthorized:false},
+ version:{main_module:'index.js',compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],urls:[],bindings:[{name:'DB',type:'d1',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa'},{name:'BOR_REVIEW_SCHEDULER_PROFILE',type:'plain_text',text:'disabled'}]},
+ modules:[{name:'index.js',content_type:'application/javascript+module',content_base64:Buffer.from('wrong code').toString('base64')}],
+ ingress:{workersDev:false,previewsEnabled:false,routes:[],schedules:[]},mainDeployment:fresh().deployment,mainSchedules:[]};
+ assert.throws(()=>verifyDedicatedDarkCandidate(input),/dedicated scheduler boundary mismatch/);
+});
