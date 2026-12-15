@@ -106,30 +106,79 @@ jobs:
           condition=' AND '.join(guard)
           assert query('SELECT CASE WHEN '+condition+' THEN 1 ELSE 0 END AS ok')==[{'ok':1}]
           now=query('SELECT unixepoch() now')[0]['now']
-          archive={table:'hosted_qa_v3_archive_'+table for table in [*scoped,'core_automation_tick_state']}
-          statements=["SELECT json(CASE WHEN "+condition+" THEN 'null' ELSE 'invalid baseline' END)"]
-          for table,backup in archive.items():
-              statements.append(f'CREATE TABLE {backup} AS SELECT * FROM {table}')
-          archived_counts=' AND '.join(f"(SELECT count(*) FROM {backup})=(SELECT count(*) FROM {table})" for table,backup in archive.items())
-          statements.append("SELECT json(CASE WHEN "+archived_counts+" THEN 'null' ELSE 'archive mismatch' END)")
+          # One explicit archive table, SQL-side JSON copies of all synthetic rows.
+          # Avoid CREATE TABLE AS SELECT and per-row INSERT statements. The
+          # archive and fixture reset are committed together or not at all.
+          archive='hosted_qa_v3_archive_snapshot'
+          tables=[*scoped,'core_automation_tick_state']
+          columns={
+              'core_tasks':['id','user_id','workspace_id','request_id','created_at'],
+              'core_task_journals':['user_id','workspace_id','task_id','plan_json','revision'],
+              'core_automation_occurrences':['user_id','workspace_id','schedule_id','consent_version','due_at','task_id'],
+              'core_automation_schedules':['user_id','workspace_id','schedule_id','consent_version','consent_ref','interval_seconds','next_due','revoked'],
+              'core_automation_consents':['user_id','workspace_id','schedule_id','consent_version','consent_ref','interval_seconds','issued_at','first_due','expires_at'],
+              'core_automation_tick_state':['id','generation','cursor_json','lease_id','lease_until']
+          }
+          saved={table:query('SELECT * FROM '+table+' ORDER BY '+','.join(columns[table])) for table in tables}
+          assert all(len(saved[table])==count for table,count in scoped.items()) and len(saved['core_automation_tick_state'])==1
+          assert all(set(row)==set(columns[table]) for table,rows in saved.items() for row in rows)
+          def snapshot(table):
+              args=','.join("'"+c+"',"+c for c in columns[table])
+              return f"(SELECT json_group_array(json_object({args})) FROM (SELECT * FROM {table} ORDER BY {','.join(columns[table])}))"
+          statements=["SELECT json(CASE WHEN "+condition+" THEN 'null' ELSE 'invalid baseline' END)",
+                      "CREATE TABLE "+archive+"(table_name TEXT PRIMARY KEY NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)))"]
+          for table in tables:
+              statements.append(f"INSERT INTO {archive}(table_name,payload) VALUES('{table}',{snapshot(table)})")
+          archive_guard=' AND '.join(f"EXISTS(SELECT 1 FROM {archive} WHERE table_name='{table}' AND payload={snapshot(table)})" for table in tables)
+          statements.append("SELECT json(CASE WHEN "+archive_guard+" THEN 'null' ELSE 'archive mismatch' END)")
           statements.extend([
+              f"DELETE FROM core_automation_occurrences WHERE user_id='{owner}' AND workspace_id='{scope}'",
+              f"DELETE FROM core_task_journals WHERE user_id='{owner}' AND workspace_id='{scope}'",
+              f"DELETE FROM core_automation_consents WHERE user_id='{owner}' AND workspace_id='{scope}'",
               f"DELETE FROM core_tasks WHERE user_id='{owner}' AND workspace_id='{scope}'",
               f"DELETE FROM core_automation_schedules WHERE user_id='{owner}' AND workspace_id='{scope}'",
               "UPDATE core_automation_tick_state SET cursor_json=NULL WHERE id=1 AND generation=4 AND lease_id IS NULL AND lease_until IS NULL",
               "CREATE TABLE hosted_automation_v2_lean_control(id INTEGER PRIMARY KEY CHECK(id=1),run_id TEXT NOT NULL,mode TEXT NOT NULL,expires_at INTEGER NOT NULL,expected_generation INTEGER NOT NULL,receipt TEXT)"
           ])
+          schedule_values=[];consent_values=[]
           for i in range(32):
               sid=f'fixture-{i:02d}';ref=f'cpu-consent-{i}'
-              statements.append(f"INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES('{owner}','{scope}','{sid}',1,'{ref}',60,{now-5})")
-              if i>=29: statements.append(f"INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at) VALUES('{owner}','{scope}','{sid}',1,'{ref}',60,{now-65},{now-5},{now+1000})")
+              schedule_values.append(f"('{owner}','{scope}','{sid}',1,'{ref}',60,{now-5})")
+              if i>=29: consent_values.append(f"('{owner}','{scope}','{sid}',1,'{ref}',60,{now-65},{now-5},{now+1000})")
+          statements.append("INSERT INTO core_automation_schedules(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,next_due) VALUES "+','.join(schedule_values))
+          statements.append("INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at) VALUES "+','.join(consent_values))
           statements.append(f"INSERT INTO hosted_automation_v2_lean_control VALUES(1,'{run}','armed',{now+880},4,NULL)")
-          # A single D1 transactional batch; any mismatch stops without retry.
-          assert len(statements)<=50, 'D1 batch exceeds conservative 50-statement cap'
-          print(f'Preparing atomic QA fixture archive and seed: {len(statements)} statements',flush=True)
+          assert len(statements)==19
+          def archived():
+              return {row['table_name']:json.loads(row['payload']) for row in query('SELECT table_name,payload FROM '+archive)}
+          # Validate equivalent SQL and exact archive reconstruction in a
+          # disposable in-memory SQLite database before a hosted mutation.
+          import sqlite3
+          scratch=sqlite3.connect(':memory:')
+          scratch.execute('PRAGMA foreign_keys=OFF')
+          for table in ['users','sessions','core_workspaces',*tables,'hosted_automation_v2_cpu_control','core_task_events','core_action_approvals','core_artifacts','core_chat_research','core_studio_reports']:
+              schema=query("SELECT sql FROM sqlite_schema WHERE type='table' AND name='"+table+"'")
+              assert len(schema)==1
+              scratch.execute(schema[0]['sql'])
+          # Only synthetic fixture rows are copied. Historical accounts are
+          # represented by placeholder IDs in the disposable scratch DB.
+          for table,rows in saved.items():
+              for row in rows:
+                  keys=list(row)
+                  scratch.execute('INSERT INTO '+table+'('+','.join(keys)+') VALUES('+','.join('?' for _ in keys)+')',[row[k] for k in keys])
+          # Validate the DDL/DML and archive guards, omitting the live-only
+          # baseline guard in the disposable database.
+          for sql in statements[1:]:
+              scratch.execute(sql)
+          restored={name:json.loads(payload) for name,payload in scratch.execute('SELECT table_name,payload FROM '+archive)}
+          assert restored==saved
+          assert scratch.execute('SELECT count(*) FROM core_automation_schedules').fetchone()[0]==32
+          assert scratch.execute('SELECT count(*) FROM core_automation_consents').fetchone()[0]==3
+          scratch.close()
+          print(f'Validated {len(statements)} SQL statements in disposable SQLite',flush=True)
           result=api(db+'/query','POST',{'batch':[{'sql':sql} for sql in statements]})
           assert len(result)==len(statements) and all(x['success'] is True for x in result)
-          saved={table:query('SELECT * FROM '+backup) for table,backup in archive.items()}
-          assert all(len(saved[table])==count for table,count in scoped.items()) and len(saved['core_automation_tick_state'])==1
+          assert archived()==saved
           assert query('SELECT * FROM hosted_automation_v2_cpu_control')==original
           print('Original receipt unchanged; previous synthetic fixture archived; new one-shot seed committed.',flush=True)
           arm=gate()
@@ -164,7 +213,7 @@ jobs:
                       assert query('SELECT * FROM hosted_app_qa_control')==historical and query('SELECT * FROM hosted_app_qa_stage_progress')==stages
                       assert query('PRAGMA foreign_key_check')==[]
                       assert query('SELECT * FROM hosted_automation_v2_cpu_control')==original
-                      assert all(query('SELECT * FROM '+backup)==saved[table] for table,backup in archive.items())
+                      assert archived()==saved
                       print(json.dumps({'event':'hosted_receipt_confirmed','qaVersion':version,'receipt':r,'hosted':True,'hostedCpuVerified':False}),flush=True)
                       break
                   assert g['mode'] in ('armed','running'), 'Terminal or ambiguous QA failure; no retry'
