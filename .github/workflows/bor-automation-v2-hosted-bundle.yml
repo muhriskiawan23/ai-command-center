@@ -89,3 +89,13 @@ jobs:
           path: ${{ runner.temp }}/bor-hosted-dedicated-artifact/
           if-no-files-found: error
           retention-days: 3
+      - name: Build and execute exact direct production entrypoint on disposable native D1
+        run: node tests/fixtures/probe-hosted-automation-v2-native.mjs "$RUNNER_TEMP/bor-native/node_modules/wrangler/wrangler-dist/cli.js" "$RUNNER_TEMP/bor-review-direct-artifact" direct
+      - name: Retain exact direct scheduler bundle (NO DEPLOY)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bor-review-direct-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/bor-review-direct-artifact/
+          if-no-files-found: error
+          retention-days: 3
+
