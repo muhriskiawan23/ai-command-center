@@ -33,14 +33,15 @@ export function expectedCommercialSchema(){
     return db.prepare(schemaSQL).all();
   } finally { db.close(); }
 }
-export function assertCommercialLedgerPromotion({schema,counts,identity,workerBindings,quarantine}={}){
+export function assertCommercialLedgerPromotion({schema,counts,identity,workerBindings,quarantine}={}, {postBinding=false}={}){
   const expected=schemaMap(expectedCommercialSchema()),actual=schemaMap(schema);
   if(expected.size!==actual.size||[...expected].some(([key,sql])=>actual.get(key)!==sql))throw Error('commercial schema mismatch');
   const tables=[...expected.keys()].filter(k=>k.startsWith('table:')).map(k=>k.slice(6));
   if(!counts||Object.keys(counts).length!==tables.length||tables.some(n=>counts[n]!== (n==='bor_commercial_identity'?1:0)))throw Error('commercial ledger is not empty');
   if(!Array.isArray(identity)||identity.length!==1||identity[0].id!==1||identity[0].service!=='bor-dana-commercial-v1'||identity[0].schema_version!==1)throw Error('commercial identity mismatch');
-  if(!Array.isArray(workerBindings)||workerBindings.length!==27||new Set(workerBindings.map(w=>w.name)).size!==workerBindings.length||
+  if(!Array.isArray(workerBindings)||workerBindings.length!==(postBinding?28:27)||new Set(workerBindings.map(w=>w.name)).size!==workerBindings.length||
      workerBindings.some(w=>typeof w.name!=='string'||!w.name||!Array.isArray(w.databaseIds)||w.databaseIds.some(id=>typeof id!=='string')||w.databaseIds.includes('802872fb-25a6-4275-a9c7-08c1a2a744e2')))throw Error('commercial ledger active binding or incomplete inventory');
+  if(postBinding&&!workerBindings.some(w=>w.name==='bor-social-agent'))throw Error('post-binding inventory drift');
   if(quarantine?.name!=='bor-ai-commercial-billing-private-staging'||quarantine?.versionId!=='825814e7-13e1-48be-b56b-51535772a43d'||quarantine?.bindingCount!==0||
      quarantine?.routes!==0||quarantine?.schedules!==0||quarantine?.workersDev!==false||quarantine?.previews!==false)throw Error('staging quarantine not confirmed');
   const digest=createHash('sha256').update(JSON.stringify([...actual].sort(([a],[b])=>a.localeCompare(b)))).digest('hex');

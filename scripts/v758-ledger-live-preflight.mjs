@@ -1,12 +1,13 @@
 // Read-only Cloudflare evidence collection. No deploy, schema change or provider dispatch.
 import { expectedCommercialSchema, assertCommercialLedgerPromotion } from './commercial-ledger-promotion-preflight.mjs';
-import { prepareV758LedgerBinding } from './v758-ledger-binding-preflight.mjs';
+import { prepareV758LedgerBinding, verifyV758LedgerBinding } from './v758-ledger-binding-preflight.mjs';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const ledger='802872fb-25a6-4275-a9c7-08c1a2a744e2';
 const staging='bor-ai-commercial-billing-private-staging';
 const production='ai-command-center';
 const dark='bf95756d-dff1-4861-b469-20bae22f045b';
+const bound='9c0cef7b-e21d-4723-8a96-b205440088ef';
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ok=(condition,label)=>{if(!condition)throw Error(label);};
 // Never include request URLs, provider messages, SQL, identifiers or credential values.
@@ -59,7 +60,7 @@ function complete(response,items,label){
   (info.count===undefined||info.count===items.length),label);
  return items;
 }
-export async function collectLedgerEvidence({request,account,onStage=()=>{}}){
+export async function collectLedgerEvidence({request,account,onStage=()=>{},postBinding=false}){
  ok(typeof request==='function'&&/^[0-9a-f]{32}$/.test(account),'read-only collector configuration');
  const root='/accounts/'+account;
  const get=async path=>(await request('GET',path)).result;
@@ -93,12 +94,28 @@ export async function collectLedgerEvidence({request,account,onStage=()=>{}}){
  const workers=rows(listing.result,'worker inventory');
  // Workers list may omit pagination metadata; pin exact expected count and reject any duplicate.
  if(listing.result_info)complete(listing,workers,'incomplete Worker inventory');
- ok(workers.length===27&&new Set(workers.map(w=>w.id)).size===27&&workers.some(w=>w.id===staging)&&workers.some(w=>w.id===production),'unexpected Worker inventory');
+ const expectedCount=postBinding?28:27;
+ ok(workers.length===expectedCount&&new Set(workers.map(w=>w.id)).size===expectedCount&&workers.some(w=>w.id===staging)&&workers.some(w=>w.id===production),'unexpected Worker inventory');
  const workerBindings=[];
  for(const w of workers){
   ok(/^[a-zA-Z0-9_-]+$/.test(w.id),'invalid Worker name');
-  const settings=await get(root+'/workers/scripts/'+w.id+'/settings');
-  const ids=rows(settings?.bindings,'Worker binding inventory').filter(b=>b.type==='d1').map(b=>b.database_id??b.id);
+  const prefix=root+'/workers/scripts/'+w.id;
+  // Legacy settings can reflect the newest uploaded version, not the
+  // deployed one. Inspect all traffic-serving versions in post-binding mode.
+  let bindings;
+  if(postBinding){
+   const traffic=(await get(prefix+'/deployments?per_page=1'))?.deployments?.[0]?.versions;
+   ok(Array.isArray(traffic)&&traffic.length>0&&traffic.every(v=>uuid.test(v.version_id??'')&&Number.isFinite(v.percentage)&&v.percentage>=0)&&traffic.reduce((n,v)=>n+v.percentage,0)===100,'active Worker version inventory missing');
+   const active=traffic.filter(v=>v.percentage>0);
+   const versions=await Promise.all(active.map(v=>get(prefix+'/versions/'+v.version_id)));
+   ok(versions.every((v,i)=>v.id===active[i].version_id),'active Worker version drift');
+   bindings=versions.flatMap(v=>rows(v.resources?.bindings,'active Worker bindings'));
+   const recheck=(await get(prefix+'/deployments?per_page=1'))?.deployments?.[0]?.versions;
+   ok(JSON.stringify(traffic)===JSON.stringify(recheck),'active Worker traffic changed');
+  }else{
+   bindings=(await get(prefix+'/settings'))?.bindings;
+  }
+  const ids=rows(bindings,'Worker binding inventory').filter(b=>b.type==='d1').map(b=>b.database_id??b.id);
   ok(ids.every(id=>uuid.test(id)),'invalid D1 binding');
   workerBindings.push({name:w.id,databaseIds:ids});
  }
@@ -120,7 +137,7 @@ export async function collectLedgerEvidence({request,account,onStage=()=>{}}){
   routes:routes.filter(x=>x.script===staging).length+domains.filter(x=>x.service===staging).length};
  const evidence={schema,counts,identity,workerBindings,quarantine};
  onStage('ledger-validation');
- const result=assertCommercialLedgerPromotion(evidence);
+ const result=assertCommercialLedgerPromotion(evidence,{postBinding});
  return {evidence,result};
 }
 export async function planLiveLedgerBinding({request,account,source,onStage=()=>{}}){
@@ -147,6 +164,31 @@ export async function planLiveLedgerBinding({request,account,source,onStage=()=>
   ledgerSchemaSha256:result.schemaSha256,objects:result.objects,tables:result.tables,workers:result.workers,
   authorized:false,pending:result.pending};
 }
+// Explicit post-binding mode: verifies the exact inactive v759 delta. Never
+// changes a binding or authorizes traffic. Legacy inventory is scoped to
+// deployed scripts; undeployed modern-only containers need separate review.
+export async function verifyLiveV759Binding({request,account,onStage=()=>{}}){
+ const root='/accounts/'+account+'/workers/scripts/'+production;
+ const get=async path=>(await request('GET',root+path)).result;
+ const deployment=(await get('/deployments?per_page=1'))?.deployments?.[0];
+ const active=deployment?.versions?.[0]?.version_id;
+ ok(uuid.test(active??''),'active version unavailable');
+ const version=await get('/versions/'+active);
+ const latest=await get('/versions?per_page=1');
+ ok((latest?.items??latest?.versions??latest)?.[0]?.id===bound,'latest v759 drift');
+ const previous=await get('/versions/'+dark);
+ const candidate=await get('/versions/'+bound);
+ ok(candidate?.id===bound&&candidate.number===759&&candidate.annotations?.['workers/message']==='inactive-ledger-binding-only-from-v758; live-preflight-49497143260','exact v759 required');
+ const subdomain=await get('/subdomain');
+ ok(subdomain?.enabled===true&&subdomain?.previews_enabled===false,'production subdomain drift');
+ const {result}=await collectLedgerEvidence({request,account,onStage,postBinding:true});
+ onStage('production-recheck');
+ const currentDeployment=(await get('/deployments?per_page=1'))?.deployments?.[0];
+ const endVersions=await get('/versions?per_page=1');
+ ok((endVersions?.items??endVersions?.versions??endVersions)?.[0]?.id===bound,'latest v759 changed');
+ const verified=verifyV758LedgerBinding({snapshot:{deployment,version},latest:previous,candidate,currentDeployment});
+ return {activeVersion:version.id,latestVersion:candidate.id,...verified,ledgerSchemaSha256:result.schemaSha256,objects:result.objects,tables:result.tables,workers:result.workers,inventoryScope:'deployed-legacy-scripts',pending:[...result.pending,'modern-only container inventory and exact module digest recheck']};
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let stage='configuration';
  const onStage=value=>{stage=value;};
@@ -155,7 +197,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   ok(/^[a-f0-9]{32}$/.test(account??'')&&token,'credentials unavailable');
   const request=createReadOnlyRequester({account,token,zoneRoutesToken:process.env.CLOUDFLARE_ZONE_ROUTES_READ_TOKEN,onStage});
   const source=JSON.parse(readFileSync('wrangler.jsonc','utf8'));
-  console.log(JSON.stringify(await planLiveLedgerBinding({request,account,source,onStage})));
+  ok(process.argv.length===2||process.argv.length===3&&process.argv[2]==='--verify-v759','invalid preflight mode');
+  console.log(JSON.stringify(process.argv[2]==='--verify-v759'?await verifyLiveV759Binding({request,account,onStage}):await planLiveLedgerBinding({request,account,source,onStage})));
  }catch(error){
   console.error(JSON.stringify({event:'live_ledger_preflight_failed',...safeDiagnostic(stage,error)}));
   process.exitCode=1;
