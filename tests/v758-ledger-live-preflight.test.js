@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {collectLedgerEvidence} from '../scripts/v758-ledger-live-preflight.mjs';
+import {collectLedgerEvidence,createReadOnlyRequester,safeDiagnostic} from '../scripts/v758-ledger-live-preflight.mjs';
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/commercial-ledger-d1-snapshot-20261215.json',import.meta.url),'utf8'));
 const account='a'.repeat(32),root='/accounts/'+account;
 const ledger='802872fb-25a6-4275-a9c7-08c1a2a744e2';
@@ -62,4 +62,19 @@ test('fresh collector fails closed on dirty ledger, active access, staging drift
   const {request}=mock(flags);
   await assert.rejects(collectLedgerEvidence({request,account}));
  }
+});
+
+test('safe live diagnostics reveal only allowlisted stage and HTTP status',async()=>{
+ let stage;
+ const request=createReadOnlyRequester({account,token:'test-secret',onStage:s=>{stage=s;},fetchImpl:async()=>({ok:false,status:403})});
+ await assert.rejects(request('POST',root+'/d1/database/'+ledger+'/query',{sql:'SELECT 1'}),err=>{
+  assert.deepEqual(safeDiagnostic(stage,err),{stage:'d1-counts',kind:'http',httpStatus:403});return true;
+ });
+ assert.deepEqual(safeDiagnostic('secret-input',Error('secret-body')),{stage:'unknown',kind:'validation'});
+ const network=createReadOnlyRequester({account,token:'test-secret',fetchImpl:async()=>{throw Error('secret-response');}});
+ await assert.rejects(network('GET',root+'/workers/scripts'),err=>safeDiagnostic('worker-inventory',err).kind==='network'&&!JSON.stringify(safeDiagnostic('worker-inventory',err)).includes('secret'));
+ let called=false;
+ const guarded=createReadOnlyRequester({account,token:'test-secret',fetchImpl:async()=>{called=true;}});
+ await assert.rejects(guarded('POST',root+'/workers/scripts',{sql:'SELECT 1'}));
+ assert.equal(called,false);
 });
