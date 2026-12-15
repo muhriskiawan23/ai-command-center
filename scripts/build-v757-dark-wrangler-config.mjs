@@ -13,6 +13,8 @@ export function buildV757DarkWranglerConfig(source, snapshot) {
  // Never merge source.vars: it contains legacy quotas that conflict with the compact profile.
  return {$schema:source.$schema,name:source.name,main:source.main,
  compatibility_date:plan.compatibility_date,compatibility_flags:plan.compatibility_flags,
+ // Match dashboard state explicitly. Wrangler defaults preview_urls to true for route-less Workers.
+ workers_dev:true,preview_urls:false,
  ai:{binding:'AI',remote:true},previews:{ai:{binding:'AI'}},
  assets:{directory:'./public',binding:'ASSETS',run_worker_first:plan.assetsConfig.run_worker_first,html_handling:plan.assetsConfig.html_handling,not_found_handling:plan.assetsConfig.not_found_handling},
  d1_databases:[{binding:'DB',database_name:'bor-ai-chat',database_id:'d71231a9-9a04-471c-b904-d1bc843940aa',migrations_dir:'migrations'}],

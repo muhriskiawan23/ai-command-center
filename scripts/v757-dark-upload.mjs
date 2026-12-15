@@ -21,6 +21,8 @@ async function baseline(){
  if(!uuid.test(active??''))throw Error('active version unavailable');
  const version=await get('/versions/'+active);
  prepareV757DarkRelease({deployment,version});
+ const subdomain=await get('/subdomain');
+ if(subdomain?.enabled!==true||subdomain?.previews_enabled!==false)throw Error('v757 subdomain or preview URL state changed');
  return {deployment,version};
 }
 const snapshot=await baseline();

@@ -38,7 +38,8 @@ export function classifyDarkUploadFailure(result={}){
  const categories=[];
  const checks=[
   ['unsupported_cli_argument',/unknown arguments?|unknown option|unrecognized option/i],
-  ['strict_config_difference',/destructive (?:change|configuration)|strict mode|strict-mode|configuration mismatch/i],
+  ['strict_config_difference',/destructive (?:change|configuration)|strict mode|strict-mode|configuration mismatch|aborting the upload operation because of conflicts|local configuration.{0,150}differs from the remote configuration/i],
+  ['dashboard_metadata_fetch',/unable to fetch bindings, routes, or services metadata from the dashboard/i],
   ['cloudflare_permission',/authentication error|not authorized|unauthorized|permission denied|forbidden|HTTP 403|HTTP 401/i],
   ['asset_upload',/assets? (?:upload|manifest|session)|uploading assets/i],
   ['binding_validation',/binding[s]?.{0,100}(?:invalid|missing|not found|required|limit)|(?:invalid|missing|unknown).{0,100}binding/i],

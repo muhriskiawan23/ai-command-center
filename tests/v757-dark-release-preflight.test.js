@@ -368,6 +368,9 @@ test('actual baseline generates complete upload config without stale quota varia
  assert.equal(Object.keys(config.vars).length,38);
  assert.equal(config.secrets.required.length,17);
  assert.equal(config.keep_vars,true);
+ // Pinned Wrangler derives preview_urls=true if no routes and no explicit value.
+ assert.equal(config.workers_dev,true);
+ assert.equal(config.preview_urls,false);
  assert.equal(config.vars.BOR_FREE_QUOTA_PROFILE,'free-quota-v1');
  assert.equal(config.vars.BOR_IMAGES_ENABLED,'false');
  assert.equal(config.vars.BOR_VOICE_ENABLED,'false');
@@ -390,5 +393,7 @@ test('inactive upload failure diagnostics disclose only fixed categories and num
  assert.ok(!JSON.stringify(result).includes('private-'));
  assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'opaque private text'}).categories,['unclassified']);
  assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'Unknown argument: keep-vars'}).categories,['unsupported_cli_argument']);
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'Aborting the upload operation because of conflicts. To override and upload anyway, remove the `--strict` flag'}).categories,['strict_config_difference']);
+ assert.deepEqual(classifyDarkUploadFailure({status:1,stderr:'Error Occurred: Unable to fetch bindings, routes, or services metadata from the dashboard. Please try again later.'}).categories,['dashboard_metadata_fetch']);
  assert.equal(classifyDarkUploadFailure({status:null,error:new Error('private path'),signal:'SIGTERM'}).spawnFailure,true);
 });
