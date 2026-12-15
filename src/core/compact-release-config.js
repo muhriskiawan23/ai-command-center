@@ -31,6 +31,10 @@ export const DEFERRED_FLAGS = Object.freeze([
   'DANA_COMMERCIAL_NOTIFY_ENABLED',
 ]);
 const admitted = [...PHASE_ONE_FLAGS, MEMORY_FLAG];
+// Version 2 admits only the bounded D1 review tick in addition to Phase One.
+// No external task execution, retention deletion, commercial or Forge activation.
+export const REVIEW_TICK_FLAG = 'BOR_CORE_AUTOMATION_TICK_ENABLED';
+const admittedV2 = [...admitted, REVIEW_TICK_FLAG];
 const allFlags = [...admitted, ...SAFETY_FLAGS, ...DEFERRED_FLAGS];
 const controlled = [...allFlags, 'DANA_COMMERCIAL_MODE'];
 export const INITIAL_COMPACT_RELEASE_CONFIG = '{"version":1,"enabled":[]}';
@@ -80,10 +84,11 @@ export function resolveCompactReleaseEnv(env) {
       const parsed = JSON.parse(raw);
       if (parsed && Object.getPrototypeOf(parsed) === Object.prototype &&
           Object.keys(parsed).length === 2 && Object.hasOwn(parsed, 'version') &&
-          Object.hasOwn(parsed, 'enabled') && parsed.version === 1 &&
-          Array.isArray(parsed.enabled) && parsed.enabled.length <= admitted.length &&
+          Object.hasOwn(parsed, 'enabled') && [1, 2].includes(parsed.version) &&
+          Array.isArray(parsed.enabled) && parsed.enabled.length <= (parsed.version === 2 ? admittedV2.length : admitted.length) &&
           new Set(parsed.enabled).size === parsed.enabled.length &&
-          parsed.enabled.every(key => admitted.includes(key))) {
+          parsed.enabled.every(key => (parsed.version === 2 ? admittedV2 : admitted).includes(key)) &&
+          (!parsed.enabled.includes(REVIEW_TICK_FLAG) || parsed.enabled.includes('BOR_CORE_AUTOMATIONS_ENABLED'))) {
         for (const key of parsed.enabled) overrides[key] = 'true';
       }
     } catch { /* malformed feature config leaves only latched safety controls on */ }
