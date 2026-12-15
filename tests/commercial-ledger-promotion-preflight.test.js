@@ -34,3 +34,13 @@ test('D1 may remove only the documented explanatory line without changing the tr
  trigger.sql=trigger.sql.replace("'bad period'","'changed period'");
  assert.throws(()=>assertCommercialLedgerPromotion(x),/schema mismatch/);
 });
+
+
+test('captured 2026-12-15 D1 metadata agrees with the SQLite-derived schema',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const snapshot=JSON.parse(readFileSync(new URL('./fixtures/commercial-ledger-d1-snapshot-20261215.json',import.meta.url),'utf8'));
+ const result=assertCommercialLedgerPromotion(snapshot);
+ assert.equal(result.objects,127);
+ assert.equal(result.schemaSha256,'98d844b34f6d978b1267291c33891636988e0efea2ff4687aacb245cab2a22a4');
+ assert.equal(result.authorized,false);
+});
