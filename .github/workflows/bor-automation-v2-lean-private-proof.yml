@@ -12,7 +12,7 @@ jobs:
   proof:
     if: github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/validation/automation-v2-hosted-20261215'
     runs-on: ubuntu-24.04
-    timeout-minutes: 19
+    timeout-minutes: 48
     env:
       CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -100,15 +100,11 @@ jobs:
           assert {k:len(v) for k,v in saved.items()}=={'core_tasks':3,'core_task_journals':3,'core_automation_occurrences':3,'core_automation_schedules':32,'core_automation_consents':3,'core_automation_tick_state':1}
           assert saved['core_automation_tick_state'][0]['generation']==4
           assert all(row['user_id']=='qa-v2-cpu-owner' and row['workspace_id']=='qa-v2-cpu-workspace' for table,rows in saved.items() if table!='core_automation_tick_state' for row in rows)
-          arm=None
-          for _ in range(24):
-              arm=gate()
-              if arm is not None and arm['mode']=='armed' and arm['expires_at']-int(time.time())>=100: break
-              assert arm is None or (arm['mode']=='armed' and arm['receipt'] is None), 'Unexpected terminal state'
-              time.sleep(5)
-          assert arm and arm['run_id']==run and arm['mode']=='armed' and arm['expected_generation']==4 and arm['receipt'] is None
-          deadline=arm['expires_at']
-          assert 100<=deadline-int(time.time())<=900
+          # Propagation can take 15 minutes, plus the next 10-minute tick.
+          # Start with the expired, unclaimed gate. No work can be created.
+          inactive=gate()
+          assert inactive and inactive['run_id']==run and inactive['mode']=='armed' and inactive['expected_generation']==4 and inactive['receipt'] is None
+          assert inactive['expires_at']<=int(time.time())
           assert query('SELECT generation,cursor_json,lease_id,lease_until FROM core_automation_tick_state')==[{'generation':4,'cursor_json':None,'lease_id':None,'lease_until':None}]
           assert query("SELECT (SELECT count(*) FROM users) users,(SELECT count(*) FROM sessions WHERE expires_at>unixepoch()) sessions,(SELECT count(*) FROM core_workspaces) workspaces,(SELECT count(*) FROM core_workspaces WHERE id='qa-v2-cpu-workspace' AND user_id='qa-v2-cpu-owner') owned,(SELECT count(*) FROM core_tasks) tasks,(SELECT count(*) FROM core_automation_schedules) schedules,(SELECT count(*) FROM core_automation_schedules WHERE user_id='qa-v2-cpu-owner' AND workspace_id='qa-v2-cpu-workspace' AND revoked=0 AND next_due<=unixepoch()) due,(SELECT count(*) FROM core_automation_consents) consents,(SELECT count(*) FROM core_automation_occurrences) occurrences")==[{'users':3,'sessions':0,'workspaces':1,'owned':1,'tasks':0,'schedules':32,'due':32,'consents':3,'occurrences':0}]
           assert query('PRAGMA foreign_key_check')==[]
@@ -132,11 +128,26 @@ jobs:
               deploy(version)
               private()
               assert api(script+'/schedules')['schedules']==[]
-              assert gate()==arm and int(time.time())<deadline-60
+              assert gate()==inactive and inactive['expires_at']<=int(time.time())
               assert log_ready(api(modern)['observability']), 'Logging not retained after deploy'
               scheduled=True
               api(script+'/schedules','PUT',[{'cron':cron}])
-              print(json.dumps({'event':'private_cron_registered','qaVersion':version,'runId':run,'expiresAt':deadline}),flush=True)
+              registered=int(time.time())
+              print(json.dumps({'event':'private_cron_propagation_probe','qaVersion':version,'runId':run,'registeredAt':registered,'armBy':registered+1620,'executionArmed':False}),flush=True)
+              # Operator renews ONLY after observing an invocation of this
+              # exact version during the expired-gate propagation probe.
+              arm=None
+              while int(time.time())<registered+1620:
+                  g=gate()
+                  if g!=inactive:
+                      assert g['run_id']==run and g['expected_generation']==4 and g['mode']=='armed' and g['receipt'] is None
+                      assert 60<=g['expires_at']-int(time.time())<=900
+                      arm=g
+                      break
+                  time.sleep(8)
+              assert arm is not None, 'No operator lease after propagation proof; no execution'
+              deadline=arm['expires_at']
+              print(json.dumps({'event':'operator_lease_observed','expiresAt':deadline}),flush=True)
               while int(time.time())<deadline:
                   g=gate()
                   assert g['run_id']==run
