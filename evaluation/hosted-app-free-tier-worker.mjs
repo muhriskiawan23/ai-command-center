@@ -139,7 +139,15 @@ export async function runFreeTierTick(controller,env,now=Date.now()){
   stmt(db,'INSERT INTO core_automation_consents(user_id,workspace_id,schedule_id,consent_version,consent_ref,interval_seconds,issued_at,first_due,expires_at) VALUES(?,?,?,?,?,?,?,?,?)',owner,scope,schedule,1,ref,60,tickAt-61,due,tickAt+300)
  ]);
  pass(dueSeed.length===2&&dueSeed.every(r=>confirmed(r,1)),'synthetic_due_consent_seeded');
- const tick=async()=>{const work=[];await worker.scheduled({cron:AUTOMATION_REVIEW_CRON},{...appEnv,BOR_CORE_AUTOMATION_TICK_ENABLED:'true'},{waitUntil(p){work.push(p)}});assert(work.length===1,'actual_tick_not_dispatched');await Promise.all(work);};
+ // Exercise the production compact resolver, not the legacy direct flag path.
+ const tickFlag='BOR_CORE_AUTOMATION_TICK_ENABLED',autoFlag='BOR_CORE_AUTOMATIONS_ENABLED';
+ const tickEnv=(version,enabled)=>({DB:db,BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_RELEASE_CONFIG:JSON.stringify({version,enabled}),BOR_FREE_QUOTA_PROFILE:'free-quota-v1'});
+ const disabledDB={prepare(){throw Error('disabled_tick_touched_db')},batch(){throw Error('disabled_tick_touched_db')}};
+ for(const e of [tickEnv(1,[autoFlag]),tickEnv(1,[autoFlag,tickFlag]),tickEnv(2,[tickFlag]),tickEnv(2,[autoFlag,tickFlag,'DANA_COMMERCIAL_METERING_ENABLED']),{...tickEnv(2,[autoFlag,tickFlag]),[tickFlag]:'true'}]){
+  await worker.scheduled({cron:AUTOMATION_REVIEW_CRON},{...e,DB:disabledDB},{waitUntil(){throw Error('disabled_tick_dispatched')}});
+ }
+ pass(true,'compact_v2_disabled_profiles_no_work');
+ const tick=async()=>{const work=[];await worker.scheduled({cron:AUTOMATION_REVIEW_CRON},tickEnv(2,[autoFlag,tickFlag]),{waitUntil(p){work.push(p)}});assert(work.length===1,'actual_tick_not_dispatched');await Promise.all(work);};
  const occurrences=()=>stmt(db,'SELECT COUNT(*) n FROM core_automation_occurrences WHERE user_id=? AND workspace_id=? AND schedule_id=?',owner,scope,schedule).first();
  await tick();
  pass((await occurrences()).n===1&&(await stmt(db,'SELECT COUNT(*) n FROM core_automation_occurrences').first()).n===1,'actual_tick_single_owned_occurrence');
