@@ -30,7 +30,11 @@ const dir=await mkdtemp(join(tmpdir(),'bor-compact-v2-native-'));
 const config=join(dir,'wrangler.json'),out=join(dir,'bundle'),id=randomUUID();
 let mf,denied=0;
 try{
- await writeFile(config,JSON.stringify({name:'bor-compact-v2-native-local',main:join(root,'evaluation/hosted-app-free-tier-worker.mjs'),compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,d1_databases:[{binding:'DB',database_name:'bor-compact-v2-native-local',database_id:id,remote:false}]}));
+ // The evaluation module also exports SQL strings for Node tests; Workerd
+ // accepts only handler/class exports at its entrypoint. Bundle a default-only wrapper.
+ const entry=join(dir,'qa-entry.mjs');
+ await writeFile(entry,'export {default} from '+JSON.stringify(join(root,'evaluation/hosted-app-free-tier-worker.mjs'))+';\n');
+ await writeFile(config,JSON.stringify({name:'bor-compact-v2-native-local',main:entry,compatibility_date:'2026-10-28',compatibility_flags:['nodejs_compat'],workers_dev:false,preview_urls:false,d1_databases:[{binding:'DB',database_name:'bor-compact-v2-native-local',database_id:id,remote:false}]}));
  execFileSync(process.execPath,[cli,'deploy','--dry-run','--experimental-auto-create=false','--config',config,'--outdir',out],{cwd:root,stdio:'inherit',env:{...process.env,WRANGLER_SEND_METRICS:'false'}});
  const names=await readdir(out);
  const scripts=names.filter(n=>n.endsWith('.js')||n.endsWith('.mjs'));
