@@ -22,3 +22,15 @@ test('schema drift, data, incomplete inventory, active binding and quarantine dr
   [x=>{x.quarantine.previews=true;},/quarantine not confirmed/]
  ]){const x=fixture();change(x);assert.throws(()=>assertCommercialLedgerPromotion(x),error);}
 });
+
+
+test('D1 may remove only the documented explanatory line without changing the trigger',()=>{
+ const x=fixture();
+ const trigger=x.schema.find(r=>r.name==='dana_grant_guard');
+ const comment=/^[ \t]*-- Downgrade is queued behind every paid period; active Basic to Pro requires a separate prorated contract\.\r?\n/m;
+ assert.match(trigger.sql,comment);
+ trigger.sql=trigger.sql.replace(comment,'');
+ assert.equal(assertCommercialLedgerPromotion(x).objects,127);
+ trigger.sql=trigger.sql.replace("'bad period'","'changed period'");
+ assert.throws(()=>assertCommercialLedgerPromotion(x),/schema mismatch/);
+});
