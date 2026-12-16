@@ -2,6 +2,8 @@
 // secrets, AI APIs, or existing project configuration. Do not add to default CI.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createNativeCommercialHoldVerifier} from '../../evaluation/core-agent-commercial-dispatch-fence.js';
+import {createBoundedResponsesRehearsal} from '../../evaluation/core-bounded-responses-rehearsal.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -27,13 +29,13 @@ const budgetSchemas=['migrations/0002_daily_usage.sql','evaluation/core-task-bud
 const where='user_id=? AND workspace_id=? AND task_id=?';
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
 const one=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
-async function fresh(t,metered=false){
+async function fresh(t,metered=false,split=false){
  const dir=await mkdtemp(join(tmpdir(),'bor-agent-native-'));
  let proxy;
  t.after(async()=>{try{await proxy?.dispose()}finally{await rm(dir,{recursive:true,force:true})}});
  const configPath=join(dir,'wrangler.json');
  await writeFile(configPath,JSON.stringify({name:'bor-agent-native-local',compatibility_date:'2026-11-23',
-  d1_databases:[{binding:'DB',database_name:'bor-agent-native-local',database_id:randomUUID(),remote:false}]}));
+  d1_databases:[{binding:'DB',database_name:'bor-agent-native-local',database_id:randomUUID(),remote:false},...(split?[{binding:'COMMERCIAL',database_name:'bor-commercial-native-local',database_id:randomUUID(),remote:false}]:[])]}));
  proxy=await getPlatformProxy({configPath,persist:false,remoteBindings:false,envFiles:[]});
  const db=proxy.env.DB;
  assert.ok(db?.prepare&&db?.batch,'native D1 unavailable');
@@ -41,11 +43,21 @@ async function fresh(t,metered=false){
  const sql=unstable_splitSqlQuery(['CREATE TABLE users(id TEXT PRIMARY KEY); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL);',...schemas].join('\n'));
  const installed=await db.batch(sql.map(s=>db.prepare(s)));
  assert.ok(installed.every(x=>x.success===true));
+ if(split){
+  const commercial=proxy.env.COMMERCIAL;
+  const appSql=await readFile(new URL('evaluation/core-agent-response-pins.sql',root),'utf8')+'\n'+await readFile(new URL('evaluation/core-agent-commercial-coordination.sql',root),'utf8');
+  await db.batch(unstable_splitSqlQuery(appSql).map(x=>db.prepare(x)));
+  const names=['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering'];
+  const commercialSql=(await Promise.all(names.map(n=>readFile(new URL('evaluation/'+n+'.sql',root),'utf8')))).join('\n');
+  await commercial.batch(unstable_splitSqlQuery(commercialSql).map(x=>commercial.prepare(x)));
+  await commercial.batch([commercial.prepare('CREATE TABLE bor_native_commercial_fixture(id INTEGER PRIMARY KEY CHECK(id=1))'),commercial.prepare('INSERT INTO bor_native_commercial_fixture VALUES(1)')]);
+  return {db,commercial};
+ }
  return db;
 }
 let count=0;
-async function seed(db,{metered=false,qa=false}={}){
- const i=++count,userId='agent-qa-user'+i,workspaceId='w'+i,taskId='t'+i,scope={userId,workspaceId,taskId},keys=[userId,workspaceId,taskId];
+async function seed(db,{metered=false,qa=false,split=false}={}){
+ const i=++count,userId=split?String(111111+i):'agent-qa-user'+i,workspaceId='w'+i,taskId='t'+i,scope={userId,workspaceId,taskId},keys=[userId,workspaceId,taskId];
  const token='a'.repeat(40)+String(i).padStart(3,'0'),sessionHash=sha(token),at=Math.floor(Date.now()/1000);
  const stepId=qa?'fixture':'s1',action=metered?'agent.external.fixture_write':'agent.fixture_write';
  const steps=[{id:stepId,capability:'agent',action,dependsOn:[]}];
@@ -181,4 +193,53 @@ test('native local D1: cancellation before start releases once without any adapt
  const first=await m.budget.releaseCancelled(f.auth,target),replay=await m.budget.releaseCancelled(f.auth,target);
  assert.deepEqual(first,replay);assert.equal(first.budget,'released');
  assert.ok((await db.prepare('SELECT * FROM daily_usage').all()).results.every(x=>x.units===0));assert.equal(m.calls(),0);
+});
+
+async function seedCommercial(db,commercial,f){
+ const owner=f.scope.userId,p=f.start.proposal,op=p.admissionRef,proposalDigest=agentApprovalProposalDigest(p),at=f.clock(),invoice='native-term';
+ const r=await one(db,'SELECT * FROM core_task_budget_reservations WHERE '+where,...f.keys);
+ const q=JSON.stringify({provider:'openai-responses',model:'fixture-luna',version:'fixture-v1',modality:'text',inputBound:6,outputBound:4,maxUnitsCost:10,inputMicroUsdPerMillion:1000000,outputMicroUsdPerMillion:1000000,operationKey:op,proposalDigest,pricingDigest:r.pricing_digest});
+ const request='agent:'+hash(['commercial-agent-request-v1',op]);
+ await run(commercial,'INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)',invoice,owner,'basic','attempt','merchant','client','hosted','official-20261209-v1',3990000,73381,500000,'18391',at,at+900000,null);
+ await run(commercial,'UPDATE dana_review_invoice SET provider_reference=? WHERE invoice_id=?','reference',invoice);
+ await run(commercial,'INSERT INTO dana_production_review_claim VALUES(?,?,?,?,?)','merchant','attempt','reference',invoice,73381);
+ await run(commercial,'INSERT INTO dana_production_review_candidate VALUES(?,?,?,?,?)',invoice,'merchant','attempt','reference',JSON.stringify({invoiceId:invoice,ownerId:owner,merchantId:'merchant',clientId:'client',attemptId:'attempt',providerReference:'reference',sku:'basic',mode:'hosted',catalogVersion:'official-20261209-v1',amountIdr:73381,issuedMs:at,expiresMs:at+900000,paidAtMs:at,commercialEntitlement:false,authorization:'not_granted'}));
+ await run(commercial,'INSERT INTO dana_review_settlement VALUES(?,?,?,?,?)',invoice,'merchant','reference',owner,'basic');
+ await run(commercial,'INSERT INTO dana_review_grant VALUES(?,?,?,?,?,?)',invoice,owner,500000,at,at+2592000000,at);
+ await run(db,'INSERT INTO core_agent_commercial_intents VALUES(?,?,?,?,?,?,?,?,?)',op,...f.keys,p.runId,request,proposalDigest,hash(q),at);
+ await run(commercial,'INSERT INTO dana_review_meter_hold VALUES(?,?,?,?,?,?,?,?,?,?)',request,invoice,owner,'openai-responses','fixture-luna','fixture-v1','text',q,10,at);
+ await run(db,'INSERT INTO core_agent_commercial_hold_pins VALUES(?,?,?)',op,invoice,hash([request,invoice,owner,q,10,at]));
+ return {request,invoice,owner,op};
+}
+test('native local two D1 bindings: exact commercial hold, bounded dispatch and guarded finish with debit replay protection',async t=>{
+ const {db,commercial}=await fresh(t,true,true),f=await seed(db,{metered:true,split:true}),action=f.start.proposal.action;
+ const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
+ const budget=createD1AgentBudget(db,{registry,authorize:()=>true,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound:6,outputBound:4}),clock:f.clock,budgetEnv,lunaModelId:'fixture-luna',...pricing});
+ const requestId='resp_native_split_fixture';let sends=0;
+ const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
+ countInput:async q=>({verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6}),
+ send:async q=>{sends++;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+ const runtime=createD1AgentRun(db,{clock:f.clock,leaseMs:60000,registry,authorizeExternal:()=>true,
+ meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',...pricing,splitCommercial:true,verifyCommercialHold:createNativeCommercialHoldVerifier(commercial,{rehearsal:true,clock:f.clock}),
+ verifyUsage:async b=>({...b,verified:true,final:true,allIn:true,standardTextOnly:true,providerStatus:'completed',response:{id:requestId,model:b.modelId,usage:{prompt_tokens:2,completion_tokens:1,total_tokens:3}}})},
+ externalAdapters:[{action,adapterId:'fixture-adapter',responseProject:'proj_fixture',invoke,verify:async b=>sends===1?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null}]});
+ await budget.reserve(f.auth,f.start);
+ await assert.rejects(runtime.start(f.auth,f.start),/agent_commercial_hold_required/);
+ const h=await seedCommercial(db,commercial,f);
+ await runtime.start(f.auth,f.start);assert.equal((await runtime.executeExternal(f.auth,f.target)).status,'dispatch_acceptance_recorded');
+ const observed=await runtime.recordVerifiedEvidence(f.auth,f.target);assert.equal(observed.status,'effect_recorded');
+ const finish={...f.target,observationDigest:observed.observationDigest};
+ await assert.rejects(runtime.finishVerified(f.auth,finish),/agent_commercial_ack_required/);
+ const receipt='agent-response:'+hash(['openai',requestId]),evidence=hash('native fixture evidence'),at=f.clock();
+ await run(db,'INSERT INTO core_agent_commercial_settlement_intents VALUES(?,?,?,?,?,?)',h.op,requestId,receipt,evidence,3,at);
+ await run(commercial,'INSERT INTO dana_review_meter_outcome VALUES(?,?,?,?,?,?,?,?)',h.request,h.invoice,h.owner,'openai-responses',receipt,'measured',3,at);
+ const ack=hash(['commercial-outcome-v1',h.request,h.invoice,h.owner,receipt,3,at,evidence]);
+ await run(db,'INSERT INTO core_agent_commercial_settlement_acks VALUES(?,?)',h.op,ack);
+ await db.prepare("CREATE TRIGGER reject_native_split_finish BEFORE INSERT ON core_task_budget_completions BEGIN SELECT RAISE(ABORT,'native split finish failure'); END").run();
+ await assert.rejects(runtime.finishVerified(f.auth,finish));
+ assert.equal(await f.revision(),3);assert.equal((await one(commercial,'SELECT spent_units FROM dana_review_meter_balance')).spent_units,3);
+ await db.prepare('DROP TRIGGER reject_native_split_finish').run();
+ assert.equal((await runtime.finishVerified(f.auth,finish)).actualMicroUsd,3);assert.equal(await f.revision(),4);assert.equal(sends,1);
+ assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_outcome')).n,1);
+ await assert.rejects(runtime.finishVerified(f.auth,finish));
 });
