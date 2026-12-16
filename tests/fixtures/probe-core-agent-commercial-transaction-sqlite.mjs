@@ -25,6 +25,11 @@ function fixture(t){
  OR NOT EXISTS(SELECT 1 FROM dana_review_meter_hold h WHERE h.request_id=NEW.request_id AND h.invoice_id=NEW.invoice_id AND h.owner_id=NEW.owner_id AND h.provider=NEW.provider AND NEW.units<=h.max_units AND NEW.final_ms>=h.held_ms)
  THEN RAISE(ABORT,'meter outcome not eligible') END;
  END;
+ -- Reduced usage fences matching the conservative expiry/reversal policy.
+ CREATE TRIGGER synthetic_usage_eligibility BEFORE INSERT ON dana_review_usage BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_grant g WHERE g.invoice_id=NEW.invoice_id AND g.owner_id=NEW.owner_id AND NEW.used_ms>=g.starts_ms AND NEW.used_ms<g.ends_ms) THEN RAISE(ABORT,'usage not eligible') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM reversals WHERE owner_id=NEW.owner_id) THEN RAISE(ABORT,'owner reversal review') END;
+ END;
  CREATE TRIGGER dana_meter_usage_fence BEFORE INSERT ON dana_review_usage BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM dana_review_meter_outcome o JOIN dana_review_meter_hold h ON h.request_id=o.request_id WHERE o.request_id=NEW.request_id AND o.kind='measured' AND o.invoice_id=NEW.invoice_id AND o.owner_id=NEW.owner_id AND o.units=NEW.units AND o.final_ms=NEW.used_ms AND h.max_units>=NEW.units) THEN RAISE(ABORT,'meter outcome required') END;
  END;
@@ -46,5 +51,7 @@ test('wrong owner, excessive usage and pre-hold final time denied',t=>{const f=f
 test('debit fault rolls back outcome and retry charges once',t=>{const f=fixture(t);f.hold();f.db.exec("CREATE TRIGGER fault BEFORE INSERT ON dana_review_usage BEGIN SELECT RAISE(ABORT,'injected debit fault'); END;");assert.throws(()=>f.outcome(),/injected debit fault/);assert.deepEqual(f.balance(),[0,10]);assert.equal(f.db.prepare('SELECT count(*) AS n FROM dana_review_meter_outcome').get().n,0);f.db.exec('DROP TRIGGER fault');f.outcome();assert.deepEqual(f.balance(),[3,0]);});
 test('same provider receipt cannot settle a second request',t=>{const f=fixture(t);f.hold();f.hold('s');f.outcome();assert.throws(()=>f.outcome({request:'s'}),/meter outcome not eligible/);assert.deepEqual(f.balance(),[3,10]);});
 test('owner reversal blocks new hold; prior unresolved hold retained',t=>{const f=fixture(t);f.hold();f.db.exec("INSERT INTO reversals VALUES('100001')");assert.throws(()=>f.hold('s'),/meter hold not eligible/);assert.deepEqual(f.balance(),[0,10]);});
-test('exact expiry blocks new hold but accepts prior measured outcome',t=>{const f=fixture(t);f.hold('r',10,999);assert.equal(f.hold('s',10,1000).changes,0);f.outcome({at:1000});assert.deepEqual(f.balance(),[3,0]);});
+test('exact expiry blocks new hold and late measured outcome; prior hold retained',t=>{const f=fixture(t);f.hold('r',10,999);assert.equal(f.hold('s',10,1000).changes,0);for(const at of [1000,1001])assert.throws(()=>f.outcome({at}),/usage not eligible/);assert.deepEqual(f.balance(),[0,10]);assert.equal(f.db.prepare('SELECT count(*) AS n FROM dana_review_meter_outcome').get().n,0);});
+test('measured outcome before expiry settles once',t=>{const f=fixture(t);f.hold('r',10,998);f.outcome({at:999});assert.deepEqual(f.balance(),[3,0]);});
+test('reversal blocks pending measured outcome and retains hold',t=>{const f=fixture(t);f.hold();f.db.exec("INSERT INTO reversals VALUES('100001')");assert.throws(()=>f.outcome(),/owner reversal review/);assert.deepEqual(f.balance(),[0,10]);assert.equal(f.db.prepare('SELECT count(*) AS n FROM dana_review_meter_outcome').get().n,0);});
 test('direct debit without measured outcome blocked',t=>{const f=fixture(t);f.hold();assert.throws(()=>f.db.exec("INSERT INTO dana_review_usage VALUES('r','basic','100001',3,201)"),/meter outcome required/);assert.deepEqual(f.balance(),[0,10]);});
