@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {createSyntheticPinnedResponsesUsage} from '../evaluation/core-responses-pinned-usage-rehearsal.js';
 import {createSyntheticResponsesSender} from '../evaluation/core-responses-send-rehearsal.js';
 import {createSyntheticResponsesCountReader} from '../evaluation/core-responses-count-rehearsal.js';
 import {createBoundedResponsesRehearsal} from '../evaluation/core-bounded-responses-rehearsal.js';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
-import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {createAgentApprovalStore,agentApprovalSnapshotDigest,agentApprovalProposalDigest} from '../evaluation/core-approval.js';
 import {createD1AgentBudget,agentBudgetOperationKey} from '../evaluation/core-d1-agent-budget.js';
 import {agentMeteredAcceptanceDigest} from '../evaluation/core-d1-agent-metered.js';
 import {createD1AgentRun,agentExternalDigests,agentExternalReceiptRef} from '../evaluation/core-d1-agent-run.js';
@@ -150,11 +151,11 @@ test('Agent release rejects missing cancellation, revoked session and consumed a
 });
 
 const requestId='resp_fixture_usage';
-function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,permission=()=>true,responseProject}={}){
+function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,permission=()=>true,responseProject,splitCommercial=false}={}){
  let dispatched=0,observed=null;
  const runner=createD1AgentRun(f.d1,{clock:f.clock,leaseMs:180000,registry:f.registry,authorizeExternal:permission,
   meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],
-   companyFinance:f.companyFinance,verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
+   companyFinance:f.companyFinance,splitCommercial,verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
   externalAdapters:[{action,adapterId:'fixture-adapter',responseProject,
    invoke:invoke??(async b=>{
     dispatched++;observed=b;
@@ -433,5 +434,34 @@ test('independent pinned usage rejects wrong identity, extra tools, tier, incomp
   await assert.rejects(f.runner.finishVerified(f.auth,f.target),/agent_metered_usage_unverified/);
   assert.equal(f.reads(),1);assert.equal(settlements(f).length,0);assert.equal(companyReceipts(f).length,0);
   assert.equal(companyExposure(f).pending_exposure,10);
+ }
+});
+
+async function splitFinishFixture(t,{mode='valid',enabled=true}={}){
+ const f=fixture(t);
+ f.raw.exec(readFileSync(new URL('../evaluation/core-agent-commercial-coordination.sql',import.meta.url),'utf8'));
+ let sent=null;
+ const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
+  countInput:async q=>({verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6}),
+  send:async q=>{sent=q;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+ const {runner,target}=await meteredEvidence(f,{invoke,responseProject:'proj_fixture',splitCommercial:enabled,verifyEffect:async b=>sent?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ const p=target.proposal,op=p.admissionRef,owner=p.userId,hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),digest=hash('fixture acknowledgement evidence');
+ const id='agent:'+hash(['commercial-agent-request-v1',op]),receipt='agent-response:'+hash(['openai',requestId]),invoice='fixture-term',at=f.clock(),actual=mode==='wrong-units'?4:3;
+ f.raw.prepare('INSERT INTO core_agent_commercial_intents VALUES(?,?,?,?,?,?,?,?,?)').run(op,owner,p.workspaceId,p.taskId,p.runId,id,agentApprovalProposalDigest(p),hash('quote'),at);
+ f.raw.prepare('INSERT INTO core_agent_commercial_hold_pins VALUES(?,?,?)').run(op,invoice,hash('hold'));
+ f.raw.prepare('INSERT INTO core_agent_commercial_settlement_intents VALUES(?,?,?,?,?,?)').run(op,requestId,receipt,digest,actual,at);
+ if(mode!=='missing')f.raw.prepare('INSERT INTO core_agent_commercial_settlement_acks VALUES(?,?)').run(op,mode==='wrong-digest'?'f'.repeat(64):hash(['commercial-outcome-v1',id,invoice,owner,receipt,actual,at,digest]));
+ return {...f,runner,target};
+}
+test('metered task finish requires exact split commercial acknowledgement and settles application counters once',async t=>{
+ const f=await splitFinishFixture(t);
+ const r=await f.runner.finishVerified(f.auth,f.target);assert.equal(r.actualMicroUsd,3);assert.equal(f.journal.read(scope).status,'succeeded');
+ assert.equal(settlements(f).length,1);await assert.rejects(f.runner.finishVerified(f.auth,f.target));assert.equal(settlements(f).length,1);
+});
+test('metered task finish rejects missing or mismatched commercial acknowledgement and disabled split configuration',async t=>{
+ for(const options of [{mode:'missing'},{mode:'wrong-units'},{mode:'wrong-digest'},{enabled:false}]){
+  const f=await splitFinishFixture(t,options);
+  await assert.rejects(f.runner.finishVerified(f.auth,f.target),/agent_commercial_ack_required/);
+  assert.equal(settlements(f).length,0);assert.equal(f.journal.read(scope).status,'running');assert.ok(f.usage().every(x=>x.units===10));
  }
 });
