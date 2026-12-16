@@ -125,12 +125,30 @@ export async function releaseCancelledD1Reservation(db, session, target, {usageS
   const [installed]=await db.batch([db.prepare('SELECT name FROM sqlite_schema WHERE '+commercialSchema)]);
   const count=installed.results.length;
   if(count!==0&&count!==4)throw Error('commercial_cancellation_reconciliation_required');
-  const commercialFence=()=>count===0?
+  let commercialFence=()=>count===0?
     db.prepare("SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE "+commercialSchema+") THEN 'null' ELSE 'commercial cancellation reconciliation required' END)"):
     db.prepare("SELECT json(CASE WHEN (SELECT count(*) FROM sqlite_schema WHERE "+commercialSchema+")=4 AND NOT EXISTS(SELECT 1 FROM core_agent_commercial_intents WHERE operation_key=?) THEN 'null' ELSE 'commercial cancellation reconciliation required' END)").bind(op);
   if(count===4){
-    const [intents]=await db.batch([db.prepare('SELECT 1 FROM core_agent_commercial_intents WHERE operation_key=?').bind(op)]);
-    if(intents.results.length)throw Error('commercial_cancellation_reconciliation_required');
+    const [intents]=await db.batch([db.prepare('SELECT * FROM core_agent_commercial_intents WHERE operation_key=?').bind(op)]);
+    if(intents.results.length){
+      const cancellationSchema="type='table' AND name IN ('core_agent_commercial_cancel_intents','core_agent_commercial_cancel_acks')";
+      const [tables]=await db.batch([db.prepare('SELECT name FROM sqlite_schema WHERE '+cancellationSchema)]);
+      if(tables.results.length!==2)throw Error('commercial_cancellation_reconciliation_required');
+      const sql=`FROM core_agent_commercial_intents i JOIN core_agent_commercial_hold_pins h USING(operation_key)
+       JOIN core_agent_commercial_cancel_intents c USING(operation_key) JOIN core_agent_commercial_cancel_acks a USING(operation_key)
+       WHERE i.operation_key=? AND i.user_id=? AND i.workspace_id=? AND i.task_id=?
+       AND c.cancellation_revision=? AND c.cancellation_digest=?
+       AND NOT EXISTS(SELECT 1 FROM core_agent_external_claims e WHERE e.user_id=i.user_id AND e.workspace_id=i.workspace_id AND e.task_id=i.task_id)
+       AND NOT EXISTS(SELECT 1 FROM core_agent_commercial_settlement_intents s WHERE s.operation_key=i.operation_key)`;
+      const args=[op,...keys,revision,digest];
+      const [acks]=await db.batch([db.prepare('SELECT i.request_id,h.invoice_id,c.receipt_id,c.final_ms,a.outcome_digest '+sql).bind(...args)]);
+      const r=acks.results[0];
+      if(!r||r.request_id!=='agent:'+await hash(['commercial-agent-request-v1',op])||
+       r.receipt_id!=='agent-cancel:'+await hash(['commercial-cancel-before-start-v1',op,digest])||
+       !Number.isSafeInteger(r.final_ms)||r.final_ms<0||r.outcome_digest!==await hash(['commercial-cancellation-outcome-v1',r.request_id,r.invoice_id,keys[0],r.receipt_id,r.final_ms,digest]))
+        throw Error('commercial_cancellation_reconciliation_required');
+      commercialFence=()=>db.prepare("SELECT json(CASE WHEN EXISTS(SELECT 1 "+sql+" AND i.request_id=? AND h.invoice_id=? AND c.receipt_id=? AND c.final_ms=? AND a.outcome_digest=?) THEN 'null' ELSE 'commercial cancellation acknowledgement changed' END)").bind(...args,r.request_id,r.invoice_id,r.receipt_id,r.final_ms,r.outcome_digest);
+    }
   }
   const [, , , outcome] = await db.batch([commercialFence(),release,record,recover,...extra,commercialFence()]);
   if (outcome.results[0]?.evidence_digest !== digest) throw Error('cancellation_release_unavailable');
