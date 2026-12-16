@@ -12,8 +12,8 @@ export function createManagedSessionReadGuard(db,{auth,scope,now=()=>Math.floor(
  const userId=auth?.session?.id,sessionHash=auth?.sessionHash;
  const {workspaceId,taskId,runId}=scope??{};
  return async function authorizeRead({sessionId,operationKey,turnId}={}){
-  if(![userId,workspaceId,taskId,runId].every(id)||!hex(sessionHash)||!session(sessionId)||!hex(operationKey)||turnId!==undefined)return false;
-  // Root turn inspection stays denied until a separate durable root-turn binding exists.
+  if(![userId,workspaceId,taskId,runId].every(id)||!hex(sessionHash)||!session(sessionId)||!hex(operationKey)||(turnId!==undefined&&(typeof turnId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(turnId))))return false;
+  // An explicit turn read requires the immutable root pin; discovery is session-scoped.
   const t=now();if(!Number.isSafeInteger(t)||t<0)return false;
   try{
    const r=await db.prepare(`SELECT b.request_digest,b.acceptance_digest,c.proposal_digest
@@ -23,8 +23,9 @@ export function createManagedSessionReadGuard(db,{auth,scope,now=()=>Math.floor(
     WHERE b.user_id=? AND b.workspace_id=? AND b.task_id=? AND b.run_id=?
     AND b.session_id=? AND b.operation_key=? AND c.adapter_id='openai-managed-session-v1'
     AND c.accepted_at IS NOT NULL AND c.acceptance_digest=b.acceptance_digest
-    AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=b.user_id AND s.token_hash=? AND s.expires_at>?)`)
-    .bind(userId,workspaceId,taskId,runId,sessionId,operationKey,sessionHash,t).all();
+    AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=b.user_id AND s.token_hash=? AND s.expires_at>?)
+    ${turnId===undefined?'':`AND EXISTS(SELECT 1 FROM core_managed_agent_root_turns r WHERE r.user_id=b.user_id AND r.workspace_id=b.workspace_id AND r.task_id=b.task_id AND r.run_id=b.run_id AND r.session_id=b.session_id AND r.acceptance_digest=b.acceptance_digest AND r.turn_id=?)`}`)
+    .bind(userId,workspaceId,taskId,runId,sessionId,operationKey,sessionHash,t,...(turnId===undefined?[]:[turnId])).all();
    if(r?.success!==true||r.results?.length!==1)return false;
    const row=r.results[0];
    return row.acceptance_digest===await managedSessionAcceptanceDigest({proposalDigest:row.proposal_digest,operationKey,requestDigest:row.request_digest,sessionId});
