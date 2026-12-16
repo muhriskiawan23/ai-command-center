@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {createNativeCommercialReconciliationReader as reader} from './core-agent-commercial-reconciliation-reader.mjs';
+const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const fixtureId='f'.repeat(64),op='task-budget:'+'a'.repeat(64),request='agent:'+hash(['commercial-agent-request-v1',op]),quote='{}';
+function fixture(t){
+ const a=new DatabaseSync(':memory:'),c=new DatabaseSync(':memory:');t.after(()=>{a.close();c.close()});
+ a.exec(`CREATE TABLE bor_native_agent_fixture(id INTEGER,fixture_id TEXT); INSERT INTO bor_native_agent_fixture VALUES(1,'${fixtureId}');
+ CREATE TABLE core_agent_commercial_intents(operation_key TEXT PRIMARY KEY,user_id TEXT,request_id TEXT,quote_digest TEXT);
+ CREATE TABLE core_agent_commercial_hold_pins(operation_key TEXT PRIMARY KEY,invoice_id TEXT,hold_digest TEXT);
+ CREATE TABLE core_agent_commercial_settlement_intents(operation_key TEXT PRIMARY KEY,response_id TEXT,receipt_id TEXT,evidence_digest TEXT,actual_units INTEGER,final_ms INTEGER);
+ CREATE TABLE core_agent_commercial_cancel_intents(operation_key TEXT PRIMARY KEY,cancellation_digest TEXT,receipt_id TEXT,final_ms INTEGER);
+ CREATE TABLE core_agent_commercial_settlement_acks(operation_key TEXT PRIMARY KEY,outcome_digest TEXT);
+ CREATE TABLE core_agent_commercial_cancel_acks(operation_key TEXT PRIMARY KEY,outcome_digest TEXT);`);
+ c.exec(`CREATE TABLE bor_native_commercial_fixture(id INTEGER,fixture_id TEXT); INSERT INTO bor_native_commercial_fixture VALUES(1,'${fixtureId}');
+ CREATE TABLE bor_commercial_identity(id INTEGER,service TEXT,schema_version INTEGER); INSERT INTO bor_commercial_identity VALUES(1,'bor-dana-commercial-v1',1);
+ CREATE TABLE dana_review_meter_hold(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,provider TEXT,quote_json TEXT,max_units INTEGER,held_ms INTEGER);
+ CREATE TABLE dana_review_meter_outcome(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,provider TEXT,receipt_id TEXT,kind TEXT,units INTEGER,final_ms INTEGER);
+ CREATE TABLE dana_review_usage(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,units INTEGER,used_ms INTEGER);
+ CREATE TABLE bor_commercial_credit_lots(order_id TEXT,user_id TEXT,ends_ms INTEGER); INSERT INTO bor_commercial_credit_lots VALUES('basic','100001',200);
+ CREATE TABLE dana_ledger_receipt(invoice_id TEXT,owner_id TEXT); INSERT INTO dana_ledger_receipt VALUES('basic','100001');
+ CREATE TABLE dana_ledger_reversal(invoice_id TEXT);`);
+ a.prepare('INSERT INTO core_agent_commercial_intents VALUES(?,?,?,?)').run(op,'100001',request,hash(quote));
+ a.prepare('INSERT INTO core_agent_commercial_hold_pins VALUES(?,?,?)').run(op,'basic',hash([request,'basic','100001',quote,10,100]));
+ c.prepare('INSERT INTO dana_review_meter_hold VALUES(?,?,?,?,?,?,?)').run(request,'basic','100001','openai-responses',quote,10,100);
+ let reads=0;const wrap=db=>({prepare(sql){assert.match(sql,/^SELECT /);return {bind(...args){return ()=>db.prepare(sql).all(...args)}}},async batch(q){reads++;return q.map(run=>({success:true,results:run()}))}});
+ const app=wrap(a),commercial=wrap(c);
+ const inspect=(now=160)=>reader({app,commercial,rehearsal:true,fixtureId,clock:()=>now}).inspect(op);
+ const measured=()=>a.prepare('INSERT INTO core_agent_commercial_settlement_intents VALUES(?,?,?,?,?,?)').run(op,'resp','agent-response:'+hash(['openai','resp']),'b'.repeat(64),3,150);
+ return {a,c,app,commercial,inspect,measured,reads:()=>reads};
+}
+function check(x,s){assert.deepEqual(x,{status:s,dispatchAuthorized:false,debitAuthorized:false,releaseAuthorized:false,taskFinalized:false});}
+test('matching fixtures read twice and preserve unknown hold',async t=>{const f=fixture(t);check(await f.inspect(),'unknown_outcome_review');assert.equal(f.reads(),4);});
+test('expired measured intent and reversal are review only',async t=>{const f=fixture(t);f.measured();check(await f.inspect(200),'measured_expired_review');f.c.exec("INSERT INTO dana_ledger_reversal VALUES('basic')");check(await f.inspect(200),'measured_reversal_review');});
+test('invalid fixture and wrong commercial identity fail closed',async t=>{const f=fixture(t);f.c.exec("UPDATE bor_commercial_identity SET service='wrong'");check(await f.inspect(),'snapshot_unavailable_review');f.a.exec("UPDATE bor_native_agent_fixture SET fixture_id='wrong'");check(await f.inspect(),'snapshot_unavailable_review');});
+test('missing lot cannot masquerade as eligible',async t=>{const f=fixture(t);f.c.exec('DELETE FROM bor_commercial_credit_lots');check(await f.inspect(),'snapshot_unavailable_review');});
+test('changed snapshot across reads denies action',async t=>{const f=fixture(t);const batch=f.commercial.batch;let n=0;f.commercial.batch=async q=>{const rows=await batch(q);if(++n===1)f.c.exec("UPDATE bor_commercial_credit_lots SET ends_ms=190");return rows};check(await f.inspect(),'snapshot_changed_review');});
+test('wrong owner detected, not filtered away',async t=>{const f=fixture(t);f.c.exec("UPDATE dana_review_meter_hold SET owner_id='100002'; INSERT INTO bor_commercial_credit_lots VALUES('basic','100002',200)");check(await f.inspect(),'evidence_conflict');});
+test('missing intent and invalid operation deny action',async t=>{const f=fixture(t);f.a.exec('DELETE FROM core_agent_commercial_intents');check(await f.inspect(),'intent_not_found_review');check(await reader({app:f.app,commercial:f.commercial,rehearsal:true,fixtureId}).inspect('bad'),'invalid_operation');});
+test('same binding or missing rehearsal flag rejected',t=>{const f=fixture(t);assert.throws(()=>reader({app:f.app,commercial:f.app,rehearsal:true,fixtureId}));assert.throws(()=>reader({app:f.app,commercial:f.commercial,fixtureId}));});
