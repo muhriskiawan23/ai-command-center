@@ -160,13 +160,14 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const activeBudget=()=>money?money.active():[budgetFence(keys)];
    const now=clock();
    if(!time(now)||session?.id!==keys[0]||money&&!money.sameDay(now))throw Error('invalid_agent_run_clock');
+   const commercial=money?await money.dispatchFence(now):()=>[];
    const approval=[...keys,approvalId,digest,now,now];
    const usable='user_id=? AND workspace_id=? AND task_id=? AND approval_id=? AND proposal_digest=? AND consumed_at IS NULL AND issued_at<=? AND expires_at>?';
    const eventId=target.eventId;
    const next=await commit(keys,state,eventId,event,
-    [sessionFence,...activeBudget(),...guard.before(),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
+    [sessionFence,...activeBudget(),...commercial(),...guard.before(),fence('SELECT 1 FROM core_action_approvals WHERE '+usable,...approval)],
     [db.prepare('UPDATE core_action_approvals SET consumed_at=? WHERE '+usable).bind(now,...approval)],
-    [prepareChatSessionWriteFence(db,keys[0],sessionHash),...activeBudget(),
+    [prepareChatSessionWriteFence(db,keys[0],sessionHash),...activeBudget(),...commercial(),
      fence('SELECT 1 FROM core_action_approvals WHERE '+where+' AND approval_id=? AND proposal_digest=? AND consumed_at=?',...keys,approvalId,digest,now),
      ...guard.after(eventId,event)]);
    return result('start_recorded',next);
@@ -229,39 +230,42 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
    const now=clock(),deadlineAt=Math.min(s.expiresAt,s.proof.consumedAt+leaseMs,Number.MAX_SAFE_INTEGER);
    const current=()=>{const at=clock();return auth?.session?.id===s.owner&&auth?.sessionHash===s.sessionHash&&time(at)&&at>=now&&at<deadlineAt&&(!s.money||s.money.sameDay(at));};
    if(!time(now)||now<s.started||!current())throw Error('agent_external_not_admitted');
+   const commercial= s.money?await s.money.dispatchFence(now):()=>[];
    const claimWhere=where+' AND run_id=? AND proposal_digest=? AND adapter_id=? AND receipt_ref=? AND claimed_at=?';
    const claimArgs=[...s.keys,s.p.runId,s.binding.proposalDigest,a.adapterId,s.receiptRef,now];
    const noEvidence=()=>fence('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM core_agent_effect_observations WHERE '+where+' AND run_id=?)',...s.keys,s.p.runId);
    const pending=()=>fence('SELECT 1 FROM core_agent_external_claims WHERE '+claimWhere+' AND acceptance_digest IS NULL AND accepted_at IS NULL',...claimArgs);
-   await db.batch([...s.guards(),noEvidence(),
+   await db.batch([...s.guards(),...commercial(),noEvidence(),
     db.prepare('INSERT INTO core_agent_external_claims(user_id,workspace_id,task_id,run_id,proposal_digest,adapter_id,receipt_ref,claimed_at) VALUES(?,?,?,?,?,?,?,?)').bind(...claimArgs),
-    ...s.guards(),noEvidence(),pending()]);
+    ...s.guards(),...commercial(),noEvidence(),pending()]);
    const unknown=()=>Object.freeze({status:'dispatch_outcome_unknown',authorization:'not_granted',retryAllowed:false});
    try{
     // Recheck the durable claim and session immediately before invocation.
     // A provider cannot share the D1 transaction; cancellation after this
     // boundary cannot guarantee revocation of a request already in flight.
     if(await authorizeExternal(request)!==true)return unknown();
-    await db.batch([...s.guards(),noEvidence(),pending()]);
+    const beforeInvoke=s.money?await s.money.dispatchFence(clock()):()=>[];
+    await db.batch([...s.guards(),...beforeInvoke(),noEvidence(),pending()]);
     if(!current())return unknown();
     // Trusted adapters with an asynchronous preflight must recheck the exact
     // pending claim after that preflight, before sending their single request.
     // This is an in-process, single-use fence, not an external idempotency key.
-    let open=true,used=false;
+    let open=true,used=false,passed=false;
     const recheckBeforeSend=async()=>{
      if(!open||used||!current())return false;
      used=true;
      try{
       if(await authorizeExternal(request)!==true||!open||!current())return false;
-      await db.batch([...s.guards(),noEvidence(),pending()]);
-      return open&&current();
+      const beforeSend=s.money?await s.money.dispatchFence(clock()):()=>[];
+      await db.batch([...s.guards(),...beforeSend(),noEvidence(),pending()]);
+      passed=open&&current();return passed;
      }catch{return false;}
     };
     let raw;
     try{raw=await a.invoke(Object.freeze({...request,idempotencyKey:s.receiptRef,deadlineAt,recheckBeforeSend}));}
     finally{open=false;}
     const acceptedAt=clock(),acceptanceDigest=raw?.acceptanceDigest;
-    if(!current()||raw?.accepted!==true||raw?.receiptRef!==s.receiptRef||!hex(acceptanceDigest)||!time(acceptedAt)||acceptedAt<now)return unknown();
+    if((s.money?.splitCommercial&&!passed)||!current()||raw?.accepted!==true||raw?.receiptRef!==s.receiptRef||!hex(acceptanceDigest)||!time(acceptedAt)||acceptedAt<now)return unknown();
     if(s.money&&agentMeteredAcceptanceDigest(s.binding.proposalDigest,s.receiptRef,s.money.budget.modelId,raw?.providerRequestId)!==acceptanceDigest)return unknown();
     const pins=[],pin=raw?.responsePin;
     if(a.responseProject!==null){
