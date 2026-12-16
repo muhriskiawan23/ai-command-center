@@ -35,7 +35,7 @@ export function createRecurringRecoveryWorker({app,queue,rehearsal,fixtureId,clo
    const claim=await read();if(claim?.token!==token||claim.epoch!==old.epoch)return result('lease_lost');
    let page;try{page=await queue.scanPage({after:claim.cursor,limit,epoch:claim.epoch,token});}catch{}
    const items=page?.items;
-   const ok=page?.status==='page_observed'&&Array.isArray(items)&&items.length<=limit&&items.every((x,i)=>x&&op(x.operationKey)&&x.operationKey>(i?items[i-1].operationKey:claim.cursor)&&x.status==='observation_recorded'&&Object.keys(flags).every(k=>x[k]===false))&&(page.next===null||(items.length===limit&&page.next===items.at(-1).operationKey));
+   const ok=page?.status==='page_observed'&&Array.isArray(items)&&items.length<=limit&&Array.from({length:items.length},(_,i)=>i).every(i=>Object.hasOwn(items,i)&&items[i]&&op(items[i].operationKey)&&items[i].operationKey>(i?items[i-1].operationKey:claim.cursor)&&items[i].status==='observation_recorded'&&Object.keys(flags).every(k=>items[i][k]===false))&&(page.next===null||(items.length===limit&&page.next===items.at(-1).operationKey));
    const at=clock();if(!time(at)||at<now||at>=claim.lease_until_ms)return result('lease_lost');
    const done=ok&&page.next===null;
    const state=!ok&&claim.attempts>=5?'manual_review':'ready';
