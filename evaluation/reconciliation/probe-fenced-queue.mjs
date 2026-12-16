@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createRecurringRecoveryWorker,recurringWorkerSql} from './core-agent-commercial-recurring-worker.mjs';
+import {createFencedRecoveryQueue,fencedQueueSql} from './core-agent-commercial-fenced-queue.mjs';
+const fixtureId='a'.repeat(64),key=n=>'task-budget:'+n.toString(16).padStart(64,'0');
+const flags={dispatchAuthorized:false,debitAuthorized:false,releaseAuthorized:false,taskFinalized:false};
+function setup(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec("PRAGMA foreign_keys=ON; CREATE TABLE bor_native_agent_fixture(id INTEGER PRIMARY KEY,fixture_id TEXT); INSERT INTO bor_native_agent_fixture VALUES(1,'"+fixtureId+"'); CREATE TABLE core_agent_commercial_intents(operation_key TEXT PRIMARY KEY) STRICT;"+recurringWorkerSql+fencedQueueSql);
+ const app={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)},async all(){return {success:true,results:db.prepare(sql).all(...args)}},async run(){return {success:true,meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}}}};
+ let now=1000000;const seen=[];const inspect=async k=>{seen.push(k);return {status:'unknown_outcome_review',...flags}};
+ const queue=(reader=inspect)=>createFencedRecoveryQueue({app,reader:{inspect:reader},rehearsal:true,fixtureId,clock:()=>now});
+ const worker=(reader=inspect,limit=1)=>createRecurringRecoveryWorker({app,queue:queue(reader),rehearsal:true,fixtureId,clock:()=>now,limit,intervalMs:60000});
+ const add=(...ns)=>ns.forEach(n=>db.prepare('INSERT INTO core_agent_commercial_intents VALUES(?)').run(key(n)));
+ const rows=()=>db.prepare('SELECT * FROM core_agent_recovery_epoch_observations ORDER BY epoch,operation_key').all();
+ return {db,seen,inspect,queue,worker,add,rows,advance:n=>{now+=n}};
+}
+test('upper watermark defers moving tail; next epoch recovers late lower and upper keys',async t=>{const s=setup(t);s.add(3,5);assert.equal((await s.worker().tick()).status,'page_complete');s.add(1,6,7);assert.equal((await s.worker().tick()).status,'sweep_complete');assert.deepEqual(s.seen,[key(3),key(5)]);s.advance(60000);assert.equal((await s.worker(s.inspect,10).tick()).status,'sweep_complete');assert.deepEqual(s.rows().filter(r=>r.epoch===1).map(r=>r.operation_key),[1,3,5,6,7].map(key));});
+test('partial page retry deduplicates persisted first observation',async t=>{const s=setup(t);s.add(1,2);let fail=true;const inspect=async k=>{if(k===key(2)&&fail)throw Error('offline');return s.inspect(k)};const w=s.worker(inspect,2);assert.equal((await w.tick()).status,'retry_scheduled');assert.equal(s.rows().length,1);fail=false;s.advance(60000);assert.equal((await w.tick()).status,'sweep_complete');assert.deepEqual(s.seen,[key(1),key(2)]);assert.equal(s.rows().length,2);});
+test('expired lease cannot write stale observation after replacement claim',async t=>{const s=setup(t);s.add(1);let entered,unblock;const ready=new Promise(r=>entered=r);const pending=s.worker(async k=>{entered();await new Promise(r=>unblock=r);return {status:'evidence_conflict',...flags}}).tick();await ready;s.advance(60000);assert.equal((await s.worker().tick()).status,'sweep_complete');unblock();assert.equal((await pending).status,'lease_lost');assert.deepEqual(s.rows().map(r=>r.status),['unknown_outcome_review']);});
+test('no lease cannot create sweep or evidence',async t=>{const s=setup(t);s.add(1);assert.equal((await s.queue().scanPage({epoch:0,token:'bad'})).status,'page_review_required');assert.equal(s.rows().length,0);assert.equal(s.db.prepare('SELECT count(*) n FROM core_agent_recovery_sweeps').get().n,0);});
+test('immutable evidence blocks update/delete/replace',async t=>{const s=setup(t);s.add(1);await s.worker().tick();assert.throws(()=>s.db.exec('UPDATE core_agent_recovery_epoch_observations SET status=\'evidence_conflict\''));assert.throws(()=>s.db.exec('DELETE FROM core_agent_recovery_epoch_observations'));assert.throws(()=>s.db.exec('DELETE FROM core_agent_recovery_sweeps'));s.db.prepare('INSERT OR REPLACE INTO core_agent_recovery_epoch_observations VALUES(0,?,1,?)').run(key(1),'evidence_conflict');assert.equal(s.rows()[0].status,'unknown_outcome_review');});
+test('empty epoch stays empty then next epoch discovers new intent',async t=>{const s=setup(t);assert.equal((await s.worker().tick()).status,'sweep_complete');s.add(1);s.advance(60000);assert.equal((await s.worker().tick()).status,'sweep_complete');assert.equal(s.rows()[0].epoch,1);});
+test('reader cannot grant financial authority',async t=>{const s=setup(t);s.add(1);assert.equal((await s.worker(async()=>({status:'unknown_outcome_review',...flags,releaseAuthorized:true})).tick()).status,'retry_scheduled');assert.equal(s.rows().length,0);});

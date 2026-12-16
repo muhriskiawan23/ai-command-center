@@ -33,7 +33,7 @@ export function createRecurringRecoveryWorker({app,queue,rehearsal,fixtureId,clo
    const w=await stmt("UPDATE core_agent_recurring_worker SET state='running',token=?,lease_until_ms=?,attempts=attempts+1 WHERE "+fence,token,now+60000,...args).run();
    if(!changed(w))return result('not_claimed');
    const claim=await read();if(claim?.token!==token||claim.epoch!==old.epoch)return result('lease_lost');
-   let page;try{page=await queue.scanPage({after:claim.cursor,limit});}catch{}
+   let page;try{page=await queue.scanPage({after:claim.cursor,limit,epoch:claim.epoch,token});}catch{}
    const items=page?.items;
    const ok=page?.status==='page_observed'&&Array.isArray(items)&&items.length<=limit&&items.every((x,i)=>x&&op(x.operationKey)&&x.operationKey>(i?items[i-1].operationKey:claim.cursor)&&x.status==='observation_recorded'&&Object.keys(flags).every(k=>x[k]===false))&&(page.next===null||(items.length===limit&&page.next===items.at(-1).operationKey));
    const at=clock();if(!time(at)||at<now||at>=claim.lease_until_ms)return result('lease_lost');
