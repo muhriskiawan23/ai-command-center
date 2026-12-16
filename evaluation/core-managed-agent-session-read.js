@@ -11,11 +11,13 @@ export function createManagedSessionReadGuard(db,{auth,scope,now=()=>Math.floor(
  // Identity must come from an authenticated server-side session, never a request body.
  const userId=auth?.session?.id,sessionHash=auth?.sessionHash;
  const {workspaceId,taskId,runId}=scope??{};
- return async function authorizeRead({sessionId,operationKey,turnId}={}){
-  if(![userId,workspaceId,taskId,runId].every(id)||!hex(sessionHash)||!session(sessionId)||!hex(operationKey)||(turnId!==undefined&&(typeof turnId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(turnId))))return false;
-  // An explicit turn read requires the immutable root pin; discovery is session-scoped.
-  const t=now();if(!Number.isSafeInteger(t)||t<0)return false;
+ return async function authorizeRead(input){
   try{
+   if(!input||typeof input!=='object'||Array.isArray(input))return false;
+   const {sessionId,operationKey,turnId}=input;
+   if(![userId,workspaceId,taskId,runId].every(id)||!hex(sessionHash)||!session(sessionId)||!hex(operationKey)||(turnId!==undefined&&(typeof turnId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(turnId))))return false;
+   // An explicit turn read requires the immutable root pin; discovery is session-scoped.
+   const t=now();if(!Number.isSafeInteger(t)||t<0)return false;
    const r=await db.prepare(`SELECT b.request_digest,b.acceptance_digest,c.proposal_digest
     FROM core_managed_agent_session_bindings b
     JOIN core_agent_external_claims c USING(user_id,workspace_id,task_id,run_id)
@@ -26,7 +28,7 @@ export function createManagedSessionReadGuard(db,{auth,scope,now=()=>Math.floor(
     AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=b.user_id AND s.token_hash=? AND s.expires_at>?)
     ${turnId===undefined?'':`AND EXISTS(SELECT 1 FROM core_managed_agent_root_turns r WHERE r.user_id=b.user_id AND r.workspace_id=b.workspace_id AND r.task_id=b.task_id AND r.run_id=b.run_id AND r.session_id=b.session_id AND r.acceptance_digest=b.acceptance_digest AND r.turn_id=?)`}`)
     .bind(userId,workspaceId,taskId,runId,sessionId,operationKey,sessionHash,t,...(turnId===undefined?[]:[turnId])).all();
-   if(r?.success!==true||r.results?.length!==1)return false;
+   if(r?.success!==true||!Array.isArray(r.results)||r.results.length!==1)return false;
    const row=r.results[0];
    return row.acceptance_digest===await managedSessionAcceptanceDigest({proposalDigest:row.proposal_digest,operationKey,requestDigest:row.request_digest,sessionId});
   }catch{return false;}
