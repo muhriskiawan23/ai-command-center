@@ -4,6 +4,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {createHash} from 'node:crypto';
+import {verifySyntheticManagedArtifact} from '../evaluation/core-managed-agent-artifact-verification.js';
 import {recordSyntheticManagedTerminal} from '../evaluation/core-managed-agent-terminal-observation.js';
 import {claimSyntheticManagedCancellation} from '../evaluation/core-managed-agent-cancel-claim.js';
 import {recordSyntheticManagedRoot} from '../evaluation/core-managed-agent-root-turn.js';
@@ -147,4 +149,35 @@ test('observed terminal root blocks a new durable cancellation even with journal
  const {scope,operationKey,sessionId,turnId}=f.args;
  assert.equal(recordSyntheticManagedTerminal(f.db,{scope,operationKey,observation:{sessionId,turnId,status:'completed'},nowMs:5000}),true);
  assert.equal(f.cancel(),false);assert.equal(f.count(),0);assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+
+async function artifactFixture(t,status='completed'){
+ const f=await cancellationFixture(t),{scope,operationKey,sessionId,turnId}=f.args;
+ assert.equal(recordSyntheticManagedTerminal(f.db,{scope,operationKey,observation:{sessionId,turnId,status},nowMs:7000}),true);
+ const bytes=Buffer.from('fixture artifact bytes'),digest=createHash('sha256').update(bytes).digest('hex');
+ const a={auth:f.args.auth,scope,operationKey,ref:{artifactId:'artifact1',digest},clock:()=>8000,readBytes:async q=>{
+  assert.equal(q.userId,'u1');assert.equal(q.sessionId,sessionId);assert.equal(q.turnId,turnId);assert.equal(q.operationKey,operationKey);assert.equal(q.artifactId,'artifact1');return bytes;
+ }};
+ return {...f,a,bytes,digest};
+}
+test('owned completed root verifies actual artifact bytes without authorizing handoff or settlement',async t=>{
+ const f=await artifactFixture(t);
+ const r=await verifySyntheticManagedArtifact(f.db,f.a);
+ assert.deepEqual(r,{artifactId:'artifact1',digest:f.digest,byteLength:f.bytes.byteLength,contentVerified:true,producerTaskId:'t1',producerRunId:'run1',producerRevision:3,terminalObservedAt:7000,authorization:'not_granted'});
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+test('artifact verification denies wrong owner, noncompleted root and changed digest',async t=>{
+ const f=await artifactFixture(t);let reads=0;
+ assert.equal(await verifySyntheticManagedArtifact(f.db,{...f.a,auth:{...f.a.auth,session:{id:'u2'}},readBytes:async()=>{reads++;return f.bytes;}}),null);
+ assert.equal(reads,0);
+ assert.equal(await verifySyntheticManagedArtifact(f.db,{...f.a,ref:{...f.a.ref,digest:'f'.repeat(64)}}),null);
+ const g=await artifactFixture(t,'failed');
+ assert.equal(await verifySyntheticManagedArtifact(g.db,{...g.a,readBytes:async()=>{reads++;return g.bytes;}}),null);
+ assert.equal(reads,0);
+});
+test('artifact verification rejects excess bytes and ownership revoked during read',async t=>{
+ const f=await artifactFixture(t);
+ assert.equal(await verifySyntheticManagedArtifact(f.db,{...f.a,maxBytes:1}),null);
+ assert.equal(await verifySyntheticManagedArtifact(f.db,{...f.a,readBytes:async()=>{f.db.exec('DELETE FROM sessions');return f.bytes;}}),null);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
 });
