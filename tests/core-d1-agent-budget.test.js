@@ -20,7 +20,7 @@ const budgetEnv={USAGE_SALT:'synthetic-only',BOR_TEXT_PROVIDER_POOLS_ENABLED:'tr
 function fixture(t,companyCap=null){
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
  raw.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2'); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-agent-budget-bindings.sql','evaluation/core-agent-external-claims.sql'])
+ for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-agent-budget-bindings.sql','evaluation/core-agent-external-claims.sql','evaluation/core-agent-response-pins.sql'])
   raw.exec(readFileSync(new URL('../'+name,import.meta.url),'utf8'));
  raw.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash,'u1',4102444800);
  raw.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u1','w1','r2',1);");
@@ -149,12 +149,12 @@ test('Agent release rejects missing cancellation, revoked session and consumed a
 });
 
 const requestId='resp_fixture_usage';
-function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,permission=()=>true}={}){
+function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,permission=()=>true,responseProject}={}){
  let dispatched=0,observed=null;
  const runner=createD1AgentRun(f.d1,{clock:f.clock,leaseMs:180000,registry:f.registry,authorizeExternal:permission,
   meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],
    companyFinance:f.companyFinance,verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
-  externalAdapters:[{action,adapterId:'fixture-adapter',
+  externalAdapters:[{action,adapterId:'fixture-adapter',responseProject,
    invoke:invoke??(async b=>{
     dispatched++;observed=b;
     assert.equal(b.budget.inputBound,6);assert.equal(b.budget.outputBound,4);assert.equal(b.budget.reservedMicroUsd,10);
@@ -328,7 +328,7 @@ test('bounded Responses request composes with existing atomic Agent reserve, dis
    observed=q;
    return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};
   }});
- const {runner,target}=await meteredEvidence(f,{invoke,verifyEffect:async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ const {runner,target}=await meteredEvidence(f,{invoke,responseProject:'proj_fixture',verifyEffect:async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
  assert.equal(calls,1);assert.equal((await runner.finishVerified(f.auth,target)).actualMicroUsd,3);
  assert.equal(f.journal.read(scope).status,'succeeded');assert.equal(settlements(f).length,1);
 });
@@ -338,7 +338,7 @@ test('bounded Responses denies mismatched or excessive token proof after claim, 
   const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
    countInput:async q=>{if(mode==='expired')f.advance(300000);return {verified:true,requestDigest:mode==='digest'?'f'.repeat(64):q.requestDigest,modelId:q.modelId,inputTokens:mode==='overbound'?7:6};},
    send:async()=>{calls++;throw Error('must not send');}});
-  const {runner}=meteredRunner(f,{invoke});await f.reserve();await runner.start(f.auth,f.targets[0]);const target=externalTarget(f.targets[0]);
+  const {runner}=meteredRunner(f,{invoke,responseProject:'proj_fixture'});await f.reserve();await runner.start(f.auth,f.targets[0]);const target=externalTarget(f.targets[0]);
   assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_outcome_unknown');assert.equal(calls,0);
   await assert.rejects(runner.executeExternal(f.auth,target));assert.equal(calls,0);assert.equal(settlements(f).length,0);
   assert.ok(f.usage().every(x=>x.units===10));
@@ -358,7 +358,7 @@ test('post-count recheck fences cancellation, revoked login, policy denial and e
   }});
   const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,countInput,
    send:async()=>{calls++;throw Error('must not send');}});
-  ({runner}=meteredRunner(f,{invoke,permission:()=>allowed}));await f.reserve();await runner.start(f.auth,f.targets[0]);target=externalTarget(f.targets[0]);
+  ({runner}=meteredRunner(f,{invoke,permission:()=>allowed,responseProject:'proj_fixture'}));await f.reserve();await runner.start(f.auth,f.targets[0]);target=externalTarget(f.targets[0]);
   assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_outcome_unknown');
   assert.equal(counts,1);assert.equal(calls,0);assert.equal(settlements(f).length,0);
   assert.equal(f.raw.prepare('SELECT count(*) n FROM core_agent_external_claims').get().n,1);
@@ -377,6 +377,23 @@ test('bounded Responses exact count reader composes with claim and send only whi
   return Response.json({object:'response',id:requestId,model:'fixture-luna',service_tier:'default',status:'completed',metadata:b.metadata});
  }});
  const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,countInput,send});
- const {runner,target}=await meteredEvidence(f,{invoke,verifyEffect:async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ const {runner,target}=await meteredEvidence(f,{invoke,responseProject:'proj_fixture',verifyEffect:async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
  assert.equal(counts,1);assert.equal(calls,1);assert.equal((await runner.finishVerified(f.auth,target)).actualMicroUsd,3);
+});
+
+test('Responses identity pin and acceptance commit together, and pin insertion failure retains hold',async t=>{
+ for(const broken of [false,true]){
+  const f=fixture(t);let calls=0;
+  const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
+   countInput:async q=>({verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6}),
+   send:async q=>{calls++;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+  const {runner}=meteredRunner(f,{invoke,responseProject:'proj_fixture'});await f.reserve();await runner.start(f.auth,f.targets[0]);const target=externalTarget(f.targets[0]);
+  if(broken)f.raw.exec("CREATE TRIGGER fail_response_pin BEFORE INSERT ON core_agent_response_pins BEGIN SELECT RAISE(ABORT,'fixture pin failure'); END;");
+  assert.equal((await runner.executeExternal(f.auth,target)).status,broken?'dispatch_outcome_unknown':'dispatch_acceptance_recorded');
+  assert.equal(calls,1);const claim=f.raw.prepare('SELECT acceptance_digest FROM core_agent_external_claims').get();
+  const pins=f.raw.prepare('SELECT * FROM core_agent_response_pins').all();
+  if(broken){assert.equal(claim.acceptance_digest,null);assert.equal(pins.length,0);}
+  else{assert.equal(pins.length,1);assert.equal(pins[0].response_id,requestId);assert.equal(pins[0].project_ref,'proj_fixture');assert.equal(pins[0].acceptance_digest,claim.acceptance_digest);assert.throws(()=>f.raw.exec("UPDATE core_agent_response_pins SET response_id='resp_other'"),/immutable/);}
+  assert.ok(f.usage().every(x=>x.units===10));await assert.rejects(runner.executeExternal(f.auth,target));assert.equal(calls,1);
+ }
 });
