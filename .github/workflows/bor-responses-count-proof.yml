@@ -2,7 +2,9 @@ name: BOR AI bounded Responses count proof (NO DEPLOY)
 on:
   pull_request:
     paths:
-      - 'evaluation/core-responses-count-rehearsal.js'
+      - 'evaluation/core-responses-*.js'
+      - 'evaluation/core-agent-commercial-coordination.*'
+      - 'tests/dana-review-metering.test.mjs'
       - 'tests/core-responses-count-rehearsal.test.js'
       - '.github/workflows/bor-responses-count-proof.yml'
 permissions:
@@ -28,4 +30,4 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          node --test tests/core-responses-count-rehearsal.test.js tests/core-d1-agent-budget.test.js
+          node --test tests/core-responses-count-rehearsal.test.js tests/core-d1-agent-budget.test.js tests/dana-review-metering.test.mjs
