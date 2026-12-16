@@ -1,0 +1,38 @@
+name: BOR Core native Responses split D1 proof (NO DEPLOY)
+on:
+  pull_request:
+    paths:
+      - 'evaluation/core-agent-commercial-*.js'
+      - 'evaluation/core-agent-commercial-*.sql'
+      - 'evaluation/core-d1-agent-*.js'
+      - 'tests/fixtures/probe-core-agent-native-d1.mjs'
+      - '.github/workflows/bor-core-responses-native.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_ACCOUNT_ID: ''
+      CLOUDFLARE_API_TOKEN: ''
+      OPENAI_API_KEY: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Exact candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --check tests/fixtures/probe-core-agent-native-d1.mjs
+      - name: Install pinned local Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/bor-native" --no-save --no-package-lock wrangler@4.165.0
+      - name: Native local Workerd D1 proof
+        run: node tests/fixtures/probe-core-agent-native-d1.mjs "$RUNNER_TEMP/bor-native/node_modules/wrangler/wrangler-dist/cli.js"
