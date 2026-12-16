@@ -35,6 +35,6 @@ export function createBoundedResponsesRehearsal({rehearsal,projectRef,modelId,ra
    raw.model!==modelId||raw.service_tier!=='default'||raw.metadata?.bor_dispatch_correlation!==correlation)
    throw Error('bounded_responses_acceptance_unconfirmed');
   return Object.freeze({accepted:true,receiptRef:request.receiptRef,providerRequestId:raw.id,
-   acceptanceDigest:agentMeteredAcceptanceDigest(request.proposalDigest,request.receiptRef,modelId,raw.id)});
+   acceptanceDigest:agentMeteredAcceptanceDigest(request.proposalDigest,request.receiptRef,modelId,raw.id),responsePin:Object.freeze({projectRef,modelId,responseId:raw.id,correlation,requestDigest})});
  };
 }
