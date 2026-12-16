@@ -50,11 +50,15 @@ export function createNativeAgentCommercialCoordinator({app,commercial,rehearsal
    if(!hold){
     // Same deterministic request ID on every reconciliation attempt. Existing
     // commercial triggers enforce balance, owner, refund and term eligibility.
-    await write(commercial,`INSERT INTO dana_review_meter_hold
+    const freshBeforeHold=await read();if(!freshBeforeHold||JSON.stringify(freshBeforeHold)!==JSON.stringify(r))return result('review_required');
+    const heldAt=clock();if(!pos(heldAt)||heldAt<at)return result('review_required');
+    try{await write(commercial,`INSERT INTO dana_review_meter_hold
     SELECT ?,g.invoice_id,g.owner_id,'openai-responses',?,?,'text',?,?,?
     FROM dana_review_grant g JOIN dana_review_meter_balance b ON b.invoice_id=g.invoice_id AND b.owner_id=g.owner_id
     WHERE g.owner_id=? AND g.starts_ms<=? AND g.ends_ms>? AND b.grant_units-b.spent_units-b.held_units>=?
-    ORDER BY g.ends_ms,g.invoice_id LIMIT 1`,requestId,model,version,quote,r.reserved_micro_usd,at,owner,at,at,r.reserved_micro_usd);
+    ORDER BY g.ends_ms,g.invoice_id LIMIT 1`,requestId,model,version,quote,r.reserved_micro_usd,heldAt,owner,heldAt,heldAt,r.reserved_micro_usd);}catch{
+     // A concurrent insert or ambiguous write is recoverable only by exact readback.
+    }
     hold=await lookup();
    }
    if(!hold||hold.quote_json!==quote||hold.max_units!==r.reserved_micro_usd||hold.provider!=='openai-responses'||hold.model!==model||hold.rate_version!==version||hold.modality!=='text')return result('review_required');
@@ -62,9 +66,20 @@ export function createNativeAgentCommercialCoordinator({app,commercial,rehearsal
    // No release after a partial write. Read back the application state before
    // pinning; this is observational evidence, NOT permission to send.
    const fresh=await read();if(!fresh||JSON.stringify(fresh)!==JSON.stringify(r))return result('review_required');
-   await write(app,'INSERT OR IGNORE INTO core_agent_commercial_hold_pins VALUES(?,?,?)',op,hold.invoice_id,holdDigest);
+   // Fence approval/session and reservation again inside the pin write.
+   const pinAt=clock();if(!pos(pinAt)||pinAt<at)return result('review_required');
+   await write(app,`INSERT OR IGNORE INTO core_agent_commercial_hold_pins
+    SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM core_task_budget_reservations r JOIN core_agent_budget_bindings m USING(user_id,workspace_id,task_id)
+     JOIN core_task_journals j USING(user_id,workspace_id,task_id)
+     JOIN core_action_approvals a ON a.user_id=m.user_id AND a.workspace_id=m.workspace_id AND a.task_id=m.task_id AND a.approval_id=m.approval_id
+     WHERE r.operation_key=? AND r.user_id=? AND r.workspace_id=? AND r.task_id=? AND r.binding_digest=? AND r.pricing_digest=? AND r.reserved_micro_usd=? AND m.operation_key=r.operation_key AND m.proposal_digest=? AND m.input_bound=? AND m.output_bound=?
+     AND j.revision=r.expected_revision AND a.proposal_digest=m.proposal_digest AND a.consumed_at IS NULL AND a.issued_at<=? AND a.expires_at>?
+     AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=r.user_id AND s.token_hash=? AND s.expires_at>?)
+     AND NOT EXISTS(SELECT 1 FROM core_task_budget_cancellation_releases x WHERE x.operation_key=r.operation_key)
+     AND NOT EXISTS(SELECT 1 FROM core_task_budget_settlements x WHERE x.operation_key=r.operation_key))`,op,hold.invoice_id,holdDigest,op,...keys,r.binding_digest,r.pricing_digest,r.reserved_micro_usd,proposal,r.input_bound,r.output_bound,pinAt,pinAt,sessionHash,Math.floor(pinAt/1000));
    const pin=await first(app,'SELECT * FROM core_agent_commercial_hold_pins WHERE operation_key=?',op);
-   return result(pin?.invoice_id===hold.invoice_id&&pin.hold_digest===holdDigest?'hold_confirmed':'review_required');
+   const after=await read();
+   return result(after&&JSON.stringify(after)===JSON.stringify(r)&&pin?.invoice_id===hold.invoice_id&&pin.hold_digest===holdDigest?'hold_confirmed':'review_required');
   }catch{return result('review_required');}
  }});
 }
