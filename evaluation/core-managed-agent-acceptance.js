@@ -5,7 +5,10 @@ const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const session=x=>typeof x==='string'&&/^sess_[A-Za-z0-9_-]{1,200}$/.test(x);
 const statuses=new Set(['idle','in_progress','requires_action','failed','budget_reached']);
-export async function recordSyntheticManagedAcceptance(db,{scope,operationKey,requestDigest,proposalDigest,response,nowMs}={}){
+export async function recordSyntheticManagedAcceptance(db,input){
+ try{
+ if(!input||typeof input!=='object'||Array.isArray(input))return false;
+ const {scope,operationKey,requestDigest,proposalDigest,response,nowMs}=input;
  const keys=[scope?.userId,scope?.workspaceId,scope?.taskId,scope?.runId];
  if(!keys.every(id)||![operationKey,requestDigest,proposalDigest].every(hex)||
  !session(response?.id)||response.operationKey!==operationKey||!statuses.has(response.status)||
@@ -33,7 +36,7 @@ export async function recordSyntheticManagedAcceptance(db,{scope,operationKey,re
   if(!row||nowMs<row.claimed_at)fail();
   // Identical replay is bookkeeping only. Conflicting session IDs never replace the pin.
   if(row.acceptance_digest!==null){
-   if(row.acceptance_digest!==digest||row.binding_digest!==digest||row.session_id!==sessionId||row.accepted_at===null)fail();
+   if(row.acceptance_digest!==digest||row.binding_digest!==digest||row.session_id!==sessionId||row.accepted_at===null||nowMs<row.accepted_at)fail();
    db.exec('COMMIT');return true;
   }
   if(row.accepted_at!==null||row.session_id!==null)fail();
@@ -44,4 +47,5 @@ export async function recordSyntheticManagedAcceptance(db,{scope,operationKey,re
   db.prepare('INSERT INTO core_managed_agent_session_bindings VALUES(?,?,?,?,?,?,?,?)').run(...keys,operationKey,requestDigest,sessionId,digest);
   db.exec('COMMIT');return true;
  }catch{db.exec('ROLLBACK');return false;}
+ }catch{return false;}
 }
