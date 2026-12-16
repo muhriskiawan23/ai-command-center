@@ -99,3 +99,32 @@ test('initial root discovery never dispatches another turn and rejects incomplet
  const wrong=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async()=>fixture({metadata:{bor_operation:'b'.repeat(64)}})});
  await assert.rejects(wrong.discoverInitialTurn({sessionId,operationKey}),/unconfirmed/);
 });
+
+test('managed agent atomic claim binds exact outgoing request, model and micro-USD hold',async()=>{
+ const {createHash}=await import('node:crypto');
+ let admitted=null,calls=0;
+ const transport=createManagedAgentTransport(env,{
+  claimDispatch:async claim=>{admitted=claim;return true;},
+  fetchImpl:async(url,init)=>{
+   calls++;
+   assert.equal(admitted.requestDigest,createHash('sha256').update(init.body).digest('hex'));
+   assert.deepEqual(admitted,{operationKey,kind:'agent',model:env.BOR_OPENAI_AGENTS_MODEL,limitCents:3,requestDigest:admitted.requestDigest,minimumHoldMicroUsd:30000});
+   assert.ok(Object.isFrozen(admitted));
+   return fixture();
+  }
+ });
+ await transport.start(input);assert.equal(calls,1);
+ const original=admitted.requestDigest;
+ const denied=createManagedAgentTransport(env,{
+  claimDispatch:async claim=>claim.requestDigest===original,
+  fetchImpl:async()=>{assert.fail('changed request must not dispatch');}
+ });
+ await assert.rejects(denied.start({...input,input:'Different task with the same operation key'}),/denied/);
+ await assert.rejects(denied.start({...input,kind:'forge'}),/denied/);
+ await assert.rejects(denied.start({...input,limitCents:4}),/denied/);
+ const changedModel=createManagedAgentTransport({...env,BOR_OPENAI_AGENTS_MODEL:'different-model'},{
+  claimDispatch:async claim=>claim.requestDigest===original,
+  fetchImpl:async()=>{assert.fail('changed model must not dispatch');}
+ });
+ await assert.rejects(changedModel.start(input),/denied/);
+});

@@ -61,10 +61,17 @@ export function createManagedAgentTransport(env,{fetchImpl=fetch,claimDispatch,a
     async start({kind,input,operationKey,limitCents}={}) {
       const c=config(env);
       const body=buildManagedAgentRequest({kind,input,operationKey,model:c.model,limitCents});
-      if(limitCents>c.limit||typeof claimDispatch!=='function'||
-         await claimDispatch({operationKey,kind,limitCents})!==true)throw fail('managed_agent_dispatch_denied');
+      if(limitCents>c.limit||typeof claimDispatch!=='function')throw fail('managed_agent_dispatch_denied');
+      // Authorize the exact bytes sent to the provider, not only a caller-supplied key.
+      // One USD cent is 10,000 micro-USD. This is a minimum hold request,
+      // not an all-in price guarantee or permission to settle a charge.
+      const serialized=JSON.stringify(body);
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serialized));
+      const requestDigest=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+      if(await claimDispatch(Object.freeze({operationKey,kind,model:c.model,limitCents,
+        requestDigest,minimumHoldMicroUsd:limitCents*10000}))!==true)throw fail('managed_agent_dispatch_denied');
       // Never retry a POST after dispatch: ambiguity may mean a paid run already exists.
-      const row=await request(fetchImpl,c.key,endpoint,{method:'POST',body:JSON.stringify(body)});
+      const row=await request(fetchImpl,c.key,endpoint,{method:'POST',body:serialized});
       if(row.operationKey!==operationKey||row.limitCents!==limitCents)throw fail('managed_agent_provider_unconfirmed');
       return row;
     },
