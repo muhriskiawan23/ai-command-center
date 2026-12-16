@@ -5,7 +5,10 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const turn=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(x);
 const statuses=new Set(['queued','in_progress','waiting','completed','failed','cancelled']);
-export async function recordSyntheticManagedRoot(db,{scope,operationKey,discovery,nowMs}={}){
+export async function recordSyntheticManagedRoot(db,input){
+ try{
+ if(!input||typeof input!=='object'||Array.isArray(input))return false;
+ const {scope,operationKey,discovery,nowMs}=input;
  const keys=[scope?.userId,scope?.workspaceId,scope?.taskId,scope?.runId];
  const sessionId=discovery?.sessionId,turnId=discovery?.turnId;
  if(!keys.every(id)||!hex(operationKey)||typeof sessionId!=='string'||!/^sess_[A-Za-z0-9_-]{1,200}$/.test(sessionId)||!turn(turnId)||!statuses.has(discovery?.status)||!Number.isSafeInteger(nowMs)||nowMs<0)return false;
@@ -22,9 +25,10 @@ export async function recordSyntheticManagedRoot(db,{scope,operationKey,discover
   const fail=()=>{throw Error('managed_root_denied')};
   const row=db.prepare(query).get(...args);
   if(!row||JSON.stringify(row)!==JSON.stringify(before))fail();
-  const existing=db.prepare('SELECT session_id,turn_id,acceptance_digest FROM core_managed_agent_root_turns WHERE user_id=? AND workspace_id=? AND task_id=? AND run_id=?').get(...keys);
-  if(existing){if(existing.session_id!==sessionId||existing.turn_id!==turnId||existing.acceptance_digest!==row.acceptance_digest)fail();}
+  const existing=db.prepare('SELECT session_id,turn_id,acceptance_digest,observed_at FROM core_managed_agent_root_turns WHERE user_id=? AND workspace_id=? AND task_id=? AND run_id=?').get(...keys);
+  if(existing){if(existing.session_id!==sessionId||existing.turn_id!==turnId||existing.acceptance_digest!==row.acceptance_digest||nowMs<existing.observed_at)fail();}
   else db.prepare('INSERT INTO core_managed_agent_root_turns VALUES(?,?,?,?,?,?,?,?)').run(...keys,sessionId,turnId,row.acceptance_digest,nowMs);
   db.exec('COMMIT');return true;
  }catch{db.exec('ROLLBACK');return false;}
+ }catch{return false;}
 }
