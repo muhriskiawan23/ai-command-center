@@ -1,0 +1,31 @@
+name: BOR AI bounded Responses count proof (NO DEPLOY)
+on:
+  pull_request:
+    paths:
+      - 'evaluation/core-responses-count-rehearsal.js'
+      - 'tests/core-responses-count-rehearsal.test.js'
+      - '.github/workflows/bor-responses-count-proof.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      OPENAI_API_KEY: ""
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Exact head offline count and metered Agent tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --test tests/core-responses-count-rehearsal.test.js tests/core-d1-agent-budget.test.js
