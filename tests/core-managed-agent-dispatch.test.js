@@ -4,12 +4,13 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {recordSyntheticManagedAcceptance} from '../evaluation/core-managed-agent-acceptance.js';
 import {claimSyntheticManagedDispatch,managedDispatchOperationKey} from '../evaluation/core-managed-agent-dispatch.js';
 
 function fixture(t,{funding=1000000,limit=3}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON;CREATE TABLE users(id TEXT PRIMARY KEY);INSERT INTO users VALUES('u1');CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-approval.sql','core-agent-external-claims.sql','company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','core-managed-agent-dispatch-intents.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-approval.sql','core-agent-external-claims.sql','company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','core-managed-agent-dispatch-intents.sql','core-managed-agent-session-bindings.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
  db.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,?)').run(funding);
  db.exec("INSERT INTO company_credit_terms VALUES('term','order','u1','basic',0,2592000000,500000);INSERT INTO core_workspaces VALUES('w1','u1','One',1);INSERT INTO core_tasks VALUES('t1','u1','w1','request',1);");
  const token='d'.repeat(64);db.prepare("INSERT INTO sessions VALUES(?,'u1',100)").run(token);
@@ -50,4 +51,38 @@ test('failure of last metadata write rolls back hold and claim together',t=>{
  const f=fixture(t);f.db.exec("CREATE TRIGGER fixture_fail BEFORE INSERT ON core_managed_agent_dispatch_intents BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
  assert.equal(f.run(),false);assert.deepEqual(f.snapshot(),[0,0,0,0]);
  f.db.exec('DROP TRIGGER fixture_fail');assert.equal(f.run(),true);assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+
+function acceptanceArgs(f){
+ const {proposal:p,claim}=f.args;
+ return {scope:{userId:p.userId,workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId},operationKey:claim.operationKey,requestDigest:claim.requestDigest,proposalDigest:agentApprovalProposalDigest(p),response:{id:'sess_fixture',operationKey:claim.operationKey,status:'in_progress',limitCents:claim.limitCents},nowMs:4000};
+}
+test('acceptance pins exact provider session only after claim, with idempotent bookkeeping and no settlement',async t=>{
+ const f=fixture(t),a=acceptanceArgs(f);
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,a),false);
+ assert.equal(f.run(),true);
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,a),true);
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,{...a,nowMs:5000}),true);
+ assert.equal(f.db.prepare('SELECT accepted_at FROM core_agent_external_claims').get().accepted_at,4000);
+ assert.equal(f.db.prepare('SELECT session_id FROM core_managed_agent_session_bindings').get().session_id,'sess_fixture');
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,{...a,response:{...a.response,id:'sess_conflict'}}),false);
+ assert.equal(f.run(),false);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+test('mismatched acceptance metadata and rollback retain unresolved hold and prevent repeat dispatch',async t=>{
+ const f=fixture(t),a=acceptanceArgs(f);assert.equal(f.run(),true);
+ for(const changes of [{requestDigest:'e'.repeat(64)},{proposalDigest:'e'.repeat(64)},{scope:{...a.scope,userId:'u2'}},{response:{...a.response,limitCents:4}},{nowMs:2999}]){
+  assert.equal(await recordSyntheticManagedAcceptance(f.db,{...a,...changes}),false);
+ }
+ f.db.exec("CREATE TRIGGER fail_acceptance BEFORE INSERT ON core_managed_agent_session_bindings BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,a),false);
+ assert.equal(f.db.prepare('SELECT acceptance_digest FROM core_agent_external_claims').get().acceptance_digest,null);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_managed_agent_session_bindings').get().n,0);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);assert.equal(f.run(),false);
+});
+test('late acceptance after login revocation is bookkeeping only and leaves hold unresolved',async t=>{
+ const f=fixture(t),a=acceptanceArgs(f);assert.equal(f.run(),true);
+ f.db.exec('DELETE FROM sessions');
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,a),true);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);assert.equal(f.run(),false);
 });
