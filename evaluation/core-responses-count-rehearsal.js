@@ -5,14 +5,11 @@ import {readBoundedResponseText} from '../src/http.js';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const sameKeys=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 const fail=()=>{throw Error('bounded_responses_count_unverified')};
-export function createSyntheticResponsesCountReader({rehearsal,projectRef,modelId,fetchImpl}={}){
- if(rehearsal!==true||typeof projectRef!=='string'||!/^proj_[A-Za-z0-9_-]{1,96}$/.test(projectRef)||
- typeof modelId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(modelId)||typeof fetchImpl!=='function')fail();
- return async function countInput(q){
+// Shared shape validation prevents count/send contract drift.
+export function validateSyntheticResponsesRequest(q,{projectRef,modelId}={}){
   if(q?.projectRef!==projectRef||q.modelId!==modelId||!hex(q.requestDigest)||
    typeof q.serialized!=='string'||Buffer.byteLength(q.serialized)>32768||
    createHash('sha256').update(q.serialized).digest('hex')!==q.requestDigest)fail();
-  const digest=q.requestDigest;
   let b;try{b=JSON.parse(q.serialized)}catch{fail();}
   if(!sameKeys(b,['model','input','tools','max_output_tokens','service_tier','truncation','store','stream','metadata'])||
    b.model!==modelId||!Array.isArray(b.input)||b.input.length!==1||
@@ -22,6 +19,14 @@ export function createSyntheticResponsesCountReader({rehearsal,projectRef,modelI
    !Array.isArray(b.tools)||b.tools.length!==0||!Number.isSafeInteger(b.max_output_tokens)||b.max_output_tokens<1||
    b.service_tier!=='default'||b.truncation!=='disabled'||b.store!==true||b.stream!==false||
    !sameKeys(b.metadata,['bor_dispatch_correlation'])||!hex(b.metadata.bor_dispatch_correlation))fail();
+ return b;
+}
+export function createSyntheticResponsesCountReader({rehearsal,projectRef,modelId,fetchImpl}={}){
+ if(rehearsal!==true||typeof projectRef!=='string'||!/^proj_[A-Za-z0-9_-]{1,96}$/.test(projectRef)||
+ typeof modelId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(modelId)||typeof fetchImpl!=='function')fail();
+ return async function countInput(q){
+  const b=validateSyntheticResponsesRequest(q,{projectRef,modelId});
+  const digest=q.requestDigest;
   // The count endpoint deliberately excludes generation-only parameters.
   const body=JSON.stringify({model:b.model,input:b.input,tools:b.tools,truncation:b.truncation});
   try{
