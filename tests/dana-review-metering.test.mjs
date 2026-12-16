@@ -76,7 +76,7 @@ function splitFixture(t){
  app.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run('t1',owner,'w1','r1',now);
  app.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run(owner,'w1','t1','[]',2);
  app.prepare('INSERT INTO core_action_approvals VALUES(?,?,?,?,?,?,?,NULL)').run(owner,'w1','t1','ap1',proposal,now-1,now+600000);
- app.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(owner,'w1','t1','s1',2,op,digest,'2026-12-10','openai','fixture-luna',10,'marker','fixture-v1',digest);
+ app.prepare('INSERT INTO core_task_budget_reservations(user_id,workspace_id,task_id,step_id,expected_revision,operation_key,binding_digest,day,provider,model_id,reserved_micro_usd,receipt_marker,rate_version,pricing_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(owner,'w1','t1','s1',2,op,digest,'2026-12-10','openai','fixture-luna',10,'marker','fixture-v1',digest);
  app.prepare('INSERT INTO core_agent_budget_bindings VALUES(?,?,?,?,?,?,?,?)').run(op,owner,'w1','t1','ap1',proposal,6,4);
  const auth={session:{id:owner},sessionHash},target={workspaceId:'w1',taskId:'t1',runId:'run1',operationKey:op,proposalDigest:proposal};
  const coordinator=()=>createOfflineAgentCommercialCoordinator({app,commercial:x.raw,rehearsal:true,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000},clock:()=>now});
