@@ -33,7 +33,7 @@ const budgetSchemas=['migrations/0002_daily_usage.sql','evaluation/core-task-bud
 const where='user_id=? AND workspace_id=? AND task_id=?';
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
 const one=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
-async function fresh(t,metered=false,split=false){
+async function fresh(t,metered=false,split=false,exactCommercial=false){
  const dir=await mkdtemp(join(tmpdir(),'bor-agent-native-'));
  let proxy;
  t.after(async()=>{try{await proxy?.dispose()}finally{await rm(dir,{recursive:true,force:true})}});
@@ -52,7 +52,7 @@ async function fresh(t,metered=false,split=false){
   const appSql=await readFile(new URL('evaluation/core-agent-response-pins.sql',root),'utf8')+'\n'+await readFile(new URL('evaluation/core-agent-commercial-coordination.sql',root),'utf8');
   await db.batch(unstable_splitSqlQuery(appSql).map(x=>db.prepare(x)));
   const names=['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering'];
-  const commercialSql=(await Promise.all(names.map(n=>readFile(new URL('evaluation/'+n+'.sql',root),'utf8')))).join('\n');
+  const commercialSql=exactCommercial?await readFile(new URL('commercial/billing/migrations/0001_dana_commercial.sql',root),'utf8'):(await Promise.all(names.map(n=>readFile(new URL('evaluation/'+n+'.sql',root),'utf8')))).join('\n');
   await commercial.batch(unstable_splitSqlQuery(commercialSql).map(x=>commercial.prepare(x)));
   const fixtureId=sha(randomUUID());
   await db.batch([db.prepare('CREATE TABLE bor_native_agent_fixture(id INTEGER PRIMARY KEY CHECK(id=1),fixture_id TEXT NOT NULL)'),db.prepare('INSERT INTO bor_native_agent_fixture VALUES(1,?)').bind(fixtureId)]);
@@ -201,19 +201,24 @@ test('native local D1: cancellation before start releases once without any adapt
  assert.ok((await db.prepare('SELECT * FROM daily_usage').all()).results.every(x=>x.units===0));assert.equal(m.calls(),0);
 });
 
-async function seedCommercial(db,commercial,f){
+async function seedCommercial(db,commercial,f,exact=false){
  const owner=f.scope.userId,p=f.start.proposal,op=p.admissionRef,proposalDigest=agentApprovalProposalDigest(p),at=f.clock(),invoice='native-term';
  const request='agent:'+hash(['commercial-agent-request-v1',op]);
  await run(commercial,'INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)',invoice,owner,'basic','attempt','merchant','client','hosted','official-20261209-v1',3990000,73381,500000,'18391',at,at+900000,null);
- await run(commercial,'UPDATE dana_review_invoice SET provider_reference=? WHERE invoice_id=?','reference',invoice);
+ if(exact){
+  await run(commercial,'INSERT INTO dana_review_create_dispatch VALUES(?,?,?,?,?,?,?)',invoice,owner,'merchant','client','fixture-external','a'.repeat(64),at);
+  await run(commercial,'INSERT INTO dana_review_create_observation VALUES(?,?,?,?)',invoice,'reference','b'.repeat(64),at);
+  await run(commercial,'INSERT INTO dana_commercial_notice VALUES(?,?,?,?,?,?,?,?)',invoice,'merchant','client','attempt','reference',73381,'c'.repeat(64),at);
+ }else await run(commercial,'UPDATE dana_review_invoice SET provider_reference=? WHERE invoice_id=?','reference',invoice);
  await run(commercial,'INSERT INTO dana_production_review_claim VALUES(?,?,?,?,?)','merchant','attempt','reference',invoice,73381);
  await run(commercial,'INSERT INTO dana_production_review_candidate VALUES(?,?,?,?,?)',invoice,'merchant','attempt','reference',JSON.stringify({invoiceId:invoice,ownerId:owner,merchantId:'merchant',clientId:'client',attemptId:'attempt',providerReference:'reference',sku:'basic',mode:'hosted',catalogVersion:'official-20261209-v1',amountIdr:73381,issuedMs:at,expiresMs:at+900000,paidAtMs:at,commercialEntitlement:false,authorization:'not_granted'}));
+ if(exact)await run(commercial,'INSERT INTO dana_commercial_payment_proof VALUES(?,?,?,?,?,?)',invoice,'c'.repeat(64),'d'.repeat(64),at,at,'dana-production-signed-notify-query');
  await run(commercial,'INSERT INTO dana_review_settlement VALUES(?,?,?,?,?)',invoice,'merchant','reference',owner,'basic');
  await run(commercial,'INSERT INTO dana_review_grant VALUES(?,?,?,?,?,?)',invoice,owner,500000,at,at+2592000000,at);
  return {request,invoice,owner,op};
 }
-test('native local two D1 bindings: exact commercial hold, bounded dispatch and guarded finish with debit replay protection',async t=>{
- const {db,commercial,fixtureId}=await fresh(t,true,true),f=await seed(db,{metered:true,split:true}),action=f.start.proposal.action;
+for(const exactCommercial of [false,true])test('native local two D1 bindings: '+(exactCommercial?'exact commercial migration':'review schema')+' — hold, bounded dispatch and guarded finish',async t=>{
+ const {db,commercial,fixtureId}=await fresh(t,true,true,exactCommercial),f=await seed(db,{metered:true,split:true}),action=f.start.proposal.action;
  const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
  const budget=createD1AgentBudget(db,{registry,authorize:()=>true,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound:6,outputBound:4}),clock:f.clock,budgetEnv,lunaModelId:'fixture-luna',...pricing});
  const requestId='resp_native_split_fixture';let sends=0,gets=0,correlation=null;
@@ -227,7 +232,7 @@ test('native local two D1 bindings: exact commercial hold, bounded dispatch and 
  externalAdapters:[{action,adapterId:'fixture-adapter',responseProject:'proj_fixture',invoke,verify:async b=>sends===1?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null}]});
  await budget.reserve(f.auth,f.start);
  await assert.rejects(runtime.start(f.auth,f.start),/agent_commercial_hold_required/);
- const h=await seedCommercial(db,commercial,f),p=f.start.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
+ const h=await seedCommercial(db,commercial,f,exactCommercial),p=f.start.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
  const coordinator=createNativeAgentCommercialCoordinator({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
  await db.prepare("CREATE TRIGGER reject_native_hold_pin BEFORE INSERT ON core_agent_commercial_hold_pins BEGIN SELECT RAISE(ABORT,'pin fault'); END").run();
  const initialHolds=await Promise.all(Array.from({length:3},()=>coordinator.reserve(f.auth,coordTarget)));
