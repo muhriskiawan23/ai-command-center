@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {createOfflineCommercialHoldVerifier} from '../evaluation/core-agent-commercial-dispatch-fence.js';
 import {createOfflineAgentCommercialCoordinator} from '../evaluation/core-agent-commercial-coordination.js';
 import {createOfflineAgentCommercialSettlement} from '../evaluation/core-agent-commercial-settlement-rehearsal.js';
 import {createSyntheticPinnedResponsesUsage} from '../evaluation/core-responses-pinned-usage-rehearsal.js';
@@ -156,11 +157,11 @@ test('Agent release rejects missing cancellation, revoked session and consumed a
 });
 
 const requestId='resp_fixture_usage';
-function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,permission=()=>true,responseProject,splitCommercial=false}={}){
+function meteredRunner(f,{verifyUsage,invoke,verifyEffect,request=requestId,permission=()=>true,responseProject,splitCommercial=false,verifyCommercialHold}={}){
  let dispatched=0,observed=null;
  const runner=createD1AgentRun(f.d1,{clock:f.clock,leaseMs:180000,registry:f.registry,authorizeExternal:permission,
   meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],
-   companyFinance:f.companyFinance,splitCommercial,verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
+   companyFinance:f.companyFinance,splitCommercial,verifyCommercialHold,verifyUsage:verifyUsage??(async b=>usageProof(b,request))},
   externalAdapters:[{action,adapterId:'fixture-adapter',responseProject,
    invoke:invoke??(async b=>{
     dispatched++;observed=b;
@@ -442,32 +443,35 @@ test('independent pinned usage rejects wrong identity, extra tools, tier, incomp
  }
 });
 
-async function splitFinishFixture(t,{mode='valid',enabled=true}={}){
- const f=fixture(t);
+async function splitFinishFixture(t,{mode='valid'}={}){
+ const owner='111111',f=fixture(t,null,owner),s={...scope,userId:owner},commercial=commercialFixtureForAgent(t,owner,f.clock());
  f.raw.exec(readFileSync(new URL('../evaluation/core-agent-commercial-coordination.sql',import.meta.url),'utf8'));
+ const base=f.targets[0],p=base.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
+ const coordinator=createOfflineAgentCommercialCoordinator({app:f.raw,commercial,rehearsal:true,clock:f.clock,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
  let sent=null;
  const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
   countInput:async q=>({verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6}),
   send:async q=>{sent=q;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
- const {runner,target}=await meteredEvidence(f,{invoke,responseProject:'proj_fixture',splitCommercial:enabled,verifyEffect:async b=>sent?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
- const p=target.proposal,op=p.admissionRef,owner=p.userId,hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),digest=hash('fixture acknowledgement evidence');
- const id='agent:'+hash(['commercial-agent-request-v1',op]),receipt='agent-response:'+hash(['openai',requestId]),invoice='fixture-term',at=f.clock(),actual=mode==='wrong-units'?4:3;
- f.raw.prepare('INSERT INTO core_agent_commercial_intents VALUES(?,?,?,?,?,?,?,?,?)').run(op,owner,p.workspaceId,p.taskId,p.runId,id,agentApprovalProposalDigest(p),hash('quote'),at);
- f.raw.prepare('INSERT INTO core_agent_commercial_hold_pins VALUES(?,?,?)').run(op,invoice,hash('hold'));
+ const {runner}=meteredRunner(f,{invoke,responseProject:'proj_fixture',splitCommercial:true,verifyCommercialHold:createOfflineCommercialHoldVerifier(commercial,{rehearsal:true,clock:f.clock}),verifyEffect:async b=>sent?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ await f.reserve();assert.equal(coordinator.reserve(f.auth,coordTarget).status,'hold_confirmed');await runner.start(f.auth,base);
+ const target=externalTarget(base);assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_acceptance_recorded');
+ const observed=await runner.recordVerifiedEvidence(f.auth,target);assert.equal(observed.status,'effect_recorded');
+ const op=p.admissionRef,hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),digest=hash('fixture acknowledgement evidence');
+ const id='agent:'+hash(['commercial-agent-request-v1',op]),receipt='agent-response:'+hash(['openai',requestId]),invoice='split-term',at=f.clock(),actual=mode==='wrong-units'?4:3;
  f.raw.prepare('INSERT INTO core_agent_commercial_settlement_intents VALUES(?,?,?,?,?,?)').run(op,requestId,receipt,digest,actual,at);
  if(mode!=='missing')f.raw.prepare('INSERT INTO core_agent_commercial_settlement_acks VALUES(?,?)').run(op,mode==='wrong-digest'?'f'.repeat(64):hash(['commercial-outcome-v1',id,invoice,owner,receipt,actual,at,digest]));
- return {...f,runner,target};
+ return {...f,runner,target:{...target,observationDigest:observed.observationDigest},s};
 }
 test('metered task finish requires exact split commercial acknowledgement and settles application counters once',async t=>{
  const f=await splitFinishFixture(t);
- const r=await f.runner.finishVerified(f.auth,f.target);assert.equal(r.actualMicroUsd,3);assert.equal(f.journal.read(scope).status,'succeeded');
+ const r=await f.runner.finishVerified(f.auth,f.target);assert.equal(r.actualMicroUsd,3);assert.equal(f.journal.read(f.s).status,'succeeded');
  assert.equal(settlements(f).length,1);await assert.rejects(f.runner.finishVerified(f.auth,f.target));assert.equal(settlements(f).length,1);
 });
-test('metered task finish rejects missing or mismatched commercial acknowledgement and disabled split configuration',async t=>{
- for(const options of [{mode:'missing'},{mode:'wrong-units'},{mode:'wrong-digest'},{enabled:false}]){
-  const f=await splitFinishFixture(t,options);
+test('metered task finish rejects missing or mismatched commercial acknowledgement',async t=>{
+ for(const mode of ['missing','wrong-units','wrong-digest']){
+  const f=await splitFinishFixture(t,{mode});
   await assert.rejects(f.runner.finishVerified(f.auth,f.target),/agent_commercial_ack_required/);
-  assert.equal(settlements(f).length,0);assert.equal(f.journal.read(scope).status,'running');assert.ok(f.usage().every(x=>x.units===10));
+  assert.equal(settlements(f).length,0);assert.equal(f.journal.read(f.s).status,'running');assert.ok(f.usage().every(x=>x.units===10));
  }
 });
 
@@ -499,7 +503,7 @@ test('composed split DB Agent lifecycle posts actual fixture outcome before guar
   gets++;assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);
   return Response.json({object:'response',id:requestId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message'}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});
  }});
- const {runner}=meteredRunner(f,{invoke,responseProject:'proj_fixture',splitCommercial:true,verifyUsage,verifyEffect:async b=>correlation?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ const {runner}=meteredRunner(f,{invoke,responseProject:'proj_fixture',splitCommercial:true,verifyCommercialHold:createOfflineCommercialHoldVerifier(commercial,{rehearsal:true,clock:f.clock}),verifyUsage,verifyEffect:async b=>correlation?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
  await f.reserve();assert.equal(coordinator.reserve(f.auth,coordTarget).status,'hold_confirmed');
  await runner.start(f.auth,base);const target=externalTarget(base);assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_acceptance_recorded');
  const observed=await runner.recordVerifiedEvidence(f.auth,target);assert.equal(observed.status,'effect_recorded');const finish={...target,observationDigest:observed.observationDigest};
@@ -517,4 +521,27 @@ test('composed split DB Agent lifecycle posts actual fixture outcome before guar
  assert.equal((await settlement.settle(f.auth,coordTarget)).status,'outcome_confirmed');
  assert.equal((await runner.finishVerified(f.auth,finish)).actualMicroUsd,3);assert.equal(f.journal.read(s).status,'succeeded');
  assert.equal(posts,1);assert.equal(gets,4);assert.equal(commercial.prepare('SELECT count(*) n FROM dana_review_meter_outcome').get().n,1);assert.equal(settlements(f).length,1);
+});
+
+test('split commercial start and post-count dispatch require current exact hold and deny configuration bypass',async t=>{
+ for(const mode of ['missing','disabled','released-during-count','reversed-during-count','valid']){
+  const owner='111111',f=fixture(t,null,owner),commercial=commercialFixtureForAgent(t,owner,f.clock());
+  f.raw.exec(readFileSync(new URL('../evaluation/core-agent-commercial-coordination.sql',import.meta.url),'utf8'));
+  const base=f.targets[0],p=base.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
+  const coordinator=createOfflineAgentCommercialCoordinator({app:f.raw,commercial,rehearsal:true,clock:f.clock,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
+  let calls=0;
+  const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
+   countInput:async q=>{
+    if(mode==='released-during-count')commercial.exec("INSERT INTO dana_review_meter_outcome SELECT request_id,invoice_id,owner_id,provider,'fixture-release','verified_no_charge',0,held_ms FROM dana_review_meter_hold");
+    if(mode==='reversed-during-count')commercial.prepare('INSERT INTO dana_ledger_reversal VALUES(?,?,?,?,?,?)').run('split-term','fixture-refund','refund',73381,f.clock(),0);
+    return {verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6};
+   },send:async q=>{calls++;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+  const {runner}=meteredRunner(f,{invoke,responseProject:'proj_fixture',splitCommercial:mode!=='disabled',verifyCommercialHold:createOfflineCommercialHoldVerifier(commercial,{rehearsal:true,clock:f.clock})});
+  await f.reserve();
+  if(mode!=='missing')assert.equal(coordinator.reserve(f.auth,coordTarget).status,'hold_confirmed');
+  if(['missing','disabled'].includes(mode)){await assert.rejects(runner.start(f.auth,base),/agent_commercial_hold_required/);assert.equal(calls,0);continue;}
+  await runner.start(f.auth,base);
+  assert.equal((await runner.executeExternal(f.auth,externalTarget(base))).status,mode==='valid'?'dispatch_acceptance_recorded':'dispatch_outcome_unknown');
+  assert.equal(calls,mode==='valid'?1:0);
+ }
 });
