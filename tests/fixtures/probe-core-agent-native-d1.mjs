@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {seedNativeSignedCommercialGrant} from './native-signed-commercial-grant.mjs';
+import {BOR_OFFICIAL_EFFECTIVE_AT_MS} from '../../src/official-plan-catalog.js';
 import {createNativeAgentCommercialCancellation} from '../../evaluation/core-agent-commercial-cancellation-native.js';
 import {createNativeAgentCommercialCoordinator} from '../../evaluation/core-agent-commercial-coordination-native.js';
 import {createNativeAgentCommercialSettlement} from '../../evaluation/core-agent-commercial-settlement-native.js';
@@ -63,7 +64,7 @@ async function fresh(t,metered=false,split=false,fullCommercial=false){
  return db;
 }
 let count=0;
-async function seed(db,{metered=false,qa=false,split=false}={}){
+async function seed(db,{metered=false,qa=false,split=false,fullCommercial=false}={}){
  const i=++count,userId=split?String(111111+i):'agent-qa-user'+i,workspaceId='w'+i,taskId='t'+i,scope={userId,workspaceId,taskId},keys=[userId,workspaceId,taskId];
  const token='a'.repeat(40)+String(i).padStart(3,'0'),sessionHash=sha(token),at=Math.floor(Date.now()/1000);
  const stepId=qa?'fixture':'s1',action=metered?'agent.external.fixture_write':'agent.fixture_write';
@@ -71,7 +72,9 @@ async function seed(db,{metered=false,qa=false,split=false}={}){
  const events=[{taskId,expectedRevision:0,type:'wait_for_approval',stepId},{taskId,expectedRevision:1,type:'approval_observed',stepId,approvalRef:'approval1'}];
  let state=createTaskState(taskId,{steps});
  for(const e of events)state=applyTaskEvent(state,e);
- let now=qa?Date.now():Date.UTC(2026,11,4,12,0);
+ // The signed commercial invoice fixture must start after the approved catalog
+ // becomes effective. Round to an exact second for DANA SNAP timestamps.
+ let now=qa?Date.now():fullCommercial?Math.ceil(BOR_OFFICIAL_EFFECTIVE_AT_MS/1000)*1000+60000:Date.UTC(2026,11,4,12,0);
  let proposal={...scope,stepId,action,expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(state),runId:'run1',admissionRef:'admit1'};
  if(qa)proposal=await deriveAgentQaProposal(scope,state);
  else if(metered){Object.assign(proposal,agentExternalDigests(action,'fixture-adapter','target','write-marker'));proposal.admissionRef=agentBudgetOperationKey(proposal);}
@@ -214,7 +217,7 @@ async function seedCommercial(db,commercial,f){
  return {request,invoice,owner,op};
 }
 for(const fullCommercial of [false,true])test('native local two D1 bindings ('+(fullCommercial?'actual commercial migration':'review schema')+'): exact commercial hold, bounded dispatch and guarded finish with debit replay protection',async t=>{
- const {db,commercial,fixtureId}=await fresh(t,true,true,fullCommercial),f=await seed(db,{metered:true,split:true}),action=f.start.proposal.action;
+ const {db,commercial,fixtureId}=await fresh(t,true,true,fullCommercial),f=await seed(db,{metered:true,split:true,fullCommercial}),action=f.start.proposal.action;
  const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
  const budget=createD1AgentBudget(db,{registry,authorize:()=>true,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound:6,outputBound:4}),clock:f.clock,budgetEnv,lunaModelId:'fixture-luna',...pricing});
  const requestId='resp_native_split_fixture';let sends=0,gets=0,correlation=null;
