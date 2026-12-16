@@ -24,7 +24,8 @@ export function claimSyntheticManagedCancellation(db,{auth,scope,sessionId,opera
   AND b.session_id=r.session_id AND b.operation_key=? AND i.operation_key=b.operation_key AND i.request_digest=b.request_digest
   AND c.adapter_id='openai-managed-session-v1' AND c.acceptance_digest=b.acceptance_digest AND r.acceptance_digest=b.acceptance_digest
   AND c.accepted_at IS NOT NULL AND c.accepted_at<=r.observed_at AND h.provider='openai-managed-session'
-  AND h.max_units=i.limit_cents*10000 AND NOT EXISTS(SELECT 1 FROM company_expense_receipts x WHERE x.job_id=h.job_id)`).get(...keys,sessionId,turnId,operationKey);
+  AND h.max_units=i.limit_cents*10000 AND NOT EXISTS(SELECT 1 FROM company_expense_receipts x WHERE x.job_id=h.job_id)
+  AND NOT EXISTS(SELECT 1 FROM core_managed_agent_terminal_observations o WHERE o.user_id=r.user_id AND o.workspace_id=r.workspace_id AND o.task_id=r.task_id AND o.run_id=r.run_id)`).get(...keys,sessionId,turnId,operationKey);
   if(!row||row.observed_at>nowMs||row.acceptance_digest!==createHash('sha256').update(JSON.stringify(['managed-session-acceptance-v1',row.proposal_digest,operationKey,row.request_digest,sessionId])).digest('hex'))fail();
   const head=db.prepare('SELECT plan_json,revision FROM core_task_journals WHERE user_id=? AND workspace_id=? AND task_id=?').get(userId,workspaceId,taskId);
   if(!head||head.revision<1||head.revision>512)fail();
