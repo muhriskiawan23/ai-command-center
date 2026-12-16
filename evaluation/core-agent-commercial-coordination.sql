@@ -63,3 +63,25 @@ BEGIN
    AND NOT EXISTS(SELECT 1 FROM core_task_budget_settlements x WHERE x.operation_key=r.operation_key)
  ) THEN RAISE(ABORT,'commercial intent admission unavailable') END;
 END;
+
+-- A cancelled task with a pinned commercial hold can record a durable
+-- pre-start no-charge proof. Unknown or dispatched work is not eligible.
+CREATE TABLE core_agent_commercial_cancel_intents(
+ operation_key TEXT PRIMARY KEY REFERENCES core_agent_commercial_hold_pins(operation_key),
+ cancellation_revision INTEGER NOT NULL CHECK(cancellation_revision BETWEEN 1 AND 511),
+ cancellation_digest TEXT NOT NULL CHECK(length(cancellation_digest)=64),
+ receipt_id TEXT NOT NULL UNIQUE,
+ final_ms INTEGER NOT NULL CHECK(final_ms>=0)
+) STRICT;
+CREATE TABLE core_agent_commercial_cancel_acks(
+ operation_key TEXT PRIMARY KEY REFERENCES core_agent_commercial_cancel_intents(operation_key),
+ outcome_digest TEXT NOT NULL CHECK(length(outcome_digest)=64)
+) STRICT;
+CREATE TRIGGER core_agent_commercial_cancel_intent_no_update BEFORE UPDATE ON core_agent_commercial_cancel_intents
+BEGIN SELECT RAISE(ABORT,'commercial cancellation intent immutable'); END;
+CREATE TRIGGER core_agent_commercial_cancel_intent_no_delete BEFORE DELETE ON core_agent_commercial_cancel_intents
+BEGIN SELECT RAISE(ABORT,'commercial cancellation intent retained'); END;
+CREATE TRIGGER core_agent_commercial_cancel_ack_no_update BEFORE UPDATE ON core_agent_commercial_cancel_acks
+BEGIN SELECT RAISE(ABORT,'commercial cancellation ack immutable'); END;
+CREATE TRIGGER core_agent_commercial_cancel_ack_no_delete BEFORE DELETE ON core_agent_commercial_cancel_acks
+BEGIN SELECT RAISE(ABORT,'commercial cancellation ack retained'); END;
