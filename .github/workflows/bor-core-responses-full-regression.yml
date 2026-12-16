@@ -1,0 +1,78 @@
+name: BOR Core Responses full repository regression (NO DEPLOY)
+on:
+  pull_request:
+    branches: [feat/agent-bounded-responses-rehearsal]
+    paths:
+      - 'evaluation/core-agent-commercial-*'
+      - 'evaluation/core-d1-agent-*.js'
+      - 'evaluation/core-d1-cancelled-budget-recovery.js'
+      - 'tests/core-d1-agent-budget.test.js'
+      - 'tests/fixtures/probe-core-agent-native-d1.mjs'
+      - '.github/workflows/bor-core-responses-full-regression.yml'
+permissions:
+  contents: read
+concurrency:
+  group: bor-responses-full-regression-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify exact candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Full repository automated tests
+        run: npm test
+      - name: Worker syntax check
+        run: npm run check
+      - name: Local compile only with pinned Wrangler
+        run: npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false --config wrangler.jsonc --outdir "$RUNNER_TEMP/bor-responses-preview"
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Exact head
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Browser E2E against local fixture
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: responses-browser-failure-${{ env.EXPECTED_HEAD }}
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 1
