@@ -4,13 +4,15 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {claimSyntheticManagedCancellation} from '../evaluation/core-managed-agent-cancel-claim.js';
+import {recordSyntheticManagedRoot} from '../evaluation/core-managed-agent-root-turn.js';
 import {recordSyntheticManagedAcceptance} from '../evaluation/core-managed-agent-acceptance.js';
 import {claimSyntheticManagedDispatch,managedDispatchOperationKey} from '../evaluation/core-managed-agent-dispatch.js';
 
 function fixture(t,{funding=1000000,limit=3}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON;CREATE TABLE users(id TEXT PRIMARY KEY);INSERT INTO users VALUES('u1');CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-approval.sql','core-agent-external-claims.sql','company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','core-managed-agent-dispatch-intents.sql','core-managed-agent-session-bindings.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-approval.sql','core-agent-external-claims.sql','company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','core-managed-agent-dispatch-intents.sql','core-managed-agent-session-bindings.sql','core-managed-agent-root-turns.sql','core-managed-agent-cancel-claims.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
  db.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,?)').run(funding);
  db.exec("INSERT INTO company_credit_terms VALUES('term','order','u1','basic',0,2592000000,500000);INSERT INTO core_workspaces VALUES('w1','u1','One',1);INSERT INTO core_tasks VALUES('t1','u1','w1','request',1);");
  const token='d'.repeat(64);db.prepare("INSERT INTO sessions VALUES(?,'u1',100)").run(token);
@@ -85,4 +87,28 @@ test('late acceptance after login revocation is bookkeeping only and leaves hold
  f.db.exec('DELETE FROM sessions');
  assert.equal(await recordSyntheticManagedAcceptance(f.db,a),true);
  assert.deepEqual(f.snapshot(),[1,1,1,0]);assert.equal(f.run(),false);
+});
+
+async function cancellationFixture(t){
+ const f=fixture(t),a=acceptanceArgs(f);
+ assert.equal(f.run(),true);assert.equal(await recordSyntheticManagedAcceptance(f.db,a),true);
+ assert.equal(await recordSyntheticManagedRoot(f.db,{scope:a.scope,operationKey:a.operationKey,discovery:{sessionId:a.response.id,turnId:'turn_root',status:'in_progress'},nowMs:4500}),true);
+ const args={auth:f.args.auth,scope:a.scope,sessionId:a.response.id,operationKey:a.operationKey,turnId:'turn_root',nowMs:6000};
+ const cancel=changes=>claimSyntheticManagedCancellation(f.db,{...args,...changes});
+ const request=()=>{f.db.prepare("INSERT INTO core_task_events VALUES('u1','w1','t1',4,'cancel4',?)").run(JSON.stringify({taskId:'t1',expectedRevision:3,type:'cancel_requested'}));f.db.exec("UPDATE core_task_journals SET revision=4");};
+ const count=()=>f.db.prepare('SELECT count(*) n FROM core_managed_agent_cancel_claims').get().n;
+ return {...f,args,cancel,request,count};
+}
+test('durable cancel requires journal intent and remains single-use without releasing the hold',async t=>{
+ const f=await cancellationFixture(t);
+ assert.equal(f.cancel(),false);f.request();assert.equal(f.cancel(),true);assert.equal(f.cancel(),false);
+ assert.equal(f.count(),1);assert.deepEqual(f.snapshot(),[1,1,1,0]);
+ assert.equal(f.db.prepare('SELECT revision FROM core_task_journals').get().revision,4);
+});
+test('cancel claim denies foreign owner, unpinned turn, revoked session and stale journal',async t=>{
+ const f=await cancellationFixture(t);f.request();
+ for(const changes of [{auth:{...f.args.auth,session:{id:'u2'}}},{turnId:'turn_other'},{sessionId:'sess_other'},{operationKey:'f'.repeat(64)},{nowMs:4499}])assert.equal(f.cancel(changes),false);
+ f.db.exec('UPDATE core_task_journals SET revision=5');assert.equal(f.cancel(),false);
+ f.db.exec('UPDATE core_task_journals SET revision=4;DELETE FROM sessions');assert.equal(f.cancel(),false);
+ assert.equal(f.count(),0);assert.deepEqual(f.snapshot(),[1,1,1,0]);
 });
