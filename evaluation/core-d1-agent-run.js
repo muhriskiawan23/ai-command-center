@@ -243,7 +243,22 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
     if(await authorizeExternal(request)!==true)return unknown();
     await db.batch([...s.guards(),noEvidence(),pending()]);
     if(!current())return unknown();
-    const raw=await a.invoke(Object.freeze({...request,idempotencyKey:s.receiptRef,deadlineAt}));
+    // Trusted adapters with an asynchronous preflight must recheck the exact
+    // pending claim after that preflight, before sending their single request.
+    // This is an in-process, single-use fence, not an external idempotency key.
+    let open=true,used=false;
+    const recheckBeforeSend=async()=>{
+     if(!open||used||!current())return false;
+     used=true;
+     try{
+      if(await authorizeExternal(request)!==true||!open||!current())return false;
+      await db.batch([...s.guards(),noEvidence(),pending()]);
+      return open&&current();
+     }catch{return false;}
+    };
+    let raw;
+    try{raw=await a.invoke(Object.freeze({...request,idempotencyKey:s.receiptRef,deadlineAt,recheckBeforeSend}));}
+    finally{open=false;}
     const acceptedAt=clock(),acceptanceDigest=raw?.acceptanceDigest;
     if(!current()||raw?.accepted!==true||raw?.receiptRef!==s.receiptRef||!hex(acceptanceDigest)||!time(acceptedAt)||acceptedAt<now)return unknown();
     if(s.money&&agentMeteredAcceptanceDigest(s.binding.proposalDigest,s.receiptRef,s.money.budget.modelId,raw?.providerRequestId)!==acceptanceDigest)return unknown();
