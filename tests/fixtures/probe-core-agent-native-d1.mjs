@@ -232,8 +232,8 @@ test('native local two D1 bindings: exact commercial hold, bounded dispatch and 
  assert.equal((await coordinator.reserve(f.auth,coordTarget)).status,'review_required');
  assert.equal((await one(commercial,'SELECT held_units FROM dana_review_meter_balance')).held_units,10);
  await db.prepare('DROP TRIGGER reject_native_hold_pin').run();
- assert.equal((await coordinator.reserve(f.auth,coordTarget)).status,'hold_confirmed');
- assert.equal((await coordinator.reserve(f.auth,coordTarget)).status,'hold_confirmed');
+ const parallelHolds=await Promise.all(Array.from({length:3},()=>coordinator.reserve(f.auth,coordTarget)));
+ assert.ok(parallelHolds.every(r=>r.status==='hold_confirmed'));
  assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_hold')).n,1);
  await runtime.start(f.auth,f.start);assert.equal((await runtime.executeExternal(f.auth,f.target)).status,'dispatch_acceptance_recorded');
  const observed=await runtime.recordVerifiedEvidence(f.auth,f.target);assert.equal(observed.status,'effect_recorded');
@@ -252,8 +252,8 @@ test('native local two D1 bindings: exact commercial hold, bounded dispatch and 
  assert.equal((await settlement.settle(f.auth,coordTarget)).status,'review_required');
  assert.equal((await one(commercial,'SELECT spent_units FROM dana_review_meter_balance')).spent_units,3);
  await db.prepare('DROP TRIGGER reject_native_ack').run();
- assert.equal((await settlement.settle(f.auth,coordTarget)).status,'outcome_confirmed');
- assert.equal((await settlement.settle(f.auth,coordTarget)).status,'outcome_confirmed');
+ const parallelAcks=await Promise.all(Array.from({length:3},()=>settlement.settle(f.auth,coordTarget)));
+ assert.ok(parallelAcks.every(r=>r.status==='outcome_confirmed'));
  assert.equal(gets,2);
  await db.prepare("CREATE TRIGGER reject_native_split_finish BEFORE INSERT ON core_task_budget_completions BEGIN SELECT RAISE(ABORT,'native split finish failure'); END").run();
  await assert.rejects(runtime.finishVerified(f.auth,finish));
