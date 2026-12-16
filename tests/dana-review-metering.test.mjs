@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createOfflineAgentCommercialCoordinator} from '../evaluation/core-agent-commercial-coordination.js';
 import {createDanaReviewMeter} from '../evaluation/dana-review-metering.js';
 const now=1796875200000,period=2592000000,owner='111111';
 const card={key:'qa-text',provider:'qa',model:'qa-text',version:'qa-v1',modality:'text',rates:{input_tokens:1000000n,output_tokens:2000000n},creditValueMicroUsd:1n};
@@ -62,4 +63,56 @@ test('failed debit rolls back outcome and prevents hold release',async t=>{
  assert.equal((await m.finalize({userId:owner,requestId:'a'})).result,'review_required');
  assert.equal(x.raw.prepare('SELECT count(*) n FROM dana_review_meter_outcome').get().n,0);assert.equal(x.balance().held_units,300);
  x.raw.exec('DROP TRIGGER qa_abort');assert.equal((await m.finalize({userId:owner,requestId:'a'})).result,'finalized');
+});
+
+function splitFixture(t){
+ const x=setup(t),app=new DatabaseSync(':memory:');t.after(()=>app.close());
+ app.exec("PRAGMA foreign_keys=ON;CREATE TABLE users(id TEXT PRIMARY KEY);CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
+ for(const n of ['core-workspace-schema','core-task-journal','core-approval','core-task-budget-reservation','core-agent-budget-bindings','core-agent-commercial-coordination'])app.exec(readFileSync(new URL('../evaluation/'+n+'.sql',import.meta.url),'utf8'));
+ const op='task-budget:'+'a'.repeat(64),proposal='b'.repeat(64),sessionHash='c'.repeat(64),digest='d'.repeat(64);
+ app.prepare('INSERT INTO users VALUES(?)').run(owner);
+ app.prepare('INSERT INTO sessions VALUES(?,?,?)').run(sessionHash,owner,Math.floor(now/1000)+600);
+ app.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run('w1',owner,'Fixture',now);
+ app.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run('t1',owner,'w1','r1',now);
+ app.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run(owner,'w1','t1','[]',2);
+ app.prepare('INSERT INTO core_action_approvals VALUES(?,?,?,?,?,?,?,NULL)').run(owner,'w1','t1','ap1',proposal,now-1,now+600000);
+ app.prepare('INSERT INTO core_task_budget_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(owner,'w1','t1','s1',2,op,digest,'2026-12-10','openai','fixture-luna',10,'marker','fixture-v1',digest);
+ app.prepare('INSERT INTO core_agent_budget_bindings VALUES(?,?,?,?,?,?,?,?)').run(op,owner,'w1','t1','ap1',proposal,6,4);
+ const auth={session:{id:owner},sessionHash},target={workspaceId:'w1',taskId:'t1',runId:'run1',operationKey:op,proposalDigest:proposal};
+ const coordinator=()=>createOfflineAgentCommercialCoordinator({app,commercial:x.raw,rehearsal:true,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000},clock:()=>now});
+ const count=table=>app.prepare('SELECT count(*) n FROM '+table).get().n;
+ return {...x,app,auth,target,coordinator,count};
+}
+test('split DB commercial reservation pins the existing hold once without debit or dispatch permission',t=>{
+ const f=splitFixture(t),c=f.coordinator();
+ for(let i=0;i<3;i++)assert.deepEqual(c.reserve(f.auth,f.target),{status:'hold_confirmed',dispatchAuthorized:false,commercialEntitlement:false});
+ assert.equal(f.count('core_agent_commercial_intents'),1);assert.equal(f.count('core_agent_commercial_hold_pins'),1);
+ assert.equal(f.balance().held_units,10);assert.equal(f.balance().spent_units,0);
+ assert.equal(f.raw.prepare('SELECT count(*) n FROM dana_review_meter_hold').get().n,1);
+});
+test('split DB failure before commercial commit retains intent, and recovery creates only one hold',t=>{
+ const f=splitFixture(t),c=f.coordinator();
+ f.raw.exec("CREATE TRIGGER fixture_hold_fail BEFORE INSERT ON dana_review_meter_hold BEGIN SELECT RAISE(ABORT,'fault'); END;");
+ assert.equal(c.reserve(f.auth,f.target).status,'review_required');
+ assert.equal(f.count('core_agent_commercial_intents'),1);assert.equal(f.balance().held_units,0);
+ f.raw.exec('DROP TRIGGER fixture_hold_fail');
+ assert.equal(f.coordinator().reserve(f.auth,f.target).status,'hold_confirmed');assert.equal(f.balance().held_units,10);
+});
+test('split DB failure after commercial commit retains hold and exact retry pins without double reservation',t=>{
+ const f=splitFixture(t),c=f.coordinator();
+ f.app.exec("CREATE TRIGGER fixture_pin_fail BEFORE INSERT ON core_agent_commercial_hold_pins BEGIN SELECT RAISE(ABORT,'fault'); END;");
+ assert.equal(c.reserve(f.auth,f.target).status,'review_required');
+ assert.equal(f.count('core_agent_commercial_intents'),1);assert.equal(f.count('core_agent_commercial_hold_pins'),0);assert.equal(f.balance().held_units,10);
+ f.app.exec('DROP TRIGGER fixture_pin_fail');
+ assert.equal(f.coordinator().reserve(f.auth,{...f.target,runId:'run_other'}).status,'review_required');
+ assert.equal(f.coordinator().reserve(f.auth,f.target).status,'hold_confirmed');assert.equal(f.balance().held_units,10);
+ assert.equal(f.raw.prepare('SELECT count(*) n FROM dana_review_meter_hold').get().n,1);
+});
+test('split DB revoked or foreign session never creates commercial hold or releases unresolved hold',t=>{
+ const f=splitFixture(t),c=f.coordinator();
+ assert.equal(c.reserve({...f.auth,session:{id:'222222'}},f.target).status,'review_required');
+ assert.equal(f.balance().held_units,0);
+ assert.equal(c.reserve(f.auth,f.target).status,'hold_confirmed');
+ f.app.exec('DELETE FROM sessions');
+ assert.equal(c.reserve(f.auth,f.target).status,'review_required');assert.equal(f.balance().held_units,10);assert.equal(f.balance().spent_units,0);
 });
