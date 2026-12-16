@@ -2,6 +2,7 @@
 // this rehearsal. No real provider client, production migration or customer debit.
 // Use the existing shared reservation, counters and replay guard.
 import {createHash} from 'node:crypto';
+import {prepareCommercialDispatchFence} from './core-agent-commercial-dispatch-fence.js';
 import {prepareCommercialFinishFence} from './core-agent-commercial-finish-fence.js';
 import {createAgentCompanyFinance} from './core-agent-company-finance.js';
 import {agentApprovalProposalDigest} from './core-approval.js';
@@ -29,6 +30,7 @@ export function createD1AgentMetered(db,config){
  const {modelId,usageSalt,verifyUsage}=config,pricing=createTaskBudgetPricing(config);
  const company=createAgentCompanyFinance(db,config.companyFinance);
  const splitCommercial=config.splitCommercial===true;
+ if(splitCommercial&&typeof config.verifyCommercialHold!=='function')throw Error('agent_commercial_hold_reader_required');
  if(splitCommercial&&company)throw Error('agent_commercial_duplicate_ledger');
  const cost=(inputTokens,outputTokens)=>calculateProviderCostMicroUsd({inputTokens,outputTokens,
   inputRateMicroUsdPerMillion:pricing.input,outputRateMicroUsdPerMillion:pricing.output});
@@ -75,7 +77,7 @@ export function createD1AgentMetered(db,config){
   const budget=Object.freeze({operationKey:op,budgetBindingDigest:bound,pricingDigest:c.pricing_digest,rateVersion:c.rate_version,modelId,
    day:c.day,inputBound:m.input_bound,outputBound:m.output_bound,reservedMicroUsd:c.reserved_micro_usd});
   const sameDay=at=>units(at)&&at<=8640000000000000&&new Date(at).toISOString().slice(0,10)===c.day;
-  return Object.freeze({budget,active,sameDay,async settlement(binding,observationDigest,acceptanceDigest,revision,now){
+  return Object.freeze({budget,active,sameDay,splitCommercial,dispatchFence:now=>prepareCommercialDispatchFence(db,{enabled:splitCommercial,verifyHold:config.verifyCommercialHold,keys,runId:p.runId,proposalDigest,budget,inputRate:Number(pricing.input),outputRate:Number(pricing.output),now}),async settlement(binding,observationDigest,acceptanceDigest,revision,now){
    if(!hex(observationDigest)||!hex(acceptanceDigest)||!units(now)||!units(revision)||revision!==p.expectedRevision+1)
     throw Error('agent_metered_usage_unverified');
    const request=Object.freeze({...binding,...budget,observationDigest,acceptanceDigest});
