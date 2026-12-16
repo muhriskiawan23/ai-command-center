@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
+import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {claimSyntheticManagedDispatch,managedDispatchOperationKey} from '../evaluation/core-managed-agent-dispatch.js';
+
+function fixture(t,{funding=1000000,limit=3}={}){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("PRAGMA foreign_keys=ON;CREATE TABLE users(id TEXT PRIMARY KEY);INSERT INTO users VALUES('u1');CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-approval.sql','core-agent-external-claims.sql','company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','core-managed-agent-dispatch-intents.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
+ db.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,?)').run(funding);
+ db.exec("INSERT INTO company_credit_terms VALUES('term','order','u1','basic',0,2592000000,500000);INSERT INTO core_workspaces VALUES('w1','u1','One',1);INSERT INTO core_tasks VALUES('t1','u1','w1','request',1);");
+ const token='d'.repeat(64);db.prepare("INSERT INTO sessions VALUES(?,'u1',100)").run(token);
+ const steps=[{id:'a',capability:'agent',action:'agent.managed_session',dependsOn:[]}];
+ db.prepare("INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json,revision) VALUES('u1','w1','t1',?,3)").run(JSON.stringify(steps));
+ let state=createTaskState('t1',{steps});
+ const append=e=>{state=applyTaskEvent(state,e);db.prepare("INSERT INTO core_task_events VALUES('u1','w1','t1',?,?,?)").run(state.revision,'event'+state.revision,JSON.stringify(e));};
+ append({taskId:'t1',expectedRevision:0,type:'wait_for_approval',stepId:'a'});
+ append({taskId:'t1',expectedRevision:1,type:'approval_observed',stepId:'a',approvalRef:'ap1'});
+ const proposal={userId:'u1',workspaceId:'w1',taskId:'t1',stepId:'a',runId:'run1',admissionRef:'admit1',action:'agent.managed_session',expectedRevision:2,snapshotDigest:agentApprovalSnapshotDigest(state),targetDigest:'b'.repeat(64),actionDigest:'c'.repeat(64)};
+ append({taskId:'t1',expectedRevision:2,type:'start',stepId:'a',runId:'run1',admissionRef:'admit1'});
+ db.prepare("INSERT INTO core_action_approvals VALUES('u1','w1','t1','ap1',?,1000,10000,2000)").run(agentApprovalProposalDigest(proposal));
+ const claim={operationKey:managedDispatchOperationKey(proposal),requestDigest:proposal.actionDigest,kind:'agent',model:'fixture-model',limitCents:limit,minimumHoldMicroUsd:limit*10000};
+ const args={auth:{session:{id:'u1'},sessionHash:token},proposal,approvalId:'ap1',claim,termId:'term',nowMs:3000,rateVersion:'fixture-v1'};
+ const run=(changes={})=>claimSyntheticManagedDispatch(db,{...args,...changes});
+ const count=n=>db.prepare('SELECT count(*) n FROM '+n).get().n;
+ const snapshot=()=>['company_credit_holds','core_agent_external_claims','core_managed_agent_dispatch_intents','company_expense_receipts'].map(count);
+ return {db,args,run,snapshot};
+}
+test('one atomic claim reserves existing fixture credit and never creates a second expense or duplicate',t=>{
+ const f=fixture(t);assert.equal(f.run(),true);assert.deepEqual(f.snapshot(),[1,1,1,0]);assert.equal(f.run(),false);assert.deepEqual(f.snapshot(),[1,1,1,0]);
+ assert.equal(f.db.prepare('SELECT max_units FROM company_credit_holds').get().max_units,30000);
+ assert.equal(f.db.prepare('SELECT pending_exposure FROM company_funding_exposure_fixture').get().pending_exposure,30000);
+});
+test('wrong owner, modified request, expired approval and revoked login write nothing',t=>{
+ const f=fixture(t);
+ assert.equal(f.run({auth:{...f.args.auth,session:{id:'u2'}}}),false);
+ assert.equal(f.run({claim:{...f.args.claim,requestDigest:'e'.repeat(64)}}),false);
+ assert.equal(f.run({nowMs:10000}),false);
+ f.db.exec('DELETE FROM sessions');assert.equal(f.run(),false);assert.deepEqual(f.snapshot(),[0,0,0,0]);
+});
+test('funding ceiling, insufficient term and journal revision fence fail without partial writes',t=>{
+ const f=fixture(t,{funding:500000});assert.equal(f.run(),false);assert.deepEqual(f.snapshot(),[0,0,0,0]);
+ const g=fixture(t,{funding:2000000,limit:51});assert.equal(g.run(),false);assert.deepEqual(g.snapshot(),[0,0,0,0]);
+ const h=fixture(t);h.db.exec('UPDATE core_task_journals SET revision=4');assert.equal(h.run(),false);assert.deepEqual(h.snapshot(),[0,0,0,0]);
+});
+test('failure of last metadata write rolls back hold and claim together',t=>{
+ const f=fixture(t);f.db.exec("CREATE TRIGGER fixture_fail BEFORE INSERT ON core_managed_agent_dispatch_intents BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+ assert.equal(f.run(),false);assert.deepEqual(f.snapshot(),[0,0,0,0]);
+ f.db.exec('DROP TRIGGER fixture_fail');assert.equal(f.run(),true);assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
