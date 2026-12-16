@@ -102,3 +102,25 @@ test('read guard denies malformed, ambiguous or failed D1 receipts',async()=>{
  for(const r of [null,{success:false,results:[row]},{success:true,results:{0:row,length:1}},{success:true,results:[]},{success:true,results:[row,row]},{success:true,results:[null]}])assert.equal(await guard(r)(q),false);
  assert.equal(await createManagedSessionReadGuard({prepare(){throw Error('DB')}},{auth,scope,now:()=>100})(q),false);
 });
+
+test('root bookkeeping fails closed on malformed input and preserves caller transaction',async t=>{
+ const f=await fixture(t),a={scope:{...scope,userId:'u1'},operationKey,discovery:{sessionId,turnId:'turn_root',status:'queued'},nowMs:3000};
+ for(const input of [null,undefined,[],false,42,'x',{}])assert.equal(await recordSyntheticManagedRoot(f.db,input),false);
+ f.db.exec('BEGIN IMMEDIATE');
+ try{
+  f.db.exec('UPDATE sessions SET expires_at=300');
+  assert.equal(await recordSyntheticManagedRoot(f.db,a),false);
+  assert.equal(f.db.prepare('SELECT expires_at FROM sessions').get().expires_at,300);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM core_managed_agent_root_turns').get().n,0);
+ }finally{f.db.exec('ROLLBACK');}
+ assert.equal(f.db.prepare('SELECT expires_at FROM sessions').get().expires_at,200);
+ assert.equal(await recordSyntheticManagedRoot(f.db,a),true);
+});
+test('root evidence replay cannot predate its immutable observation',async t=>{
+ const f=await fixture(t),a={scope:{...scope,userId:'u1'},operationKey,discovery:{sessionId,turnId:'turn_root',status:'queued'},nowMs:3000};
+ assert.equal(await recordSyntheticManagedRoot(f.db,a),true);
+ assert.equal(await recordSyntheticManagedRoot(f.db,{...a,nowMs:2999}),false);
+ assert.equal(await recordSyntheticManagedRoot(f.db,{...a,nowMs:3000}),true);
+ assert.equal(await recordSyntheticManagedRoot(f.db,{...a,nowMs:4000,discovery:{...a.discovery,status:'completed'}}),true);
+ assert.equal(f.db.prepare('SELECT observed_at FROM core_managed_agent_root_turns').get().observed_at,3000);
+});
