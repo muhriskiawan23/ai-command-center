@@ -267,3 +267,27 @@ test('native local two D1 bindings: exact commercial hold, bounded dispatch and 
  assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_outcome')).n,1);
  await assert.rejects(runtime.finishVerified(f.auth,finish));
 });
+
+test('native split cancellation: late commercial intent is denied and unresolved prior hold retains both budgets',async t=>{
+ for(const held of [false,true]){
+  const {db,commercial,fixtureId}=await fresh(t,true,true),f=await seed(db,{metered:true,split:true}),m=metered(db,f),p=f.start.proposal;
+  const target={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
+  await m.budget.reserve(f.auth,f.start);
+  await seedCommercial(db,commercial,f);
+  const coordinator=createNativeAgentCommercialCoordinator({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
+  if(held)assert.equal((await coordinator.reserve(f.auth,target)).status,'hold_confirmed');
+  await m.runtime.cancel(f.auth,{...f.start,eventId:'cancel1',expectedRevision:2});
+  const cancel={...f.start,expectedRevision:3};
+  if(held){
+   await assert.rejects(m.budget.releaseCancelled(f.auth,cancel),/commercial_cancellation_reconciliation_required/);
+   assert.ok((await db.prepare('SELECT units FROM daily_usage').all()).results.every(x=>x.units===10));
+   assert.equal((await one(commercial,'SELECT held_units FROM dana_review_meter_balance')).held_units,10);
+  }else{
+   assert.equal((await m.budget.releaseCancelled(f.auth,cancel)).budget,'released');
+   assert.ok((await db.prepare('SELECT units FROM daily_usage').all()).results.every(x=>x.units===0));
+   await assert.rejects(run(db,'INSERT INTO core_agent_commercial_intents VALUES(?,?,?,?,?,?,?,?,?)',p.admissionRef,...f.keys,p.runId,'agent:'+hash(['commercial-agent-request-v1',p.admissionRef]),target.proposalDigest,'a'.repeat(64),f.clock()),/commercial intent admission unavailable/);
+  }
+  assert.equal((await coordinator.reserve(f.auth,target)).status,'review_required');
+  assert.equal((await one(commercial,'SELECT spent_units FROM dana_review_meter_balance')).spent_units,0);assert.equal(m.calls(),0);
+ }
+});
