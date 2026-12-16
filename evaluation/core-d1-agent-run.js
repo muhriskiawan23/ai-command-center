@@ -29,7 +29,8 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
      typeof a?.verify!=='function'||typeof authorizeExternal!=='function'||descriptor?.key!==a.action||
      descriptor.effect!=='write'||descriptor.dataClass!=='public'||descriptor.requiresApproval!==true||
      (!Number.isSafeInteger(descriptor.maxCostMicroUsd)||descriptor.maxCostMicroUsd<0||descriptor.maxCostMicroUsd>0&&!metered)||!id(descriptor.permission))throw Error('invalid_agent_external_config');
-  adapters.set(a.action,Object.freeze({adapterId:a.adapterId,permission:descriptor.permission,maxCost:descriptor.maxCostMicroUsd,invoke:a.invoke,verify:a.verify}));
+  if(a.responseProject!==undefined&&(!metered||typeof a.responseProject!=='string'||!/^proj_[A-Za-z0-9_-]{1,96}$/.test(a.responseProject)))throw Error('invalid_agent_response_project');
+  adapters.set(a.action,Object.freeze({adapterId:a.adapterId,permission:descriptor.permission,maxCost:descriptor.maxCostMicroUsd,invoke:a.invoke,verify:a.verify,responseProject:a.responseProject??null}));
  }
  function keysOf(userId,target){
   const keys=[userId,target?.workspaceId,target?.taskId];
@@ -262,8 +263,18 @@ export function createD1AgentRun(db,{clock=Date.now,leaseMs=300000,verifyEffect=
     const acceptedAt=clock(),acceptanceDigest=raw?.acceptanceDigest;
     if(!current()||raw?.accepted!==true||raw?.receiptRef!==s.receiptRef||!hex(acceptanceDigest)||!time(acceptedAt)||acceptedAt<now)return unknown();
     if(s.money&&agentMeteredAcceptanceDigest(s.binding.proposalDigest,s.receiptRef,s.money.budget.modelId,raw?.providerRequestId)!==acceptanceDigest)return unknown();
+    const pins=[],pin=raw?.responsePin;
+    if(a.responseProject!==null){
+     if(!s.money||!pin||pin.projectRef!==a.responseProject||pin.modelId!==s.money.budget.modelId||
+      pin.responseId!==raw.providerRequestId||!hex(pin.requestDigest)||
+      pin.correlation!==digestOf(['bor-agent-responses-v1',s.binding.proposalDigest,s.receiptRef,s.money.budget.operationKey,s.money.budget.pricingDigest]))return unknown();
+     pins.push(db.prepare('INSERT INTO core_agent_response_pins VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .bind(...s.keys,s.p.runId,pin.projectRef,pin.modelId,pin.responseId,pin.correlation,pin.requestDigest,acceptanceDigest));
+     pins.push(fence('SELECT 1 FROM core_agent_response_pins WHERE '+where+' AND run_id=? AND response_id=? AND acceptance_digest=? AND request_digest=?',...s.keys,s.p.runId,pin.responseId,acceptanceDigest,pin.requestDigest));
+    }else if(pin!==undefined)return unknown();
     await db.batch([...s.guards(),noEvidence(),pending(),
      db.prepare('UPDATE core_agent_external_claims SET acceptance_digest=?,accepted_at=? WHERE '+claimWhere+' AND acceptance_digest IS NULL AND accepted_at IS NULL').bind(acceptanceDigest,acceptedAt,...claimArgs),
+     ...pins,
      ...s.guards(),noEvidence(),fence('SELECT 1 FROM core_agent_external_claims WHERE '+claimWhere+' AND acceptance_digest=? AND accepted_at=?',...claimArgs,acceptanceDigest,acceptedAt)]);
     return Object.freeze({status:'dispatch_acceptance_recorded',receiptRef:s.receiptRef,authorization:'not_granted',retryAllowed:false});
    }catch{return unknown();}
