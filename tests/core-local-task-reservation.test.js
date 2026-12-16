@@ -572,3 +572,31 @@ test('settlement rejects same-revision plan replacement during evidence read',as
  }).settle(session,settleTarget),/settlement_binding_changed|settlement_unavailable/);
  assert.deepEqual(f.snapshot(),before);assert.deepEqual(records(f.db),[]);
 });
+
+test('dispatch-bound settlement requires exact accepted response and reserved token bounds',async t=>{
+ const f=fixture(t),intent=await recordDispatchIntent(f);
+ dispatchReceipts(f.db).recordAcceptance(session,intent.target,intent.response);
+ await completion(f.db).record(session,completionTarget);
+ const before=f.snapshot();
+ const exact=b=>({...measured(b),inputBound:evidenceConfig.inputBound,outputBound:evidenceConfig.outputBound,response:{...measured(b).response,id:intent.response.id}});
+ for(const mutate of [b=>({...exact(b),response:{...exact(b).response,id:'resp_wrong'}}),b=>({...exact(b),inputBound:8}),b=>({...exact(b),outputBound:4})]){
+  await assert.rejects(settlement(f.db,async b=>mutate(b)).settle(session,settleTarget),/dispatch_receipt_unverified/);
+  assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+ }
+ assert.equal((await settlement(f.db,async b=>exact(b)).settle(session,settleTarget)).actualMicroUsd,3);
+});
+test('dispatch-bound settlement rejects missing acceptance before invoking verifier',async t=>{
+ const f=fixture(t);await recordDispatchIntent(f);await completion(f.db).record(session,completionTarget);
+ const before=f.snapshot();let calls=0;
+ await assert.rejects(settlement(f.db,async b=>{calls++;return measured(b);}).settle(session,settleTarget),/dispatch_receipt_unverified/);
+ assert.equal(calls,0);assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+});
+test('dispatch-bound settlement rejects receipt mutation during evidence lookup',async t=>{
+ const f=fixture(t),intent=await recordDispatchIntent(f);dispatchReceipts(f.db).recordAcceptance(session,intent.target,intent.response);await completion(f.db).record(session,completionTarget);
+ const before=f.snapshot();
+ await assert.rejects(settlement(f.db,async b=>{
+  f.db.exec("UPDATE core_local_openai_dispatches SET response_id='resp_replaced'");
+  return {...measured(b),inputBound:evidenceConfig.inputBound,outputBound:evidenceConfig.outputBound,response:{...measured(b).response,id:intent.response.id}};
+ }).settle(session,settleTarget),/settlement_binding_changed/);
+ assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+});
