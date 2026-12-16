@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createSyntheticPinnedResponsesUsage} from '../evaluation/core-responses-pinned-usage-rehearsal.js';
 import {createSyntheticResponsesSender} from '../evaluation/core-responses-send-rehearsal.js';
 import {createSyntheticResponsesCountReader} from '../evaluation/core-responses-count-rehearsal.js';
 import {createBoundedResponsesRehearsal} from '../evaluation/core-bounded-responses-rehearsal.js';
@@ -395,5 +396,42 @@ test('Responses identity pin and acceptance commit together, and pin insertion f
   if(broken){assert.equal(claim.acceptance_digest,null);assert.equal(pins.length,0);}
   else{assert.equal(pins.length,1);assert.equal(pins[0].response_id,requestId);assert.equal(pins[0].project_ref,'proj_fixture');assert.equal(pins[0].acceptance_digest,claim.acceptance_digest);assert.throws(()=>f.raw.exec("UPDATE core_agent_response_pins SET response_id='resp_other'"),/immutable/);}
   assert.ok(f.usage().every(x=>x.units===10));await assert.rejects(runner.executeExternal(f.auth,target));assert.equal(calls,1);
+ }
+});
+
+async function pinnedUsageFixture(t,mode='success'){
+ const f=fixture(t,500100);let sent=null,reads=0;
+ const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
+  countInput:async q=>({verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6}),
+  send:async q=>{sent=q;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+ const verifyUsage=createSyntheticPinnedResponsesUsage(f.d1,{rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',fetchImpl:async(url,init)=>{
+  reads++;assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);assert.equal(init.method,'GET');assert.equal(init.headers['OpenAI-Project'],'proj_fixture');
+  const v={object:'response',id:requestId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:sent.correlation},tools:[],output:[{type:'message'}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}};
+  if(mode==='wrong-id')v.id='resp_other';
+  if(mode==='wrong-correlation')v.metadata.bor_dispatch_correlation='f'.repeat(64);
+  if(mode==='tool')v.output=[{type:'web_search_call'}];
+  if(mode==='tier')v.service_tier='priority';
+  if(mode==='in-progress')v.status='in_progress';
+  if(mode==='overbound')v.usage={input_tokens:7,output_tokens:1,total_tokens:8};
+  if(mode==='no-usage')delete v.usage;
+  if(mode==='pin-deleted')f.raw.exec('DELETE FROM core_agent_response_pins');
+  return Response.json(v);
+ }});
+ const {runner,target}=await meteredEvidence(f,{invoke,responseProject:'proj_fixture',verifyUsage,verifyEffect:async b=>sent?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ return {...f,runner,target,reads:()=>reads};
+}
+test('independent pinned Responses GET proves bounded fixture usage and posts existing company ledger once',async t=>{
+ const f=await pinnedUsageFixture(t);
+ assert.equal((await f.runner.finishVerified(f.auth,f.target)).actualMicroUsd,3);
+ assert.equal(f.reads(),1);assert.equal(settlements(f).length,1);assert.equal(companyReceipts(f).length,1);
+ assert.equal(companyExposure(f).pending_exposure,0);assert.equal(companyExposure(f).recorded_cost,3);
+ await assert.rejects(f.runner.finishVerified(f.auth,f.target));assert.equal(f.reads(),1);
+});
+test('independent pinned usage rejects wrong identity, extra tools, tier, incomplete usage and deleted pin without settlement',async t=>{
+ for(const mode of ['wrong-id','wrong-correlation','tool','tier','in-progress','overbound','no-usage','pin-deleted']){
+  const f=await pinnedUsageFixture(t,mode);
+  await assert.rejects(f.runner.finishVerified(f.auth,f.target),/agent_metered_usage_unverified/);
+  assert.equal(f.reads(),1);assert.equal(settlements(f).length,0);assert.equal(companyReceipts(f).length,0);
+  assert.equal(companyExposure(f).pending_exposure,10);
  }
 });
