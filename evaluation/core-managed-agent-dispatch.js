@@ -9,7 +9,10 @@ export function managedDispatchOperationKey(p){
  if(![p?.userId,p?.workspaceId,p?.taskId,p?.runId].every(id))throw Error('managed_dispatch_scope_invalid');
  return hash(['managed-dispatch-v1',p.userId,p.workspaceId,p.taskId,p.runId]);
 }
-export function claimSyntheticManagedDispatch(db,{auth,proposal:p,approvalId,claim,termId,nowMs,rateVersion}={}){
+export function claimSyntheticManagedDispatch(db,input){
+ try{
+ if(!input||typeof input!=='object'||Array.isArray(input))return false;
+ const {auth,proposal:p,approvalId,claim,termId,nowMs,rateVersion}=input;
  if(!p||p.action!=='agent.managed_session'||auth?.session?.id!==p.userId||!hex(auth?.sessionHash)||
  ![approvalId,termId,rateVersion].every(id)||!Number.isSafeInteger(nowMs)||nowMs<0||
  claim?.kind!=='agent'||!id(claim.model)||!hex(claim.requestDigest)||claim.requestDigest!==p.actionDigest||
@@ -42,4 +45,5 @@ export function claimSyntheticManagedDispatch(db,{auth,proposal:p,approvalId,cla
   db.prepare('INSERT INTO core_managed_agent_dispatch_intents VALUES(?,?,?,?,?,?,?,?)').run(...keys,p.runId,op,claim.requestDigest,claim.model,claim.limitCents);
   db.exec('COMMIT');return true;
  }catch{db.exec('ROLLBACK');return false;}
+ }catch{return false;}
 }
