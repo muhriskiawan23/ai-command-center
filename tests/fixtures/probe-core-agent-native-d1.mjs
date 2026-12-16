@@ -2,6 +2,7 @@
 // secrets, AI APIs, or existing project configuration. Do not add to default CI.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createNativeAgentCommercialCancellation} from '../../evaluation/core-agent-commercial-cancellation-native.js';
 import {createNativeAgentCommercialCoordinator} from '../../evaluation/core-agent-commercial-coordination-native.js';
 import {createNativeAgentCommercialSettlement} from '../../evaluation/core-agent-commercial-settlement-native.js';
 import {createSyntheticPinnedResponsesUsage} from '../../evaluation/core-responses-pinned-usage-rehearsal.js';
@@ -268,7 +269,7 @@ test('native local two D1 bindings: exact commercial hold, bounded dispatch and 
  await assert.rejects(runtime.finishVerified(f.auth,finish));
 });
 
-test('native split cancellation: late commercial intent is denied and unresolved prior hold retains both budgets',async t=>{
+test('native split cancellation: late intent denied and zero-charge release recovers exact acknowledgement',async t=>{
  for(const held of [false,true]){
   const {db,commercial,fixtureId}=await fresh(t,true,true),f=await seed(db,{metered:true,split:true}),m=metered(db,f),p=f.start.proposal;
   const target={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
@@ -282,6 +283,21 @@ test('native split cancellation: late commercial intent is denied and unresolved
    await assert.rejects(m.budget.releaseCancelled(f.auth,cancel),/commercial_cancellation_reconciliation_required/);
    assert.ok((await db.prepare('SELECT units FROM daily_usage').all()).results.every(x=>x.units===10));
    assert.equal((await one(commercial,'SELECT held_units FROM dana_review_meter_balance')).held_units,10);
+   const cancellation=createNativeAgentCommercialCancellation({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock});
+   await db.prepare("CREATE TRIGGER reject_cancel_ack BEFORE INSERT ON core_agent_commercial_cancel_acks BEGIN SELECT RAISE(ABORT,'cancel acknowledgement fault'); END").run();
+   assert.equal((await cancellation.release(f.auth,cancel)).status,'review_required');
+   assert.equal((await one(commercial,'SELECT held_units FROM dana_review_meter_balance')).held_units,0);
+   assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_outcome')).n,1);
+   await assert.rejects(m.budget.releaseCancelled(f.auth,cancel),/commercial_cancellation_reconciliation_required/);
+   assert.ok((await db.prepare('SELECT units FROM daily_usage').all()).results.every(x=>x.units===10));
+   await db.prepare('DROP TRIGGER reject_cancel_ack').run();
+   const recovered=await Promise.all(Array.from({length:3},()=>cancellation.release(f.auth,cancel)));
+   assert.ok(recovered.every(x=>x.status==='no_charge_confirmed'));
+   assert.equal((await m.budget.releaseCancelled(f.auth,cancel)).budget,'released');
+   assert.equal((await m.budget.releaseCancelled(f.auth,cancel)).budget,'released');
+   assert.ok((await db.prepare('SELECT units FROM daily_usage').all()).results.every(x=>x.units===0));
+   assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_outcome')).n,1);
+   assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_usage')).n,0);
   }else{
    assert.equal((await m.budget.releaseCancelled(f.auth,cancel)).budget,'released');
    assert.ok((await db.prepare('SELECT units FROM daily_usage').all()).results.every(x=>x.units===0));
