@@ -487,3 +487,30 @@ test('managed agent pilot reserves once against real settled credit, across agen
  assert.equal(balance.held_units,10000);
  assert.equal(typeof meter.settle,'undefined');
 });
+
+test('bounded Responses hold and measured receipt preserve canonical commercial ledger invariants',async t=>{
+ const s=setup(t),invoice=await s.reserve();
+ const reserve=(requestId,user=owner,at=start)=>{
+  const quote=JSON.stringify({provider:'openai-responses',model:'fixture-luna',version:'fixture-v1',modality:'text',inputBound:6,outputBound:4,maxUnitsCost:10,inputMicroUsdPerMillion:1000000,outputMicroUsdPerMillion:1000000,operationKey:'task-budget:'+'a'.repeat(64),proposalDigest:'b'.repeat(64),pricingDigest:'c'.repeat(64)});
+  return s.raw.prepare('INSERT INTO dana_review_meter_hold VALUES(?,?,?,?,?,?,?,?,?,?)').run(requestId,invoice.invoice_id,user,'openai-responses','fixture-luna','fixture-v1','text',quote,10,at);
+ };
+ const outcome=(req,receipt,kind,units,at=start)=>s.raw.prepare('INSERT INTO dana_review_meter_outcome VALUES(?,?,?,?,?,?,?,?)').run(req,invoice.invoice_id,owner,'openai-responses',receipt,kind,units,at);
+ // A pending order is never a credit grant.
+ assert.throws(()=>reserve('agent:unpaid'),/meter hold not eligible|FOREIGN KEY/);
+ assert.equal((await s.engine.accept(s.request(invoice))).providerAck,true);
+ assert.throws(()=>reserve('agent:foreign','222222'),/meter hold not eligible/);
+ reserve('agent:measured');
+ assert.throws(()=>reserve('agent:measured'),/meter hold not eligible/);
+ assert.throws(()=>outcome('agent:measured','receipt:overbound','measured',11),/meter outcome not eligible/);
+ outcome('agent:measured','receipt:measured','measured',3);
+ assert.throws(()=>outcome('agent:measured','receipt:measured','measured',3),/meter outcome not eligible/);
+ reserve('agent:cancelled');
+ outcome('agent:cancelled','receipt:cancelled','verified_no_charge',0);
+ reserve('agent:expiry');
+ const term=s.raw.prepare('SELECT ends_ms FROM dana_review_grant WHERE invoice_id=?').get(invoice.invoice_id);
+ assert.throws(()=>outcome('agent:expiry','receipt:expired','measured',3,term.ends_ms));
+ assert.throws(()=>reserve('agent:after-expiry',owner,term.ends_ms),/meter hold not eligible/);
+ const balance=s.raw.prepare('SELECT spent_units,held_units FROM dana_review_meter_balance WHERE invoice_id=?').get(invoice.invoice_id);
+ assert.equal(balance.spent_units,3);assert.equal(balance.held_units,10);
+ assert.equal(s.count('dana_review_usage'),1);assert.equal(s.count('dana_review_meter_outcome'),2);
+});
