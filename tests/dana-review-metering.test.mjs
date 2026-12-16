@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {agentMeteredAcceptanceDigest} from '../evaluation/core-d1-agent-metered.js';
+import {createOfflineAgentCommercialSettlement} from '../evaluation/core-agent-commercial-settlement-rehearsal.js';
 import {createOfflineAgentCommercialCoordinator} from '../evaluation/core-agent-commercial-coordination.js';
 import {createDanaReviewMeter} from '../evaluation/dana-review-metering.js';
 const now=1796875200000,period=2592000000,owner='111111';
@@ -68,7 +71,7 @@ test('failed debit rolls back outcome and prevents hold release',async t=>{
 function splitFixture(t){
  const x=setup(t),app=new DatabaseSync(':memory:');t.after(()=>app.close());
  app.exec("PRAGMA foreign_keys=ON;CREATE TABLE users(id TEXT PRIMARY KEY);CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const n of ['core-workspace-schema','core-task-journal','core-approval','core-task-budget-reservation','core-agent-budget-bindings','core-agent-commercial-coordination'])app.exec(readFileSync(new URL('../evaluation/'+n+'.sql',import.meta.url),'utf8'));
+ for(const n of ['core-workspace-schema','core-task-journal','core-approval','core-task-budget-reservation','core-agent-budget-bindings','core-agent-external-claims','core-agent-response-pins','core-agent-commercial-coordination'])app.exec(readFileSync(new URL('../evaluation/'+n+'.sql',import.meta.url),'utf8'));
  const op='task-budget:'+'a'.repeat(64),proposal='b'.repeat(64),sessionHash='c'.repeat(64),digest='d'.repeat(64);
  app.prepare('INSERT INTO users VALUES(?)').run(owner);
  app.prepare('INSERT INTO sessions VALUES(?,?,?)').run(sessionHash,owner,Math.floor(now/1000)+600);
@@ -115,4 +118,50 @@ test('split DB revoked or foreign session never creates commercial hold or relea
  assert.equal(c.reserve(f.auth,f.target).status,'hold_confirmed');
  f.app.exec('DELETE FROM sessions');
  assert.equal(c.reserve(f.auth,f.target).status,'review_required');assert.equal(f.balance().held_units,10);assert.equal(f.balance().spent_units,0);
+});
+
+function splitSettlementFixture(t,mode='valid'){
+ const f=splitFixture(t);assert.equal(f.coordinator().reserve(f.auth,f.target).status,'hold_confirmed');
+ const responseId='resp_split_fixture',receiptRef='external:fixture',model='fixture-luna',projectRef='proj_fixture';
+ const digest=agentMeteredAcceptanceDigest(f.target.proposalDigest,receiptRef,model,responseId);
+ const correlation=createHash('sha256').update(JSON.stringify(['bor-agent-responses-v1',f.target.proposalDigest,receiptRef,f.target.operationKey,'d'.repeat(64)])).digest('hex');
+ f.app.prepare('INSERT INTO core_agent_external_claims(user_id,workspace_id,task_id,run_id,proposal_digest,adapter_id,receipt_ref,claimed_at,acceptance_digest,accepted_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(owner,'w1','t1','run1',f.target.proposalDigest,'fixture-adapter',receiptRef,now, digest,now);
+ f.app.prepare('INSERT INTO core_agent_response_pins VALUES(?,?,?,?,?,?,?,?,?,?)').run(owner,'w1','t1','run1',projectRef,model,responseId,correlation,'e'.repeat(64),digest);
+ let reads=0,at=now+1000;
+ const settlement=()=>createOfflineAgentCommercialSettlement({app:f.app,commercial:f.raw,rehearsal:true,projectRef,clock:()=>at,verifyUsage:async b=>{
+  reads++;
+  return {...b,verified:true,final:true,allIn:true,standardTextOnly:true,providerStatus:mode==='unfinished'?'in_progress':'completed',response:{id:mode==='wrong-id'?'resp_wrong':responseId,model,usage:{prompt_tokens:mode==='overbound'?7:2,completion_tokens:1,total_tokens:mode==='overbound'?8:3}}};
+ }});
+ return {...f,settlement,reads:()=>reads,setTime:x=>at=x};
+}
+test('split DB measured outcome confirms once and never finalizes application task by itself',async t=>{
+ const f=splitSettlementFixture(t);
+ for(let i=0;i<3;i++)assert.deepEqual(await f.settlement().settle(f.auth,f.target),{status:'outcome_confirmed',dispatchAuthorized:false,commercialEntitlement:false,taskFinalized:false});
+ assert.equal(f.reads(),1);assert.equal(f.balance().spent_units,3);assert.equal(f.balance().held_units,0);
+ assert.equal(f.count('core_agent_commercial_settlement_intents'),1);assert.equal(f.count('core_agent_commercial_settlement_acks'),1);
+ assert.equal(f.count('core_task_budget_settlements'),0);
+});
+test('split DB failure before commercial debit recovers exact settlement intent without another usage read',async t=>{
+ const f=splitSettlementFixture(t);
+ f.raw.exec("CREATE TRIGGER fixture_debit_fail BEFORE INSERT ON dana_review_usage BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+ assert.equal((await f.settlement().settle(f.auth,f.target)).status,'review_required');
+ assert.equal(f.count('core_agent_commercial_settlement_intents'),1);assert.equal(f.balance().spent_units,0);assert.equal(f.balance().held_units,10);
+ f.raw.exec('DROP TRIGGER fixture_debit_fail');
+ assert.equal((await f.settlement().settle(f.auth,f.target)).status,'outcome_confirmed');assert.equal(f.reads(),1);assert.equal(f.balance().spent_units,3);
+});
+test('split DB failure after debit recovers acknowledgement without posting second charge',async t=>{
+ const f=splitSettlementFixture(t);
+ f.app.exec("CREATE TRIGGER fixture_ack_fail BEFORE INSERT ON core_agent_commercial_settlement_acks BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+ assert.equal((await f.settlement().settle(f.auth,f.target)).status,'review_required');
+ assert.equal(f.balance().spent_units,3);assert.equal(f.count('core_agent_commercial_settlement_acks'),0);
+ f.app.exec('DROP TRIGGER fixture_ack_fail');
+ assert.equal((await f.settlement().settle(f.auth,f.target)).status,'outcome_confirmed');
+ assert.equal(f.reads(),1);assert.equal(f.balance().spent_units,3);assert.equal(f.raw.prepare('SELECT count(*) n FROM dana_review_meter_outcome').get().n,1);
+});
+test('split DB invalid usage and foreign owner never post outcome',async t=>{
+ for(const mode of ['wrong-id','overbound','unfinished']){
+  const f=splitSettlementFixture(t,mode);
+  assert.equal((await f.settlement().settle({...f.auth,session:{id:'222222'}},f.target)).status,'review_required');assert.equal(f.reads(),0);
+  assert.equal((await f.settlement().settle(f.auth,f.target)).status,'review_required');assert.equal(f.count('core_agent_commercial_settlement_intents'),0);assert.equal(f.balance().held_units,10);assert.equal(f.balance().spent_units,0);
+ }
 });
