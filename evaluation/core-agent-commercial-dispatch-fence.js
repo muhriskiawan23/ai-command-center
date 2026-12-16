@@ -41,3 +41,23 @@ export function createOfflineCommercialHoldVerifier(commercial,{rehearsal,clock=
   }catch{return false;}
  };
 }
+
+// Native D1 rehearsal reader, only a local harness supplies the binding.
+// Explicit local attestation prevents accidental reuse on an arbitrary DB.
+export function createNativeCommercialHoldVerifier(commercial,{rehearsal,clock=Date.now}={}){
+ if(rehearsal!==true||!commercial?.prepare||typeof clock!=='function')throw Error('native_commercial_hold_reader_required');
+ return async req=>{
+  try{
+   const at=clock();if(!Number.isSafeInteger(at)||at<req.now)return false;
+   const marker=await commercial.prepare("SELECT id FROM bor_native_commercial_fixture WHERE id=1").first();
+   if(marker?.id!==1)return false;
+   const h=await commercial.prepare(`SELECT h.* FROM dana_review_meter_hold h JOIN dana_review_grant g ON g.invoice_id=h.invoice_id AND g.owner_id=h.owner_id
+    WHERE h.request_id=? AND h.owner_id=? AND h.invoice_id=? AND h.held_ms<=? AND g.starts_ms<=? AND g.ends_ms>?
+    AND NOT EXISTS(SELECT 1 FROM dana_review_meter_outcome o WHERE o.request_id=h.request_id)
+    AND NOT EXISTS(SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=h.owner_id)
+    AND NOT EXISTS(SELECT 1 FROM dana_review_grant g2 JOIN dana_review_hold x ON x.invoice_id=g2.invoice_id WHERE g2.owner_id=h.owner_id AND g2.ends_ms>?)
+    AND NOT EXISTS(SELECT 1 FROM dana_review_invoice i JOIN dana_review_unpaid_closure x ON x.invoice_id=i.invoice_id JOIN dana_production_review_claim k ON k.invoice_id=i.invoice_id WHERE i.owner_id=h.owner_id)`).bind(req.requestId,req.userId,req.invoiceId,at,at,at,at).first();
+   return !!h&&h.quote_json===req.quote&&h.provider==='openai-responses'&&hash([h.request_id,h.invoice_id,h.owner_id,h.quote_json,h.max_units,h.held_ms])===req.holdDigest;
+  }catch{return false;}
+ };
+}
