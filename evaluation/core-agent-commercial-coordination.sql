@@ -43,3 +43,23 @@ CREATE TRIGGER core_agent_commercial_ack_no_update BEFORE UPDATE ON core_agent_c
 BEGIN SELECT RAISE(ABORT,'commercial settlement ack immutable'); END;
 CREATE TRIGGER core_agent_commercial_ack_no_delete BEFORE DELETE ON core_agent_commercial_settlement_acks
 BEGIN SELECT RAISE(ABORT,'commercial settlement ack retained'); END;
+
+-- Prevent late intent admission after cancellation or a consumed approval.
+-- This guard is local to the application DB; an already admitted intent
+-- remains a recovery obligation even when a commercial write is in flight.
+CREATE TRIGGER core_agent_commercial_intent_admission BEFORE INSERT ON core_agent_commercial_intents
+WHEN NOT EXISTS(SELECT 1 FROM core_agent_commercial_intents i WHERE i.operation_key=NEW.operation_key)
+BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM core_task_budget_reservations r JOIN core_agent_budget_bindings b USING(user_id,workspace_id,task_id)
+   JOIN core_task_journals j USING(user_id,workspace_id,task_id)
+   JOIN core_action_approvals a ON a.user_id=b.user_id AND a.workspace_id=b.workspace_id AND a.task_id=b.task_id AND a.approval_id=b.approval_id
+  WHERE r.operation_key=NEW.operation_key AND b.operation_key=r.operation_key
+   AND r.user_id=NEW.user_id AND r.workspace_id=NEW.workspace_id AND r.task_id=NEW.task_id
+   AND b.proposal_digest=NEW.proposal_digest AND a.proposal_digest=b.proposal_digest
+   AND a.consumed_at IS NULL AND a.issued_at<=NEW.created_ms AND a.expires_at>NEW.created_ms
+   AND j.revision=r.expected_revision
+   AND NOT EXISTS(SELECT 1 FROM core_task_budget_cancellation_releases x WHERE x.operation_key=r.operation_key)
+   AND NOT EXISTS(SELECT 1 FROM core_task_budget_settlements x WHERE x.operation_key=r.operation_key)
+ ) THEN RAISE(ABORT,'commercial intent admission unavailable') END;
+END;
