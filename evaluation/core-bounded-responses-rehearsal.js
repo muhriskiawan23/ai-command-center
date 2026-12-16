@@ -10,7 +10,7 @@ export function createBoundedResponsesRehearsal({rehearsal,projectRef,modelId,ra
  if(rehearsal!==true||!id(projectRef)||!id(modelId)||!id(rateVersion)||typeof countInput!=='function'||typeof send!=='function'||typeof clock!=='function')fail();
  return async function invoke(request){
   const b=request?.budget,now=clock();
-  if(!b||b.modelId!==modelId||b.rateVersion!==rateVersion||!hex(request.proposalDigest)||
+  if(typeof request?.recheckBeforeSend!=='function'||!b||b.modelId!==modelId||b.rateVersion!==rateVersion||!hex(request.proposalDigest)||
    typeof request.receiptRef!=='string'||request.idempotencyKey!==request.receiptRef||
    typeof request.actionBytes!=='string'||!request.actionBytes.trim()||Buffer.byteLength(request.actionBytes)>4096||
    !Number.isSafeInteger(b.inputBound)||b.inputBound<1||!Number.isSafeInteger(b.outputBound)||b.outputBound<1||
@@ -26,6 +26,7 @@ export function createBoundedResponsesRehearsal({rehearsal,projectRef,modelId,ra
   const proof=await countInput(Object.freeze({projectRef,modelId,requestDigest,serialized}));
   if(proof?.verified!==true||proof.requestDigest!==requestDigest||proof.modelId!==modelId||
    !Number.isSafeInteger(proof.inputTokens)||proof.inputTokens<1||proof.inputTokens>b.inputBound)fail();
+  if(await request.recheckBeforeSend()!==true)fail();
   const at=clock();
   if(!Number.isSafeInteger(at)||at<now||at>=request.deadlineAt||new Date(at).toISOString().slice(0,10)!==b.day)fail();
   // No retry, fallback, tools or second model request. Injected transport is fixture-only.
