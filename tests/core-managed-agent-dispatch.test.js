@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
 import {createHash} from 'node:crypto';
+import {classifyManagedCostEvidence} from '../evaluation/core-managed-agent-cost-boundary.js';
 import {verifySyntheticManagedArtifact} from '../evaluation/core-managed-agent-artifact-verification.js';
 import {recordSyntheticManagedTerminal} from '../evaluation/core-managed-agent-terminal-observation.js';
 import {claimSyntheticManagedCancellation} from '../evaluation/core-managed-agent-cancel-claim.js';
@@ -179,5 +180,25 @@ test('artifact verification rejects excess bytes and ownership revoked during re
  const f=await artifactFixture(t);
  assert.equal(await verifySyntheticManagedArtifact(f.db,{...f.a,maxBytes:1}),null);
  assert.equal(await verifySyntheticManagedArtifact(f.db,{...f.a,readBytes:async()=>{f.db.exec('DELETE FROM sessions');return f.bytes;}}),null);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+
+test('best effort spend never authorizes settlement, release or paid retry, including zero',()=>{
+ for(const status of ['completed','failed','cancelled','in_progress','idle']){
+  for(const consumed of [null,0,1,3,4,1.5,-1]){
+   const r=classifyManagedCostEvidence({terminalStatus:status,limitCents:3,consumedCents:consumed});
+   assert.equal(r.settlementAuthorized,false);assert.equal(r.releaseAuthorized,false);
+   assert.equal(r.retryAuthorized,false);assert.equal(r.actualMicroUsd,null);
+   assert.equal(r.retainHold,true);assert.equal(r.productionDispatchAuthorized,false);
+  }
+ }
+ assert.equal(classifyManagedCostEvidence({terminalStatus:'completed',limitCents:3,consumedCents:0}).reason,'final_session_cost_attribution_required');
+ assert.equal(classifyManagedCostEvidence({terminalStatus:'completed',limitCents:3,consumedCents:4}).pauseNewDispatch,true);
+ assert.equal(classifyManagedCostEvidence({terminalStatus:'completed',limitCents:null,consumedCents:0}).reason,'invalid_cost_observation');
+});
+test('unconfirmed costs preserve original fixture hold even after terminal result',async t=>{
+ const f=await artifactFixture(t);
+ const result=classifyManagedCostEvidence({terminalStatus:'completed',limitCents:3,consumedCents:0});
+ assert.equal(result.retainHold,true);assert.equal(result.actualMicroUsd,null);
  assert.deepEqual(f.snapshot(),[1,1,1,0]);
 });
