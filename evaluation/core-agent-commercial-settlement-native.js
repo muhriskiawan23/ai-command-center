@@ -65,8 +65,18 @@ export function createNativeAgentCommercialSettlement({app,commercial,rehearsal,
    if(!outcome){
     // A new charge still requires the original grant to be eligible at the
     // recorded observation time; never invent or backdate that observation.
-    if(await first(commercial,'SELECT 1 FROM dana_ledger_reversal WHERE invoice_id=?',row.invoice_id))return result('review_required');
-    await write(commercial,'INSERT INTO dana_review_meter_outcome VALUES(?,?,?,?,?,?,?,?)',row.request_id,row.invoice_id,owner,h.provider,receipt,'measured',intent.actual_units,intent.final_ms);
+    if(JSON.stringify(await read())!==JSON.stringify(row)||JSON.stringify(await hold())!==JSON.stringify(h))return result('review_required');
+    const postingAt=clock();if(!positive(postingAt)||postingAt<intent.final_ms)return result('review_required');
+    // Conservative rehearsal policy: refuse new posting after term expiry or reversal.
+    // Check in the same commercial transaction as the existing outcome/debit trigger.
+    try{await write(commercial,`INSERT INTO dana_review_meter_outcome
+     SELECT h.request_id,h.invoice_id,h.owner_id,h.provider,?,'measured',?,?
+     FROM dana_review_meter_hold h JOIN dana_review_grant g ON g.invoice_id=h.invoice_id AND g.owner_id=h.owner_id
+     WHERE h.request_id=? AND h.invoice_id=? AND h.owner_id=? AND h.provider=? AND h.quote_json=? AND h.max_units=? AND h.held_ms=?
+     AND g.starts_ms<=? AND g.ends_ms>? AND NOT EXISTS(SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=h.owner_id)
+     AND NOT EXISTS(SELECT 1 FROM dana_review_meter_outcome o WHERE o.request_id=h.request_id)`,receipt,intent.actual_units,intent.final_ms,row.request_id,row.invoice_id,owner,h.provider,h.quote_json,h.max_units,h.held_ms,postingAt,postingAt);}catch{
+     // A concurrent commit or ambiguous result must match the immutable intent.
+    }
     outcome=await getOutcome();
    }
    if(!outcome||outcome.invoice_id!==row.invoice_id||outcome.owner_id!==owner||outcome.provider!==h.provider||outcome.receipt_id!==receipt||outcome.kind!=='measured'||outcome.units!==intent.actual_units||outcome.final_ms!==intent.final_ms)return result('review_required');
