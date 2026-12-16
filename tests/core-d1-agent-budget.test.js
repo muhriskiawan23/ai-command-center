@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {createOfflineAgentCommercialCoordinator} from '../evaluation/core-agent-commercial-coordination.js';
+import {createOfflineAgentCommercialSettlement} from '../evaluation/core-agent-commercial-settlement-rehearsal.js';
 import {createSyntheticPinnedResponsesUsage} from '../evaluation/core-responses-pinned-usage-rehearsal.js';
 import {createSyntheticResponsesSender} from '../evaluation/core-responses-send-rehearsal.js';
 import {createSyntheticResponsesCountReader} from '../evaluation/core-responses-count-rehearsal.js';
@@ -19,13 +21,16 @@ const counter='provider:openai:backup:text:global:micro-usd';
 const budgetEnv={USAGE_SALT:'synthetic-only',BOR_TEXT_PROVIDER_POOLS_ENABLED:'true',BOR_TEXT_PROVIDER_ACCOUNT_POOLS_ENABLED:'true',
  BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'0.0001',BOR_LUNA_TEXT_POOL_USER:'0.0001',BOR_LUNA_TEXT_POOL_GUEST:'0',BOR_LUNA_TEXT_POOL_OTHER:'0',
  BOR_LUNA_TEXT_POOL_USER_FIRST_COUNT:'2',BOR_LUNA_TEXT_POOL_USER_FIRST_USD:'0.00002',BOR_LUNA_TEXT_POOL_USER_ACCOUNT_USD:'0.00004'};
-function fixture(t,companyCap=null){
+function fixture(t,companyCap=null,owner='u1'){
+ const scope={userId:owner,workspaceId:'w1',taskId:'t1'};
  const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
- raw.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u1'),('u2'); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
+ raw.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u2'); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
  for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-agent-budget-bindings.sql','evaluation/core-agent-external-claims.sql','evaluation/core-agent-response-pins.sql'])
   raw.exec(readFileSync(new URL('../'+name,import.meta.url),'utf8'));
- raw.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash,'u1',4102444800);
- raw.exec("INSERT INTO core_workspaces VALUES('w1','u1','One',1); INSERT INTO core_tasks VALUES('t1','u1','w1','r1',1),('t2','u1','w1','r2',1);");
+ raw.prepare('INSERT INTO users VALUES(?)').run(owner);
+ raw.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash,owner,4102444800);
+ raw.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run('w1',owner,'One',1);
+ for(const [task,r] of [['t1','r1'],['t2','r2']])raw.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(task,owner,'w1',r,1);
  const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
  const journal=createTaskJournal(raw,{budgetRegistry:registry});
  let now=Date.UTC(2026,11,4,23,59),allowed=true,inputBound=6,outputBound=4,hook=null;
@@ -57,7 +62,7 @@ function fixture(t,companyCap=null){
   raw.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,?)').run(companyCap);
   raw.prepare('INSERT INTO company_credit_terms VALUES(?,?,?,?,?,?,?)').run('term-u1','order-u1','u1','basic',now-1000,now-1000+2592000000,500000);
  }
- const auth={session:{id:'u1'},sessionHash:hash};
+ const auth={session:{id:owner},sessionHash:hash};
  const service=(extra={})=>createD1AgentBudget(d1,{registry,authorize:()=>allowed,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound,outputBound}),
   clock:()=>now,budgetEnv,lunaModelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],companyFinance,...extra});
  const reserve=(target=targets[0],extra={})=>service(extra).reserve(auth,target);
@@ -464,4 +469,52 @@ test('metered task finish rejects missing or mismatched commercial acknowledgeme
   await assert.rejects(f.runner.finishVerified(f.auth,f.target),/agent_commercial_ack_required/);
   assert.equal(settlements(f).length,0);assert.equal(f.journal.read(scope).status,'running');assert.ok(f.usage().every(x=>x.units===10));
  }
+});
+
+function commercialFixtureForAgent(t,owner,at){
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());raw.exec('PRAGMA foreign_keys=ON');
+ for(const n of ['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering'])raw.exec(readFileSync(new URL('../evaluation/'+n+'.sql',import.meta.url),'utf8'));
+ const id='split-term';
+ raw.prepare('INSERT INTO dana_review_invoice VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)').run(id,owner,'basic','attempt','merchant','client','hosted','official-20261209-v1',3990000,73381,500000,'18391',at,at+900000,null);
+ raw.prepare('UPDATE dana_review_invoice SET provider_reference=? WHERE invoice_id=?').run('reference',id);
+ raw.prepare('INSERT INTO dana_production_review_claim VALUES(?,?,?,?,?)').run('merchant','attempt','reference',id,73381);
+ raw.prepare('INSERT INTO dana_production_review_candidate VALUES(?,?,?,?,?)').run(id,'merchant','attempt','reference',JSON.stringify({invoiceId:id,ownerId:owner,merchantId:'merchant',clientId:'client',attemptId:'attempt',providerReference:'reference',sku:'basic',mode:'hosted',catalogVersion:'official-20261209-v1',amountIdr:73381,issuedMs:at,expiresMs:at+900000,paidAtMs:at,commercialEntitlement:false,authorization:'not_granted'}));
+ raw.prepare('INSERT INTO dana_review_settlement VALUES(?,?,?,?,?)').run(id,'merchant','reference',owner,'basic');
+ raw.prepare('INSERT INTO dana_review_grant VALUES(?,?,?,?,?,?)').run(id,owner,500000,at,at+2592000000,at);
+ return raw;
+}
+test('composed split DB Agent lifecycle posts actual fixture outcome before guarded task finalization; finish rollback recovers without debit replay',async t=>{
+ const owner='111111',f=fixture(t,null,owner),s={...scope,userId:owner},commercial=commercialFixtureForAgent(t,owner,f.clock());
+ f.raw.exec(readFileSync(new URL('../evaluation/core-agent-commercial-coordination.sql',import.meta.url),'utf8'));
+ const base=f.targets[0],p=base.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
+ const coordinator=createOfflineAgentCommercialCoordinator({app:f.raw,commercial,rehearsal:true,clock:f.clock,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
+ let posts=0,gets=0,correlation=null;
+ const countInput=createSyntheticResponsesCountReader({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',fetchImpl:async()=>Response.json({object:'response.input_tokens',input_tokens:6})});
+ const send=createSyntheticResponsesSender({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',fetchImpl:async(url,init)=>{
+  posts++;correlation=JSON.parse(init.body).metadata.bor_dispatch_correlation;
+  return Response.json({object:'response',id:requestId,model:'fixture-luna',service_tier:'default',status:'completed',metadata:{bor_dispatch_correlation:correlation}});
+ }});
+ const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,countInput,send});
+ const verifyUsage=createSyntheticPinnedResponsesUsage(f.d1,{rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',fetchImpl:async(url)=>{
+  gets++;assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);
+  return Response.json({object:'response',id:requestId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message'}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});
+ }});
+ const {runner}=meteredRunner(f,{invoke,responseProject:'proj_fixture',splitCommercial:true,verifyUsage,verifyEffect:async b=>correlation?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ await f.reserve();assert.equal(coordinator.reserve(f.auth,coordTarget).status,'hold_confirmed');
+ await runner.start(f.auth,base);const target=externalTarget(base);assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_acceptance_recorded');
+ const observed=await runner.recordVerifiedEvidence(f.auth,target);assert.equal(observed.status,'effect_recorded');const finish={...target,observationDigest:observed.observationDigest};
+ await assert.rejects(runner.finishVerified(f.auth,finish),/agent_commercial_ack_required/);
+ const pin=f.raw.prepare('SELECT * FROM core_agent_response_pins').get(),r=f.claims()[0],o=f.raw.prepare('SELECT * FROM core_agent_effect_observations').get();
+ const settlement=createOfflineAgentCommercialSettlement({app:f.raw,commercial,rehearsal:true,projectRef:'proj_fixture',clock:f.clock,verifyUsage:async req=>{
+  const proof=await verifyUsage({scope:s,runId:p.runId,proposalDigest:coordTarget.proposalDigest,receiptRef:target.receiptRef,operationKey:p.admissionRef,pricingDigest:r.pricing_digest,budgetBindingDigest:r.binding_digest,rateVersion:r.rate_version,modelId:r.model_id,inputBound:6,outputBound:4,acceptanceDigest:pin.acceptance_digest,observationDigest:o.observation_digest,bindingDigest:o.binding_digest});
+  return proof?{...req,verified:proof.verified,final:proof.final,allIn:proof.allIn,standardTextOnly:proof.standardTextOnly,providerStatus:proof.providerStatus,response:proof.response}:null;
+ }});
+ assert.equal((await settlement.settle(f.auth,coordTarget)).status,'outcome_confirmed');
+ assert.equal(commercial.prepare('SELECT spent_units FROM dana_review_meter_balance').get().spent_units,3);
+ f.raw.exec("CREATE TRIGGER fail_app_finish BEFORE INSERT ON core_task_budget_completions BEGIN SELECT RAISE(ABORT,'finish fault'); END;");
+ await assert.rejects(runner.finishVerified(f.auth,finish),/finish fault/);assert.equal(settlements(f).length,0);assert.equal(f.journal.read(s).status,'running');
+ f.raw.exec('DROP TRIGGER fail_app_finish');
+ assert.equal((await settlement.settle(f.auth,coordTarget)).status,'outcome_confirmed');
+ assert.equal((await runner.finishVerified(f.auth,finish)).actualMicroUsd,3);assert.equal(f.journal.read(s).status,'succeeded');
+ assert.equal(posts,1);assert.equal(gets,4);assert.equal(commercial.prepare('SELECT count(*) n FROM dana_review_meter_outcome').get().n,1);assert.equal(settlements(f).length,1);
 });
