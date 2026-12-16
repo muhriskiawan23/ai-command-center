@@ -28,6 +28,8 @@ function fixture(t,companyCap=null,owner='u1'){
  raw.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES('u2'); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
  for(const name of ['migrations/0002_daily_usage.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-task-outbox.sql','evaluation/core-approval.sql','evaluation/core-agent-effect.sql','evaluation/core-task-budget-reservation.sql','evaluation/core-agent-budget-bindings.sql','evaluation/core-agent-external-claims.sql','evaluation/core-agent-response-pins.sql'])
   raw.exec(readFileSync(new URL('../'+name,import.meta.url),'utf8'));
+ // QA-only: exercise the exact anti-REPLACE overlay with the existing Agent runtime suite.
+ raw.exec(readFileSync(new URL('../evaluation/reconciliation/core-agent-budget-binding-no-replace.sql',import.meta.url),'utf8'));
  raw.prepare('INSERT INTO users VALUES(?)').run(owner);
  raw.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash,owner,4102444800);
  raw.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run('w1',owner,'One',1);
@@ -544,4 +546,26 @@ test('split commercial start and post-count dispatch require current exact hold 
   assert.equal((await runner.executeExternal(f.auth,externalTarget(base))).status,mode==='valid'?'dispatch_acceptance_recorded':'dispatch_outcome_unknown');
   assert.equal(calls,mode==='valid'?1:0);
  }
+});
+
+test('QA immutable binding guard preserves reserve/retry state and rolls back conflicting writes',async t=>{
+ const f=fixture(t);
+ const result=await f.reserve();
+ assert.equal(result.status,'reserved');
+ const before={usage:f.usage(),claims:f.claims(),bindings:f.bindings()};
+ await assert.rejects(f.reserve());
+ assert.deepEqual({usage:f.usage(),claims:f.claims(),bindings:f.bindings()},before);
+ const row=before.bindings[0];
+ for(const mode of ['', ' OR IGNORE', ' OR REPLACE']){
+  assert.throws(()=>{
+   f.raw.exec('BEGIN IMMEDIATE');
+   try{
+    f.raw.exec('UPDATE daily_usage SET units=units+1');
+    f.raw.prepare('INSERT'+mode+' INTO core_agent_budget_bindings(operation_key,user_id,workspace_id,task_id,approval_id,proposal_digest,input_bound,output_bound) VALUES(?,?,?,?,?,?,?,?)').run(row.operation_key,row.user_id,row.workspace_id,row.task_id,row.approval_id,row.proposal_digest,row.input_bound,row.output_bound);
+    f.raw.exec('COMMIT');
+   }catch(e){f.raw.exec('ROLLBACK');throw e;}
+  },/agent_budget_binding_immutable/);
+  assert.deepEqual({usage:f.usage(),claims:f.claims(),bindings:f.bindings()},before);
+ }
+ assert.deepEqual(f.raw.prepare('PRAGMA foreign_key_check').all(),[]);
 });
