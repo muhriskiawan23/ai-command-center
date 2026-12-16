@@ -25,8 +25,8 @@ export function reconcileCommercialResponsesFixture(ledger,journal,owner,operati
   const expected=journal.prepare('SELECT binding FROM core_commercial_projection_intents WHERE owner_id=? AND operation_key=?').get(owner,operationKey);
   if(expected?.binding!==pin){journal.exec('COMMIT');return result('projection_binding_mismatch');}
   if(JSON.stringify(source())!==JSON.stringify(row))throw Error('projection_source_changed');
-  const prior=journal.prepare('SELECT evidence FROM core_commercial_projection_receipts WHERE operation_key=?').get(operationKey);
-  if(prior){if(prior.evidence!==evidence)throw Error('projection_conflict');journal.exec('COMMIT');return result('already_projected');}
+  const prior=journal.prepare('SELECT owner_id,evidence FROM core_commercial_projection_receipts WHERE operation_key=?').get(operationKey);
+  if(prior){if(prior.owner_id!==owner||prior.evidence!==evidence)throw Error('projection_conflict');journal.exec('COMMIT');return result('already_projected');}
   const write=journal.prepare('INSERT INTO core_commercial_projection_receipts VALUES(?,?,?)').run(operationKey,owner,evidence);
   if(write.changes!==1)throw Error('projection_write_failed');
   journal.exec('COMMIT');return result('settlement_projected');
