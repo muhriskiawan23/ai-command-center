@@ -41,3 +41,18 @@ test('projection observes settlement once and replays without debiting again',as
 test('journal write failure leaves committed ledger untouched and can recover',async t=>{const f=fixture(t),p=projection(t);await f.svc().settle(owner,op);p.journal.exec("CREATE TRIGGER fail_projection BEFORE INSERT ON core_commercial_projection_receipts BEGIN SELECT RAISE(ABORT,'projection_failure');END;");assert.throws(()=>reconcileCommercialResponsesFixture(f.db,p.journal,owner,op),/projection_failure/);assert.equal(p.count(),0);assert.deepEqual(f.balance(),{spent_units:3,held_units:0});p.journal.exec('DROP TRIGGER fail_projection');assert.equal(reconcileCommercialResponsesFixture(f.db,p.journal,owner,op).status,'settlement_projected');});
 test('wrong binding and owner cannot project settled usage',async t=>{const f=fixture(t),p=projection(t);await f.svc().settle(owner,op);assert.equal(reconcileCommercialResponsesFixture(f.db,p.journal,'222222',op).status,'settlement_unavailable');p.journal.exec("UPDATE core_commercial_projection_intents SET binding='wrong'");assert.equal(reconcileCommercialResponsesFixture(f.db,p.journal,owner,op).status,'projection_binding_mismatch');assert.equal(p.count(),0);});
 test('conflicting existing projection is not overwritten',async t=>{const f=fixture(t),p=projection(t);await f.svc().settle(owner,op);p.journal.prepare('INSERT INTO core_commercial_projection_receipts VALUES(?,?,?)').run(op,owner,'wrong');assert.throws(()=>reconcileCommercialResponsesFixture(f.db,p.journal,owner,op),/projection_conflict/);assert.equal(p.journal.prepare('SELECT evidence FROM core_commercial_projection_receipts').get().evidence,'wrong');assert.deepEqual(f.balance(),{spent_units:3,held_units:0});});
+
+test('concurrent settlement verification commits exactly one commercial debit',async t=>{
+ const f=fixture(t),svc=f.svc(),results=await Promise.allSettled([svc.settle(owner,op),svc.settle(owner,op)]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ assert.equal(results.filter(r=>r.status==='rejected').length,1);
+ assert.deepEqual(f.balance(),{spent_units:3,held_units:0});assert.equal(f.proof(),1);
+});
+test('projection replay rejects a receipt row assigned to a different owner',async t=>{
+ const f=fixture(t),p=projection(t);await f.svc().settle(owner,op);
+ assert.equal(reconcileCommercialResponsesFixture(f.db,p.journal,owner,op).status,'settlement_projected');
+ p.journal.exec("UPDATE core_commercial_projection_receipts SET owner_id='222222'");
+ assert.throws(()=>reconcileCommercialResponsesFixture(f.db,p.journal,owner,op),/projection_conflict/);
+ assert.equal(p.journal.prepare('SELECT owner_id FROM core_commercial_projection_receipts').get().owner_id,'222222');
+ assert.equal(p.count(),1);assert.deepEqual(f.balance(),{spent_units:3,held_units:0});
+});
