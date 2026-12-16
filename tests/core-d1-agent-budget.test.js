@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createSyntheticResponsesCountReader} from '../evaluation/core-responses-count-rehearsal.js';
 import {createBoundedResponsesRehearsal} from '../evaluation/core-bounded-responses-rehearsal.js';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
@@ -341,4 +342,36 @@ test('bounded Responses denies mismatched or excessive token proof after claim, 
   await assert.rejects(runner.executeExternal(f.auth,target));assert.equal(calls,0);assert.equal(settlements(f).length,0);
   assert.ok(f.usage().every(x=>x.units===10));
  }
+});
+
+test('post-count recheck fences cancellation, revoked login, policy denial and exhausted hold before send',async t=>{
+ for(const mode of ['cancel','revoked','policy','hold']){
+  const f=fixture(t);let calls=0,counts=0,allowed=true,runner,target;
+  const countInput=createSyntheticResponsesCountReader({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',fetchImpl:async()=>{
+   counts++;
+   if(mode==='cancel')await runner.cancel(f.auth,{...target,eventId:'cancel-count',expectedRevision:3});
+   if(mode==='revoked')f.raw.exec('DELETE FROM sessions');
+   if(mode==='policy')allowed=false;
+   if(mode==='hold')f.raw.prepare('UPDATE daily_usage SET units=0 WHERE subject=?').run(f.claims()[0].receipt_marker);
+   return Response.json({object:'response.input_tokens',input_tokens:6});
+  }});
+  const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,countInput,
+   send:async()=>{calls++;throw Error('must not send');}});
+  ({runner}=meteredRunner(f,{invoke,permission:()=>allowed}));await f.reserve();await runner.start(f.auth,f.targets[0]);target=externalTarget(f.targets[0]);
+  assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_outcome_unknown');
+  assert.equal(counts,1);assert.equal(calls,0);assert.equal(settlements(f).length,0);
+  assert.equal(f.raw.prepare('SELECT count(*) n FROM core_agent_external_claims').get().n,1);
+  await assert.rejects(runner.executeExternal(f.auth,target));assert.equal(counts,1);assert.equal(calls,0);
+ }
+});
+test('bounded Responses exact count reader composes with claim and send only while authorization remains current',async t=>{
+ const f=fixture(t);let counts=0,calls=0,observed=null;
+ const countInput=createSyntheticResponsesCountReader({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',fetchImpl:async(url,init)=>{
+  counts++;assert.equal(JSON.parse(init.body).input[0].content[0].text,'write-marker');
+  return Response.json({object:'response.input_tokens',input_tokens:6});
+ }});
+ const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,countInput,
+  send:async q=>{calls++;assert.equal(counts,1);observed=q;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+ const {runner,target}=await meteredEvidence(f,{invoke,verifyEffect:async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ assert.equal(counts,1);assert.equal(calls,1);assert.equal((await runner.finishVerified(f.auth,target)).actualMicroUsd,3);
 });
