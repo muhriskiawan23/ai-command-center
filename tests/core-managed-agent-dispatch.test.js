@@ -142,3 +142,9 @@ test('terminal observation insertion failure rolls back and preserves funding ho
  assert.equal(f.db.prepare('SELECT count(*) n FROM core_managed_agent_terminal_observations').get().n,0);
  assert.deepEqual(f.snapshot(),[1,1,1,0]);
 });
+test('observed terminal root blocks a new durable cancellation even with journal intent',async t=>{
+ const f=await cancellationFixture(t);f.request();
+ const {scope,operationKey,sessionId,turnId}=f.args;
+ assert.equal(recordSyntheticManagedTerminal(f.db,{scope,operationKey,observation:{sessionId,turnId,status:'completed'},nowMs:5000}),true);
+ assert.equal(f.cancel(),false);assert.equal(f.count(),0);assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
