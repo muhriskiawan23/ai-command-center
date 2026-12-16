@@ -32,6 +32,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --check tests/fixtures/probe-core-agent-native-d1.mjs
+      - name: Install locked application dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install pinned local Wrangler
         run: npm install --prefix "$RUNNER_TEMP/bor-native" --no-save --no-package-lock wrangler@4.165.0
       - name: Native local Workerd D1 proof
