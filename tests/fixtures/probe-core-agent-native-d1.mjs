@@ -229,7 +229,9 @@ test('native local two D1 bindings: exact commercial hold, bounded dispatch and 
  const h=await seedCommercial(db,commercial,f),p=f.start.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
  const coordinator=createNativeAgentCommercialCoordinator({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
  await db.prepare("CREATE TRIGGER reject_native_hold_pin BEFORE INSERT ON core_agent_commercial_hold_pins BEGIN SELECT RAISE(ABORT,'pin fault'); END").run();
- assert.equal((await coordinator.reserve(f.auth,coordTarget)).status,'review_required');
+ const initialHolds=await Promise.all(Array.from({length:3},()=>coordinator.reserve(f.auth,coordTarget)));
+ assert.ok(initialHolds.every(r=>r.status==='review_required'));
+ assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_hold')).n,1);
  assert.equal((await one(commercial,'SELECT held_units FROM dana_review_meter_balance')).held_units,10);
  await db.prepare('DROP TRIGGER reject_native_hold_pin').run();
  const parallelHolds=await Promise.all(Array.from({length:3},()=>coordinator.reserve(f.auth,coordTarget)));
@@ -249,7 +251,9 @@ test('native local two D1 bindings: exact commercial hold, bounded dispatch and 
  assert.equal((await one(commercial,'SELECT held_units FROM dana_review_meter_balance')).held_units,10);
  await commercial.prepare('DROP TRIGGER reject_native_debit').run();
  await db.prepare("CREATE TRIGGER reject_native_ack BEFORE INSERT ON core_agent_commercial_settlement_acks BEGIN SELECT RAISE(ABORT,'ack fault'); END").run();
- assert.equal((await settlement.settle(f.auth,coordTarget)).status,'review_required');
+ const initialDebits=await Promise.all(Array.from({length:3},()=>settlement.settle(f.auth,coordTarget)));
+ assert.ok(initialDebits.every(r=>r.status==='review_required'));
+ assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_outcome')).n,1);
  assert.equal((await one(commercial,'SELECT spent_units FROM dana_review_meter_balance')).spent_units,3);
  await db.prepare('DROP TRIGGER reject_native_ack').run();
  const parallelAcks=await Promise.all(Array.from({length:3},()=>settlement.settle(f.auth,coordTarget)));
