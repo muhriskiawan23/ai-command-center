@@ -26,16 +26,17 @@ export async function createManagedAgentMeter(env,ownerId,kind,requestId,clock=D
  const {db}=await getDanaCommercialAccountContext(env);
  const operationKey=await sha256Hex(JSON.stringify(['bor-managed-agent-v1',ownerId,kind,requestId.toLowerCase()]));
  const model=env.BOR_OPENAI_AGENTS_MODEL;
- const quote=JSON.stringify({provider,model,version:tariff,modality,maxUnitsCost:maxUnits,kind,limitCents:pilotCents});
  return Object.freeze({operationKey,limitCents:pilotCents,
   async claimDispatch(claim){
-   if(claim?.operationKey!==operationKey||claim.kind!==kind||claim.limitCents!==pilotCents)return false;
-   const now=clock();
-   if(!Number.isSafeInteger(now)||now<0)return false;
+   try {
+    if(claim?.operationKey!==operationKey||claim.kind!==kind||claim.model!==model||claim.limitCents!==pilotCents||
+       claim.minimumHoldMicroUsd!==maxUnits||typeof claim.requestDigest!=='string'||!/^[a-f0-9]{64}$/.test(claim.requestDigest))return false;
+    const quote=JSON.stringify({provider,model,version:tariff,modality,maxUnitsCost:maxUnits,kind,limitCents:pilotCents,operationKey,requestDigest:claim.requestDigest});
+    const now=clock();
+    if(!Number.isSafeInteger(now)||now<0)return false;
    // One lifetime attempt across both Agent and Forge in this exact pilot.
    // The ledger enforces real settlement, owner/lot eligibility, immutable hold
    // and atomic debit invariants; no receipt is inferred from session status.
-   try {
     const result=await db.prepare(`INSERT INTO dana_review_meter_hold
       SELECT ?1,l.order_id,l.user_id,?2,?3,?4,?5,?6,?7,?8
       FROM bor_commercial_credit_lots l JOIN dana_review_meter_balance b ON b.invoice_id=l.order_id AND b.owner_id=l.user_id
