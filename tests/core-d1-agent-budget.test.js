@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createSyntheticResponsesSender} from '../evaluation/core-responses-send-rehearsal.js';
 import {createSyntheticResponsesCountReader} from '../evaluation/core-responses-count-rehearsal.js';
 import {createBoundedResponsesRehearsal} from '../evaluation/core-bounded-responses-rehearsal.js';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
@@ -370,8 +371,12 @@ test('bounded Responses exact count reader composes with claim and send only whi
   counts++;assert.equal(JSON.parse(init.body).input[0].content[0].text,'write-marker');
   return Response.json({object:'response.input_tokens',input_tokens:6});
  }});
- const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,countInput,
-  send:async q=>{calls++;assert.equal(counts,1);observed=q;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+ const send=createSyntheticResponsesSender({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',fetchImpl:async(url,init)=>{
+  calls++;assert.equal(counts,1);assert.equal(url,'https://api.openai.com/v1/responses');
+  const b=JSON.parse(init.body);observed=b;assert.equal(b.input[0].content[0].text,'write-marker');
+  return Response.json({object:'response',id:requestId,model:'fixture-luna',service_tier:'default',status:'completed',metadata:b.metadata});
+ }});
+ const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,countInput,send});
  const {runner,target}=await meteredEvidence(f,{invoke,verifyEffect:async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
  assert.equal(counts,1);assert.equal(calls,1);assert.equal((await runner.finishVerified(f.auth,target)).actualMicroUsd,3);
 });
