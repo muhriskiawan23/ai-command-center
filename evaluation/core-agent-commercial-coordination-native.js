@@ -1,6 +1,7 @@
 // Local native D1 rehearsal only. No live credentials or deployment.
 // Cross-database operations are NOT atomic; immutable intent survives partial writes.
 import {createHash} from 'node:crypto';
+import {commercialHoldInsertSql} from './core-agent-commercial-lot-selection.mjs';
 import {calculateProviderCostMicroUsd} from '../src/credit-metering.js';
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
@@ -14,9 +15,10 @@ async function localPair(app,commercial,fixtureId){
  const b=await first(commercial,'SELECT fixture_id FROM bor_native_commercial_fixture WHERE id=1');
  return a?.fixture_id===fixtureId&&b?.fixture_id===fixtureId;
 }
-export function createNativeAgentCommercialCoordinator({app,commercial,rehearsal,fixtureId,tariff,clock=Date.now}={}){
+export function createNativeAgentCommercialCoordinator({app,commercial,rehearsal,fixtureId,tariff,clock=Date.now,lotSchema='review'}={}){
  if(rehearsal!==true||app===commercial||!app?.prepare||!commercial?.prepare||!hex(fixtureId)||typeof clock!=='function'||
  !id(tariff?.model)||!id(tariff?.version)||!pos(tariff?.inputRate)||!pos(tariff?.outputRate))throw Error('isolated_commercial_coordination_required');
+ const holdInsertSql=commercialHoldInsertSql(lotSchema);
  const model=tariff.model,version=tariff.version,inputRate=tariff.inputRate,outputRate=tariff.outputRate;
  return Object.freeze({async reserve(auth,target){
   const owner=auth?.session?.id,sessionHash=auth?.sessionHash,keys=[owner,target?.workspaceId,target?.taskId],op=target?.operationKey,runId=target?.runId,proposal=target?.proposalDigest;
@@ -52,11 +54,7 @@ export function createNativeAgentCommercialCoordinator({app,commercial,rehearsal
     // commercial triggers enforce balance, owner, refund and term eligibility.
     const freshBeforeHold=await read();if(!freshBeforeHold||JSON.stringify(freshBeforeHold)!==JSON.stringify(r))return result('review_required');
     const heldAt=clock();if(!pos(heldAt)||heldAt<at)return result('review_required');
-    try{await write(commercial,`INSERT INTO dana_review_meter_hold
-    SELECT ?,g.invoice_id,g.owner_id,'openai-responses',?,?,'text',?,?,?
-    FROM dana_review_grant g JOIN dana_review_meter_balance b ON b.invoice_id=g.invoice_id AND b.owner_id=g.owner_id
-    WHERE g.owner_id=? AND g.starts_ms<=? AND g.ends_ms>? AND b.grant_units-b.spent_units-b.held_units>=?
-    ORDER BY g.ends_ms,g.invoice_id LIMIT 1`,requestId,model,version,quote,r.reserved_micro_usd,heldAt,owner,heldAt,heldAt,r.reserved_micro_usd);}catch{
+    try{await write(commercial,holdInsertSql,requestId,model,version,quote,r.reserved_micro_usd,heldAt,owner,heldAt,heldAt,r.reserved_micro_usd);}catch{
      // A concurrent insert or ambiguous write is recoverable only by exact readback.
     }
     hold=await lookup();

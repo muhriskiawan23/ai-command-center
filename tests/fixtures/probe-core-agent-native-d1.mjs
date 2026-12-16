@@ -232,7 +232,7 @@ for(const fullCommercial of [false,true])test('native local two D1 bindings ('+(
  await budget.reserve(f.auth,f.start);
  await assert.rejects(runtime.start(f.auth,f.start),/agent_commercial_hold_required/);
  const h=fullCommercial?await seedNativeSignedCommercialGrant(commercial,{owner:f.scope.userId,clock:f.clock}):await seedCommercial(db,commercial,f),p=f.start.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
- const coordinator=createNativeAgentCommercialCoordinator({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock,tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
+ const coordinator=createNativeAgentCommercialCoordinator({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock,lotSchema:fullCommercial?'commercial-v1':'review',tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
  await db.prepare("CREATE TRIGGER reject_native_hold_pin BEFORE INSERT ON core_agent_commercial_hold_pins BEGIN SELECT RAISE(ABORT,'pin fault'); END").run();
  const initialHolds=await Promise.all(Array.from({length:3},()=>coordinator.reserve(f.auth,coordTarget)));
  assert.ok(initialHolds.every(r=>r.status==='review_required'));
