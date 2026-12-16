@@ -87,3 +87,18 @@ test('root discovery and exact turn inspection use GET only, never imply settlem
  assert.deepEqual(await transport.inspectTurn(q),{sessionId,turnId:'turn_root',status:'completed'});
  assert.equal(calls,4);
 });
+
+test('read guard denies malformed input and clock faults before querying D1',async t=>{
+ const f=await fixture(t),q={sessionId,operationKey},before=f.reads();
+ for(const input of [null,undefined,[],false,42,'x',{}])assert.equal(await f.guard()(input),false);
+ for(const clock of [()=>{throw Error('clock')},()=>NaN,()=>-1,()=>100.1])assert.equal(await f.guard(auth,scope,clock)(q),false);
+ assert.equal(f.reads(),before);
+});
+test('read guard denies malformed, ambiguous or failed D1 receipts',async()=>{
+ const q={sessionId,operationKey},acceptance_digest=await managedSessionAcceptanceDigest({proposalDigest,operationKey,requestDigest,sessionId});
+ const row={proposal_digest:proposalDigest,request_digest:requestDigest,acceptance_digest};
+ const guard=r=>createManagedSessionReadGuard({prepare:()=>({bind:()=>({all:async()=>r})})},{auth,scope,now:()=>100});
+ assert.equal(await guard({success:true,results:[row]})(q),true);
+ for(const r of [null,{success:false,results:[row]},{success:true,results:{0:row,length:1}},{success:true,results:[]},{success:true,results:[row,row]},{success:true,results:[null]}])assert.equal(await guard(r)(q),false);
+ assert.equal(await createManagedSessionReadGuard({prepare(){throw Error('DB')}},{auth,scope,now:()=>100})(q),false);
+});
