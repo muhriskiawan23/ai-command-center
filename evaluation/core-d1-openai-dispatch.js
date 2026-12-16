@@ -70,8 +70,13 @@ export function createD1OpenAIDispatchReceipts(db, {projectRef} = {}) {
                 AND json_extract(ended.event_json,'$.outcome') IS NOT 'uncertain'
             )
           )`).bind(...args, model, correlation, acceptedId);
-      const [, readback] = await db.batch([update, db.prepare(select).bind(...args)]);
-      const row = readback.results[0];
+      const batch = await db.batch([update, db.prepare(select).bind(...args)]);
+      // An ambiguous acknowledgement may follow a committed write. Do not
+      // authorize another dispatch or infer acceptance from a partial readback.
+      if (!Array.isArray(batch) || batch.length !== 2 || batch[0]?.success !== true ||
+          batch[1]?.success !== true || !Array.isArray(batch[1].results) ||
+          batch[1].results.length > 1) throw Error('dispatch_acceptance_unverified');
+      const row = batch[1].results[0];
       if (!row) throw Error('dispatch_intent_unavailable');
       if (row.modelId !== model || row.correlation !== correlation) throw Error('dispatch_acceptance_unverified');
       if (row.responseId === null) throw Error('dispatch_intent_unavailable');

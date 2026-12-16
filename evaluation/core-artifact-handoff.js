@@ -63,6 +63,9 @@ export function resolveArtifactHandoff(db, scope, ref) {
       const step=state.steps.find(item=>item.id===e.stepId);
       if(e.type!=='finish'||e.outcome!=='succeeded'||e.taskId!==producer.taskId||e.expectedRevision!==row.producer_revision-1||
          step?.status!=='succeeded'||step.runId!==e.runId||step.receiptRef!==e.receiptRef)return null;
+      // Managed sessions have no trusted artifact/financial finality contract yet.
+      // A generic journal finish must not promote their outputs into another task.
+      if(step.action==='agent.managed_session'||step.action==='forge.managed_session')return null;
       if(step.action==='agent.fixture_write'&&!verifiedFixtureProducer(db,producer,state,e,row.producer_revision))return null;
       return Object.freeze({contractVersion:1,artifactId:ref.artifactId,artifactVersion:ref.version,digest:ref.digest,
         kind:row.kind,producerTaskId:producer.taskId,producerRevision:row.producer_revision,

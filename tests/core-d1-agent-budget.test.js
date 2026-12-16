@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
 import {createD1AgentBudget,agentBudgetOperationKey} from '../evaluation/core-d1-agent-budget.js';
-import {agentMeteredAcceptanceDigest} from '../evaluation/core-d1-agent-metered.js';
+import {agentMeteredAcceptanceDigest,createD1AgentMetered} from '../evaluation/core-d1-agent-metered.js';
 import {createD1AgentRun,agentExternalDigests,agentExternalReceiptRef} from '../evaluation/core-d1-agent-run.js';
 import {createCoreRegistry} from '../src/core/registry.js';
 const scope={userId:'u1',workspaceId:'w1',taskId:'t1'},hash='d'.repeat(64);
@@ -42,7 +42,7 @@ function fixture(t,companyCap=null){
   if(hook&&list.some(s=>/^\s*(INSERT|UPDATE|WITH requested|WITH current_proof)/.test(s.sql))){const fn=hook;hook=null;fn();}
   raw.exec('BEGIN IMMEDIATE');
   try{
-   const out=list.map(s=>({results:/\?1\b/.test(s.sql)?raw.prepare(s.sql).all(Object.fromEntries(s.args.map((v,i)=>['?'+(i+1),v]))):raw.prepare(s.sql).all(...s.args)}));
+   const out=list.map(s=>({success:true,results:/\?1\b/.test(s.sql)?raw.prepare(s.sql).all(Object.fromEntries(s.args.map((v,i)=>['?'+(i+1),v]))):raw.prepare(s.sql).all(...s.args)}));
    raw.exec('COMMIT');return out;
   }catch(e){raw.exec('ROLLBACK');throw e;}
  }};
@@ -312,4 +312,19 @@ test('installed company bridge denies cancellation without finance configuration
  assert.deepEqual(f.usage(),before);assert.equal(companyExposure(f).pending_exposure,10);assert.equal(companyReceipts(f).length,0);
  assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_budget_cancellation_releases').get().n,0);
  assert.equal((await f.service().releaseCancelled(f.auth,cancel)).status,'cancelled_reservation_released');assert.equal(companyExposure(f).pending_exposure,0);
+});
+
+test('metered Agent denies malformed or ambiguous D1 reservation snapshot before settlement',async t=>{
+ const f=fixture(t);await f.reserve();
+ const p=f.targets[0].proposal,state=f.journal.read(scope);
+ const config={rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n],verifyUsage:async()=>{throw Error('must not verify usage')}};
+ const before=f.usage();
+ const read=mutate=>createD1AgentMetered({...f.d1,async batch(list){return mutate(await f.d1.batch(list));}},config).read([scope.userId,scope.workspaceId,scope.taskId],p,f.targets[0].approvalId,state,20);
+ assert.equal((await read(x=>x)).budget.reservedMicroUsd,10);
+ for(const mutate of [()=>null,x=>x.slice(0,3),x=>[...x,x[0]],x=>x.map((r,i)=>i===0?{...r,success:false}:r),x=>x.map((r,i)=>i===1?{...r,results:[...r.results,...r.results]}:r),x=>x.map((r,i)=>i===2?{...r,results:{0:r.results[0],length:1}}:r),x=>x.map((r,i)=>i===3?{...r,results:[null]}:r)]){
+  await assert.rejects(read(mutate),/agent_metered_reservation_invalid/);
+ }
+ assert.deepEqual(f.usage(),before);
+ assert.equal(f.claims().length,1);
+ assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_budget_settlements').get().n,0);
 });

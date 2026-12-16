@@ -463,23 +463,29 @@ test('managed agent pilot reserves once against real settled credit, across agen
  for(const patch of [{BOR_OPENAI_AGENTS_ENABLED:'false'},{BOR_OPENAI_AGENTS_MAX_CENTS:'2'},{BOR_OPENAI_AGENTS_METER_PROFILE:undefined},{BOR_OPENAI_AGENTS_PILOT_OWNER_ID:'222222'},{DANA_COMMERCIAL_MODE:'disabled'}])
   assert.equal(await createManagedAgentMeter({...env,...patch},owner,'agent',id,()=>start),null);
  const meter=await createManagedAgentMeter(env,owner,'agent',id,()=>start);
- const claim={operationKey:meter.operationKey,kind:'agent',limitCents:1};
+ const claim={operationKey:meter.operationKey,kind:'agent',limitCents:1,model:'fixture-model',minimumHoldMicroUsd:10000,requestDigest:'a'.repeat(64)};
  assert.equal(await meter.claimDispatch(claim),false);
  const invoice=await s.reserve();
  assert.equal((await s.engine.accept(s.request(invoice))).providerAck,true);
  assert.equal(await meter.claimDispatch({...claim,limitCents:2}),false);
  assert.equal(await meter.claimDispatch({...claim,kind:'forge'}),false);
+ for(const patch of [{model:'wrong'},{requestDigest:undefined},{requestDigest:'bad'},{minimumHoldMicroUsd:9999}])assert.equal(await meter.claimDispatch({...claim,...patch}),false);
+ assert.equal(s.count('dana_review_meter_hold'),0);
  let calls=0;
  const transport=createManagedAgentTransport(env,{claimDispatch:meter.claimDispatch,fetchImpl:async(url,req)=>{
   calls++;
   assert.equal(req.method,'POST');
   assert.equal(s.count('dana_review_meter_hold'),1);
+  const saved=JSON.parse(s.raw.prepare('SELECT quote_json FROM dana_review_meter_hold').get().quote_json);
+  assert.equal(saved.operationKey,meter.operationKey);
+  assert.equal(saved.model,'fixture-model');
+  assert.equal(saved.requestDigest,Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(req.body))),b=>b.toString(16).padStart(2,'0')).join(''));
   return new Response('uncertain',{status:503});
  }});
  await assert.rejects(transport.start({...claim,input:'Synthetic task'}),/unconfirmed/);
  await assert.rejects(transport.start({...claim,input:'Synthetic task'}),/denied/);
  const forge=await createManagedAgentMeter(env,owner,'forge',crypto.randomUUID(),()=>start);
- assert.equal(await forge.claimDispatch({operationKey:forge.operationKey,kind:'forge',limitCents:1}),false);
+ assert.equal(await forge.claimDispatch({...claim,operationKey:forge.operationKey,kind:'forge'}),false);
  assert.equal(calls,1);
  assert.equal(s.count('dana_review_meter_outcome'),0);
  const balance=s.raw.prepare('SELECT spent_units,held_units FROM dana_review_meter_balance').get();

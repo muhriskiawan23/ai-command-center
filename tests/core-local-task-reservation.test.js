@@ -93,7 +93,8 @@ async function verifiedFinish(f,taskId='t1'){
  await completion(f.db).record(session,{...completionTarget,taskId});
 }
 const measured=b=>({...b,verified:true,inputBound:10,outputBound:10,response:{id:'fixture-provider-response',model:'fixture-luna',usage:{prompt_tokens:2,completion_tokens:1,total_tokens:3}}});
-const settlement=(db,verifyUsage=async b=>measured(b),usageSalt='synthetic-only',pricing={rateVersion:'fixture-v1',rates:[1000000n,1000000n]})=>createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId:'fixture-luna',...pricing});
+// Historical reservation fixtures have no dispatch row. Opt in explicitly in tests only.
+const settlement=(db,verifyUsage=async b=>measured(b),usageSalt='synthetic-only',pricing={rateVersion:'fixture-v1',rates:[1000000n,1000000n]},fixtureOnlyAllowMissingDispatch=true)=>createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId:'fixture-luna',...pricing,fixtureOnlyAllowMissingDispatch});
 const settleTarget={workspaceId:'w1',taskId:'t1'};
 const records=db=>db.prepare('SELECT * FROM core_task_budget_settlements').all();
 test('verified synthetic measured receipt settles existing counters once across UTC rollover and reopen',async t=>{
@@ -571,4 +572,47 @@ test('settlement rejects same-revision plan replacement during evidence read',as
   return measured(binding);
  }).settle(session,settleTarget),/settlement_binding_changed|settlement_unavailable/);
  assert.deepEqual(f.snapshot(),before);assert.deepEqual(records(f.db),[]);
+});
+
+test('dispatch-bound settlement requires exact accepted response and reserved token bounds',async t=>{
+ const f=fixture(t),intent=await recordDispatchIntent(f);
+ dispatchReceipts(f.db).recordAcceptance(session,intent.target,intent.response);
+ await completion(f.db).record(session,completionTarget);
+ const before=f.snapshot();
+ const exact=b=>({...measured(b),inputBound:evidenceConfig.inputBound,outputBound:evidenceConfig.outputBound,response:{...measured(b).response,id:intent.response.id}});
+ for(const mutate of [b=>({...exact(b),response:{...exact(b).response,id:'resp_wrong'}}),b=>({...exact(b),inputBound:8}),b=>({...exact(b),outputBound:4})]){
+  await assert.rejects(settlement(f.db,async b=>mutate(b)).settle(session,settleTarget),/dispatch_receipt_unverified/);
+  assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+ }
+ assert.equal((await settlement(f.db,async b=>exact(b)).settle(session,settleTarget)).actualMicroUsd,3);
+});
+test('dispatch-bound settlement rejects missing acceptance before invoking verifier',async t=>{
+ const f=fixture(t);await recordDispatchIntent(f);await completion(f.db).record(session,completionTarget);
+ const before=f.snapshot();let calls=0;
+ await assert.rejects(settlement(f.db,async b=>{calls++;return measured(b);}).settle(session,settleTarget),/dispatch_receipt_unverified/);
+ assert.equal(calls,0);assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+});
+test('dispatch-bound settlement rejects receipt mutation during evidence lookup',async t=>{
+ const f=fixture(t),intent=await recordDispatchIntent(f);dispatchReceipts(f.db).recordAcceptance(session,intent.target,intent.response);await completion(f.db).record(session,completionTarget);
+ const before=f.snapshot();
+ await assert.rejects(settlement(f.db,async b=>{
+  f.db.exec("UPDATE core_local_openai_dispatches SET response_id='resp_replaced'");
+  return {...measured(b),inputBound:evidenceConfig.inputBound,outputBound:evidenceConfig.outputBound,response:{...measured(b).response,id:intent.response.id}};
+ }).settle(session,settleTarget),/settlement_binding_changed/);
+ assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+});
+
+test('strict settlement rejects missing dispatch intent before verifier or debit',async t=>{
+ const f=fixture(t);await f.service().reserve(session,target);await verifiedFinish(f);
+ const before=f.snapshot();let calls=0;
+ const strict=createLocalTaskSettlement(f.db,{verifyUsage:async b=>{calls++;return measured(b);},usageSalt:'synthetic-only',modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n]});
+ await assert.rejects(strict.settle(session,settleTarget),/dispatch_receipt_unverified/);
+ assert.equal(calls,0);assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
+});
+test('strict settlement rejects accepted dispatch deleted before evidence read',async t=>{
+ const f=fixture(t),intent=await recordDispatchIntent(f);dispatchReceipts(f.db).recordAcceptance(session,intent.target,intent.response);await completion(f.db).record(session,completionTarget);
+ f.db.exec('DELETE FROM core_local_openai_dispatches');const before=f.snapshot();let calls=0;
+ const strict=createLocalTaskSettlement(f.db,{verifyUsage:async b=>{calls++;return measured(b);},usageSalt:'synthetic-only',modelId:'fixture-luna',rateVersion:'fixture-v1',rates:[1000000n,1000000n]});
+ await assert.rejects(strict.settle(session,settleTarget),/dispatch_receipt_unverified/);
+ assert.equal(calls,0);assert.deepEqual(f.snapshot(),before);assert.equal(records(f.db).length,0);
 });

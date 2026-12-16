@@ -24,3 +24,10 @@ function fixture(t,{taskId='producer',steps=[research]}={}){
 test('ordinary research metadata can be handed to Studio and Agent in the same workspace',t=>{const f=fixture(t);for(const targetTaskId of ['studio1','agent1']){const x=f.resolve({...scope,targetTaskId});assert.equal(x.targetTaskId,targetTaskId);assert.equal(x.producerReceiptRef,'receipt1');assert.ok(Object.isFrozen(x));}assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);});
 test('another owner cannot resolve ordinary artifact metadata',t=>{const f=fixture(t);assert.equal(f.resolve({userId:'u2',workspaceId:'w2',targetTaskId:'other1'}),null);});
 for(const [label,options] of [['disguised Forge producer',{steps:[{...research,action:'forge.pull_request'}]}],['mixed producer with unrelated invalid step',{steps:[research,{id:'other',capability:'chat',action:'forge.merge',dependsOn:['search']}]}],['reserved Automation task identity',{taskId:'automation:'+'b'.repeat(64)}],['reserved review action',{steps:[{...research,capability:'automations',action:'automations.review_due'}]}]])test(label+' remains readable but cannot hand off metadata',t=>{const f=fixture(t,options);assert.equal(f.journal.read(f.producer).revision,2);assert.equal(f.resolve(),null);assert.equal(f.resolve({...scope,targetTaskId:'agent1'}),null);assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_events').get().n,2);assert.equal(f.db.prepare('SELECT count(*) n FROM core_artifact_versions').get().n,1);});
+
+for(const capability of ['agent','forge'])test(capability+' managed-session journal success alone never permits artifact handoff',async t=>{
+ const f=fixture(t,{steps:[{...research,capability,action:capability+'.managed_session'}]});
+ assert.equal(f.journal.read(f.producer).status,'succeeded');
+ for(const targetTaskId of ['studio1','agent1'])assert.equal(f.resolve({...scope,targetTaskId}),null);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_artifact_versions').get().n,1);
+});

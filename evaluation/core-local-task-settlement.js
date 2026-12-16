@@ -12,8 +12,8 @@ const counter='provider:openai:backup:text:global:micro-usd';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const safe=x=>Number.isSafeInteger(x)&&x>=0;
-export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rateVersion,rates}={}){
- if(typeof verifyUsage!=='function'||typeof usageSalt!=='string'||!usageSalt||typeof modelId!=='string'||!modelId)throw Error('settlement_config_required');
+export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rateVersion,rates,fixtureOnlyAllowMissingDispatch=false}={}){
+ if(typeof fixtureOnlyAllowMissingDispatch!=='boolean'||typeof verifyUsage!=='function'||typeof usageSalt!=='string'||!usageSalt||typeof modelId!=='string'||!modelId)throw Error('settlement_config_required');
  const pricing=createTaskBudgetPricing({rateVersion,rates});
  const inputRateMicroUsdPerMillion=pricing.input,outputRateMicroUsdPerMillion=pricing.output;
  const journal=createTaskJournal(db);
@@ -40,7 +40,17 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
    if(!completion||completion.run_id!==step.runId||completion.finish_revision!==state.revision||completion.outcome!=='succeeded'||typeof completion.evidence_digest!=='string'||!/^[a-f0-9]{64}$/.test(completion.evidence_digest)||step.receiptRef!=='completion:'+completion.evidence_digest)throw Error('completion_provenance_required');
    const contextUsage=readContextUsage(db,claim);
    if(contextUsage?.required&&(!contextUsage.evidence||completion.evidence_digest!==hash(['core-completion-v1',...keys,step.id,step.runId,state.revision-1,op,binding,claim.pricing_digest,claim.model_id,'succeeded','context:'+contextUsage.evidence.evidence_digest])))throw Error('context_receipt_unverified');
-   return {claim,completion,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision,state,contextUsage};
+   // Require a durable dispatch intent by default. Only explicitly configured
+   // offline legacy fixtures may omit it; an existing intent is always checked.
+   const dispatch=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_local_openai_dispatches'").get()
+    ?db.prepare('SELECT * FROM core_local_openai_dispatches WHERE operation_key=?').get(op)??null:null;
+   if(!dispatch&&!fixtureOnlyAllowMissingDispatch)throw Error('dispatch_receipt_unverified');
+   if(dispatch&&(!/^resp_[A-Za-z0-9_-]{1,250}$/.test(dispatch.response_id??'')||
+      dispatch.run_id!==step.runId||dispatch.model_id!==claim.model_id||dispatch.binding_digest!==binding||
+      dispatch.pricing_digest!==claim.pricing_digest||!safe(dispatch.input_bound)||dispatch.input_bound<1||
+      !safe(dispatch.output_bound)||calculateProviderCostMicroUsd({inputTokens:dispatch.input_bound,outputTokens:dispatch.output_bound,inputRateMicroUsdPerMillion,outputRateMicroUsdPerMillion})>BigInt(claim.reserved_micro_usd)))
+    throw Error('dispatch_receipt_unverified');
+   return {claim,completion,runId:step.runId,receiptRef:step.receiptRef,revision:state.revision,state,contextUsage,dispatch};
   };
   const read=()=>journal.withSnapshot(scope,readState);
   const initial=read(),{claim,completion,runId,receiptRef}=initial;
@@ -51,6 +61,8 @@ export function createLocalTaskSettlement(db,{verifyUsage,usageSalt,modelId,rate
   if(!usage||usage.requestId.length>256||!safe(evidence.inputBound)||!safe(evidence.outputBound)||usage.inputTokens>evidence.inputBound||usage.outputTokens>evidence.outputBound)throw Error('usage_unverified');
   const context=initial.contextUsage;
   if(context?.required&&(usage.requestId!==context.evidence.response_id||usage.inputTokens!==context.evidence.input_tokens||usage.outputTokens!==context.evidence.output_tokens||usage.totalTokens!==context.evidence.total_tokens||evidence.inputBound!==context.inputBound||evidence.outputBound!==context.outputBound))throw Error('context_receipt_unverified');
+  const dispatch=initial.dispatch;
+  if(dispatch&&(usage.requestId!==dispatch.response_id||evidence.inputBound!==dispatch.input_bound||evidence.outputBound!==dispatch.output_bound))throw Error('dispatch_receipt_unverified');
   const actual=Number(calculateProviderCostMicroUsd({inputTokens:usage.inputTokens,outputTokens:usage.outputTokens,inputRateMicroUsdPerMillion,outputRateMicroUsdPerMillion}));
   if(!safe(actual)||actual<1||actual>claim.reserved_micro_usd)throw Error('usage_outside_reservation');
   const requestDigest=hash(['openai',usage.requestId]),evidenceDigest=hash([binding.operationKey,binding.bindingDigest,binding.rateVersion,binding.pricingDigest,runId,receiptRef,binding.completionDigest,usage,actual]);
