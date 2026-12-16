@@ -86,3 +86,36 @@ test('late acceptance after login revocation is bookkeeping only and leaves hold
  assert.equal(await recordSyntheticManagedAcceptance(f.db,a),true);
  assert.deepEqual(f.snapshot(),[1,1,1,0]);assert.equal(f.run(),false);
 });
+
+test('malformed dispatch and acceptance inputs deny without partial writes',async t=>{
+ const f=fixture(t);
+ for(const input of [null,undefined,[],false,42,'x',{}]){
+  assert.equal(claimSyntheticManagedDispatch(f.db,input),false);
+  assert.equal(await recordSyntheticManagedAcceptance(f.db,input),false);
+ }
+ for(const proposal of [{...f.args.proposal,runId:'invalid run'},{...f.args.proposal,snapshotDigest:'invalid'},{...f.args.proposal,expectedRevision:-1}]){
+  assert.equal(f.run({proposal}),false);
+ }
+ assert.deepEqual(f.snapshot(),[0,0,0,0]);
+});
+test('nested transaction denial never rolls back caller transaction',async t=>{
+ const f=fixture(t);f.db.exec('BEGIN IMMEDIATE');
+ try{
+  f.db.exec("UPDATE sessions SET expires_at=200");
+  assert.equal(f.run(),false);
+  assert.equal(await recordSyntheticManagedAcceptance(f.db,acceptanceArgs(f)),false);
+  assert.equal(f.db.prepare('SELECT expires_at FROM sessions').get().expires_at,200);
+  assert.deepEqual(f.snapshot(),[0,0,0,0]);
+ }finally{f.db.exec('ROLLBACK');}
+ assert.equal(f.db.prepare('SELECT expires_at FROM sessions').get().expires_at,100);
+ assert.equal(f.run(),true);
+});
+test('acceptance replay cannot backdate existing pin or release hold',async t=>{
+ const f=fixture(t),a=acceptanceArgs(f);assert.equal(f.run(),true);
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,a),true);
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,{...a,nowMs:3999}),false);
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,{...a,nowMs:4000}),true);
+ assert.equal(await recordSyntheticManagedAcceptance(f.db,{...a,nowMs:5000}),true);
+ assert.equal(f.db.prepare('SELECT accepted_at FROM core_agent_external_claims').get().accepted_at,4000);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
