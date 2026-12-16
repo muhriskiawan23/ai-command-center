@@ -99,3 +99,59 @@ test('initial root discovery never dispatches another turn and rejects incomplet
  const wrong=createManagedAgentTransport(env,{authorizeRead:async()=>true,fetchImpl:async()=>fixture({metadata:{bor_operation:'b'.repeat(64)}})});
  await assert.rejects(wrong.discoverInitialTurn({sessionId,operationKey}),/unconfirmed/);
 });
+
+test('managed agent atomic claim binds exact outgoing request, model and micro-USD hold',async()=>{
+ const {createHash}=await import('node:crypto');
+ let admitted=null,calls=0;
+ const transport=createManagedAgentTransport(env,{
+  claimDispatch:async claim=>{admitted=claim;return true;},
+  fetchImpl:async(url,init)=>{
+   calls++;
+   assert.equal(admitted.requestDigest,createHash('sha256').update(init.body).digest('hex'));
+   assert.deepEqual(admitted,{operationKey,kind:'agent',model:env.BOR_OPENAI_AGENTS_MODEL,limitCents:3,requestDigest:admitted.requestDigest,minimumHoldMicroUsd:30000});
+   assert.ok(Object.isFrozen(admitted));
+   return fixture();
+  }
+ });
+ await transport.start(input);assert.equal(calls,1);
+ const original=admitted.requestDigest;
+ const denied=createManagedAgentTransport(env,{
+  claimDispatch:async claim=>claim.requestDigest===original,
+  fetchImpl:async()=>{assert.fail('changed request must not dispatch');}
+ });
+ await assert.rejects(denied.start({...input,input:'Different task with the same operation key'}),/denied/);
+ await assert.rejects(denied.start({...input,kind:'forge'}),/denied/);
+ await assert.rejects(denied.start({...input,limitCents:4}),/denied/);
+ const changedModel=createManagedAgentTransport({...env,BOR_OPENAI_AGENTS_MODEL:'different-model'},{
+  claimDispatch:async claim=>claim.requestDigest===original,
+  fetchImpl:async()=>{assert.fail('changed model must not dispatch');}
+ });
+ await assert.rejects(changedModel.start(input),/denied/);
+});
+
+test('one-shot cancellation requires pinned owner and durable claim, HTTP 202 is not terminal',async()=>{
+ const q={sessionId,operationKey,turnId:'turn_root'};
+ let reads=0,posts=0,claimed=false;
+ const t=createManagedAgentTransport(env,{
+  authorizeRead:async x=>x.sessionId===sessionId&&x.operationKey===operationKey&&x.turnId===q.turnId,
+  claimCancel:async x=>{assert.deepEqual(x,q);if(claimed)return false;claimed=true;return true;},
+  fetchImpl:async(url,init)=>{
+   if(init.method==='GET'){reads++;return url.endsWith('/turns/turn_root')?Response.json({object:'agent.session.turn',session_id:sessionId,id:q.turnId,subagent_id:null,status:'in_progress'}):fixture();}
+   posts++;assert.equal(claimed,true);assert.ok(url.endsWith('/events'));assert.deepEqual(JSON.parse(init.body),{events:[{type:'agent.session.input.cancel'}]});return new Response(null,{status:202});
+  }
+ });
+ await assert.rejects(t.requestCancellation({...q,turnId:'other'}),/denied/);assert.equal(reads,0);assert.equal(posts,0);
+ assert.deepEqual(await t.requestCancellation(q),{status:'cancellation_requested',terminalConfirmed:false});
+ await assert.rejects(t.requestCancellation(q),/denied/);assert.equal(posts,1);
+});
+test('terminal root never sends cancellation; ambiguous POST never retries',async()=>{
+ const q={sessionId,operationKey,turnId:'turn_root'};
+ let posts=0,claims=0,terminal=true;
+ const t=createManagedAgentTransport(env,{authorizeRead:async()=>true,claimCancel:async()=>++claims===1,fetchImpl:async(url,init)=>{
+  if(init.method==='POST'){posts++;throw Error('fixture timeout');}
+  return url.endsWith('/turns/turn_root')?Response.json({object:'agent.session.turn',session_id:sessionId,id:q.turnId,subagent_id:null,status:terminal?'completed':'in_progress'}):fixture();
+ }});
+ assert.deepEqual(await t.requestCancellation(q),{status:'terminal_observed',turnStatus:'completed'});assert.equal(claims,0);
+ terminal=false;await assert.rejects(t.requestCancellation(q),/cancel_unconfirmed/);
+ await assert.rejects(t.requestCancellation(q),/denied/);assert.equal(posts,1);
+});
