@@ -118,7 +118,21 @@ export async function releaseCancelledD1Reservation(db, session, target, {usageS
   // accounting proof. Check the schema inside the same transaction so a missing
   // callback cannot release provider counters while leaving company funds held.
   const extra=afterRelease===null?[db.prepare("SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='company_agent_bridge_fixture') THEN 'null' ELSE 'company cancellation config required' END)")]:[db.prepare(`${snapshot} SELECT json(CASE WHEN (${proven})=?19 THEN 'null' ELSE 'cancellation proof unavailable' END)`).bind(...proofArgs,global,pool,account,digest),...afterRelease()];
-  const [, , outcome] = await db.batch([release, record, recover,...extra]);
+  // A split commercial intent is a separate unresolved financial obligation.
+  // Never release only the application reservation while commercial work may
+  // be in flight. Check schema and intent in the very same release batch.
+  const commercialSchema="type='table' AND name IN ('core_agent_commercial_intents','core_agent_commercial_hold_pins','core_agent_commercial_settlement_intents','core_agent_commercial_settlement_acks')";
+  const [installed]=await db.batch([db.prepare('SELECT name FROM sqlite_schema WHERE '+commercialSchema)]);
+  const count=installed.results.length;
+  if(count!==0&&count!==4)throw Error('commercial_cancellation_reconciliation_required');
+  const commercialFence=()=>count===0?
+    db.prepare("SELECT json(CASE WHEN NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE "+commercialSchema+") THEN 'null' ELSE 'commercial cancellation reconciliation required' END)"):
+    db.prepare("SELECT json(CASE WHEN (SELECT count(*) FROM sqlite_schema WHERE "+commercialSchema+")=4 AND NOT EXISTS(SELECT 1 FROM core_agent_commercial_intents WHERE operation_key=?) THEN 'null' ELSE 'commercial cancellation reconciliation required' END)").bind(op);
+  if(count===4){
+    const [intents]=await db.batch([db.prepare('SELECT 1 FROM core_agent_commercial_intents WHERE operation_key=?').bind(op)]);
+    if(intents.results.length)throw Error('commercial_cancellation_reconciliation_required');
+  }
+  const [, , , outcome] = await db.batch([commercialFence(),release,record,recover,...extra,commercialFence()]);
   if (outcome.results[0]?.evidence_digest !== digest) throw Error('cancellation_release_unavailable');
   return Object.freeze({taskId, revision, status: 'cancelled_reservation_released', budget: 'released', authorization: 'not_granted'});
 }
