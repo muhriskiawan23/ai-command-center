@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import {agentApprovalProposalDigest,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
+import {recordSyntheticManagedTerminal} from '../evaluation/core-managed-agent-terminal-observation.js';
 import {claimSyntheticManagedCancellation} from '../evaluation/core-managed-agent-cancel-claim.js';
 import {recordSyntheticManagedRoot} from '../evaluation/core-managed-agent-root-turn.js';
 import {recordSyntheticManagedAcceptance} from '../evaluation/core-managed-agent-acceptance.js';
@@ -12,7 +13,7 @@ import {claimSyntheticManagedDispatch,managedDispatchOperationKey} from '../eval
 function fixture(t,{funding=1000000,limit=3}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec("PRAGMA foreign_keys=ON;CREATE TABLE users(id TEXT PRIMARY KEY);INSERT INTO users VALUES('u1');CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL);");
- for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-approval.sql','core-agent-external-claims.sql','company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','core-managed-agent-dispatch-intents.sql','core-managed-agent-session-bindings.sql','core-managed-agent-root-turns.sql','core-managed-agent-cancel-claims.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
+ for(const n of ['core-workspace-schema.sql','core-task-journal.sql','core-approval.sql','core-agent-external-claims.sql','company-expense-ledger-offline.sql','company-funding-envelope-offline.sql','core-managed-agent-dispatch-intents.sql','core-managed-agent-session-bindings.sql','core-managed-agent-root-turns.sql','core-managed-agent-cancel-claims.sql','core-managed-agent-terminal-observations.sql'])db.exec(readFileSync(new URL('../evaluation/'+n,import.meta.url),'utf8'));
  db.prepare('INSERT INTO company_funding_envelope_fixture VALUES(1,?)').run(funding);
  db.exec("INSERT INTO company_credit_terms VALUES('term','order','u1','basic',0,2592000000,500000);INSERT INTO core_workspaces VALUES('w1','u1','One',1);INSERT INTO core_tasks VALUES('t1','u1','w1','request',1);");
  const token='d'.repeat(64);db.prepare("INSERT INTO sessions VALUES(?,'u1',100)").run(token);
@@ -111,4 +112,33 @@ test('cancel claim denies foreign owner, unpinned turn, revoked session and stal
  f.db.exec('UPDATE core_task_journals SET revision=5');assert.equal(f.cancel(),false);
  f.db.exec('UPDATE core_task_journals SET revision=4;DELETE FROM sessions');assert.equal(f.cancel(),false);
  assert.equal(f.count(),0);assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+
+test('terminal evidence records once and never settles or finishes the journal',async t=>{
+ const f=await cancellationFixture(t);f.request();assert.equal(f.cancel(),true);
+ const {scope,operationKey,sessionId,turnId}=f.args;
+ const a={scope,operationKey,observation:{sessionId,turnId,status:'cancelled'},nowMs:7000};
+ assert.equal(recordSyntheticManagedTerminal(f.db,a),true);
+ assert.equal(recordSyntheticManagedTerminal(f.db,{...a,nowMs:8000}),true);
+ assert.equal(recordSyntheticManagedTerminal(f.db,{...a,observation:{...a.observation,status:'completed'}}),false);
+ assert.equal(f.db.prepare('SELECT terminal_status FROM core_managed_agent_terminal_observations').get().terminal_status,'cancelled');
+ assert.equal(f.db.prepare('SELECT observed_at FROM core_managed_agent_terminal_observations').get().observed_at,7000);
+ assert.equal(f.db.prepare('SELECT revision FROM core_task_journals').get().revision,4);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+test('terminal observation rejects nonterminal status, wrong scope, mismatched root and stale time',async t=>{
+ const f=await cancellationFixture(t);
+ const {scope,operationKey,sessionId,turnId}=f.args;
+ const a={scope,operationKey,observation:{sessionId,turnId,status:'completed'},nowMs:7000};
+ for(const changes of [{scope:{...scope,userId:'u2'}},{operationKey:'f'.repeat(64)},{nowMs:4499},{observation:{...a.observation,status:'idle'}},{observation:{...a.observation,turnId:'turn_other'}},{observation:{...a.observation,sessionId:'sess_other'}}])assert.equal(recordSyntheticManagedTerminal(f.db,{...a,...changes}),false);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_managed_agent_terminal_observations').get().n,0);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
+});
+test('terminal observation insertion failure rolls back and preserves funding hold',async t=>{
+ const f=await cancellationFixture(t);const {scope,operationKey,sessionId,turnId}=f.args;
+ const a={scope,operationKey,observation:{sessionId,turnId,status:'failed'},nowMs:7000};
+ f.db.exec("CREATE TRIGGER fixture_terminal_fail BEFORE INSERT ON core_managed_agent_terminal_observations BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+ assert.equal(recordSyntheticManagedTerminal(f.db,a),false);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_managed_agent_terminal_observations').get().n,0);
+ assert.deepEqual(f.snapshot(),[1,1,1,0]);
 });
