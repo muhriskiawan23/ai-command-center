@@ -1,0 +1,42 @@
+{
+  "status": "QA_ONLY_NOT_PRODUCTION_MIGRATION",
+  "baseline": "d94ab4a0af8dd1d5ec0eec8b511e5147be865c3c",
+  "livePrerequisites": [
+    "users",
+    "core_workspaces",
+    "core_tasks",
+    "core_task_journals",
+    "core_action_approvals",
+    "daily_usage",
+    "sessions",
+    "core_task_events",
+    "core_task_outbox"
+  ],
+  "orderedSources": [
+    {
+      "path": "evaluation/core-task-budget-reservation.sql",
+      "blob": "dcc98190425c58f6051466e5338ba6d24769f1dc"
+    },
+    {
+      "path": "evaluation/core-agent-budget-bindings.sql",
+      "blob": "5707f788ad8a079c14b8374e6fc0f0ce138d9b00"
+    },
+    {
+      "path": "evaluation/core-agent-commercial-coordination.sql",
+      "blob": "6f84df5d9b1527a77ce729e59c9d8da4ad0bc546"
+    },
+    {
+      "path": "evaluation/reconciliation/core-agent-commercial-no-replace.sql",
+      "blob": "7412f97b28555f895aa9c73392fc990be5c8c81f"
+    }
+  ],
+  "scope": "Focused additive commercial coordination rehearsal, not full agent/recovery migration. No customer rows copied.",
+  "blockers": [
+    "Native D1 validation with exact overlay",
+    "Full app and ledger integration",
+    "Review all caller readback after ignored collisions and other mutable/cascade paths",
+    "Retention and operator recovery",
+    "Active deployment binding attestation",
+    "Full regression and G10"
+  ]
+}
