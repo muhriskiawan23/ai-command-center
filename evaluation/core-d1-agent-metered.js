@@ -36,13 +36,15 @@ export function createD1AgentMetered(db,config){
  return Object.freeze({async read(keys,p,approvalId,state,maxCost){
   const op=agentBudgetOperationKey(p),proposalDigest=agentApprovalProposalDigest(p);
   if(p.admissionRef!==op||!units(maxCost)||maxCost<1)throw Error('reserved_budget_adapter_required');
-  const [claims,bindings,pins,policies]=await db.batch([
+  const snapshots=await db.batch([
    db.prepare('SELECT '+claimCols.join(',')+' FROM core_task_budget_reservations WHERE '+where).bind(...keys),
    db.prepare('SELECT '+metaCols.join(',')+' FROM core_agent_budget_bindings WHERE '+where+' AND operation_key=?').bind(...keys,op),
    db.prepare('SELECT account_subject FROM core_task_budget_account_pins WHERE operation_key=?').bind(op),
    db.prepare('SELECT '+policyCols.join(',')+' FROM core_task_budget_policies WHERE '+where).bind(...keys)
   ]);
-  const c=claims.results[0],m=bindings.results[0],pin=pins.results[0],policy=policies.results[0];
+  if(!Array.isArray(snapshots)||snapshots.length!==4||snapshots.some(r=>r?.success!==true||!Array.isArray(r.results)||r.results.length!==1||!r.results[0]||typeof r.results[0]!=='object'||Array.isArray(r.results[0])))
+   throw Error('agent_metered_reservation_invalid');
+  const [c,m,pin,policy]=snapshots.map(r=>r.results[0]);
   if(!c||!m||!pin||!policy||c.operation_key!==op||c.step_id!==p.stepId||c.expected_revision!==p.expectedRevision||
      c.provider!=='openai'||c.model_id!==modelId||!units(c.reserved_micro_usd)||c.reserved_micro_usd<1||c.reserved_micro_usd>maxCost||
      m.approval_id!==approvalId||m.proposal_digest!==proposalDigest||!units(m.input_bound)||m.input_bound<1||!units(m.output_bound)||
