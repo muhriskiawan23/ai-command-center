@@ -24,3 +24,22 @@ test('enabled dedicated cron schedules exactly one checkpoint and never falls th
   assert.equal(pending.length, 1);
   await assert.rejects(pending[0], /automation_tick_unavailable/);
 });
+
+test('enabled platform cron disables automatic retries before scheduling one checkpoint', async () => {
+  const calls = [], pending = [];
+  const env = { BOR_CORE_AUTOMATIONS_ENABLED: 'true', BOR_CORE_AUTOMATION_TICK_ENABLED: 'true', get DB() { calls.push('DB'); return undefined; } };
+  const controller = { cron: AUTOMATION_REVIEW_CRON, noRetry() { calls.push('noRetry'); } };
+  assert.equal(maybeHandleAutomationScheduled(controller, env, { waitUntil(promise) { calls.push('waitUntil'); pending.push(promise); } }), true);
+  assert.equal(pending.length, 1);
+  await assert.rejects(pending[0], /automation_tick_unavailable/);
+  assert.deepEqual(calls, ['noRetry', 'DB', 'waitUntil']);
+});
+test('disabled or unrelated cron does not change platform retry policy; failed noRetry never starts D1 work', () => {
+  const ctx = { waitUntil() { assert.fail('unexpected dispatch'); } };
+  const env = { BOR_CORE_AUTOMATIONS_ENABLED: 'true', BOR_CORE_AUTOMATION_TICK_ENABLED: 'true', get DB() { assert.fail('unexpected D1 access'); } };
+  const controller = { cron: AUTOMATION_REVIEW_CRON, noRetry() { throw Error('retry_control_unavailable'); } };
+  const disabled = { BOR_CORE_AUTOMATIONS_ENABLED: 'false', BOR_CORE_AUTOMATION_TICK_ENABLED: 'true' };
+  assert.equal(maybeHandleAutomationScheduled(controller, disabled, ctx), true);
+  assert.equal(maybeHandleAutomationScheduled({ ...controller, cron: '0 * * * *' }, env, ctx), false);
+  assert.throws(() => maybeHandleAutomationScheduled(controller, env, ctx), /retry_control_unavailable/);
+});
