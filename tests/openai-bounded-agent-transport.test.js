@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createBoundedAgentTransport} from '../src/core/openai-bounded-agent-transport.js';
 const env=()=>({BOR_OPENAI_AGENTS_API_KEY:'fixture-only',BOR_OPENAI_BOUNDED_RESPONSES_PROJECT:'proj_fixture',BOR_OPENAI_BOUNDED_RESPONSES_MODEL:'fixture-model',BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true'});
-const input={input:'Analyze this fixture.',operationKey:'a'.repeat(64),pricingDigest:'b'.repeat(64),inputBound:100,outputBound:64,deadlineAt:5000};
+const input={input:'Analyze this fixture.',operationKey:'task-budget:'+'a'.repeat(64),pricingDigest:'b'.repeat(64),proposalDigest:'d'.repeat(64),receiptRef:'external:'+'e'.repeat(64),inputBound:100,outputBound:64,deadlineAt:5000};
 const json=x=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'}});
 function fixture(overrides={}){
  const e=env(),calls=[],claims=[];
@@ -55,7 +55,7 @@ test('pinned read checks ownership twice and returns measured usage only',async(
  const result=await f.adapter.inspect(pin);
  assert.deepEqual(result.usage,{inputTokens:12,outputTokens:9,totalTokens:21});
  assert.equal(result.settlementAuthorized,false);assert.equal(reads,2);assert.equal(calls,3);
- await assert.rejects(f.adapter.inspect({...pin,operationKey:'c'.repeat(64)}));assert.equal(calls,3);
+ await assert.rejects(f.adapter.inspect({...pin,operationKey:'task-budget:'+'c'.repeat(64)}));assert.equal(calls,3);
 });
 test('unowned response ID and absent read hook cannot reach provider',async()=>{
  const f=fixture();const start=await f.adapter.start(input);
