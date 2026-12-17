@@ -91,3 +91,20 @@ test('repeat fixture preserves prior evidence, rejects stale cursor and runs exa
  const env={DB:f.env.DB,QA_SCAN8_WINDOW:p.window};for(const g of planScan8DateCron(input.start,input.end))for(const slot of g.slots){f.setClock(slot);await worker.scheduled({cron:g.cron,scheduledTime:slot*1000,noRetry(){}},env);}
  assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks').get().n,6);assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_occurrences').get().n,6);assert.equal(oldRows(),before);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('observed hosted delivery offsets execute the full scheduler for second and millisecond representations',async t=>{
+ const f=fixture(t);const offsets=[22,37,37,37],counts=[];
+ for(let i=0;i<4;i++){
+  const {slot,event}=f.events[i],received=slot+offsets[i];f.setClock(received);
+  const before=f.count();await worker.scheduled({...event,scheduledTime:i%2===0?received:received*1000},f.env);
+  counts.push(f.count()-before);
+ }
+ assert.deepEqual(counts,[16,16,16,7]);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks').get().n,3);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_occurrences').get().n,3);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_events').get().n,0);
+ assert.equal(f.old(),f.history);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+ const {slot,event}=f.events[3];const before=f.count();f.setClock(slot+60);
+ await worker.scheduled({...event,scheduledTime:slot+60},f.env);assert.equal(f.count(),before);
+ f.setClock(slot+91);await worker.scheduled({...event,scheduledTime:(slot+37)*1000},f.env);assert.equal(f.count(),before);
+});

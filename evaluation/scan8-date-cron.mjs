@@ -14,7 +14,10 @@ export function planScan8DateCron(start,end){
 // Use the admitted calendar slot as the normalized scheduler timestamp.
 export function admittedScan8DateSlot(event,start,end,now){
  if(!Number.isSafeInteger(now)||now<start||now>=end||!Number.isSafeInteger(event?.scheduledTime)||event.scheduledTime<0)return null;
- const received=event.scheduledTime/1000;
+ // The QA telemetry surface represents scheduled time in seconds; Workers
+ // events normally use milliseconds. Admit either only inside the exact slot.
+ const raw=event.scheduledTime;
+ const received=raw>=1000000000000?raw/1000:raw;
  if(received>now+0.999||received<start||received>=end)return null;
  try{
   const group=planScan8DateCron(start,end).find(g=>g.cron===event.cron);
