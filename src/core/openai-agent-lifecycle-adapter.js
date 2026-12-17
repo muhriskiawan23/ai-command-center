@@ -12,6 +12,22 @@ export function createCoreOpenAIAgentAdapter(env,{action,adapterId,authorizeCoun
  const matches=r=>r?.action===action&&r.adapterId===adapterId&&[r.scope?.userId,r.scope?.workspaceId,r.scope?.taskId,r.runId].every(id)&&hex(r.proposalDigest)&&hex(r.bindingDigest)&&r.budget?.modelId===model&&hex(r.budget?.pricingDigest);
  const acceptance=(r,responseId)=>digest(['agent-metered-acceptance-v1',r.proposalDigest,r.receiptRef,'openai',model,responseId]);
  const pinFor=(r,p)=>({...p,operationKey:r.budget.operationKey,pricingDigest:r.budget.pricingDigest,proposalDigest:r.proposalDigest,receiptRef:r.receiptRef,inputBound:r.budget.inputBound,outputBound:r.budget.outputBound});
+ async function observe(r,includeOutput=false){
+  if(!matches(r)||!hex(r.acceptanceDigest))return null;
+  try{
+   const p=await readPin(r);
+   if(!p||p.projectRef!==responseProject||p.modelId!==model||p.acceptanceDigest!==r.acceptanceDigest||await acceptance(r,p.responseId)!==r.acceptanceDigest)return null;
+   const pin=pinFor(r,{project:p.projectRef,model:p.modelId,responseId:p.responseId,correlation:p.correlation,requestDigest:p.requestDigest});
+   const transport=createBoundedAgentTransport(env,{fetchImpl,clock,authorizeCount:async()=>false,claimDispatch:async()=>false,authorizeRead:async scope=>{
+    if(await authorizeRead(r,scope)!==true)return false;
+    const current=await readPin(r);
+    return !!current&&['projectRef','modelId','responseId','correlation','requestDigest','acceptanceDigest'].every(k=>current[k]===p[k]);
+   }});
+   const observed=await transport.inspect(pin,{includeOutput}),observedAt=clock();
+   if(observed.status!=='completed'||!observed.usage||!Number.isSafeInteger(observedAt))return null;
+   return {observed,observedAt};
+  }catch{return null;}
+ }
  return Object.freeze({action,adapterId,responseProject,
  async invoke(r){
   if(!matches(r)||r.idempotencyKey!==r.receiptRef||typeof r.recheckBeforeSend!=='function'||typeof r.actionBytes!=='string')denied();
@@ -24,20 +40,15 @@ export function createCoreOpenAIAgentAdapter(env,{action,adapterId,authorizeCoun
   return Object.freeze({accepted:true,receiptRef:r.receiptRef,providerRequestId:p.responseId,acceptanceDigest:await acceptance(r,p.responseId),responsePin:Object.freeze({projectRef:p.project,modelId:p.model,responseId:p.responseId,correlation:p.correlation,requestDigest:p.requestDigest})});
  },
  async verify(r){
-  if(!matches(r)||!hex(r.acceptanceDigest))return null;
-  try{
-   const p=await readPin(r);
-   if(!p||p.projectRef!==responseProject||p.modelId!==model||p.acceptanceDigest!==r.acceptanceDigest||await acceptance(r,p.responseId)!==r.acceptanceDigest)return null;
-   const pin=pinFor(r,{project:p.projectRef,model:p.modelId,responseId:p.responseId,correlation:p.correlation,requestDigest:p.requestDigest});
-   const transport=createBoundedAgentTransport(env,{fetchImpl,clock,authorizeCount:async()=>false,claimDispatch:async()=>false,authorizeRead:async scope=>{
-    if(await authorizeRead(r,scope)!==true)return false;
-    const current=await readPin(r);
-    return !!current&&['projectRef','modelId','responseId','correlation','requestDigest','acceptanceDigest'].every(k=>current[k]===p[k]);
-   }});
-   const observed=await transport.inspect(pin),observedAt=clock();
-   if(observed.status!=='completed'||!observed.usage||!Number.isSafeInteger(observedAt))return null;
-   return Object.freeze({verified:true,bindingDigest:r.bindingDigest,receiptRef:r.receiptRef,effectDigest:await digest(['bor-openai-completion-observation-v1',r.acceptanceDigest,observed.responseId,observed.usage]),observedAt});
-  }catch{return null;}
+  const proof=await observe(r);
+  if(!proof)return null;
+  const {observed,observedAt}=proof;
+  return Object.freeze({verified:true,bindingDigest:r.bindingDigest,receiptRef:r.receiptRef,effectDigest:await digest(['bor-openai-completion-observation-v1',r.acceptanceDigest,observed.responseId,observed.usage]),observedAt});
+ },
+ async readResult(r){
+  const proof=await observe(r,true);
+  if(!proof?.observed.output)return null;
+  return Object.freeze({responseId:proof.observed.responseId,output:proof.observed.output,usage:proof.observed.usage,settlementAuthorized:false});
  }
  });
 }
