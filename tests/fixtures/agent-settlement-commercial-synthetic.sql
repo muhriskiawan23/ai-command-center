@@ -1,0 +1,20 @@
+-- Local-only simplified commercial fixture. Not a canonical migration or payment proof.
+CREATE TABLE bor_commercial_identity(id INTEGER PRIMARY KEY,service TEXT,schema_version INTEGER);
+INSERT INTO bor_commercial_identity VALUES(1,'bor-dana-commercial-v1',1);
+CREATE TABLE bor_commercial_credit_lots(order_id TEXT PRIMARY KEY,user_id TEXT,starts_ms INTEGER,ends_ms INTEGER,settled_ms INTEGER);
+CREATE TABLE dana_review_grant(invoice_id TEXT PRIMARY KEY,owner_id TEXT,starts_ms INTEGER,ends_ms INTEGER,grant_units INTEGER);
+CREATE TABLE dana_review_meter_hold(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,provider TEXT,model TEXT,rate_version TEXT,modality TEXT,quote_json TEXT,max_units INTEGER,held_ms INTEGER);
+CREATE TABLE dana_review_meter_outcome(request_id TEXT PRIMARY KEY REFERENCES dana_review_meter_hold(request_id),invoice_id TEXT,owner_id TEXT,provider TEXT,receipt_id TEXT,kind TEXT,units INTEGER,final_ms INTEGER,UNIQUE(provider,receipt_id));
+CREATE TABLE dana_review_usage(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,units INTEGER,used_ms INTEGER);
+CREATE TRIGGER debit_fixture AFTER INSERT ON dana_review_meter_outcome WHEN NEW.kind='measured' BEGIN INSERT INTO dana_review_usage VALUES(NEW.request_id,NEW.invoice_id,NEW.owner_id,NEW.units,NEW.final_ms); END;
+CREATE VIEW dana_review_meter_balance AS SELECT g.invoice_id,g.owner_id,g.grant_units,COALESCE((SELECT sum(u.units) FROM dana_review_usage u WHERE u.invoice_id=g.invoice_id),0) AS spent_units,COALESCE((SELECT sum(h.max_units) FROM dana_review_meter_hold h WHERE h.invoice_id=g.invoice_id AND NOT EXISTS(SELECT 1 FROM dana_review_meter_outcome o WHERE o.request_id=h.request_id)),0) AS held_units FROM dana_review_grant g;
+CREATE TABLE dana_ledger_receipt(invoice_id TEXT,owner_id TEXT);
+CREATE TABLE dana_ledger_reversal(invoice_id TEXT);
+CREATE TABLE dana_review_hold(invoice_id TEXT);
+CREATE TABLE dana_review_invoice(invoice_id TEXT,owner_id TEXT);
+CREATE TABLE dana_review_unpaid_closure(invoice_id TEXT);
+CREATE TABLE dana_production_review_claim(invoice_id TEXT);
+CREATE TABLE dana_commercial_term_replacement(prior_invoice TEXT);
+CREATE TABLE dana_commercial_upgrade_orders(invoice_id TEXT,offer_id TEXT);
+CREATE TABLE dana_commercial_upgrade_offers(offer_id TEXT,source_term TEXT);
+CREATE TABLE dana_review_unsent_closure(invoice_id TEXT);
