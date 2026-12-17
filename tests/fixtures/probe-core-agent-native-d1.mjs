@@ -9,7 +9,8 @@ import {createNativeAgentCommercialCoordinator} from '../../evaluation/core-agen
 import {createNativeAgentCommercialSettlement} from '../../evaluation/core-agent-commercial-settlement-native.js';
 import {createCoreOpenAIUsageVerifier} from '../../src/core/openai-agent-usage.js';
 import {createNativeCommercialHoldVerifier} from '../../evaluation/core-agent-commercial-dispatch-fence.js';
-import {createCoreOpenAIAgentAdapter} from '../../src/core/openai-agent-lifecycle-adapter.js';
+import {createCommercialOpenAIAgentAdapter} from '../../src/core/agent-commercial-execution-adapter.js';
+import {createCommercialAgentHoldVerifier} from '../../src/core/agent-commercial-hold-verifier.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -96,7 +97,7 @@ async function seed(db,{metered=false,qa=false,split=false,fullCommercial=false}
  const policyDigest=hash(['core-journal-budget-plan-v1',steps]),costsJson=JSON.stringify([[stepId,20]]);
  await db.batch([
   db.prepare('INSERT INTO users VALUES(?)').bind(userId),
-  db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').bind(sessionHash,userId,at-1,at+600),
+  db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').bind(sessionHash,userId,Math.min(at,Math.floor(now/1000))-1,Math.max(at,Math.floor(now/1000))+600),
   db.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').bind(workspaceId,userId,'Synthetic',at),
   db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').bind(taskId,userId,workspaceId,'req'+i,at),
   db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').bind(...keys,JSON.stringify(steps),2),
@@ -234,23 +235,23 @@ for(const fullCommercial of [false,true])test('native local two D1 bindings ('+(
  const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
  const budget=createD1AgentBudget(db,{registry,authorize:()=>true,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound:6,outputBound:4}),clock:f.clock,budgetEnv,lunaModelId:'fixture-luna',...pricing});
  const requestId='resp_native_split_fixture';let sends=0,gets=0,correlation=null;
- const env={DB:db,BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true',BOR_OPENAI_AGENTS_API_KEY:'synthetic-only',
+ const env={DB:db,DANA_COMMERCIAL_DB:commercial,DANA_COMMERCIAL_MODE:'production-authorized-v1',BOR_CORE_AGENT_COMMERCIAL_PILOT_ENABLED:'true',DANA_PRODUCTION_MERCHANT_ID:'merchant',DANA_PRODUCTION_CLIENT_ID:'client',BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true',BOR_OPENAI_AGENTS_API_KEY:'synthetic-only',
   BOR_OPENAI_BOUNDED_RESPONSES_PROJECT:'proj_fixture',BOR_OPENAI_BOUNDED_RESPONSES_MODEL:'fixture-luna'};
  const providerResponse=()=>Response.json({object:'response',id:requestId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'Synthetic answer'}]}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});
  const ownerBound=b=>b.scope.userId===f.scope.userId&&b.scope.workspaceId===f.scope.workspaceId&&b.scope.taskId===f.scope.taskId&&b.runId===f.start.proposal.runId;
  const verifyUsage=createCoreOpenAIUsageVerifier(env,{authorize:async b=>ownerBound(b),
   attestTariff:async (b,p)=>b.rateVersion==='fixture-v1'&&b.modelId==='fixture-luna'&&p.reservedMicroUsd===10,
   fetchImpl:async(url,init)=>{gets++;assert.equal(init.method,'GET');assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);return providerResponse();}});
- const adapter=createCoreOpenAIAgentAdapter(env,{action,adapterId:'fixture-adapter',clock:f.clock,
-  authorizeCount:async b=>ownerBound(b),authorizeRead:async b=>ownerBound(b),
-  readPin:async b=>one(db,'SELECT project_ref AS projectRef,model_id AS modelId,response_id AS responseId,correlation,request_digest AS requestDigest,acceptance_digest AS acceptanceDigest FROM core_agent_response_pins WHERE '+where+' AND run_id=?',b.scope.userId,b.scope.workspaceId,b.scope.taskId,b.runId),
+ const verifyHold=fullCommercial?createCommercialAgentHoldVerifier(env,{clock:f.clock}):createNativeCommercialHoldVerifier(commercial,{rehearsal:true,clock:f.clock});
+ const adapter=createCommercialOpenAIAgentAdapter(env,{auth:f.auth,action,adapterId:'fixture-adapter',clock:f.clock,
+  tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000},authorize:async b=>ownerBound(b),verifyHold,
   fetchImpl:async(url,init)=>{
    if(init.method==='GET'){assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);return providerResponse();}
    if(url.endsWith('/input_tokens'))return Response.json({object:'response.input_tokens',input_tokens:6});
    assert.equal(url,'https://api.openai.com/v1/responses');sends++;correlation=JSON.parse(init.body).metadata.bor_dispatch_correlation;return providerResponse();
   }});
  const runtime=createD1AgentRun(db,{clock:f.clock,leaseMs:60000,registry,authorizeExternal:()=>true,
- meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',...pricing,splitCommercial:true,verifyCommercialHold:createNativeCommercialHoldVerifier(commercial,{rehearsal:true,clock:f.clock}),
+ meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',...pricing,splitCommercial:true,verifyCommercialHold:verifyHold,
  verifyUsage},
  externalAdapters:[adapter]});
  await budget.reserve(f.auth,f.start);
