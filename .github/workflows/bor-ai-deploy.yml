@@ -215,6 +215,7 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import fs from "node:fs";
+          import { isModernCompactBaseline, buildActiveProductionWranglerConfig } from "./scripts/build-active-production-config.mjs";
           import { buildPreservedTavilyReaderConfig } from "./scripts/reader-preserve-guard.mjs";
           import { prepareExaOwnerSmoke } from "./scripts/exa-owner-smoke-release.mjs";
           import { prepareExaPublicRelease } from "./scripts/exa-public-release.mjs";
@@ -238,7 +239,13 @@ jobs:
           const active=deployment?.versions?.filter(v=>v.percentage>0);
           if(active?.length!==1||active[0]?.percentage!==100||!active[0]?.version_id)throw Error("Cannot attest 100% active Worker version");
           fs.appendFileSync(process.env.GITHUB_ENV,"BOR_EXPECTED_ACTIVE_VERSION="+active[0].version_id+"\n");
-          const version=await get("/versions/"+encodeURIComponent(active[0].version_id));
+          const [version, subdomain]=await Promise.all([
+            get("/versions/"+encodeURIComponent(active[0].version_id)),
+            get("/subdomain")
+          ]);
+          if(typeof subdomain?.previews_enabled!=="boolean")throw Error("Cannot attest Worker preview URL settings");
+          const previewsEnabled=subdomain.previews_enabled;
+          fs.appendFileSync(process.env.GITHUB_ENV,"BOR_CANDIDATE_PREVIEWS_ENABLED="+String(previewsEnabled)+"\n");
           const bindings=version?.resources?.bindings;
           if(!Array.isArray(bindings))throw Error("Active Worker bindings unavailable");
           const named=bindings.filter(b=>b.name==="URL_READER_ENABLED");
@@ -267,32 +274,64 @@ jobs:
           const budgetAction=process.env.TEXT_BUDGET_ACTION;
           if(!["unchanged","increase_015","rollback_010"].includes(budgetAction))throw Error("Invalid text budget choice");
           if(budgetAction!=="unchanged"&&(!allowCombined||!preserveReader||!lunaPrimary))throw Error("Text budget change requires reviewed Luna and Reader preservation");
-          if(preserveReader&&lunaPrimary){
-            const dailyLimit=chooseTextBudget(bindings,budgetAction,{...streamContext,streamAction});
-            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_REVIEWED_TEXT_BUDGET="+dailyLimit+"\n");
-          }
-          if(!preserveReader)prepareOwnerStream(config,bindings,streamAction,streamContext);
           if (allowCombined !== (preserveReader && lunaPrimary))
             throw Error("Luna with Reader preservation requires both features and explicit combined release approval");
-          if (preserveReader) {
-            if(current!=="true" || desired!=="false") throw Error("Preservation requires an already-active Reader and reviewed OFF baseline");
-            if(process.env.ALLOW_READER_SHUTDOWN==="true")throw Error("Reader preservation and shutdown approvals are mutually exclusive");
-            if(process.env.BOR_IMAGES_ENABLED!=="false" || process.env.BOR_BILLING_SHADOW_ENABLED==="true" ||
-               process.env.RUN_TAVILY_SMOKE==="true" || process.env.APPLY_DB_MIGRATIONS==="true")
+          const allowShutdown=process.env.ALLOW_READER_SHUTDOWN==="true";
+          const modernBaseline=isModernCompactBaseline(bindings);
+          const useActiveSnapshot=modernBaseline&&
+            !allowShutdown&&
+            process.env.BOR_IMAGES_ENABLED!=="true"&&
+            process.env.BOR_BILLING_SHADOW_ENABLED!=="true"&&
+            process.env.APPLY_DB_MIGRATIONS!=="true"&&
+            streamAction==="unchanged"&&freeAction==="unchanged"&&publicAction==="unchanged"&&smokeAction==="unchanged"&&
+            (preserveReader||current==="false");
+          // Modern production bindings must never fall through to the legacy config.
+          if(modernBaseline&&!useActiveSnapshot)throw Error("Modern production release requires reviewed active-snapshot preservation; legacy fallback refused");
+          // Without version URLs, only the explicit active-snapshot path can proceed to its parity gate.
+          if(!previewsEnabled&&!useActiveSnapshot)throw Error("Candidate preview URLs unavailable for legacy release; refuse upload");
+          if (useActiveSnapshot) {
+            if(process.env.RUN_TAVILY_SMOKE==="true"&&current==="true")
               throw Error("Reader-preserving release must disable paid images, billing, migrations and Tavily smoke");
-            const {config: preserved, urlBudget}=buildPreservedTavilyReaderConfig(config,bindings);
-            const path="wrangler.reader-preserve.generated.jsonc";
-            const reviewed=prepareExaOwnerSmoke(preserved,bindings,smokeAction);
-            const rollout=prepareExaPublicRelease(reviewed,bindings,publicAction,smokeAction,process.env.EXA_PUBLIC_CONFIRMATION);
-            const quotaConfig=prepareFreeFeatureRelease(rollout.config,bindings,freeAction,publicAction,smokeAction);
-            const streamConfig=prepareOwnerStream(quotaConfig,bindings,streamAction,streamContext);
-            fs.writeFileSync(path,JSON.stringify(streamConfig,null,2)+"\n");
-            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_RELEASE_SIGNED_GUEST="+rollout.signedGuest+"\n");
-            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_UPLOAD_GUEST_SECRET="+rollout.uploadGuestSecret+"\n");
+            const built=buildActiveProductionWranglerConfig(config,{deployment,version,subdomain},{preserveReader,allowReaderShutdown:false,budgetAction});
+            const path="wrangler.active-preserve.generated.jsonc";
+            fs.writeFileSync(path,JSON.stringify(built.config,null,2)+"\n",{mode:0o600});
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_ACTIVE_SNAPSHOT_PRESERVE=true\n");
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_UPLOAD_KEEP_VARS_STRICT=true\n");
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_ACTIVE_READER_EXPECTED="+String(built.readerEnabled)+"\n");
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_RELEASE_SIGNED_GUEST="+String(built.signedGuest)+"\n");
+            fs.appendFileSync(process.env.GITHUB_ENV,"BOR_UPLOAD_GUEST_SECRET=false\n");
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_READER_DEPLOY_CONFIG="+path+"\n");
-            console.log("Preserving existing Tavily Reader with at most",urlBudget,"URLs per day; no new provider or quota expansion");
-          } else if(current==="true"&&desired==="false"&&process.env.ALLOW_READER_SHUTDOWN!=="true") {
-            throw Error("Release would disable currently active URL Reader; choose reviewed preservation or explicit shutdown");
+            if(built.reviewedTextBudget){
+              fs.appendFileSync(process.env.GITHUB_ENV,"BOR_REVIEWED_TEXT_BUDGET="+built.reviewedTextBudget+"\n");
+            }
+            console.log("Preserving complete active production snapshot:",built.bindingCount,"bindings; Reader:",built.readerEnabled,"previews:",built.previewsEnabled);
+          } else {
+            if(preserveReader&&lunaPrimary){
+              const dailyLimit=chooseTextBudget(bindings,budgetAction,{...streamContext,streamAction});
+              fs.appendFileSync(process.env.GITHUB_ENV,"BOR_REVIEWED_TEXT_BUDGET="+dailyLimit+"\n");
+            }
+            if(!preserveReader)prepareOwnerStream(config,bindings,streamAction,streamContext);
+            if (preserveReader) {
+              if(current!=="true" || desired!=="false") throw Error("Preservation requires an already-active Reader and reviewed OFF baseline");
+              if(allowShutdown)throw Error("Reader preservation and shutdown approvals are mutually exclusive");
+              if(process.env.BOR_IMAGES_ENABLED!=="false" || process.env.BOR_BILLING_SHADOW_ENABLED==="true" ||
+                 process.env.RUN_TAVILY_SMOKE==="true" || process.env.APPLY_DB_MIGRATIONS==="true")
+                throw Error("Reader-preserving release must disable paid images, billing, migrations and Tavily smoke");
+              const {config: preserved, urlBudget}=buildPreservedTavilyReaderConfig(config,bindings);
+              const path="wrangler.reader-preserve.generated.jsonc";
+              const reviewed=prepareExaOwnerSmoke(preserved,bindings,smokeAction);
+              const rollout=prepareExaPublicRelease(reviewed,bindings,publicAction,smokeAction,process.env.EXA_PUBLIC_CONFIRMATION);
+              const quotaConfig=prepareFreeFeatureRelease(rollout.config,bindings,freeAction,publicAction,smokeAction);
+              const streamConfig=prepareOwnerStream(quotaConfig,bindings,streamAction,streamContext);
+              fs.writeFileSync(path,JSON.stringify(streamConfig,null,2)+"\n");
+              fs.appendFileSync(process.env.GITHUB_ENV,"BOR_ACTIVE_READER_EXPECTED=true\n");
+              fs.appendFileSync(process.env.GITHUB_ENV,"BOR_RELEASE_SIGNED_GUEST="+rollout.signedGuest+"\n");
+              fs.appendFileSync(process.env.GITHUB_ENV,"BOR_UPLOAD_GUEST_SECRET="+rollout.uploadGuestSecret+"\n");
+              fs.appendFileSync(process.env.GITHUB_ENV,"BOR_READER_DEPLOY_CONFIG="+path+"\n");
+              console.log("Preserving existing Tavily Reader with at most",urlBudget,"URLs per day; no new provider or quota expansion");
+            } else if(current==="true"&&desired==="false"&&!allowShutdown) {
+              throw Error("Release would disable currently active URL Reader; choose reviewed preservation or explicit shutdown");
+            }
           }
           console.log("URL Reader release transition verified without logging credential values");
           NODE
@@ -328,7 +367,9 @@ jobs:
             node scripts/verify-image-schema-pending.mjs "$RUNNER_TEMP/image-release-d1-pending.txt" --expect-none
             echo "BOR_DEPLOY_CONFIG=wrangler.images.generated.jsonc" >> "$GITHUB_ENV"
           else
-            if [[ -n "${BOR_READER_DEPLOY_CONFIG:-}" ]]; then
+            if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" == "true" ]]; then
+              npx --yes wrangler@4.172.1 versions upload --config "$BOR_READER_DEPLOY_CONFIG" --strict --keep-vars --dry-run --outdir "$RUNNER_TEMP/deploy-dry-run"
+            elif [[ -n "${BOR_READER_DEPLOY_CONFIG:-}" ]]; then
               npx --yes wrangler@4 deploy --dry-run --config "$BOR_READER_DEPLOY_CONFIG"
             fi
             echo "BOR_DEPLOY_CONFIG=${BOR_READER_DEPLOY_CONFIG:-wrangler.jsonc}" >> "$GITHUB_ENV"
@@ -397,7 +438,7 @@ jobs:
         run: echo "Production D1 migrations were not applied. Review the migration list and explicitly enable apply_db_migrations on a later dispatch if needed."
 
       - name: Prepare reviewed Luna recovery settings
-        if: ${{ env.BOR_TEXT_LUNA_PRIMARY == 'true' }}
+        if: ${{ env.BOR_TEXT_LUNA_PRIMARY == 'true' && env.BOR_ACTIVE_SNAPSHOT_PRESERVE != 'true' }}
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE'
@@ -518,7 +559,13 @@ jobs:
           BOR_GUEST_SESSION_SECRET: ${{ secrets.BOR_GUEST_SESSION_SECRET }}
         run: |
           set -euo pipefail
-          wrangler() { npx --yes wrangler@4.165.0 "$@"; }
+          wrangler() {
+            if [[ "${BOR_UPLOAD_KEEP_VARS_STRICT:-false}" == "true" ]]; then
+              npx --yes wrangler@4.172.1 "$@"
+            else
+              npx --yes wrangler@4.165.0 "$@"
+            fi
+          }
           smoke_chat() {
             local -a guest_args=()
             if [[ "${BOR_RELEASE_SIGNED_GUEST:-false}" == "true" ]]; then
@@ -590,7 +637,7 @@ jobs:
           trap 'rm -rf "$release_dir"' EXIT
           upload_output="$release_dir/wrangler-output.jsonl"
           upload_args=()
-          if [[ "$BOR_TEXT_LUNA_PRIMARY" == "true" || "${BOR_UPLOAD_GUEST_SECRET:-false}" == "true" ]]; then
+          if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" ]] && [[ "$BOR_TEXT_LUNA_PRIMARY" == "true" || "${BOR_UPLOAD_GUEST_SECRET:-false}" == "true" ]]; then
             node --input-type=module - "$release_dir/worker-secrets.json" <<'NODE'
           import fs from "node:fs";
           const values={};
@@ -608,6 +655,9 @@ jobs:
           NODE
             upload_args+=(--secrets-file "$release_dir/worker-secrets.json")
           fi
+          if [[ "${BOR_UPLOAD_KEEP_VARS_STRICT:-false}" == "true" ]]; then
+            upload_args+=(--strict --keep-vars)
+          fi
           WRANGLER_OUTPUT_FILE_PATH="$upload_output" wrangler versions upload \
             --config "$BOR_DEPLOY_CONFIG" --message "github-sha:$GITHUB_SHA" "${upload_args[@]}"
           candidate="$(node --input-type=module - "$upload_output" <<'NODE'
@@ -619,10 +669,14 @@ jobs:
             throw Error("Wrangler did not return a candidate version ID");
           }
           const expectedUrl = "https://" + id.slice(0, 8) + "-ai-command-center.muhriskiawan23.workers.dev";
-          if (entry.preview_url?.replace(/\/$/, "") !== expectedUrl) {
-            throw Error("Enable Version URLs for this Worker to test the candidate before promotion");
+          if (process.env.BOR_CANDIDATE_PREVIEWS_ENABLED === "true") {
+            if (entry.preview_url?.replace(/\/$/, "") !== expectedUrl) {
+              throw Error("Enable Version URLs for this Worker to test the candidate before promotion");
+            }
+            console.log(id, expectedUrl);
+          } else {
+            console.log(id, "none");
           }
-          console.log(id, expectedUrl);
           NODE
           )"
           read -r version_id candidate_url <<< "$candidate"
@@ -633,6 +687,7 @@ jobs:
                 "${{ inputs.apply_db_migrations }}" != "true" &&
                 "${{ inputs.allow_reader_shutdown }}" != "true" ]]; then
             BOR_RELEASE_CANDIDATE_VERSION="$version_id" node --input-type=module <<'NODE'
+          import { assertActiveSnapshotRoutineParity } from "./scripts/build-active-production-config.mjs";
           import { assertExaOwnerSmokeParity } from "./scripts/exa-owner-smoke-release.mjs";
           import { assertFreeFeatureParity } from "./scripts/free-feature-release.mjs";
           import { assertOwnerStreamParity } from "./scripts/luna-owner-stream-release.mjs";
@@ -651,16 +706,21 @@ jobs:
             return json.result;
           }
           const [activeVersion,candidateVersion]=await Promise.all([getVersion(activeId),getVersion(candidateId)]);
-          const streamParity=(activeVersion,candidateVersion)=>assertOwnerStreamParity(activeVersion,candidateVersion,process.env.LUNA_OWNER_STREAM_ACTION,(a,b)=>process.env.BOR_READER_DEPLOY_CONFIG
-            ? assertFreeFeatureParity(a,b,process.env.FREE_FEATURE_QUOTAS,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
-            : assertExaOwnerSmokeParity(a,b,process.env.EXA_OWNER_SMOKE_ACTION));
-          const result=process.env.BOR_REVIEWED_TEXT_BUDGET
-            ? assertTextBudgetParity(activeVersion,candidateVersion,process.env.TEXT_BUDGET_ACTION,{
-                preserveReader:Boolean(process.env.BOR_READER_DEPLOY_CONFIG),lunaPrimary:process.env.BOR_TEXT_LUNA_PRIMARY==="true",
-                freeAction:process.env.FREE_FEATURE_QUOTAS,publicAction:process.env.EXA_PUBLIC_ROLLOUT,
-                smokeAction:process.env.EXA_OWNER_SMOKE_ACTION,streamAction:process.env.LUNA_OWNER_STREAM_ACTION
-              },streamParity)
-            : streamParity(activeVersion,candidateVersion);
+          let result;
+          if (process.env.BOR_ACTIVE_SNAPSHOT_PRESERVE === "true") {
+            result = assertActiveSnapshotRoutineParity(activeVersion, candidateVersion, { budgetAction: process.env.TEXT_BUDGET_ACTION });
+          } else {
+            const streamParity=(activeVersion,candidateVersion)=>assertOwnerStreamParity(activeVersion,candidateVersion,process.env.LUNA_OWNER_STREAM_ACTION,(a,b)=>process.env.BOR_READER_DEPLOY_CONFIG
+              ? assertFreeFeatureParity(a,b,process.env.FREE_FEATURE_QUOTAS,process.env.EXA_PUBLIC_ROLLOUT,process.env.EXA_OWNER_SMOKE_ACTION)
+              : assertExaOwnerSmokeParity(a,b,process.env.EXA_OWNER_SMOKE_ACTION));
+            result=process.env.BOR_REVIEWED_TEXT_BUDGET
+              ? assertTextBudgetParity(activeVersion,candidateVersion,process.env.TEXT_BUDGET_ACTION,{
+                  preserveReader:Boolean(process.env.BOR_READER_DEPLOY_CONFIG),lunaPrimary:process.env.BOR_TEXT_LUNA_PRIMARY==="true",
+                  freeAction:process.env.FREE_FEATURE_QUOTAS,publicAction:process.env.EXA_PUBLIC_ROLLOUT,
+                  smokeAction:process.env.EXA_OWNER_SMOKE_ACTION,streamAction:process.env.LUNA_OWNER_STREAM_ACTION
+                },streamParity)
+              : streamParity(activeVersion,candidateVersion);
+          }
           console.log("Routine release binding parity verified:",result.bindingCount,"bindings; secret names/types only");
           NODE
           fi
@@ -691,9 +751,10 @@ jobs:
               node --input-type=module -e '
                 let body=""; for await(const chunk of process.stdin)body+=chunk;
                 const data=JSON.parse(body);
-                if(data?.tools?.webReading?.enabled!==true || data?.tools?.webReading?.available!==true ||
+                const expectedEnabled=process.env.BOR_ACTIVE_READER_EXPECTED!=="false";
+                if(data?.tools?.webReading?.enabled!==expectedEnabled || data?.tools?.webReading?.available!==expectedEnabled ||
                    data?.tools?.webActions?.available!==false) {
-                  throw Error("Candidate public capabilities do not preserve bounded Reader while Web Actions remain OFF");
+                  throw Error("Candidate public capabilities do not match expected Reader state while Web Actions remain OFF");
                 }
                 if (data?.tools?.webSearch?.available!==true) {
                   throw Error("Web Search must be configured for a Reader-preserving release");
@@ -701,11 +762,15 @@ jobs:
                 console.log("Reader and Web Search capabilities verified (no Tavily smoke call)");
               '
           }
-          smoke_chat "$candidate_url" "${{ inputs.allow_luna_with_preserved_reader && 'true' || 'false' }}"
-          smoke_chat_composer "$candidate_url"
-          smoke_reader_preservation "$candidate_url"
-          if [[ "$BOR_BILLING_SHADOW_ENABLED" == "true" ]]; then
-            smoke_billing_shadow_auth_guard "$candidate_url"
+          if [[ "$candidate_url" != "none" ]]; then
+            smoke_chat "$candidate_url" "${{ inputs.allow_luna_with_preserved_reader && 'true' || 'false' }}"
+            smoke_chat_composer "$candidate_url"
+            smoke_reader_preservation "$candidate_url"
+            if [[ "$BOR_BILLING_SHADOW_ENABLED" == "true" ]]; then
+              smoke_billing_shadow_auth_guard "$candidate_url"
+            fi
+          else
+            echo "Candidate preview URLs are disabled on this Worker; pre-promote verification relied on uploaded binding parity and CI."
           fi
           # A manual Cloudflare change could race after preflight/candidate tests.
           # Never overwrite an active version that changed during our release.
@@ -724,7 +789,14 @@ jobs:
           NODE
           wrangler versions deploy "$version_id@100" --yes --config "$BOR_DEPLOY_CONFIG" \
             --message "github-sha:$GITHUB_SHA"
-          wrangler triggers deploy --config "$BOR_DEPLOY_CONFIG"
+          # Active-snapshot releases change the version only. The generated
+          # config attests version bindings, not externally managed triggers.
+          # Do not reconcile routes, domains, cron or queue consumers here.
+          if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" == "true" ]]; then
+            echo "Preserving existing production triggers; no trigger deployment requested."
+          else
+            wrangler triggers deploy --config "$BOR_DEPLOY_CONFIG"
+          fi
           smoke_chat "https://ai-command-center.muhriskiawan23.workers.dev"
           smoke_chat_composer "https://ai-command-center.muhriskiawan23.workers.dev"
           smoke_reader_preservation "https://ai-command-center.muhriskiawan23.workers.dev"
