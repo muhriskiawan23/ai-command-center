@@ -243,7 +243,8 @@ jobs:
             get("/versions/"+encodeURIComponent(active[0].version_id)),
             get("/subdomain")
           ]);
-          const previewsEnabled=subdomain?.previews_enabled===true;
+          if(typeof subdomain?.previews_enabled!=="boolean")throw Error("Cannot attest Worker preview URL settings");
+          const previewsEnabled=subdomain.previews_enabled;
           fs.appendFileSync(process.env.GITHUB_ENV,"BOR_CANDIDATE_PREVIEWS_ENABLED="+String(previewsEnabled)+"\n");
           const bindings=version?.resources?.bindings;
           if(!Array.isArray(bindings))throw Error("Active Worker bindings unavailable");
@@ -276,13 +277,18 @@ jobs:
           if (allowCombined !== (preserveReader && lunaPrimary))
             throw Error("Luna with Reader preservation requires both features and explicit combined release approval");
           const allowShutdown=process.env.ALLOW_READER_SHUTDOWN==="true";
-          const useActiveSnapshot=isModernCompactBaseline(bindings)&&
+          const modernBaseline=isModernCompactBaseline(bindings);
+          const useActiveSnapshot=modernBaseline&&
             !allowShutdown&&
             process.env.BOR_IMAGES_ENABLED!=="true"&&
             process.env.BOR_BILLING_SHADOW_ENABLED!=="true"&&
             process.env.APPLY_DB_MIGRATIONS!=="true"&&
             streamAction==="unchanged"&&freeAction==="unchanged"&&publicAction==="unchanged"&&smokeAction==="unchanged"&&
             (preserveReader||current==="false");
+          // Modern production bindings must never fall through to the legacy config.
+          if(modernBaseline&&!useActiveSnapshot)throw Error("Modern production release requires reviewed active-snapshot preservation; legacy fallback refused");
+          // Without version URLs, only the explicit active-snapshot path can proceed to its parity gate.
+          if(!previewsEnabled&&!useActiveSnapshot)throw Error("Candidate preview URLs unavailable for legacy release; refuse upload");
           if (useActiveSnapshot) {
             if(process.env.RUN_TAVILY_SMOKE==="true"&&current==="true")
               throw Error("Reader-preserving release must disable paid images, billing, migrations and Tavily smoke");
