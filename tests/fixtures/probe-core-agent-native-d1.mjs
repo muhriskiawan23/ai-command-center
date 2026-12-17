@@ -63,7 +63,9 @@ async function fresh(t,metered=false,split=false,fullCommercial=false){
   const existing=new Map(before.map(x=>[x.name,x.sql]));
   const missing=defs.filter(d=>!existing.has(d.name));
   for(const d of defs.filter(d=>existing.has(d.name)))assert.equal(norm(existing.get(d.name)),norm(d.sql),d.name);
-  assert.equal(missing.length,44);
+  // This native baseline already contains policies, observations and external claims.
+  assert.deepEqual(defs.filter(d=>existing.has(d.name)).map(d=>d.name).sort(),['core_agent_effect_observations','core_agent_external_claims','core_task_budget_policies']);
+  assert.equal(missing.length,43);
   const applied=await db.batch(missing.map(d=>db.prepare(d.sql)));
   assert.ok(applied.every(x=>x.success===true));
   const after=new Map((await db.prepare('SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL').all()).results.map(x=>[x.name,x.sql]));
