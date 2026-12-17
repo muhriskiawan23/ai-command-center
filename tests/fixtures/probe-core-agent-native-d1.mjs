@@ -247,7 +247,7 @@ for(const fullCommercial of [false,true])test('native local two D1 bindings ('+(
  const finish={...f.target,observationDigest:observed.observationDigest};
  await assert.rejects(runtime.finishVerified(f.auth,finish),/agent_commercial_ack_required/);
  const r=await one(db,'SELECT * FROM core_task_budget_reservations WHERE '+where,...f.keys),pin=await one(db,'SELECT * FROM core_agent_response_pins WHERE '+where,...f.keys),o=await one(db,'SELECT * FROM core_agent_effect_observations WHERE '+where,...f.keys);
- const settlement=createNativeAgentCommercialSettlement({app:db,commercial,rehearsal:true,fixtureId,projectRef:'proj_fixture',clock:f.clock,verifyUsage:async req=>{
+ const settlement=createNativeAgentCommercialSettlement({app:db,commercial,rehearsal:true,fixtureId,projectRef:'proj_fixture',clock:f.clock,lotSchema:fullCommercial?'commercial-v1':'review',verifyUsage:async req=>{
   const proof=await verifyUsage({scope:f.scope,runId:p.runId,proposalDigest:coordTarget.proposalDigest,receiptRef:f.target.receiptRef,operationKey:p.admissionRef,pricingDigest:r.pricing_digest,budgetBindingDigest:r.binding_digest,rateVersion:r.rate_version,modelId:r.model_id,inputBound:6,outputBound:4,acceptanceDigest:pin.acceptance_digest,observationDigest:o.observation_digest,bindingDigest:o.binding_digest});
   return proof?{...req,verified:proof.verified,final:proof.final,allIn:proof.allIn,standardTextOnly:proof.standardTextOnly,providerStatus:proof.providerStatus,response:proof.response}:null;
  }});
