@@ -2,6 +2,7 @@
 // actual customer entitlement, or task finalization. The trusted usage reader
 // is injected by the fixture, never supplied by an API caller.
 import {createHash} from 'node:crypto';
+import {nativeMeasuredPostingSql} from './term-posting.mjs';
 import {calculateProviderCostMicroUsd} from '../src/credit-metering.js';
 import {normalizeTextUsageReceipt} from '../src/provider-usage-receipt.js';
 import {agentMeteredAcceptanceDigest} from './core-d1-agent-metered.js';
@@ -16,8 +17,9 @@ async function localPair(app,commercial,fixtureId){
  return a?.fixture_id===fixtureId&&b?.fixture_id===fixtureId;
 }
 const result=status=>Object.freeze({status,dispatchAuthorized:false,commercialEntitlement:false,taskFinalized:false});
-export function createNativeAgentCommercialSettlement({app,commercial,rehearsal,fixtureId,projectRef,verifyUsage,clock=Date.now}={}){
+export function createNativeAgentCommercialSettlement({app,commercial,rehearsal,fixtureId,projectRef,verifyUsage,clock=Date.now,lotSchema='review'}={}){
  if(rehearsal!==true||app===commercial||!app?.prepare||!commercial?.prepare||!hex(fixtureId)||!/^proj_[A-Za-z0-9_-]{1,96}$/.test(projectRef??'')||typeof verifyUsage!=='function'||typeof clock!=='function')throw Error('isolated_settlement_required');
+ const postingSql=nativeMeasuredPostingSql(lotSchema);
  return Object.freeze({async settle(auth,target){
   const owner=auth?.session?.id,token=auth?.sessionHash,op=target?.operationKey;
   if(!/^\d{6,64}$/.test(owner??'')||!hex(token)||!/^task-budget:[a-f0-9]{64}$/.test(op??''))return result('review_required');
@@ -69,12 +71,7 @@ export function createNativeAgentCommercialSettlement({app,commercial,rehearsal,
     const postingAt=clock();if(!positive(postingAt)||postingAt<intent.final_ms)return result('review_required');
     // Conservative rehearsal policy: refuse new posting after term expiry or reversal.
     // Check in the same commercial transaction as the existing outcome/debit trigger.
-    try{await write(commercial,`INSERT INTO dana_review_meter_outcome
-     SELECT h.request_id,h.invoice_id,h.owner_id,h.provider,?,'measured',?,?
-     FROM dana_review_meter_hold h JOIN dana_review_grant g ON g.invoice_id=h.invoice_id AND g.owner_id=h.owner_id
-     WHERE h.request_id=? AND h.invoice_id=? AND h.owner_id=? AND h.provider=? AND h.quote_json=? AND h.max_units=? AND h.held_ms=?
-     AND g.starts_ms<=? AND g.ends_ms>? AND NOT EXISTS(SELECT 1 FROM dana_ledger_receipt r JOIN dana_ledger_reversal v ON v.invoice_id=r.invoice_id WHERE r.owner_id=h.owner_id)
-     AND NOT EXISTS(SELECT 1 FROM dana_review_meter_outcome o WHERE o.request_id=h.request_id)`,receipt,intent.actual_units,intent.final_ms,row.request_id,row.invoice_id,owner,h.provider,h.quote_json,h.max_units,h.held_ms,postingAt,postingAt);}catch{
+    try{await write(commercial,postingSql,receipt,intent.actual_units,intent.final_ms,row.request_id,row.invoice_id,owner,h.provider,h.quote_json,h.max_units,h.held_ms,postingAt);}catch{
      // A concurrent commit or ambiguous result must match the immutable intent.
     }
     outcome=await getOutcome();

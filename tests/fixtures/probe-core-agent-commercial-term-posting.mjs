@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {nativeMeasuredPostingSql} from '../../evaluation/term-posting.mjs';
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(`CREATE TABLE dana_review_grant(invoice_id TEXT PRIMARY KEY,owner_id TEXT,starts_ms INTEGER,ends_ms INTEGER);
+ CREATE TABLE dana_commercial_term_replacement(prior_invoice TEXT PRIMARY KEY,replaced_ms INTEGER);
+ CREATE TABLE dana_ledger_receipt(invoice_id TEXT PRIMARY KEY,owner_id TEXT);
+ CREATE TABLE dana_ledger_reversal(invoice_id TEXT PRIMARY KEY);
+ CREATE VIEW bor_commercial_credit_lots AS SELECT g.invoice_id AS order_id,g.owner_id AS user_id,g.starts_ms,min(g.ends_ms,COALESCE(x.replaced_ms,g.ends_ms)) AS ends_ms FROM dana_review_grant g JOIN dana_ledger_receipt r ON r.invoice_id=g.invoice_id AND r.owner_id=g.owner_id LEFT JOIN dana_commercial_term_replacement x ON x.prior_invoice=g.invoice_id;
+ CREATE TABLE dana_review_meter_hold(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,provider TEXT,quote_json TEXT,max_units INTEGER,held_ms INTEGER);
+ CREATE TABLE dana_review_meter_outcome(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,provider TEXT,receipt_id TEXT,kind TEXT,units INTEGER,final_ms INTEGER);
+ CREATE TABLE dana_review_usage(request_id TEXT PRIMARY KEY,invoice_id TEXT,owner_id TEXT,units INTEGER,used_ms INTEGER);
+ CREATE TRIGGER debit AFTER INSERT ON dana_review_meter_outcome WHEN NEW.kind='measured' BEGIN INSERT INTO dana_review_usage VALUES(NEW.request_id,NEW.invoice_id,NEW.owner_id,NEW.units,NEW.final_ms); END;
+ INSERT INTO dana_review_grant VALUES('term','owner',100,1000);
+ INSERT INTO dana_ledger_receipt VALUES('term','owner');
+ INSERT INTO dana_review_meter_hold VALUES('hold','term','owner','openai-responses','{}',10,200);`);
+ const post=({observed=250,posted=260,owner='owner',quote='{}',schema='commercial-v1'}={})=>db.prepare(nativeMeasuredPostingSql(schema)).run('receipt',3,observed,'hold','term',owner,'openai-responses',quote,10,200,posted).changes;
+ const counts=()=>['dana_review_meter_hold','dana_review_meter_outcome','dana_review_usage'].map(n=>db.prepare('SELECT count(*) n FROM '+n).get().n);
+ return {db,post,counts};
+}
+test('active effective term settles once; replay does not debit twice',t=>{const f=fixture(t);assert.equal(f.post(),1);assert.equal(f.post(),0);assert.deepEqual(f.counts(),[1,1,1]);});
+test('exact expiry blocks new posting, even when observed earlier',t=>{const f=fixture(t);assert.equal(f.post({posted:1000}),0);assert.equal(f.post({observed:1000,posted:1000}),0);assert.deepEqual(f.counts(),[1,0,0]);});
+test('replacement cutoff denies posting against old term, retains hold',t=>{const f=fixture(t);f.db.exec("INSERT INTO dana_commercial_term_replacement VALUES('term',240)");assert.equal(f.post(),0);assert.equal(f.post({observed:230,posted:240}),0);assert.deepEqual(f.counts(),[1,0,0]);});
+test('replacement before hold also denies posting',t=>{const f=fixture(t);f.db.exec("INSERT INTO dana_commercial_term_replacement VALUES('term',199)");assert.equal(f.post(),0);assert.deepEqual(f.counts(),[1,0,0]);});
+test('missing receipt cannot become entitlement',t=>{const f=fixture(t);f.db.exec('DELETE FROM dana_ledger_receipt');assert.equal(f.post(),0);assert.deepEqual(f.counts(),[1,0,0]);});
+test('reversed owner denies debit',t=>{const f=fixture(t);f.db.exec("INSERT INTO dana_ledger_reversal VALUES('term')");assert.equal(f.post(),0);assert.deepEqual(f.counts(),[1,0,0]);});
+test('wrong owner, quote, or clock ordering fail closed',t=>{const f=fixture(t);for(const options of [{owner:'other'},{quote:'changed'},{observed:199},{posted:249}])assert.equal(f.post(options),0);assert.deepEqual(f.counts(),[1,0,0]);});
+test('debit fault rolls back outcome and preserves reservation; retry charges once',t=>{const f=fixture(t);f.db.exec("CREATE TRIGGER fault BEFORE INSERT ON dana_review_usage BEGIN SELECT RAISE(ABORT,'fault'); END");assert.throws(()=>f.post(),/fault/);assert.deepEqual(f.counts(),[1,0,0]);f.db.exec('DROP TRIGGER fault');assert.equal(f.post(),1);assert.equal(f.post(),0);assert.deepEqual(f.counts(),[1,1,1]);});
+test('legacy review rehearsal remains usable; unknown schema rejected',t=>{const f=fixture(t);assert.throws(()=>nativeMeasuredPostingSql('unknown'),/unknown_commercial_lot_schema/);assert.equal(f.post({schema:'review'}),1);});

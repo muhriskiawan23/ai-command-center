@@ -5,6 +5,8 @@ on:
       - 'evaluation/core-agent-commercial-*.js'
       - 'evaluation/core-agent-commercial-*.sql'
       - 'evaluation/core-d1-agent-*.js'
+      - 'evaluation/term-posting.mjs'
+      - 'tests/fixtures/probe-core-agent-commercial-term-posting.mjs'
       - 'tests/fixtures/probe-core-agent-native-d1.mjs'
       - '.github/workflows/bor-core-responses-native.yml'
 permissions:
@@ -32,6 +34,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --check tests/fixtures/probe-core-agent-native-d1.mjs
+      - name: Effective-term settlement fixture
+        run: node --test tests/fixtures/probe-core-agent-commercial-term-posting.mjs
       - name: Install locked application dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install pinned local Wrangler
