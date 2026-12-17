@@ -13,6 +13,7 @@ import {createCommercialOpenAIAgentAdapter} from '../../src/core/agent-commercia
 import {createCommercialAgentHoldVerifier} from '../../src/core/agent-commercial-hold-verifier.js';
 import {createCommercialAgentReservationCoordinator} from '../../src/core/agent-commercial-reservation.js';
 import {createCommercialAgentSettlement} from '../../src/core/agent-commercial-settlement.js';
+import {createCommercialAgentLifecycle} from '../../src/core/agent-commercial-lifecycle.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -340,4 +341,43 @@ test('native split cancellation: late intent denied and zero-charge release reco
   assert.equal((await coordinator.reserve(f.auth,target)).status,'review_required');
   assert.equal((await one(commercial,'SELECT spent_units FROM dana_review_meter_balance')).spent_units,0);assert.equal(m.calls(),0);
  }
+});
+
+// End-to-end orchestrator against the real journal runner and canonical ledger.
+// All external requests remain mocked; no remote bindings or payment activity.
+test('native canonical commercial lifecycle: one approved command completes one metered step',async t=>{
+ const {db,commercial}=await fresh(t,true,true,true);
+ const f=await seed(db,{metered:true,split:true,fullCommercial:true}),p=f.start.proposal,action=p.action;
+ const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
+ const budget=createD1AgentBudget(db,{registry,authorize:()=>true,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound:6,outputBound:4}),clock:f.clock,budgetEnv,lunaModelId:'fixture-luna',...pricing});
+ const tariff={model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000};
+ const env={DB:db,DANA_COMMERCIAL_DB:commercial,DANA_COMMERCIAL_MODE:'production-authorized-v1',BOR_CORE_AGENT_COMMERCIAL_PILOT_ENABLED:'true',BOR_CORE_AGENT_COMMERCIAL_PILOT_OWNER_ID:f.scope.userId,DANA_PRODUCTION_MERCHANT_ID:'merchant',DANA_PRODUCTION_CLIENT_ID:'client',BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true',BOR_OPENAI_AGENTS_API_KEY:'synthetic-only',BOR_OPENAI_BOUNDED_RESPONSES_PROJECT:'proj_fixture',BOR_OPENAI_BOUNDED_RESPONSES_MODEL:'fixture-luna'};
+ const coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
+ const authorize=async(auth,target)=>auth===f.auth&&Object.keys(coordTarget).every(k=>target[k]===coordTarget[k]);
+ const ownerBound=b=>b.scope.userId===f.scope.userId&&b.scope.workspaceId===f.scope.workspaceId&&b.scope.taskId===f.scope.taskId&&b.runId===p.runId;
+ let sends=0,counts=0,gets=0,correlation=null;
+ const responseId='resp_native_lifecycle_fixture';
+ const response=()=>Response.json({object:'response',id:responseId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'Synthetic lifecycle answer'}]}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});
+ const fetchImpl=async(url,init)=>{
+  if(init.method==='GET'){gets++;assert.equal(url,'https://api.openai.com/v1/responses/'+responseId);return response();}
+  if(url.endsWith('/input_tokens')){counts++;return Response.json({object:'response.input_tokens',input_tokens:6});}
+  assert.equal(url,'https://api.openai.com/v1/responses');sends++;correlation=JSON.parse(init.body).metadata.bor_dispatch_correlation;return response();
+ };
+ const verifyHold=createCommercialAgentHoldVerifier(env,{clock:f.clock});
+ const adapter=createCommercialOpenAIAgentAdapter(env,{auth:f.auth,action,adapterId:'fixture-adapter',clock:f.clock,tariff,authorize:async b=>ownerBound(b),verifyHold,fetchImpl});
+ const verifyUsage=createCoreOpenAIUsageVerifier(env,{authorize:async b=>ownerBound(b),attestTariff:async(b,q)=>b.rateVersion==='fixture-v1'&&b.modelId==='fixture-luna'&&q.reservedMicroUsd===10,fetchImpl});
+ const runtime=createD1AgentRun(db,{clock:f.clock,leaseMs:60000,registry,authorizeExternal:()=>true,meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',...pricing,splitCommercial:true,verifyCommercialHold:verifyHold,verifyUsage},externalAdapters:[adapter]});
+ const reservation=createCommercialAgentReservationCoordinator(env,{tariff,clock:f.clock,authorize});
+ const settlement=createCommercialAgentSettlement(env,{tariff,clock:f.clock,authorize,fetchImpl});
+ const lifecycle=createCommercialAgentLifecycle(env,{budget,reservation,runtime,settlement,adapterId:'fixture-adapter',action,authorize});
+ await seedNativeSignedCommercialGrant(commercial,{owner:f.scope.userId,clock:f.clock});
+ const target={workspaceId:p.workspaceId,taskId:p.taskId,approvalId:f.start.approvalId,proposal:p,startEventId:f.start.eventId,finishEventId:f.target.eventId,targetBytes:f.target.targetBytes,actionBytes:f.target.actionBytes};
+ const completed=await lifecycle.runApproved(f.auth,target);
+ assert.deepEqual(completed,{status:'completed',stage:'finish',retryAllowed:false,taskId:p.taskId,revision:4,actualMicroUsd:3});
+ assert.equal(await f.revision(),4);assert.equal(sends,1);assert.equal(counts,1);assert.equal(gets,3);
+ assert.equal((await one(commercial,'SELECT spent_units FROM dana_review_meter_balance')).spent_units,3);
+ assert.equal((await one(commercial,'SELECT held_units FROM dana_review_meter_balance')).held_units,0);
+ assert.equal((await one(commercial,'SELECT count(*) n FROM dana_review_meter_outcome')).n,1);
+ assert.notEqual((await lifecycle.runApproved(f.auth,target)).status,'completed');
+ assert.equal(sends,1);assert.equal((await one(commercial,'SELECT spent_units FROM dana_review_meter_balance')).spent_units,3);
 });
