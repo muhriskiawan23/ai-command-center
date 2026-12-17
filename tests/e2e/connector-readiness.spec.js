@@ -32,11 +32,11 @@ test.describe("connector readiness enabled", () => {
   test.use({ harnessOptions: { extraEnv: { BOR_CORE_CONNECTORS_READ_ENABLED: "true" } } });
 
   test("shows owner-scoped read-only readiness without identity or write access", async ({ page, app, context }) => {
+    await loginAs(context, app, USER);
     const now = Math.floor(Date.now() / 1000);
     app.db.sqlite.prepare(
       "INSERT INTO github_connections(user_id,github_user_id,github_login,encrypted_access_token,access_token_expires_at,connected_at,updated_at) VALUES(?,?,?,?,?,?,?)"
     ).run(USER.id, 4242, "private-fixture-login", "private-fixture-token", now + 3600, now - 200, now - 100);
-    await loginAs(context, app, USER);
     await page.goto(app.url);
     await expect(page.locator("#prompt")).toBeVisible();
     await openPlugins(page);
