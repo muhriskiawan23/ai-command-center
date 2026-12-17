@@ -9,7 +9,9 @@ const pins=Object.freeze({
   "core-task-budget-reservation.sql": "dcc98190425c58f6051466e5338ba6d24769f1dc",
   "core-agent-budget-bindings.sql": "5707f788ad8a079c14b8374e6fc0f0ce138d9b00",
   "core-agent-response-pins.sql": "990181c959d88a417bc71cd94f5d255ebd7819eb",
-  "core-agent-commercial-coordination.sql": "6f84df5d9b1527a77ce729e59c9d8da4ad0bc546"
+  "core-agent-commercial-coordination.sql": "6f84df5d9b1527a77ce729e59c9d8da4ad0bc546",
+  "reconciliation/core-agent-commercial-no-replace.sql": "7412f97b28555f895aa9c73392fc990be5c8c81f",
+  "reconciliation/core-agent-budget-binding-no-replace.sql": "c11ef1839ab2102eeb5d054177c167c2173c7a9c"
 });
 export function planBoundedAgentSchema(parts,objects){
  const required=["users","sessions","daily_usage","core_workspaces","core_tasks","core_task_journals","core_task_events","core_task_outbox","core_action_approvals"];
