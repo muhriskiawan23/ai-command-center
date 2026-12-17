@@ -287,3 +287,11 @@ test('routine snapshot leaves trigger deployment untouched while explicit legacy
     }
   }
 });
+
+
+test('production workflow installs locked dependencies before tests and candidate bundle', () => {
+  const install = WORKFLOW.indexOf('      - name: Install locked dependencies\n        run: npm ci\n');
+  const validate = WORKFLOW.indexOf('      - name: Test and validate Worker');
+  const bundle = WORKFLOW.indexOf('      - name: Select reviewed image deployment configuration');
+  assert.ok(install >= 0 && install < validate && validate < bundle);
+});
