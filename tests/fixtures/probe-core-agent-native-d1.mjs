@@ -45,14 +45,27 @@ async function fresh(t,metered=false,split=false,fullCommercial=false){
  proxy=await getPlatformProxy({configPath,persist:false,remoteBindings:false,envFiles:[]});
  const db=proxy.env.DB;
  assert.ok(db?.prepare&&db?.batch,'native D1 unavailable');
- const schemas=await Promise.all([...common,...(metered?budgetSchemas:[])].map(f=>readFile(new URL(f,root),'utf8')));
+ const schemas=await Promise.all([...common,...(metered?(split?[budgetSchemas[0]]:budgetSchemas):[])].map(f=>readFile(new URL(f,root),'utf8')));
  const sql=unstable_splitSqlQuery(['CREATE TABLE users(id TEXT PRIMARY KEY); CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL);',...schemas].join('\n'));
  const installed=await db.batch(sql.map(s=>db.prepare(s)));
  assert.ok(installed.every(x=>x.success===true));
  if(split){
   const commercial=proxy.env.COMMERCIAL;
-  const appSql=await readFile(new URL('evaluation/core-agent-response-pins.sql',root),'utf8')+'\n'+await readFile(new URL('evaluation/core-agent-commercial-coordination.sql',root),'utf8');
-  await db.batch(unstable_splitSqlQuery(appSql).map(x=>db.prepare(x)));
+  // Use the exact reviewed additive candidate, not an older partial schema.
+  const appSql=await readFile(new URL('evaluation/reconciliation/core-agent-additive-migration-candidate.sql',root),'utf8');
+  const defs=appSql.replace(/^--.*$/gm,'').trim().split(/;\s*(?=CREATE\s|$)/i).map(s=>s.trim()).filter(Boolean).map(sql=>({name:sql.match(/^CREATE\s+(?:TABLE|INDEX|TRIGGER)\s+(?:IF NOT EXISTS\s+)?(\w+)/i)?.[1],sql}));
+  assert.equal(defs.length,46);assert.ok(defs.every(d=>d.name));
+  const norm=s=>s.replace(/\bIF NOT EXISTS\b/gi,'').replace(/\s+/g,'').replace(/;$/,'');
+  const before=(await db.prepare('SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL').all()).results;
+  const existing=new Map(before.map(x=>[x.name,x.sql]));
+  const missing=defs.filter(d=>!existing.has(d.name));
+  for(const d of defs.filter(d=>existing.has(d.name)))assert.equal(norm(existing.get(d.name)),norm(d.sql),d.name);
+  assert.equal(missing.length,44);
+  const applied=await db.batch(missing.map(d=>db.prepare(d.sql)));
+  assert.ok(applied.every(x=>x.success===true));
+  const after=new Map((await db.prepare('SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL').all()).results.map(x=>[x.name,x.sql]));
+  for(const d of defs)assert.equal(norm(after.get(d.name)),norm(d.sql),d.name);
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results,[]);
   const names=['dana-production-review-inbox','dana-production-settlement','dana-production-invoice','dana-review-commercial-ledger','dana-ledger-reversal-fence','dana-unpaid-closure','dana-review-metering'];
   const commercialSql=fullCommercial?await readFile(new URL('commercial/billing/migrations/0001_dana_commercial.sql',root),'utf8'):(await Promise.all(names.map(n=>readFile(new URL('evaluation/'+n+'.sql',root),'utf8')))).join('\n');
   await commercial.batch(unstable_splitSqlQuery(commercialSql).map(x=>commercial.prepare(x)));
