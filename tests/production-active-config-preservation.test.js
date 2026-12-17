@@ -266,3 +266,24 @@ test('preview attestation rejects absent or non-boolean metadata and builder rej
   ];
   assert.throws(() => buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true }), /Cannot attest 100% active Worker version/);
 });
+
+test('routine snapshot leaves trigger deployment untouched while explicit legacy path retains existing behavior', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const anchor = WORKFLOW.indexOf('# Active-snapshot releases change the version only.');
+  const start = WORKFLOW.indexOf('if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" == "true" ]]; then', anchor);
+  const end = WORKFLOW.indexOf('\n          fi', start);
+  assert.ok(anchor >= 0 && start > anchor && end > start);
+  const guard = WORKFLOW.slice(start, end + '\n          fi'.length);
+  const stub = 'wrangler() { printf "STUB:%s\\n" "$*"; }\n';
+  for (const preserve of ['true', 'false', '']) {
+    const env = { PATH: process.env.PATH, BOR_ACTIVE_SNAPSHOT_PRESERVE: preserve, BOR_DEPLOY_CONFIG: 'fixture.jsonc' };
+    const result = spawnSync('bash', ['-c', 'set -euo pipefail\n' + stub + guard], { encoding: 'utf8', env, timeout: 1000 });
+    assert.equal(result.status, 0, result.stderr);
+    if (preserve === 'true') {
+      assert.match(result.stdout, /Preserving existing production triggers/);
+      assert.doesNotMatch(result.stdout, /STUB:/);
+    } else {
+      assert.match(result.stdout, /STUB:triggers deploy --config fixture\.jsonc/);
+    }
+  }
+});
