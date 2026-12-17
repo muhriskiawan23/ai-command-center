@@ -38,7 +38,7 @@ export function createBoundedAgentTransport(env,{fetchImpl=fetch,authorizeCount,
   if(row?.object!=='response'||!/^resp_[A-Za-z0-9_-]{1,250}$/.test(row.id??'')||row.model!==model||row.service_tier!=='default'||!statuses.has(row.status)||row.metadata?.bor_dispatch_correlation!==correlation)fail();
   // Acceptance only, not settlement or task success.
   return Object.freeze({responseId:row.id,status:row.status,project,model,correlation,requestDigest,inputTokens:proof.input_tokens});
- },async inspect(pin){
+ },async inspect(pin,{includeOutput=false}={}){
   // Server-supplied durable owner/task pin, never an arbitrary client response ID.
   if(!enabled()||typeof authorizeRead!=='function'||!pin||pin.project!==project||pin.model!==model||
    !/^resp_[A-Za-z0-9_-]{1,250}$/.test(pin.responseId??'')||!hex(pin.correlation)||!hex(pin.requestDigest)||
@@ -53,8 +53,23 @@ export function createBoundedAgentTransport(env,{fetchImpl=fetch,authorizeCount,
    if(!int(u?.input_tokens,scope.inputBound)||!Number.isSafeInteger(u?.output_tokens)||u.output_tokens<0||u.output_tokens>scope.outputBound||u.total_tokens!==u.input_tokens+u.output_tokens)fail();
    usage=Object.freeze({inputTokens:u.input_tokens,outputTokens:u.output_tokens,totalTokens:u.total_tokens});
   }
+  let output;
+  if(includeOutput===true&&row.status==='completed'){
+   const parts=[];let size=0;
+   for(const item of row.output){
+    if(item.type==='reasoning')continue;
+    if(item.role!=='assistant'||item.status!=='completed'||!Array.isArray(item.content))fail();
+    for(const part of item.content){
+     const value=part?.type==='output_text'?part.text:part?.type==='refusal'?part.refusal:null;
+     if(typeof value!=='string'||(size+=bytes(value))>32768||parts.length>=128)fail();
+     parts.push(Object.freeze({type:part.type,text:value}));
+    }
+   }
+   if(parts.length===0)fail();
+   output=Object.freeze(parts);
+  }
   if(await authorizeRead(scope)!==true||!enabled())fail();
   // Observation only. Actual settlement and release remain with BOR Core.
-  return Object.freeze({responseId:row.id,status:row.status,usage,settlementAuthorized:false});
+  return Object.freeze({responseId:row.id,status:row.status,usage,...(output?{output}:{}),settlementAuthorized:false});
  }});
 }
