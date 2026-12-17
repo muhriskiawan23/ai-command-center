@@ -76,3 +76,18 @@ test('optimized task key encoding preserves the existing SHA-256 wire format',as
   }
  }
 });
+
+test('repeat fixture preserves prior evidence, rejects stale cursor and runs exactly three new tasks',async t=>{
+ const {planRepeatScan8Fixture}=await import('../evaluation/hosted-review-scan8-repeat-fixture.mjs');
+ const f=fixture(t);for(let i=0;i<4;i++)await f.run(i);
+ f.db.prepare(f.p.disarm.sql).run(...f.p.disarm.params);const now=f.end+60;f.setClock(now);
+ const previous=f.db.prepare('SELECT generation,cursor_json FROM core_automation_tick_state').get();
+ const input={runId:'b'.repeat(24),start:now+60,end:now+2760,oldestDue:f.db.prepare('SELECT min(next_due) due FROM core_automation_schedules').get().due,generation:previous.generation,now};
+ const prior={previousRunId:'a'.repeat(24),previousCursor:previous.cursor_json,scheduleCount:113};
+ const apply=p=>{f.db.exec('BEGIN');try{for(const {sql,params} of p.statements)f.db.prepare(sql).run(...params);f.db.exec('COMMIT');}catch(e){f.db.exec('ROLLBACK');throw e;}};
+ const oldRows=()=>JSON.stringify(f.db.prepare("SELECT * FROM core_automation_schedules WHERE user_id<>'scan8-qa-"+'b'.repeat(24)+"' ORDER BY user_id,workspace_id,schedule_id").all());
+ const before=oldRows();const stale=JSON.parse(previous.cursor_json);stale[3]='wrong';assert.throws(()=>apply(planRepeatScan8Fixture(input,{...prior,previousCursor:JSON.stringify(stale)})));assert.equal(oldRows(),before);
+ const p=planRepeatScan8Fixture(input,prior);apply(p);assert.equal(oldRows(),before);assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_schedules').get().n,137);
+ const env={DB:f.env.DB,QA_SCAN8_WINDOW:p.window};for(const g of planScan8DateCron(input.start,input.end))for(const slot of g.slots){f.setClock(slot);await worker.scheduled({cron:g.cron,scheduledTime:slot*1000,noRetry(){}},env);}
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks').get().n,6);assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_occurrences').get().n,6);assert.equal(oldRows(),before);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
