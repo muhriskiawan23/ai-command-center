@@ -21,7 +21,11 @@ export const automationScheduleListSnapshot=`SELECT s.workspace_id,s.schedule_id
  WHERE s.user_id=? ORDER BY s.workspace_id,s.schedule_id LIMIT 9`;
 export async function automationTaskKey(keys,due){
  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([...keys,due])));
- return 'automation:'+Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
+ // Fixed lowercase hex encoding; identical durable task keys, fewer temporary objects.
+ const hex='0123456789abcdef';
+ let value='automation:';
+ for(const byte of new Uint8Array(b))value+=hex[byte>>>4]+hex[byte&15];
+ return value;
 }
 export function automationJournalStatus(taskId,rev,stored,count,e1,e2){
  if(stored!==plan)return 'unverified';
