@@ -17,6 +17,10 @@ export function maybeHandleAutomationScheduled(event,env,ctx,options){
  if(event?.cron!==AUTOMATION_REVIEW_CRON)return false;
  // Claim this dedicated cron even when disabled; do not fall through to image cleanup.
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return true;
+ // The durable lease/cursor is the recovery authority; never allow platform
+ // retries to amplify the per-tick budget when the real controller supports noRetry.
+ // Local synthetic callers without a platform controller have no platform retry.
+ if(typeof event.noRetry==='function')event.noRetry();
  // The production entrypoint normalizes compact configuration first.
  // Do not accept a caller-supplied budget or a legacy direct selector.
  const budget=typeof env[COMPACT_RELEASE_BINDING]==='string'&&env[SINGLE_ATTEMPT_FLAG]==='true'?'single':'v2';

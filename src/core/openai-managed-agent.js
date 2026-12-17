@@ -56,15 +56,22 @@ async function request(fetchImpl,key,url,init) {
       limitCents:row.spend_control.limit,consumedCents:Number.isSafeInteger(row.spend_control.consumed)&&row.spend_control.consumed>=0?row.spend_control.consumed:null};
   } catch {throw fail('managed_agent_provider_unconfirmed');}
 }
-export function createManagedAgentTransport(env,{fetchImpl=fetch,claimDispatch,authorizeRead}={}) {
+export function createManagedAgentTransport(env,{fetchImpl=fetch,claimDispatch,authorizeRead,claimCancel}={}) {
   return Object.freeze({
     async start({kind,input,operationKey,limitCents}={}) {
       const c=config(env);
       const body=buildManagedAgentRequest({kind,input,operationKey,model:c.model,limitCents});
-      if(limitCents>c.limit||typeof claimDispatch!=='function'||
-         await claimDispatch({operationKey,kind,limitCents})!==true)throw fail('managed_agent_dispatch_denied');
+      if(limitCents>c.limit||typeof claimDispatch!=='function')throw fail('managed_agent_dispatch_denied');
+      // Authorize the exact bytes sent to the provider, not only a caller-supplied key.
+      // One USD cent is 10,000 micro-USD. This is a minimum hold request,
+      // not an all-in price guarantee or permission to settle a charge.
+      const serialized=JSON.stringify(body);
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(serialized));
+      const requestDigest=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+      if(await claimDispatch(Object.freeze({operationKey,kind,model:c.model,limitCents,
+        requestDigest,minimumHoldMicroUsd:limitCents*10000}))!==true)throw fail('managed_agent_dispatch_denied');
       // Never retry a POST after dispatch: ambiguity may mean a paid run already exists.
-      const row=await request(fetchImpl,c.key,endpoint,{method:'POST',body:JSON.stringify(body)});
+      const row=await request(fetchImpl,c.key,endpoint,{method:'POST',body:serialized});
       if(row.operationKey!==operationKey||row.limitCents!==limitCents)throw fail('managed_agent_provider_unconfirmed');
       return row;
     },
@@ -105,6 +112,39 @@ export function createManagedAgentTransport(env,{fetchImpl=fetch,claimDispatch,a
       }
       if(roots.length!==1)throw fail('managed_agent_provider_unconfirmed');
       return {sessionId,turnId:roots[0].id,status:roots[0].status};
+    },
+    // One-shot sessions only. The durable claim hook must fence owner, pinned
+    // root, local cancellation intent, and the absence of any continuation writer.
+    // The provider cancels the active turn, not an explicitly addressed turn ID.
+    async requestCancellation({sessionId,operationKey,turnId}={}) {
+      const c=config(env);
+      if(!validId(sessionId)||!validOperation(operationKey)||
+         typeof turnId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(turnId)||
+         typeof authorizeRead!=='function'||typeof claimCancel!=='function'||
+         await authorizeRead({sessionId,operationKey,turnId})!==true)
+        throw fail('managed_agent_cancel_denied');
+      const url=endpoint+'/'+encodeURIComponent(sessionId);
+      const current=await request(fetchImpl,c.key,url,{method:'GET'});
+      if(current.id!==sessionId||current.operationKey!==operationKey)
+        throw fail('managed_agent_provider_unconfirmed');
+      const root=await requestJson(fetchImpl,c.key,url+'/turns/'+encodeURIComponent(turnId),{method:'GET'});
+      if(root?.object!=='agent.session.turn'||root.id!==turnId||root.session_id!==sessionId||root.subagent_id!==null||
+         !['queued','in_progress','waiting','completed','failed','cancelled'].includes(root.status))
+        throw fail('managed_agent_provider_unconfirmed');
+      if(['completed','failed','cancelled'].includes(root.status))
+        return {status:'terminal_observed',turnStatus:root.status};
+      if(!['in_progress','requires_action'].includes(current.status)||
+         await claimCancel(Object.freeze({sessionId,operationKey,turnId}))!==true)
+        throw fail('managed_agent_cancel_denied');
+      // No retry on timeout or ambiguous response; retain the original hold.
+      try {
+        const res=await fetchImpl(url+'/events',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+          headers:{Authorization:'Bearer '+c.key,'OpenAI-Beta':'agents=v1','Content-Type':'application/json'},
+          body:JSON.stringify({events:[{type:'agent.session.input.cancel'}]})});
+        if(res.status!==202)throw Error('unexpected_status');
+        if(res.body)await res.body.cancel();
+      }catch{throw fail('managed_agent_cancel_unconfirmed');}
+      return {status:'cancellation_requested',terminalConfirmed:false};
     },
     // Root turn evidence is separate from session status and is never a billing receipt.
     async inspectTurn({sessionId,operationKey,turnId}={}) {

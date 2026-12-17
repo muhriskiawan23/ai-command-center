@@ -3,6 +3,11 @@ name: BOR AI production deploy
 on:
   workflow_dispatch:
     inputs:
+      inactive_candidate_only:
+        description: "Upload and attest an inactive version only; no traffic promotion, paid inference or schema changes"
+        type: boolean
+        required: true
+        default: false
       text_budget_action:
         description: "Text provider daily cap (both providers); explicit owner-approved increase or rollback"
         type: choice
@@ -118,6 +123,7 @@ jobs:
     timeout-minutes: 15
     environment: production
     env:
+      BOR_INACTIVE_CANDIDATE_ONLY: ${{ inputs.inactive_candidate_only && 'true' || 'false' }}
       TEXT_BUDGET_ACTION: ${{ inputs.text_budget_action }}
       LUNA_OWNER_STREAM_ACTION: ${{ inputs.luna_owner_stream }}
       EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
@@ -144,6 +150,18 @@ jobs:
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "::error::Production deployment must be dispatched from the main branch. Selected ref: $GITHUB_REF"
             exit 1
+          fi
+          # Inactive candidate guard: no feature, budget, schema or smoke changes.
+          if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then
+            if [[ "$TEXT_BUDGET_ACTION" != "unchanged" || "$LUNA_OWNER_STREAM_ACTION" != "unchanged" ||
+                  "$EXA_OWNER_SMOKE_ACTION" != "unchanged" || "$FREE_FEATURE_QUOTAS" != "unchanged" ||
+                  "$EXA_PUBLIC_ROLLOUT" != "unchanged" || "$BOR_IMAGES_ENABLED" != "false" ||
+                  "$IMAGE_PILOT_RELEASE_APPROVED" != "false" || "$BOR_BILLING_SHADOW_ENABLED" != "false" ||
+                  "${{ inputs.apply_db_migrations }}" != "false" || "${{ inputs.allow_reader_shutdown }}" != "false" ||
+                  "${{ inputs.run_tavily_smoke }}" != "false" ]]; then
+              echo "::error::Inactive candidate requires unchanged configuration and no paid smoke, migrations or feature activation."
+              exit 1
+            fi
           fi
           if [[ "$BOR_IMAGES_ENABLED" == "true" ]]; then
             if [[ "$IMAGE_PILOT_RELEASE_APPROVED" != "true" ||
@@ -289,6 +307,7 @@ jobs:
           if(modernBaseline&&!useActiveSnapshot)throw Error("Modern production release requires reviewed active-snapshot preservation; legacy fallback refused");
           // Without version URLs, only the explicit active-snapshot path can proceed to its parity gate.
           if(!previewsEnabled&&!useActiveSnapshot)throw Error("Candidate preview URLs unavailable for legacy release; refuse upload");
+          if(process.env.BOR_INACTIVE_CANDIDATE_ONLY==="true"&&(!useActiveSnapshot||previewsEnabled||budgetAction!=="unchanged"))throw Error("Inactive candidate requires preserved modern bindings, disabled previews and unchanged budget");
           if (useActiveSnapshot) {
             if(process.env.RUN_TAVILY_SMOKE==="true"&&current==="true")
               throw Error("Reader-preserving release must disable paid images, billing, migrations and Tavily smoke");
@@ -551,7 +570,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --yes wrangler@4 d1 execute bor-ai-chat --remote --config wrangler.jsonc --command "SELECT name FROM sqlite_master WHERE type='trigger' AND name IN ('image_reserve','image_reserve_debit','image_refund','image_grant')" --json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;const d=JSON.parse(s);if(d[0]?.results?.length!==4)throw Error("Apply reviewed image D1 migration 0012 before activation.")'
 
-      - name: Verify candidate chat before switching production traffic
+      - name: Upload and attest candidate before any production traffic change
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -762,7 +781,13 @@ jobs:
                 console.log("Reader and Web Search capabilities verified (no Tavily smoke call)");
               '
           }
-          if [[ "$candidate_url" != "none" ]]; then
+          if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then
+            if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" || "$candidate_url" != "none" ]]; then
+              echo "::error::Inactive candidate configuration or preview URL drift."
+              exit 1
+            fi
+            echo "Inactive candidate: no live chat, guest session or provider smoke requested."
+          elif [[ "$candidate_url" != "none" ]]; then
             smoke_chat "$candidate_url" "${{ inputs.allow_luna_with_preserved_reader && 'true' || 'false' }}"
             smoke_chat_composer "$candidate_url"
             smoke_reader_preservation "$candidate_url"
@@ -787,6 +812,10 @@ jobs:
             throw Error("Active Worker version changed after preflight; aborting promotion");
           console.log("Active Worker version remains unchanged since candidate preflight");
           NODE
+          if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then
+            printf 'Inactive candidate %s (source %s); active version unchanged. No runtime smoke or promotion performed.\n' "$version_id" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           wrangler versions deploy "$version_id@100" --yes --config "$BOR_DEPLOY_CONFIG" \
             --message "github-sha:$GITHUB_SHA"
           # Active-snapshot releases change the version only. The generated
@@ -807,6 +836,7 @@ jobs:
       # Read-only audit: Wrangler returns secret names/types, never secret values.
       # Keep this non-blocking so an optional search provider cannot break core releases.
       - name: Audit Brave Search Worker secret presence (names only)
+        if: ${{ !inputs.inactive_candidate_only }}
         id: brave_secret_audit
         continue-on-error: true
         env:
@@ -829,6 +859,7 @@ jobs:
 
       # Read-only audit: inspect secret names only; never print secret values.
       - name: Audit Tavily Search Worker secret presence (names only)
+        if: ${{ !inputs.inactive_candidate_only }}
         id: tavily_secret_audit
         continue-on-error: true
         env:
@@ -850,6 +881,7 @@ jobs:
           fi
 
       - name: Verify production endpoints
+        if: ${{ !inputs.inactive_candidate_only }}
         run: |
           set -euo pipefail
           BASE_URL="https://ai-command-center.muhriskiawan23.workers.dev"
@@ -868,6 +900,7 @@ jobs:
           echo "Google sign-in configuration verified."
 
       - name: Verify image feature deployment state without paid inference
+        if: ${{ !inputs.inactive_candidate_only }}
         run: |
           set -euo pipefail
           curl --fail --silent --show-error 'https://ai-command-center.muhriskiawan23.workers.dev/api/images/config' | node --input-type=module -e '
@@ -878,7 +911,7 @@ jobs:
           '
 
       - name: Optional live Tavily web and news smoke tests
-        if: ${{ inputs.run_tavily_smoke }}
+        if: ${{ inputs.run_tavily_smoke && !inputs.inactive_candidate_only }}
         env:
           TAVILY_SECRET_CONFIGURED: ${{ steps.tavily_secret_audit.outputs.configured }}
         run: |
