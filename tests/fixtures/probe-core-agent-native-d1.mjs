@@ -11,6 +11,7 @@ import {createCoreOpenAIUsageVerifier} from '../../src/core/openai-agent-usage.j
 import {createNativeCommercialHoldVerifier} from '../../evaluation/core-agent-commercial-dispatch-fence.js';
 import {createCommercialOpenAIAgentAdapter} from '../../src/core/agent-commercial-execution-adapter.js';
 import {createCommercialAgentHoldVerifier} from '../../src/core/agent-commercial-hold-verifier.js';
+import {createCommercialAgentReservationCoordinator} from '../../src/core/agent-commercial-reservation.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -235,7 +236,7 @@ for(const fullCommercial of [false,true])test('native local two D1 bindings ('+(
  const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
  const budget=createD1AgentBudget(db,{registry,authorize:()=>true,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound:6,outputBound:4}),clock:f.clock,budgetEnv,lunaModelId:'fixture-luna',...pricing});
  const requestId='resp_native_split_fixture';let sends=0,gets=0,correlation=null;
- const env={DB:db,DANA_COMMERCIAL_DB:commercial,DANA_COMMERCIAL_MODE:'production-authorized-v1',BOR_CORE_AGENT_COMMERCIAL_PILOT_ENABLED:'true',DANA_PRODUCTION_MERCHANT_ID:'merchant',DANA_PRODUCTION_CLIENT_ID:'client',BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true',BOR_OPENAI_AGENTS_API_KEY:'synthetic-only',
+ const env={DB:db,DANA_COMMERCIAL_DB:commercial,DANA_COMMERCIAL_MODE:'production-authorized-v1',BOR_CORE_AGENT_COMMERCIAL_PILOT_ENABLED:'true',BOR_CORE_AGENT_COMMERCIAL_PILOT_OWNER_ID:f.scope.userId,DANA_PRODUCTION_MERCHANT_ID:'merchant',DANA_PRODUCTION_CLIENT_ID:'client',BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true',BOR_OPENAI_AGENTS_API_KEY:'synthetic-only',
   BOR_OPENAI_BOUNDED_RESPONSES_PROJECT:'proj_fixture',BOR_OPENAI_BOUNDED_RESPONSES_MODEL:'fixture-luna'};
  const providerResponse=()=>Response.json({object:'response',id:requestId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'Synthetic answer'}]}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});
  const ownerBound=b=>b.scope.userId===f.scope.userId&&b.scope.workspaceId===f.scope.workspaceId&&b.scope.taskId===f.scope.taskId&&b.runId===f.start.proposal.runId;
@@ -257,7 +258,8 @@ for(const fullCommercial of [false,true])test('native local two D1 bindings ('+(
  await budget.reserve(f.auth,f.start);
  await assert.rejects(runtime.start(f.auth,f.start),/agent_commercial_hold_required/);
  const h=fullCommercial?await seedNativeSignedCommercialGrant(commercial,{owner:f.scope.userId,clock:f.clock}):await seedCommercial(db,commercial,f),p=f.start.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
- const coordinator=createNativeAgentCommercialCoordinator({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock,lotSchema:fullCommercial?'commercial-v1':'review',tariff:{model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000}});
+ const tariff={model:'fixture-luna',version:'fixture-v1',inputRate:1000000,outputRate:1000000};
+ const coordinator=fullCommercial?createCommercialAgentReservationCoordinator(env,{tariff,clock:f.clock,authorize:async (auth,target)=>auth===f.auth&&Object.keys(coordTarget).every(k=>target[k]===coordTarget[k])}):createNativeAgentCommercialCoordinator({app:db,commercial,rehearsal:true,fixtureId,clock:f.clock,lotSchema:'review',tariff});
  await db.prepare("CREATE TRIGGER reject_native_hold_pin BEFORE INSERT ON core_agent_commercial_hold_pins BEGIN SELECT RAISE(ABORT,'pin fault'); END").run();
  const initialHolds=await Promise.all(Array.from({length:3},()=>coordinator.reserve(f.auth,coordTarget)));
  assert.ok(initialHolds.every(r=>r.status==='review_required'));
