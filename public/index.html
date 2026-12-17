@@ -218,7 +218,10 @@
    <h3 id="connectedPluginsTitle">Connected services</h3>
    <article class="plugin-card github-plugin-card" data-plugin-card data-plugin-kind="github">
     <div class="plugin-card-heading"><span class="github-mark" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#git-branch"></use></svg></span><div><h4>GitHub</h4><p id="githubConnectionMessage">Connect GitHub to browse repositories authorized for this app. GitHub actions in chat are not available yet.</p></div><span class="github-status-dot" id="githubStatusDot" aria-hidden="true"></span></div>
-    <p class="plugin-card-meta" id="githubConnectionStatus" role="status">Checking connection</p>
+    <div class="plugin-card-status">
+     <p class="plugin-card-meta" id="githubConnectionStatus" role="status">Checking connection</p>
+     <p class="plugin-card-meta" id="githubConnectorReadiness" role="status" hidden></p>
+    </div>
     <div class="plugin-actions"><button class="plugin-action" id="githubConnect" type="button">Connect GitHub</button><button class="plugin-action secondary" id="githubDisconnect" type="button" hidden>Disconnect GitHub</button><button class="plugin-action secondary" id="openGithubRepos" type="button" hidden>Open repositories</button></div>
    </article>
   </section>

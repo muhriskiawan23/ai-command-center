@@ -38,6 +38,7 @@ test("plugin capability status reports only configured and real actions", () => 
   assert.equal(result.tools.github.available, true);
   assert.equal(result.tools.github.inChatActions, false);
   assert.equal(result.tools.github.writes, false);
+  assert.equal(result.tools.github.connectorReadiness, false);
   assert.doesNotMatch(JSON.stringify(result), /search-key|image-key|secret|callback/);
 });
 
@@ -50,6 +51,16 @@ test("plugin capability status fails closed when providers and paid image setup 
   assert.equal(result.tools.fileAnalysis.imageVision, false);
   assert.equal(result.tools.imageGeneration.available, false);
   assert.equal(result.tools.github.available, false);
+  assert.equal(result.tools.github.connectorReadiness, false);
+});
+
+test("connector readiness capability is opt-in and exposes no connection data", () => {
+  const off = pluginCapabilities({ BOR_CORE_CONNECTORS_READ_ENABLED: "false" });
+  const on = pluginCapabilities({ BOR_CORE_CONNECTORS_READ_ENABLED: "true" });
+  assert.equal(off.tools.github.connectorReadiness, false);
+  assert.equal(on.tools.github.connectorReadiness, true);
+  assert.equal(on.tools.github.writes, false);
+  assert.doesNotMatch(JSON.stringify(on), /github_login|access_token|encrypted/i);
 });
 
 test("public capabilities endpoint exposes safe feature flags without exposing credentials", async (t) => {
@@ -65,7 +76,12 @@ test("public capabilities endpoint exposes safe feature flags without exposing c
   assert.equal(payload.tools.fileAnalysis.available, true);
   assert.equal(payload.tools.imageGeneration.available, false);
   assert.equal(payload.tools.emailDrafts.sendsEmail, false);
+  assert.equal(payload.tools.github.connectorReadiness, false);
   assert.doesNotMatch(JSON.stringify(payload), /test-search-secret/);
+  app.env.BOR_CORE_CONNECTORS_READ_ENABLED = "true";
+  const enabled = await fetch(app.url + "/api/plugins/capabilities");
+  assert.equal(enabled.status, 200);
+  assert.equal((await enabled.json()).tools.github.connectorReadiness, true);
   const method = await fetch(app.url + "/api/plugins/capabilities", { method: "POST" });
   assert.equal(method.status, 405);
   assert.equal(method.headers.get("allow"), "GET");

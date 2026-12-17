@@ -119,10 +119,22 @@ test("Plugins catalog describes current capabilities truthfully and reflects liv
   assert.match(page, /Email draft builder/);
   assert.match(page, /does not connect to an email account or send messages/);
   assert.match(page, /GitHub actions in chat are not available yet/);
+  assert.match(page, /id="githubConnectorReadiness"/);
   assert.match(appJs, /api\("\/api\/plugins\/capabilities"\)/);
+  assert.match(appJs, /api\/core\/connectors/);
+  assert.match(appJs, /function parseConnectorReadiness\(data\)/);
   assert.match(appJs, /imageButton\.disabled=!imagesAvailable/);
   assert.match(appJs, /BORLocale\?\.translate/);
   assert.match(page, /i18n-plugins\.js/);
+  const pluginStrings = readFileSync(new URL("../public/i18n-plugins.js", import.meta.url), "utf8");
+  const mockWindow = { BORUI_EXTRA: [] };
+  new Function("window", pluginStrings)(mockWindow);
+  assert.ok(mockWindow.BORUI_EXTRA.length > 0);
+  for (const row of mockWindow.BORUI_EXTRA) {
+    assert.ok(Array.isArray(row) && row.length === 10 && row.every((cell) => typeof cell === "string" && cell.length > 0));
+  }
+  assert.ok(mockWindow.BORUI_EXTRA.some((row) => row[0] === "Kesiapan konektor (hanya baca)" && row[1] === "Connector readiness (read-only)"));
+  assert.ok(mockWindow.BORUI_EXTRA.some((row) => row[0].startsWith("GitHub terhubung.") && row[1].startsWith("GitHub is connected.")));
 });
 
 test("optional email draft controls do not break the workspace when unavailable", () => {
