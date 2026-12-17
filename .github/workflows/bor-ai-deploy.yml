@@ -355,6 +355,9 @@ jobs:
           console.log("URL Reader release transition verified without logging credential values");
           NODE
 
+      - name: Install locked dependencies
+        run: npm ci
+
       - name: Test and validate Worker
         run: |
           npm test
