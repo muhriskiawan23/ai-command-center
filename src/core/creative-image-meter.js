@@ -22,10 +22,7 @@ export async function commercialImageCreditAvailable(env, owner, units, now = Da
   return Boolean(await db.prepare('SELECT l.order_id '+eligibleLots+' LIMIT 1').bind(owner,now,units).first());
 }
 
-export function measuredImageCost(usage) {
-  const { text_tokens, image_tokens } = usage.input_tokens_details;
-  return Number(5n*BigInt(text_tokens)+8n*BigInt(image_tokens)+30n*BigInt(usage.output_tokens));
-}
+export { measuredImageCost } from './creative-usage-cost.js';
 
 export async function getCommercialImageMeter(env, row) {
   const { db } = await getDanaCommercialAccountContext(env);
