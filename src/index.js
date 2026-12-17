@@ -1988,6 +1988,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     if (url.pathname === "/api/core/workspace/memory") return handleChatWorkspaceMemory(request, env, {getSession,readJsonRequest,sameOrigin});
     if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
     if (url.pathname === "/api/core/tasks/detail") return handleCoreTaskDetail(request, env, { getSession });
+    if (url.pathname === "/api/core/tasks/agent-dispatch-status") {
+      if (env.BOR_CORE_RECOVERY_PILOT_ENABLED !== "true" || env.BOR_CORE_OPENAI_RECOVERY_READ_ENABLED !== "true" || url.origin !== "https://v3-staging.getborai.com") return json({ error: "Endpoint belum tersedia." }, 404);
+      const { handleAgentDispatchStatus } = await import("./core/agent-dispatch-status-route.js");
+      return handleAgentDispatchStatus(request, env);
+    }
     if (url.pathname === "/api/core/tasks/recovery-pilot") {
       if (env.BOR_CORE_RECOVERY_PILOT_ENABLED !== "true" || env.BOR_CORE_OPENAI_RECOVERY_READ_ENABLED !== "true") return json({ error: "Endpoint belum tersedia." }, 404);
       const { handleCoreRecoveryPilot } = await import("./core/task-recovery-pilot-route.js");
