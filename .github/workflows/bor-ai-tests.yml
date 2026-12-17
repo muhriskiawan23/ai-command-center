@@ -44,6 +44,11 @@ jobs:
       - name: Build Worker preview (no deployment)
         run: npm run preview
 
+      - name: Dry-run active 62-binding production config preservation (no credentials, no deployment)
+        env:
+          BOR_ACTIVE_PRESERVE_DRY_RUN: '1'
+        run: node --test --test-name-pattern='Wrangler bundles generated active 62-binding config' tests/production-active-config-preservation.test.js
+
       - name: Build isolated DANA sandbox preview (no deployment)
         run: npx --yes wrangler@4 deploy --dry-run --config wrangler.dana-sandbox.jsonc
 
