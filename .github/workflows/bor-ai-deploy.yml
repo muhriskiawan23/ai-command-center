@@ -789,7 +789,14 @@ jobs:
           NODE
           wrangler versions deploy "$version_id@100" --yes --config "$BOR_DEPLOY_CONFIG" \
             --message "github-sha:$GITHUB_SHA"
-          wrangler triggers deploy --config "$BOR_DEPLOY_CONFIG"
+          # Active-snapshot releases change the version only. The generated
+          # config attests version bindings, not externally managed triggers.
+          # Do not reconcile routes, domains, cron or queue consumers here.
+          if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" == "true" ]]; then
+            echo "Preserving existing production triggers; no trigger deployment requested."
+          else
+            wrangler triggers deploy --config "$BOR_DEPLOY_CONFIG"
+          fi
           smoke_chat "https://ai-command-center.muhriskiawan23.workers.dev"
           smoke_chat_composer "https://ai-command-center.muhriskiawan23.workers.dev"
           smoke_reader_preservation "https://ai-command-center.muhriskiawan23.workers.dev"
