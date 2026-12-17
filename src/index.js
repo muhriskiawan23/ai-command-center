@@ -1993,6 +1993,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const { handleCoreRecoveryPilot } = await import("./core/task-recovery-pilot-route.js");
       return handleCoreRecoveryPilot(request, env);
     }
+    if (url.pathname === "/api/core/agents/result") {
+      if (env.BOR_CORE_AGENT_RESULT_PILOT_ENABLED !== "true") return json({ error: "Endpoint belum tersedia." }, 404);
+      const { handleCoreAgentResult } = await import("./core/agent-result-route.js");
+      return handleCoreAgentResult(request, env);
+    }
     if (url.pathname === "/api/core/agents/dispatch-status") {
       if (env.BOR_CORE_AGENT_STATUS_PILOT_ENABLED !== "true") return json({ error: "Endpoint belum tersedia." }, 404);
       const { handleCoreAgentDispatchStatus } = await import("./core/agent-dispatch-status-route.js");
