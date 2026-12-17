@@ -54,3 +54,21 @@ test('inactive branch skips candidate chat and exits before any traffic promotio
   assert.ok(step.startsWith('        if: $'+'{{ !inputs.inactive_candidate_only }}'));
  }
 });
+
+test('API-origin upload relaxes strict only on an explicitly inactive preserved snapshot',()=>{
+ const gate=slice('          # An API-origin Worker triggers Wrangler', '          WRANGLER_OUTPUT_FILE_PATH=');
+ const script='set -euo pipefail\nupload_args=()\nnode(){ cat >/dev/null; return "${MOCK_PREFLIGHT_STATUS:-0}"; }\n'+gate+'\nprintf "ARG:%s\\n" "${upload_args[@]}"';
+ const env={PATH:process.env.PATH,BOR_INACTIVE_CANDIDATE_ONLY:'true',BOR_ACTIVE_SNAPSHOT_PRESERVE:'true',BOR_UPLOAD_KEEP_VARS_STRICT:'true',BOR_CANDIDATE_PREVIEWS_ENABLED:'false',BOR_DEPLOY_CONFIG:'wrangler.active-preserve.generated.jsonc',TEXT_BUDGET_ACTION:'unchanged'};
+ const exec=(overrides={})=>spawnSync('bash',['-c',script],{encoding:'utf8',env:{...env,...overrides}});
+ const ok=exec();
+ assert.equal(ok.status,0,ok.stderr);
+ assert.match(ok.stdout,/ARG:--keep-vars/);
+ assert.doesNotMatch(ok.stdout,/ARG:--strict/);
+ for(const v of [{BOR_ACTIVE_SNAPSHOT_PRESERVE:'false'},{BOR_UPLOAD_KEEP_VARS_STRICT:'false'},{BOR_CANDIDATE_PREVIEWS_ENABLED:'true'},{BOR_DEPLOY_CONFIG:'wrangler.jsonc'},{TEXT_BUDGET_ACTION:'increase_015'},{MOCK_PREFLIGHT_STATUS:'1'}]){
+  assert.notEqual(exec(v).status,0,JSON.stringify(v));
+  assert.doesNotMatch(exec(v).stdout,/ARG:--keep-vars/);
+ }
+ const normal=exec({BOR_INACTIVE_CANDIDATE_ONLY:'false'});
+ assert.equal(normal.status,0,normal.stderr);
+ assert.match(normal.stdout,/ARG:--strict\nARG:--keep-vars/);
+});
