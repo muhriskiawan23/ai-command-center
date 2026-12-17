@@ -10,7 +10,13 @@ export default {
  async fetch(){return new Response(null,{status:404});},
  async scheduled(controller,env){
   if(controller.cron!==AUTOMATION_REVIEW_CRON||typeof controller.noRetry!=='function')return;
-  controller.noRetry();
+  // Share one invocation-local retry guard with the nested app entrypoint.
+  // Disable platform retries before any QA database work, even on rejected probes.
+  let retryDisabled=false;
+  const event={cron:controller.cron,scheduledTime:controller.scheduledTime,noRetry(){
+   if(!retryDisabled){controller.noRetry();retryDisabled=true;}
+  }};
+  event.noRetry();
   if(Object.keys(env).sort().join(',')!=='DB,QA_RUN_ID'||!/^qa-v2-[a-f0-9]{24}$/.test(env.QA_RUN_ID))return;
   const db=env.DB,run=env.QA_RUN_ID;
   // One atomic, fail-closed claim includes the original scope, lease and
@@ -36,7 +42,7 @@ export default {
   try{
    let pending;
    // Native D1 binding, unmodified compact v2 app scheduled entrypoint.
-   await app.scheduled(controller,{DB:db,BOR_FREE_QUOTA_PROFILE:'free-quota-v1',BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_RELEASE_CONFIG:profile},{waitUntil(p){if(pending)throw Error('unexpected_dispatch');pending=p;}});
+   await app.scheduled(event,{DB:db,BOR_FREE_QUOTA_PROFILE:'free-quota-v1',BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_RELEASE_CONFIG:profile},{waitUntil(p){if(pending)throw Error('unexpected_dispatch');pending=p;}});
    const r=await pending;
    if(r?.status!=='completed'||r.scanned!==32||r.created!==3||r.blocked!==29||r.replayed!==0||r.unconfirmed!==0)throw Error('lean_tick_invalid');
    const receipt=JSON.stringify({run,scanned:32,created:3,blocked:29,externalDispatch:false,probe:'lean'});

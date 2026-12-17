@@ -1,3 +1,4 @@
+import { measuredVoiceCost } from './creative-usage-cost.js';
 import { getDanaCommercialAccountContext } from '../dana-commercial-notify-runtime.js';
 import { VOICE_POLICY } from '../voice-admission.mjs';
 import { sha256Hex } from '../http.js';
@@ -24,18 +25,7 @@ export function voiceFeatures(env) {
   };
 }
 
-export function measuredVoiceCost(kind, usage) {
-  if (kind === 'speech') {
-    const { text_tokens: input, cached_tokens: cached } = usage.input_token_details;
-    const { audio_tokens: audio, text_tokens: text } = usage.output_token_details;
-    // Costs below are tenths or hundredths of a micro-USD per token.
-    return Number((60n * BigInt(input - cached) + 6n * BigInt(cached) +
-      2000n * BigInt(audio) + 240n * BigInt(text) + 99n) / 100n);
-  }
-  // GPT-Transcribe is billed by duration. A token-only receipt can't be priced.
-  if (usage?.type !== 'duration') return null;
-  return Math.ceil(usage.seconds * 75);
-}
+export { measuredVoiceCost } from './creative-usage-cost.js';
 
 export async function createVoiceMeter(env, ownerId, kind, requestId, clock = Date.now) {
   if (!Object.hasOwn(models,kind) || !voiceFeatures(env)[kind] || typeof ownerId !== 'string' || !ownerIdPattern.test(ownerId) ||

@@ -9,7 +9,10 @@ export default {
   if(event?.cron!==REVIEW_SCHEDULER_CRON||typeof event.noRetry!=='function')return;
   event.noRetry();
   // Closed binding surface, exact versioned enable latch; never inherit app secrets.
-  if(Object.keys(env).sort().join(',')!=='BOR_REVIEW_SCHEDULER_PROFILE,DB'||env.BOR_REVIEW_SCHEDULER_PROFILE!=='review-single-v1')return;
-  ctx.waitUntil(runD1AutomationCheckpoint({DB:env.DB,BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_AUTOMATION_TICK_ENABLED:'true'},{budget:'single'}));
+  if(Object.keys(env).sort().join(',')!=='BOR_REVIEW_SCHEDULER_PROFILE,DB')return;
+  const profile=env.BOR_REVIEW_SCHEDULER_PROFILE;
+  const budget=profile==='review-single-v1'?'single':profile==='review-single-scan8-v1'?'reviewScan8':null;
+  if(budget===null)return;
+  ctx.waitUntil(runD1AutomationCheckpoint({DB:env.DB,BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_AUTOMATION_TICK_ENABLED:'true'},{budget}));
  }
 };
