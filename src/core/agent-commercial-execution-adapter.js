@@ -32,7 +32,8 @@ const query=`SELECT c.acceptance_digest AS acceptanceDigest,c.claimed_at AS clai
 export function createCommercialOpenAIAgentAdapter(env,{auth,action,adapterId,tariff,authorize,fetchImpl=fetch,clock=Date.now,verifyHold=async req=>(await import('./agent-commercial-hold-verifier.js')).createCommercialAgentHoldVerifier(env,{clock})(req)}={}){
  const owner=auth?.session?.id,sessionHash=auth?.sessionHash,model=env?.BOR_OPENAI_BOUNDED_RESPONSES_MODEL;
  const {version,inputRate,outputRate}=tariff??{};
- const enabled=()=>env?.DANA_COMMERCIAL_MODE==='production-authorized-v1'&&env.BOR_CORE_AGENT_COMMERCIAL_PILOT_ENABLED==='true'&&env.BOR_OPENAI_BOUNDED_RESPONSES_ENABLED==='true'&&auth?.session?.id===owner&&auth?.sessionHash===sessionHash&&env.BOR_OPENAI_BOUNDED_RESPONSES_MODEL===model;
+ const app=env?.DB,commercialBinding=env?.DANA_COMMERCIAL_DB,project=env?.BOR_OPENAI_BOUNDED_RESPONSES_PROJECT;
+ const enabled=()=>env?.DANA_COMMERCIAL_MODE==='production-authorized-v1'&&env.BOR_CORE_AGENT_COMMERCIAL_PILOT_ENABLED==='true'&&env.BOR_OPENAI_BOUNDED_RESPONSES_ENABLED==='true'&&env.BOR_CORE_AGENT_COMMERCIAL_PILOT_OWNER_ID===owner&&env.DB===app&&env.DANA_COMMERCIAL_DB===commercialBinding&&env.BOR_OPENAI_BOUNDED_RESPONSES_PROJECT===project&&auth?.session?.id===owner&&auth?.sessionHash===sessionHash&&env.BOR_OPENAI_BOUNDED_RESPONSES_MODEL===model;
  if(!/^\d{6,64}$/.test(owner??'')||!hex(sessionHash)||!id(action)||!id(adapterId)||!id(version)||tariff?.model!==model||!pos(inputRate)||!pos(outputRate)||typeof authorize!=='function'||typeof verifyHold!=='function'||typeof clock!=='function'||!env?.DB?.prepare)throw Error('agent_commercial_adapter_unconfigured');
  async function read(r,phase){
   try{
