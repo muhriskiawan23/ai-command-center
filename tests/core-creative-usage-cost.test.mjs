@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {measuredVoiceCost, measuredImageCost} from '../src/core/creative-usage-cost.js';
+const speech={input_tokens:8,output_tokens:4,total_tokens:12,input_token_details:{text_tokens:8,cached_tokens:2},output_token_details:{audio_tokens:3,text_tokens:1}};
+const image={input_tokens:8,output_tokens:4,total_tokens:12,input_tokens_details:{text_tokens:3,image_tokens:5}};
+test('speech preserves existing rates and rounds upward',()=>{assert.equal(measuredVoiceCost('speech',speech),67);});
+test('speech rejects incomplete and inconsistent counts',()=>{for(const u of [null,{}, {...speech,total_tokens:13},{...speech,input_token_details:{text_tokens:8,cached_tokens:9}},{...speech,output_token_details:{audio_tokens:0,text_tokens:4}},{...speech,output_token_details:{audio_tokens:3,text_tokens:-1}},{...speech,output_token_details:{audio_tokens:'3',text_tokens:1}}])assert.equal(measuredVoiceCost('speech',u),null);});
+test('speech rejects output beyond the reserved bound',()=>{assert.equal(measuredVoiceCost('speech',{...speech,output_tokens:2049,total_tokens:2057,output_token_details:{audio_tokens:2049,text_tokens:0}}),null);});
+test('transcription prices only bounded measured duration',()=>{assert.equal(measuredVoiceCost('transcribe',{type:'duration',seconds:1.01}),76);assert.equal(measuredVoiceCost('transcribe',{type:'duration',seconds:60}),4500);for(const seconds of [0,-1,61,Infinity,NaN,'1'])assert.equal(measuredVoiceCost('transcribe',{type:'duration',seconds}),null);assert.equal(measuredVoiceCost('transcribe',{type:'tokens',seconds:1}),null);assert.equal(measuredVoiceCost('other',{type:'duration',seconds:1}),null);});
+test('image preserves separate input and output tariff',()=>{assert.equal(measuredImageCost(image),175);});
+test('image denies malformed counts and missing receipt',()=>{for(const u of [null,{}, {...image,total_tokens:13},{...image,output_tokens:0,total_tokens:8},{...image,input_tokens_details:{text_tokens:-1,image_tokens:9}},{...image,input_tokens_details:{text_tokens:3.5,image_tokens:4.5}}])assert.throws(()=>measuredImageCost(u),/creative_usage_unpriced/);});
+test('image rejects a cost beyond safe integer precision',()=>{const n=Number.MAX_SAFE_INTEGER;assert.throws(()=>measuredImageCost({input_tokens:0,output_tokens:n,total_tokens:n,input_tokens_details:{text_tokens:0,image_tokens:0}}),/creative_usage_unpriced/);});
