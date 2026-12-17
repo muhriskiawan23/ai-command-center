@@ -7,9 +7,9 @@ import {BOR_OFFICIAL_EFFECTIVE_AT_MS} from '../../src/official-plan-catalog.js';
 import {createNativeAgentCommercialCancellation} from '../../evaluation/core-agent-commercial-cancellation-native.js';
 import {createNativeAgentCommercialCoordinator} from '../../evaluation/core-agent-commercial-coordination-native.js';
 import {createNativeAgentCommercialSettlement} from '../../evaluation/core-agent-commercial-settlement-native.js';
-import {createSyntheticPinnedResponsesUsage} from '../../evaluation/core-responses-pinned-usage-rehearsal.js';
+import {createCoreOpenAIUsageVerifier} from '../../src/core/openai-agent-usage.js';
 import {createNativeCommercialHoldVerifier} from '../../evaluation/core-agent-commercial-dispatch-fence.js';
-import {createBoundedResponsesRehearsal} from '../../evaluation/core-bounded-responses-rehearsal.js';
+import {createCoreOpenAIAgentAdapter} from '../../src/core/openai-agent-lifecycle-adapter.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -221,14 +221,25 @@ for(const fullCommercial of [false,true])test('native local two D1 bindings ('+(
  const registry=createCoreRegistry([{key:action,effect:'write',dataClass:'public',permission:'fixture.write',inputSchemaId:'in',outputSchemaId:'out',maxCostMicroUsd:20}]);
  const budget=createD1AgentBudget(db,{registry,authorize:()=>true,quote:()=>({verified:true,standardTextOnly:true,provider:'openai',modelId:'fixture-luna',inputBound:6,outputBound:4}),clock:f.clock,budgetEnv,lunaModelId:'fixture-luna',...pricing});
  const requestId='resp_native_split_fixture';let sends=0,gets=0,correlation=null;
- const verifyUsage=createSyntheticPinnedResponsesUsage(db,{rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',fetchImpl:async url=>{gets++;assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);return Response.json({object:'response',id:requestId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message'}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});}});
- const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
- countInput:async q=>({verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6}),
- send:async q=>{sends++;correlation=q.correlation;return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};}});
+ const env={DB:db,BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true',BOR_OPENAI_AGENTS_API_KEY:'synthetic-only',
+  BOR_OPENAI_BOUNDED_RESPONSES_PROJECT:'proj_fixture',BOR_OPENAI_BOUNDED_RESPONSES_MODEL:'fixture-luna'};
+ const providerResponse=()=>Response.json({object:'response',id:requestId,model:'fixture-luna',status:'completed',service_tier:'default',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'Synthetic answer'}]}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});
+ const ownerBound=b=>b.scope.userId===f.scope.userId&&b.scope.workspaceId===f.scope.workspaceId&&b.scope.taskId===f.scope.taskId&&b.runId===f.start.proposal.runId;
+ const verifyUsage=createCoreOpenAIUsageVerifier(env,{authorize:async b=>ownerBound(b),
+  attestTariff:async (b,p)=>b.rateVersion==='fixture-v1'&&b.modelId==='fixture-luna'&&p.reservedMicroUsd===10,
+  fetchImpl:async(url,init)=>{gets++;assert.equal(init.method,'GET');assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);return providerResponse();}});
+ const adapter=createCoreOpenAIAgentAdapter(env,{action,adapterId:'fixture-adapter',clock:f.clock,
+  authorizeCount:async b=>ownerBound(b),authorizeRead:async b=>ownerBound(b),
+  readPin:async b=>one(db,'SELECT project_ref AS projectRef,model_id AS modelId,response_id AS responseId,correlation,request_digest AS requestDigest,acceptance_digest AS acceptanceDigest FROM core_agent_response_pins WHERE '+where+' AND run_id=?',b.scope.userId,b.scope.workspaceId,b.scope.taskId,b.runId),
+  fetchImpl:async(url,init)=>{
+   if(init.method==='GET'){assert.equal(url,'https://api.openai.com/v1/responses/'+requestId);return providerResponse();}
+   if(url.endsWith('/input_tokens'))return Response.json({object:'response.input_tokens',input_tokens:6});
+   assert.equal(url,'https://api.openai.com/v1/responses');sends++;correlation=JSON.parse(init.body).metadata.bor_dispatch_correlation;return providerResponse();
+  }});
  const runtime=createD1AgentRun(db,{clock:f.clock,leaseMs:60000,registry,authorizeExternal:()=>true,
  meteredConfig:{rehearsal:true,usageSalt:budgetEnv.USAGE_SALT,modelId:'fixture-luna',...pricing,splitCommercial:true,verifyCommercialHold:createNativeCommercialHoldVerifier(commercial,{rehearsal:true,clock:f.clock}),
  verifyUsage},
- externalAdapters:[{action,adapterId:'fixture-adapter',responseProject:'proj_fixture',invoke,verify:async b=>sends===1?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null}]});
+ externalAdapters:[adapter]});
  await budget.reserve(f.auth,f.start);
  await assert.rejects(runtime.start(f.auth,f.start),/agent_commercial_hold_required/);
  const h=fullCommercial?await seedNativeSignedCommercialGrant(commercial,{owner:f.scope.userId,clock:f.clock}):await seedCommercial(db,commercial,f),p=f.start.proposal,coordTarget={workspaceId:p.workspaceId,taskId:p.taskId,runId:p.runId,operationKey:p.admissionRef,proposalDigest:agentApprovalProposalDigest(p)};
