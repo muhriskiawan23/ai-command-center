@@ -64,3 +64,15 @@ test('expired calendar event and annual recurrence cannot access SQLite',async t
  f.setClock(f.events[0].slot+31536000);await worker.scheduled({...e,scheduledTime:e.scheduledTime+31536000000},f.env);
  assert.equal(f.count(),before);assert.equal((await worker.fetch()).status,404);
 });
+
+test('optimized task key encoding preserves the existing SHA-256 wire format',async()=>{
+ const {automationTaskKey}=await import('../src/core/automation/core-d1-automation-enqueue.js');
+ for(const due of [0,1797491819,253402300799]){
+  for(let i=0;i<256;i++){
+   const keys=['owner:'+i,'workspace:'+i,'schedule:'+i,i+1];
+   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([...keys,due])));
+   const expected='automation:'+Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+   assert.equal(await automationTaskKey(keys,due),expected);
+  }
+ }
+});
