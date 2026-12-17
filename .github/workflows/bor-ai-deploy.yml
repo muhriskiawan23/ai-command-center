@@ -677,7 +677,38 @@ jobs:
           NODE
             upload_args+=(--secrets-file "$release_dir/worker-secrets.json")
           fi
-          if [[ "${BOR_UPLOAD_KEEP_VARS_STRICT:-false}" == "true" ]]; then
+          # An API-origin Worker triggers Wrangler's generic strict warning even
+          # for a versions-only upload. Permit that path only for the explicitly
+          # inactive, unchanged modern snapshot; never relax the promotion path.
+          if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then
+            if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" ||
+                  "${BOR_UPLOAD_KEEP_VARS_STRICT:-false}" != "true" ||
+                  "${BOR_CANDIDATE_PREVIEWS_ENABLED:-true}" != "false" ||
+                  "$BOR_DEPLOY_CONFIG" != "wrangler.active-preserve.generated.jsonc" ||
+                  "$TEXT_BUDGET_ACTION" != "unchanged" || ${#upload_args[@]} != 0 ]]; then
+              echo "::error::Inactive-only API-origin upload prerequisites not met."
+              exit 1
+            fi
+            # Reattest live traffic and preview state immediately before upload.
+            node --input-type=module <<'NODE'
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID, token=process.env.CLOUDFLARE_API_TOKEN;
+          const expected=process.env.BOR_EXPECTED_ACTIVE_VERSION;
+          if(!/^[0-9a-f-]{36}$/i.test(expected||''))throw Error("Missing active version attestation");
+          const base="https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/ai-command-center";
+          async function read(path){
+            const r=await fetch(base+path,{headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(20000)});
+            if(!r.ok)throw Error("Inactive upload preflight HTTP "+r.status);
+            const j=await r.json();if(j.success!==true)throw Error("Inactive upload preflight rejected");
+            return j.result;
+          }
+          const [d,s]=await Promise.all([read("/deployments?per_page=1"),read("/subdomain")]);
+          const active=d?.deployments?.[0]?.versions?.filter(v=>v.percentage>0);
+          if(active?.length!==1||active[0].percentage!==100||active[0].version_id!==expected||s?.enabled!==true||s?.previews_enabled!==false)
+            throw Error("Active traffic or preview state drifted; refuse inactive upload");
+          NODE
+            upload_args+=(--keep-vars)
+            echo "Inactive-only API-origin upload; post-upload binding parity and active traffic attestation remain mandatory."
+          elif [[ "${BOR_UPLOAD_KEEP_VARS_STRICT:-false}" == "true" ]]; then
             upload_args+=(--strict --keep-vars)
           fi
           WRANGLER_OUTPUT_FILE_PATH="$upload_output" wrangler versions upload \
