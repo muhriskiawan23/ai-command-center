@@ -212,3 +212,57 @@ test('Wrangler bundles generated active 62-binding config without credentials or
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('modern snapshot guard refuses unsafe fallback before configuration or upload', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const start = WORKFLOW.indexOf('const modernBaseline=isModernCompactBaseline(bindings);');
+  const end = WORKFLOW.indexOf('if (useActiveSnapshot) {', start);
+  assert.ok(start >= 0 && end > start);
+  const guard = WORKFLOW.slice(start, end);
+  assert.match(guard, /if\(modernBaseline&&!useActiveSnapshot\)throw Error/);
+  assert.match(guard, /if\(!previewsEnabled&&!useActiveSnapshot\)throw Error/);
+  const evaluate = (overrides = {}) => {
+    const state = {
+      isModernCompactBaseline,
+      bindings: make62BindingSnapshot().version.resources.bindings,
+      allowShutdown: false, preserveReader: true, current: 'true',
+      previewsEnabled: false, streamAction: 'unchanged', freeAction: 'unchanged',
+      publicAction: 'unchanged', smokeAction: 'unchanged',
+      process: { env: { BOR_IMAGES_ENABLED: 'false', BOR_BILLING_SHADOW_ENABLED: 'false', APPLY_DB_MIGRATIONS: 'false' } },
+      ...overrides
+    };
+    return runInNewContext(guard + '\nuseActiveSnapshot;', state, { timeout: 1000 });
+  };
+  assert.equal(evaluate(), true);
+  assert.equal(evaluate({ preserveReader: false, current: 'false' }), true);
+  for (const override of [
+    { allowShutdown: true }, { preserveReader: false },
+    { streamAction: 'enable' }, { freeAction: 'enable' },
+    { publicAction: 'enable' }, { smokeAction: 'enable' },
+    ...['BOR_IMAGES_ENABLED', 'BOR_BILLING_SHADOW_ENABLED', 'APPLY_DB_MIGRATIONS'].map(key => ({
+      process: { env: { [key]: 'true' } }
+    }))
+  ]) {
+    assert.throws(() => evaluate(override), /legacy fallback refused/);
+  }
+  const legacy = { bindings: [{ name: 'DB', type: 'd1' }] };
+  assert.throws(() => evaluate(legacy), /preview URLs unavailable/);
+  assert.equal(evaluate({ ...legacy, previewsEnabled: true }), false);
+});
+
+test('preview attestation rejects absent or non-boolean metadata and builder rejects split traffic', () => {
+  const guard = WORKFLOW.indexOf('if(typeof subdomain?.previews_enabled!=="boolean")throw Error');
+  const read = WORKFLOW.indexOf('const previewsEnabled=subdomain.previews_enabled;');
+  assert.ok(guard >= 0 && read > guard);
+  for (const previewsEnabled of [undefined, null, 'false', 0]) {
+    const snapshot = make62BindingSnapshot();
+    snapshot.subdomain.previews_enabled = previewsEnabled;
+    assert.throws(() => buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true }), /subdomain metadata unavailable/);
+  }
+  const snapshot = make62BindingSnapshot();
+  snapshot.deployment.versions = [
+    { version_id: ACTIVE_ID, percentage: 90 },
+    { version_id: CANDIDATE_ID, percentage: 10 }
+  ];
+  assert.throws(() => buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true }), /Cannot attest 100% active Worker version/);
+});
