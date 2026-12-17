@@ -995,8 +995,55 @@ $("openPrivacy").addEventListener("click",()=>accountView("privacy"));
 let githubConnection=null;
 let githubConnectionLoading=false;
 let githubConnectionRequest=0;
+let connectorReadinessEnabled=false,connectorReadinessRequest=0;
+function resetConnectorReadiness(){
+  connectorReadinessRequest++;
+  const el=$("githubConnectorReadiness");
+  if(!el)return;
+  el.hidden=true;el.textContent="";
+}
+function parseConnectorReadiness(data){
+  if(data?.version!==1||!Array.isArray(data.connectors)||data.connectors.length>16)return null;
+  const github=data.connectors.find(item=>item?.id==="github");
+  if(!github||typeof github.configured!=="boolean"||typeof github.chatReadConfigured!=="boolean"||
+     typeof github.liveAccessVerified!=="boolean"||typeof github.scheduledActions!=="boolean"||
+     typeof github.writeActions!=="boolean"||!["not_connected","recorded","expired"].includes(github.connection))return null;
+  return github;
+}
+async function refreshConnectorReadiness(){
+  const el=$("githubConnectorReadiness"),owner=currentUser?.id;
+  if(!el)return;
+  if(!connectorReadinessEnabled||state!==AppState.AUTH||!owner){resetConnectorReadiness();return;}
+  const request=++connectorReadinessRequest;
+  const visible=()=>request===connectorReadinessRequest&&state===AppState.AUTH&&currentUser?.id===owner&&pluginsDialog.open;
+  el.hidden=false;el.textContent=pluginText("Memeriksa kesiapan konektor…");
+  try{
+    const response=await fetch(API+"/api/core/connectors",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!visible())return;
+    if(response.status===401){expireSession();return;}
+    if(response.status===404){el.hidden=true;el.textContent="";return;}
+    if(response.status===429){el.textContent=pluginText("Status konektor dibatasi. Coba lagi nanti.");return;}
+    if(!response.ok)throw Error("connector_readiness_failed");
+    const data=await response.json();
+    if(!visible())return;
+    const github=parseConnectorReadiness(data);
+    if(!github)throw Error("invalid_connector_readiness");
+    const parts=[
+      pluginText(github.configured?"Server terkonfigurasi":"Konfigurasi server belum lengkap"),
+      pluginText(github.connection==="recorded"?"Koneksi tercatat":github.connection==="expired"?"Koneksi kedaluwarsa":"Belum terhubung"),
+      pluginText(github.chatReadConfigured?"Akses baca chat aktif":"Akses baca chat nonaktif"),
+      pluginText(github.liveAccessVerified?"Akses live terverifikasi":"Akses live belum diverifikasi"),
+      pluginText(github.writeActions||github.scheduledActions?"Aksi tulis atau terjadwal aktif":"Aksi tulis dan terjadwal nonaktif")
+    ];
+    el.textContent=pluginText("Kesiapan konektor (hanya baca)")+": "+parts.join(" · ");
+  }catch{
+    if(!visible())return;
+    el.hidden=false;el.textContent=pluginText("Kesiapan konektor belum tersedia.");
+  }
+}
 function resetGitHubConnection(){
   githubConnection=null;githubConnectionLoading=false;githubConnectionRequest++;
+  resetConnectorReadiness();
   $("githubConnectionStatus").textContent="Sign in with Google to connect GitHub.";
   $("githubConnectionMessage").textContent=pluginText("Connect GitHub to browse repositories authorized for this app. GitHub actions in chat are not available yet.");
   $("githubStatusDot").className="github-status-dot";
@@ -1035,7 +1082,7 @@ async function disconnectGitHub(){
   if(state!==AppState.AUTH||!currentUser||githubConnectionLoading)return;
   if(!window.confirm("Putuskan koneksi akun GitHub dari BOR AI?"))return;
   githubConnectionLoading=true;$("githubDisconnect").disabled=true;
-  try{await api("/api/github/disconnect",{method:"POST"});toast("GitHub disconnected.");await refreshGitHubConnection()}
+  try{await api("/api/github/disconnect",{method:"POST"});toast("GitHub disconnected.");await refreshGitHubConnection();if(pluginsDialog.open)refreshConnectorReadiness();}
   catch(error){toast(error.message||"Gagal memutuskan koneksi GitHub.")}
   finally{githubConnectionLoading=false;$("githubDisconnect").disabled=false}
 }
@@ -2504,6 +2551,7 @@ async function refreshPluginCapabilities(){
   try{
     const data=await api("/api/plugins/capabilities");
     githubChatToolsEnabled=Boolean(data?.tools?.github?.inChatActions);
+    connectorReadinessEnabled=Boolean(data?.tools?.github?.connectorReadiness);
     const searchConfigured=Boolean(data?.tools?.webSearch?.available);
     searchStatus.textContent=pluginText(searchConfigured?"Automatic · Configured":"Not configured");
     searchMeta.textContent=pluginText(searchConfigured?"Live search provider is configured; search runs only when current facts are needed.":"Live web search is unavailable. BOR AI will not claim it searched the web.");
@@ -2519,6 +2567,8 @@ async function refreshPluginCapabilities(){
     imageGalleryButton.hidden=!imagesAvailable||state!==AppState.AUTH;
   }catch{
     githubChatToolsEnabled=false;
+    connectorReadinessEnabled=false;
+    resetConnectorReadiness();
     searchStatus.textContent=pluginText("Status unavailable");
     searchMeta.textContent=pluginText("Could not check live search configuration.");
     readerStatus.textContent=pluginText("Status tidak tersedia");
@@ -2532,7 +2582,10 @@ async function refreshPluginCapabilities(){
 $("openPlugins").addEventListener("click",()=>{
   if(drawerOpen)closeDrawerDom(false);
   if(!pluginsDialog.open)pluginsDialog.showModal();
-  refreshPluginCapabilities().then(()=>{if(state===AppState.AUTH)refreshGitHubConnection();else resetGitHubConnection()});
+  refreshPluginCapabilities().then(()=>{
+    if(state===AppState.AUTH){refreshGitHubConnection();refreshConnectorReadiness();}
+    else {resetGitHubConnection();resetConnectorReadiness();}
+  });
   $("pluginsClose").focus();
 });
 $("pluginsClose").addEventListener("click",()=>pluginsDialog.close());
@@ -2549,7 +2602,7 @@ $("pluginFilesUse").addEventListener("click",()=>{pluginsDialog.close();$("pdfFi
 $("pluginImagesUse").addEventListener("click",()=>{pluginsDialog.close();selectImageCreation();});
 $("pluginImagesGallery").addEventListener("click",()=>{pluginsDialog.close();openImageGallery()});
 $("pluginEmailUse").addEventListener("click",()=>{pluginsDialog.close();$("emailDraftPanel").hidden=false;$("emailPurpose").focus()});
-pluginsDialog.addEventListener("close",()=>{$("pluginSearch").value="";pluginsDialog.querySelectorAll(".plugin-section, [data-plugin-card]").forEach(el=>el.hidden=false)});
+pluginsDialog.addEventListener("close",()=>{resetConnectorReadiness();$("pluginSearch").value="";pluginsDialog.querySelectorAll(".plugin-section, [data-plugin-card]").forEach(el=>el.hidden=false)});
 const aboutDialog=$("aboutDialog");
 $("about").addEventListener("click",()=>{
   if(!aboutDialog.open)aboutDialog.showModal();

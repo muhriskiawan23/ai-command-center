@@ -493,6 +493,9 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .plugin-card h4{font-size:15px;font-weight:700;letter-spacing:-.15px;margin:1px 0 5px}
 .plugin-card p{font-size:13px;line-height:1.55}
 .plugin-card .plugin-card-meta{font-size:12px;padding-top:10px;border-top:1px solid var(--line)}
+.plugin-card-status{display:grid;gap:6px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line)}
+.plugin-card-status .plugin-card-meta{margin-top:0;padding-top:0;border-top:0}
+.plugin-card-status [hidden]{display:none!important}
 .plugin-card .plugin-icon,.plugin-card .github-mark{width:44px;height:44px;flex-basis:44px;border:0;border-radius:14px;background:var(--plugin-icon-bg,#e9efff);color:var(--plugin-icon-fg,#2349a3)}
 .plugin-card .plugin-icon .ui-icon,.plugin-card .github-mark .ui-icon{width:23px;height:23px}
 .plugin-card[data-plugin-kind="reader"]{--plugin-icon-bg:#e0f5ef;--plugin-icon-fg:#11664f}

@@ -68,7 +68,10 @@ export function pluginCapabilities(env = {}) {
         chatTools: githubChatEnabled
           ? ["list_github_repositories", "list_github_issues", "read_github_file"]
           : [],
-        writes: false
+        writes: false,
+        // Read-only readiness surface only. The authenticated endpoint still
+        // requires the separate runtime flag, session and rate limiter.
+        connectorReadiness: env.BOR_CORE_CONNECTORS_READ_ENABLED === "true"
       }
     }
   };
