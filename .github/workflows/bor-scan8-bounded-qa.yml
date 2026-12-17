@@ -10,6 +10,7 @@ on:
       - 'evaluation/scan8-date-cron.mjs'
       - 'evaluation/hosted-review-scan8-date-entrypoint.mjs'
       - 'tests/scan8-date-cron.test.mjs'
+      - 'tests/hosted-review-scan8-integration.test.mjs'
       - 'src/core/automation/**'
       - '.github/workflows/bor-scan8-bounded-qa.yml'
   workflow_dispatch:
@@ -38,7 +39,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --check evaluation/hosted-review-scan8-window.mjs
           node --check evaluation/hosted-review-scan8-date-entrypoint.mjs
-          node --test tests/hosted-review-scan8-window.test.mjs tests/hosted-review-scan8-fixture.test.mjs tests/scan8-date-cron.test.mjs
+          node --test tests/hosted-review-scan8-window.test.mjs tests/hosted-review-scan8-fixture.test.mjs tests/scan8-date-cron.test.mjs tests/hosted-review-scan8-integration.test.mjs
       - name: Build isolated QA wrapper without upload
         run: |
           set -euo pipefail
