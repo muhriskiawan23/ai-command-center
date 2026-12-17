@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createCoreOpenAIAgentAdapter} from '../src/core/openai-agent-lifecycle-adapter.js';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
@@ -568,4 +569,35 @@ test('QA immutable binding guard preserves reserve/retry state and rolls back co
   assert.deepEqual({usage:f.usage(),claims:f.claims(),bindings:f.bindings()},before);
  }
  assert.deepEqual(f.raw.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('server OpenAI adapter composes with existing Core claim, pinned evidence and settlement lifecycle',async t=>{
+ const f=fixture(t),calls=[];let correlation;
+ const mockFetch=async(url,init)=>{
+  calls.push(init.method+' '+url);
+  if(url.endsWith('/input_tokens'))return Response.json({object:'response.input_tokens',input_tokens:2});
+  if(init.method==='POST'){
+   const body=JSON.parse(init.body);correlation=body.metadata.bor_dispatch_correlation;
+   assert.equal(body.input[0].content[0].text,'write-marker');
+   assert.equal(body.max_output_tokens,4);
+   assert.deepEqual(body.tools,[]);
+  }
+  return Response.json({object:'response',id:requestId,model:'fixture-luna',service_tier:'default',status:'completed',metadata:{bor_dispatch_correlation:correlation},tools:[],output:[{type:'message'}],usage:{input_tokens:2,output_tokens:1,total_tokens:3}});
+ };
+ const adapter=createCoreOpenAIAgentAdapter({
+  BOR_OPENAI_AGENTS_API_KEY:'fixture-only',BOR_OPENAI_BOUNDED_RESPONSES_PROJECT:'proj_fixture',
+  BOR_OPENAI_BOUNDED_RESPONSES_MODEL:'fixture-luna',BOR_OPENAI_BOUNDED_RESPONSES_ENABLED:'true'
+ },{action,adapterId:'fixture-adapter',clock:f.clock,fetchImpl:mockFetch,
+  authorizeCount:async b=>b.scope.userId===scope.userId,
+  authorizeRead:async b=>b.scope.userId===scope.userId,
+  readPin:async b=>f.raw.prepare('SELECT project_ref AS projectRef,model_id AS modelId,response_id AS responseId,correlation,request_digest AS requestDigest,acceptance_digest AS acceptanceDigest FROM core_agent_response_pins WHERE user_id=? AND workspace_id=? AND task_id=? AND run_id=?').get(b.scope.userId,b.scope.workspaceId,b.scope.taskId,b.runId)
+ });
+ const verifyUsage=createSyntheticPinnedResponsesUsage(f.d1,{rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',fetchImpl:mockFetch});
+ const {runner,target}=await meteredEvidence(f,{invoke:adapter.invoke,verifyEffect:adapter.verify,responseProject:adapter.responseProject,verifyUsage});
+ assert.equal(f.raw.prepare('SELECT count(*) n FROM core_agent_response_pins').get().n,1);
+ assert.equal((await runner.finishVerified(f.auth,target)).actualMicroUsd,3);
+ assert.equal(f.journal.read(scope).status,'succeeded');
+ assert.equal(settlements(f).length,1);
+ assert.equal(calls.filter(x=>x==='POST https://api.openai.com/v1/responses').length,1);
+ assert.equal(calls.filter(x=>x.startsWith('GET ')).length,2);
 });
