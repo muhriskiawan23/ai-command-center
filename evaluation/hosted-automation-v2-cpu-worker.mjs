@@ -10,7 +10,13 @@ export default {
  async fetch(){return new Response(null,{status:404});},
  async scheduled(controller,env){
   if(controller.cron!==AUTOMATION_REVIEW_CRON||typeof controller.noRetry!=='function')return;
-  controller.noRetry();
+  // Share one invocation-local retry guard with the nested app entrypoint.
+  // Disable platform retries before any QA database work, even on rejected probes.
+  let retryDisabled=false;
+  const event={cron:controller.cron,scheduledTime:controller.scheduledTime,noRetry(){
+   if(!retryDisabled){controller.noRetry();retryDisabled=true;}
+  }};
+  event.noRetry();
   if(Object.keys(env).sort().join(',')!=='DB,QA_RUN_ID'||!/^qa-v2-[a-f0-9]{24}$/.test(env.QA_RUN_ID))return;
   const db=env.DB,run=env.QA_RUN_ID,now=Math.floor(Date.now()/1000);
   const p=(s,...args)=>db.prepare(s).bind(...args);
@@ -40,7 +46,7 @@ export default {
   try{
    const work=[];
    const profile={DB:bound,BOR_FREE_QUOTA_PROFILE:'free-quota-v1',BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:2,enabled:['BOR_CORE_AUTOMATIONS_ENABLED','BOR_CORE_AUTOMATION_TICK_ENABLED']})};
-   await app.scheduled(controller,profile,{waitUntil(promise){work.push(promise)}});
+   await app.scheduled(event,profile,{waitUntil(promise){work.push(promise)}});
    ok(work.length===1,'tick_not_dispatched');
    const [result]=await Promise.all(work);
    ok(result?.status==='completed'&&result.created===3&&result.scanned===32&&result.blocked===29&&result.unconfirmed===0,'tick_result_invalid');
