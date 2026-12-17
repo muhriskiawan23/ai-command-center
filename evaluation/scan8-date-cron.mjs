@@ -19,7 +19,7 @@ export function admittedScan8DateSlot(event,start,end,now){
  try{
   const group=planScan8DateCron(start,end).find(g=>g.cron===event.cron);
   if(!group)return null;
-  return group.slots.find(slot=>received>=slot&&received<=slot+30&&now>=slot&&now<=slot+60)??null;
+  return group.slots.find(slot=>received>=slot&&received<slot+60&&now>=slot&&now<=slot+90)??null;
  }catch{return null;}
 }
 export function matchesScan8DateCron(event,start,end,now){
