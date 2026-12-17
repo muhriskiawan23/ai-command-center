@@ -287,11 +287,11 @@ BEGIN SELECT RAISE(ABORT,'commercial cancellation ack retained'); END;
 
 
 -- Reject conflicting replacement even when SQLite recursive_triggers is OFF.
--- An exact duplicate is a no-op for the existing idempotent recovery writers.
+-- A duplicate with identical evidence is a no-op; preserve the original timestamps across recovery.
 CREATE TRIGGER core_agent_commercial_intents_no_replace BEFORE INSERT ON core_agent_commercial_intents
 WHEN EXISTS (SELECT 1 FROM core_agent_commercial_intents r WHERE r.operation_key=NEW.operation_key OR r.request_id=NEW.request_id)
 BEGIN
- SELECT CASE WHEN EXISTS (SELECT 1 FROM core_agent_commercial_intents r WHERE (r.operation_key=NEW.operation_key OR r.request_id=NEW.request_id) AND NOT (r.operation_key IS NEW.operation_key AND r.user_id IS NEW.user_id AND r.workspace_id IS NEW.workspace_id AND r.task_id IS NEW.task_id AND r.run_id IS NEW.run_id AND r.request_id IS NEW.request_id AND r.proposal_digest IS NEW.proposal_digest AND r.quote_digest IS NEW.quote_digest AND r.created_ms IS NEW.created_ms)) THEN RAISE(ABORT,'commercial evidence immutable') END;
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM core_agent_commercial_intents r WHERE (r.operation_key=NEW.operation_key OR r.request_id=NEW.request_id) AND NOT (r.operation_key IS NEW.operation_key AND r.user_id IS NEW.user_id AND r.workspace_id IS NEW.workspace_id AND r.task_id IS NEW.task_id AND r.run_id IS NEW.run_id AND r.request_id IS NEW.request_id AND r.proposal_digest IS NEW.proposal_digest AND r.quote_digest IS NEW.quote_digest)) THEN RAISE(ABORT,'commercial evidence immutable') END;
  SELECT RAISE(IGNORE);
 END;
 CREATE TRIGGER core_agent_commercial_hold_pins_no_replace BEFORE INSERT ON core_agent_commercial_hold_pins
@@ -303,7 +303,7 @@ END;
 CREATE TRIGGER core_agent_commercial_settlement_intents_no_replace BEFORE INSERT ON core_agent_commercial_settlement_intents
 WHEN EXISTS (SELECT 1 FROM core_agent_commercial_settlement_intents r WHERE r.operation_key=NEW.operation_key OR r.response_id=NEW.response_id OR r.receipt_id=NEW.receipt_id)
 BEGIN
- SELECT CASE WHEN EXISTS (SELECT 1 FROM core_agent_commercial_settlement_intents r WHERE (r.operation_key=NEW.operation_key OR r.response_id=NEW.response_id OR r.receipt_id=NEW.receipt_id) AND NOT (r.operation_key IS NEW.operation_key AND r.response_id IS NEW.response_id AND r.receipt_id IS NEW.receipt_id AND r.evidence_digest IS NEW.evidence_digest AND r.actual_units IS NEW.actual_units AND r.final_ms IS NEW.final_ms)) THEN RAISE(ABORT,'commercial evidence immutable') END;
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM core_agent_commercial_settlement_intents r WHERE (r.operation_key=NEW.operation_key OR r.response_id=NEW.response_id OR r.receipt_id=NEW.receipt_id) AND NOT (r.operation_key IS NEW.operation_key AND r.response_id IS NEW.response_id AND r.receipt_id IS NEW.receipt_id AND r.evidence_digest IS NEW.evidence_digest AND r.actual_units IS NEW.actual_units)) THEN RAISE(ABORT,'commercial evidence immutable') END;
  SELECT RAISE(IGNORE);
 END;
 CREATE TRIGGER core_agent_commercial_settlement_acks_no_replace BEFORE INSERT ON core_agent_commercial_settlement_acks
@@ -315,7 +315,7 @@ END;
 CREATE TRIGGER core_agent_commercial_cancel_intents_no_replace BEFORE INSERT ON core_agent_commercial_cancel_intents
 WHEN EXISTS (SELECT 1 FROM core_agent_commercial_cancel_intents r WHERE r.operation_key=NEW.operation_key OR r.receipt_id=NEW.receipt_id)
 BEGIN
- SELECT CASE WHEN EXISTS (SELECT 1 FROM core_agent_commercial_cancel_intents r WHERE (r.operation_key=NEW.operation_key OR r.receipt_id=NEW.receipt_id) AND NOT (r.operation_key IS NEW.operation_key AND r.cancellation_revision IS NEW.cancellation_revision AND r.cancellation_digest IS NEW.cancellation_digest AND r.receipt_id IS NEW.receipt_id AND r.final_ms IS NEW.final_ms)) THEN RAISE(ABORT,'commercial evidence immutable') END;
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM core_agent_commercial_cancel_intents r WHERE (r.operation_key=NEW.operation_key OR r.receipt_id=NEW.receipt_id) AND NOT (r.operation_key IS NEW.operation_key AND r.cancellation_revision IS NEW.cancellation_revision AND r.cancellation_digest IS NEW.cancellation_digest AND r.receipt_id IS NEW.receipt_id)) THEN RAISE(ABORT,'commercial evidence immutable') END;
  SELECT RAISE(IGNORE);
 END;
 CREATE TRIGGER core_agent_commercial_cancel_acks_no_replace BEFORE INSERT ON core_agent_commercial_cancel_acks
