@@ -61,8 +61,13 @@ try{
  const outbox=await phase(base,'/phase-outbox',1);
  await stop();
  const recovered=await phase(await start(),'/phase-outbox-recovery',2);
- console.log(JSON.stringify({runtime:'native local Workerd + D1',migrations:migrations.length,pass:first.cases.length+second.cases.length+core.cases.length+typed.cases.length+mixed.cases.length+gateway.cases.length+outbox.cases.length+recovered.cases.length,
- cases:[...first.cases,...second.cases,...core.cases,...typed.cases,...mixed.cases,...gateway.cases,...outbox.cases,...recovered.cases],localWorkerRestart:true,syntheticInvocations:first.syntheticInvocations+second.syntheticInvocations+core.syntheticInvocations+typed.syntheticInvocations+mixed.syntheticInvocations+gateway.syntheticInvocations+outbox.syntheticInvocations+recovered.syntheticInvocations,
+ await stop();
+ const recovery=await phase(await start(),'/phase-recovery-worker',4);
+ await stop();
+ const recoveryRestart=await phase(await start(),'/phase-recovery-worker-restart',2);
+ await stop();
+ console.log(JSON.stringify({runtime:'native local Workerd + D1',migrations:migrations.length,pass:first.cases.length+second.cases.length+core.cases.length+typed.cases.length+mixed.cases.length+gateway.cases.length+outbox.cases.length+recovered.cases.length+recovery.cases.length+recoveryRestart.cases.length,
+ cases:[...first.cases,...second.cases,...core.cases,...typed.cases,...mixed.cases,...gateway.cases,...outbox.cases,...recovered.cases,...recovery.cases,...recoveryRestart.cases],localWorkerRestart:true,recoveryWorkerRestart:true,syntheticInvocations:first.syntheticInvocations+second.syntheticInvocations+core.syntheticInvocations+typed.syntheticInvocations+mixed.syntheticInvocations+gateway.syntheticInvocations+outbox.syntheticInvocations+recovered.syntheticInvocations+recovery.syntheticInvocations+recoveryRestart.syntheticInvocations,
  providerBindings:0,remoteDatabase:false},null,2));
 }catch(e){console.error(logs.slice(-6000));throw e}
 finally{await stop();rmSync(root,{recursive:true,force:true});}
