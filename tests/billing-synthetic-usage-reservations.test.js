@@ -1450,6 +1450,27 @@ test('operator recovery worker settles measured evidence once and reauthorizes b
  }finally{h.close()}
 });
 
+test('operator recovery worker settles measured text evidence through the same scoped mixed-task workflow',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h,[{id:'m0',capability:'chat',action:'chat.text',dependsOn:[]}],{maxCostMicroUsd:3000});
+  let calls=0;
+  h.s.exec("CREATE TRIGGER recovery_worker_text_debit_fault BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await mixedStep(h,0,{invoke:async()=>{calls++;return RAW_OPENAI;}})).reason,'settlement_unconfirmed');
+  h.s.exec('DROP TRIGGER recovery_worker_text_debit_fault');
+  const scope={operatorId:'ops-text',...mixedScope,stepId:'m0'};
+  const worker=createSyntheticCoreRecoveryWorker({
+   db:h.db,clock:()=>NOW+6000,
+   authorizeOperator:async x=>x.operatorId==='ops-text'&&x.scope.userId===OWNER&&['inspect','settle_measured'].includes(x.action)
+  });
+  const snapshot=await worker.inspect(scope);
+  assert.equal(snapshot.status,'snapshot');assert.equal(snapshot.attempt.state,'measured_pending');
+  const recovered=await worker.recover({...scope,action:'settle_measured'});
+  assert.equal(recovered.status,'recovered');assert.equal(recovered.after.state,'settled');
+  assert.equal(recovered.after.consistent,true);assert.equal(calls,1);
+  assert.equal((await shared(h)).availableCredits,2986);assert.equal((await shared(h)).heldCredits,0);
+ }finally{h.close()}
+});
+
 test('operator recovery worker never releases unknown provider outcomes, even on explicit cancel request',async()=>{
  const h=await mixedHarness();try{
   await mixedProvision(h,[{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]}],{maxCostMicroUsd:83000});
