@@ -12,7 +12,7 @@ import {runD1AutomationCheckpoint} from '../../src/core/automation/core-d1-autom
 const cliPath=process.env.BOR_LOCAL_WRANGLER_MODULE;
 if(!cliPath||!isAbsolute(cliPath))throw Error('Set BOR_LOCAL_WRANGLER_MODULE to an absolute installed Wrangler module path; no automatic download');
 const expectedWranglerVersion=process.env.BOR_LOCAL_WRANGLER_VERSION;
-assert.match(expectedWranglerVersion??'',/^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$/,'exact BOR_LOCAL_WRANGLER_VERSION required');
+assert.match(expectedWranglerVersion??'',/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,'exact BOR_LOCAL_WRANGLER_VERSION required');
 async function findWranglerPackageVersion(path){
  let dir=dirname(resolve(path));
  for(let i=0;i<10;i++){
