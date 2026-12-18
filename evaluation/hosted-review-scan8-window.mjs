@@ -25,7 +25,7 @@ export function createBoundedScan8Probe({now=()=>Math.floor(Date.now()/1000),sch
    const marker=await db.prepare("SELECT 1 AS armed FROM hosted_review_scan8_window_control WHERE id=1 AND window_start=? AND window_end=? AND unixepoch()>=? AND unixepoch()<?").bind(window.start,window.end,window.start,window.end).first();
    if(marker?.armed!==1||!parseQaWindow(env.QA_SCAN8_WINDOW,now()))return;
    let pending;
-   scheduler.scheduled(event,{DB:db,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-experiment'},{waitUntil(p){if(pending!==undefined)throw Error('qa_duplicate_dispatch');pending=p;}});
+   scheduler.scheduled(event,{DB:db,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-v1'},{waitUntil(p){if(pending!==undefined)throw Error('qa_duplicate_dispatch');pending=p;}});
    if(!pending)throw Error('qa_dispatch_missing');
    const result=await pending;
    if(!result||result.status!=='completed'&&result.status!=='busy')throw Error('qa_result_invalid');
