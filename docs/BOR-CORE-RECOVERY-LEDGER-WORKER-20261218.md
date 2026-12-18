@@ -34,12 +34,24 @@ node --test tests/billing-synthetic-usage-reservations.test.js
 Then run the exact-head native local Workerd/D1 recovery proof. The local runner now includes dedicated operator-recovery and post-Worker-restart phases:
 
 ```sh
-BOR_LOCAL_WRANGLER=/absolute/path/to/pinned/wrangler node tools/recovery/billing-native-local.mjs
+BOR_LOCAL_WRANGLER=/absolute/path/to/wrangler \
+BOR_LOCAL_WRANGLER_VERSION=4.x.y \
+node tools/recovery/billing-native-local.mjs
 ```
 
-The runner creates a temporary local D1 database, uses no provider bindings or remote database, and requires an already-installed Wrangler CLI. Passing offline tests alone is not hosted acceptance, provider invoice verification, or production financial authorization.
+The runner creates a temporary local D1 database, uses no provider bindings or remote database, and requires an already-installed Wrangler CLI. It executes `wrangler --version` and refuses to run unless the output exactly matches `BOR_LOCAL_WRANGLER_VERSION`.
 
-Tooling prerequisite: at this branch head, `package.json` invokes `npx --yes wrangler@4` for general development commands, but `wrangler` is not a dependency in `package.json` or `package-lock.json`. That floating major-version command is not an exact reproducible pin for this acceptance runner. Supply an already-installed, exact-version Wrangler CLI using `BOR_LOCAL_WRANGLER=/absolute/path/to/wrangler`, or separately approve pinning Wrangler in the project dependencies before running this proof.
+For the separate native automation-retention proof, point to the module entry file inside the same installed Wrangler package:
+
+```sh
+BOR_LOCAL_WRANGLER_MODULE=/absolute/path/to/wrangler/module-entry.js \
+BOR_LOCAL_WRANGLER_VERSION=4.x.y \
+node --test tests/fixtures/probe-core-automation-retention-native-d1.mjs
+```
+
+That fixture resolves the Wrangler package metadata from the supplied module path and verifies the exact same version variable before importing its local D1 proxy. Use the same `x.y.z` version for both native proofs. These commands use only local fixtures; passing offline tests alone is not hosted acceptance, provider invoice verification, or production financial authorization.
+
+Tooling prerequisite: at this branch head, `package.json` invokes `npx --yes wrangler@4` for general development commands, but `wrangler` is not a dependency in `package.json` or `package-lock.json`. That floating major-version command is not an exact reproducible pin for acceptance. The native runners now enforce an explicitly installed exact version without downloading or changing project dependencies. Pinning Wrangler in project dependencies remains a separate change and is not included here.
 
 ## Explicitly unchanged
 
