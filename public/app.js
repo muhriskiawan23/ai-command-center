@@ -1385,7 +1385,17 @@ function renderWorkspaceMemory(d,target,seq){
     const del=document.createElement("button");del.type="button";del.className="memory-del";del.textContent="Hapus";del.disabled=workspaceMemoryBusy;
     del.setAttribute("aria-label","Hapus memori workspace: "+m.content);
     del.addEventListener("click",()=>{if(workspaceMemoryCurrent(target,seq))void mutateWorkspaceMemory({action:"delete",id:m.id});});
-    li.append(span,del);list.append(li);
+    const edit=document.createElement("button");edit.type="button";edit.className="memory-del";edit.textContent="Edit";edit.disabled=workspaceMemoryBusy||!d.enabled;
+    edit.setAttribute("aria-label","Edit memori workspace: "+m.content);
+    edit.addEventListener("click",()=>{
+      if(!workspaceMemoryCurrent(target,seq)||workspaceMemoryBusy||workspaceMemorySnapshot?.data!==d)return;
+      const content=window.prompt("Edit memori untuk percakapan ini (maks. 200 karakter):",m.content);
+      if(content===null||content.trim()===m.content)return;
+      if(!workspaceMemoryCurrent(target,seq)||workspaceMemoryBusy||workspaceMemorySnapshot?.data!==d)return;
+      if(content.trim().length<3||content.trim().length>200){$("workspaceMemoryStatus").textContent="Isi memori harus 3–200 karakter.";return;}
+      void mutateWorkspaceMemory({action:"edit",id:m.id,expectedContent:m.content,content:content.trim()});
+    });
+    li.append(span,edit,del);list.append(li);
   }
 }
 async function workspaceMemoryRequest(target,seq,options={}){

@@ -94,11 +94,11 @@ export async function handleChatWorkspaceMemory(request,env,{getSession,readJson
   if(!write)return json({...state,limits:{maxItems:limit,maxAccountItems:accountLimit,maxChars:200}});
   const parsed=await readJsonRequest(request,32768);if(parsed.error)return parsed.error;
   const body=parsed.body;
-  if(!body||typeof body!=='object'||Array.isArray(body)||!['enable','disable','add','delete','clear','restore'].includes(body.action))return json({error:'Aksi tidak valid.'},400);
-  const action=body.action,expected=action==='add'?['action','content']:action==='delete'?['action','id']:action==='restore'?['action','items']:['action'];
+  if(!body||typeof body!=='object'||Array.isArray(body)||!['enable','disable','add','edit','delete','clear','restore'].includes(body.action))return json({error:'Aksi tidak valid.'},400);
+  const action=body.action,expected=action==='add'?['action','content']:action==='edit'?['action','id','expectedContent','content']:action==='delete'?['action','id']:action==='restore'?['action','items']:['action'];
   if(Object.keys(body).length!==expected.length||!expected.every(k=>Object.hasOwn(body,k)))return json({error:'Aksi tidak valid.'},400);
   let value;
-  if(action==='add'){if(typeof body.content!=='string')return json({error:'Isi memori tidak valid.'},400);value=validateMemoryContent(body.content);if(!value.ok)return json(value,400);}
+  if(action==='add'||action==='edit'){if(typeof body.content!=='string')return json({error:'Isi memori tidak valid.'},400);value=validateMemoryContent(body.content);if(!value.ok)return json(value,400);}
   let restore;
   if(action==='restore'){
     if(!Array.isArray(body.items)||body.items.length<1||body.items.length>limit)return json({error:'Salinan memori tidak valid.'},400);
@@ -112,7 +112,13 @@ export async function handleChatWorkspaceMemory(request,env,{getSession,readJson
       seen.add(key);restore.push({id:crypto.randomUUID(),content:checked.content});
     }
   }
-  if(action==='delete'&&!itemId(body.id))return json({error:'ID memori tidak valid.'},400);
+  if((action==='delete'||action==='edit')&&!itemId(body.id))return json({error:'ID memori tidak valid.'},400);
+  if(action==='edit'){
+   if(typeof body.expectedContent!=='string')return json({error:'Referensi isi memori tidak valid.'},400);
+   const previous=validateMemoryContent(body.expectedContent);
+   if(!previous.ok||previous.content!==body.expectedContent)return json({error:'Referensi isi memori tidak valid.'},400);
+   if(value.content===body.expectedContent)return json({error:'Isi memori tidak berubah.'},409);
+  }
   if(!await live())return json({error:'Sesi tidak aktif.'},401);
   const wid=workspace(conversationId),at=Math.floor(Date.now()/1000);
   const result=await createAutomationSessionWriteBoundary(env.DB)(request,async(principal,d)=>{
@@ -139,6 +145,17 @@ export async function handleChatWorkspaceMemory(request,env,{getSession,readJson
      AND (SELECT COUNT(*) FROM core_chat_workspace_memories WHERE user_id=?)< ?
      ON CONFLICT DO NOTHING`,
      crypto.randomUUID(),owner,wid,value.content,at,conversationId,owner,wid,owner,owner,wid,owner,wid,limit,owner,accountLimit);
+   }else if(action==='edit'){
+    // Compare the exact displayed value inside the existing session-fenced
+    // transaction. Never overwrite a concurrent edit or create a replacement.
+    stmt=p(`UPDATE core_chat_workspace_memories SET content=?
+      WHERE user_id=? AND workspace_id=? AND id=? AND content=? COLLATE BINARY
+      AND EXISTS(${owned}) AND ${accountEnabled}
+      AND EXISTS(SELECT 1 FROM core_chat_workspace_memory_settings WHERE user_id=? AND workspace_id=? AND enabled=1)
+      AND NOT EXISTS(SELECT 1 FROM core_chat_workspace_memories
+       WHERE user_id=? AND workspace_id=? AND id<>? AND content=? COLLATE NOCASE)`,
+      value.content,owner,wid,body.id,body.expectedContent,conversationId,owner,wid,owner,
+      owner,wid,owner,wid,body.id,value.content);
    }else if(action==='restore'){
     // One INSERT SELECT, no conflict suppression: any duplicate or overflow
     // aborts the entire import, never overwrites or enables memory.
@@ -159,6 +176,7 @@ export async function handleChatWorkspaceMemory(request,env,{getSession,readJson
   });
   if(result===null||!await live())return json({error:'Sesi tidak aktif.'},401);
   if(action==='restore'&&result!==0&&result!==restore.length)throw Error('workspace_memory_restore_unconfirmed');
+  if(result===0&&action==='edit')return json({error:'Memori tidak berubah: muat ulang dan periksa persetujuan, isi terbaru, atau duplikasi.'},409);
   if(result===0&&action!=='clear')return json({error:action==='delete'?'Memori tidak ditemukan.':'Memori tidak berubah: periksa persetujuan, duplikasi atau kapasitas.'},action==='delete'?404:409);
   const current=await readChatWorkspaceMemoryState(env.DB,owner,conversationId);
   if(!await live())return json({error:'Sesi tidak aktif.'},401);

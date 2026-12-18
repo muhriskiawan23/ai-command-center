@@ -352,3 +352,47 @@ test('batch memory fence fails closed on unconfirmed read result',async t=>{
  const batch=f.DB.batch;f.DB.batch=async items=>{const r=await batch(items);return r.map((x,i)=>i===1?{...x,success:false}:x)};
  const r=await f.chat(a);assert.equal(r.status,409);assert.equal((await r.json()).code,'workspace_memory_changed');assert.equal(f.calls.length,0);assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM messages').get().n,0);
 });
+
+test('workspace memory correction preserves identity and only the new value reaches the model',async t=>{
+ const f=fixture(t);await f.enable();
+ const old=(await (await f.add()).json()).items[0],content='Prefer expanded project research summaries';
+ const edit=await f.memory(a,{action:'edit',id:old.id,expectedContent:old.content,content});
+ assert.equal(edit.status,200,await edit.clone().text());
+ assert.deepEqual((await edit.json()).items,[{...old,content}]);
+ const response=await f.chat(a);assert.equal(response.status,200);
+ assert.ok(JSON.stringify(f.calls).includes(content));assert.ok(!JSON.stringify(f.calls).includes(old.content));
+});
+test('memory edit fails closed on stale values, duplicate, disabled consent and other owners',async t=>{
+ const f=fixture(t);await f.enable();
+ const old=(await (await f.add()).json()).items[0],otherContent='Keep project notes organized';
+ assert.equal((await f.add(otherContent)).status,201);
+ const edit=(overrides={},id=a,session=f.token)=>f.memory(id,{action:'edit',id:old.id,expectedContent:old.content,content:'A revised preference',...overrides},session);
+ assert.equal((await edit({content:'password fixture'})).status,400);
+ assert.equal((await edit({expectedContent:123})).status,400);
+ assert.equal((await edit({content:otherContent.toUpperCase()})).status,409);
+ assert.equal((await edit({},a,f.otherToken)).status,404);
+ assert.equal((await edit({},b)).status,409);
+ assert.equal((await edit({expectedContent:'Stale prior value'})).status,409);
+ assert.equal((await edit()).status,200);
+ assert.equal((await edit({content:'Another stale edit'})).status,409);
+ assert.equal((await f.memory(a,{action:'disable'})).status,200);
+ assert.equal((await edit({expectedContent:'A revised preference'})).status,409);
+ assert.equal((await f.memory(a,{action:'enable'})).status,200);
+ assert.equal((await f.request('/api/memory/settings',{method:'PUT',body:{enabled:false}})).status,200);
+ assert.equal((await edit({expectedContent:'A revised preference'})).status,409);
+ assert.equal(f.DB.sqlite.prepare('SELECT content FROM core_chat_workspace_memories WHERE id=?').get(old.id).content,'A revised preference');
+});
+test('memory edit rejects concurrent change between request validation and atomic write',async t=>{
+ const f=fixture(t);await f.enable();const old=(await (await f.add()).json()).items[0];
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{if(!intercepted++)f.DB.sqlite.prepare('UPDATE core_chat_workspace_memories SET content=? WHERE id=?').run('A different device updated this',old.id);return batch(statements);};
+ assert.equal((await f.memory(a,{action:'edit',id:old.id,expectedContent:old.content,content:'My stale correction'})).status,409);
+ assert.equal(f.DB.sqlite.prepare('SELECT content FROM core_chat_workspace_memories WHERE id=?').get(old.id).content,'A different device updated this');
+});
+test('memory edit cannot commit after exact session revocation',async t=>{
+ const f=fixture(t);await f.enable();const old=(await (await f.add()).json()).items[0];
+ const batch=f.DB.batch;let intercepted=0;
+ f.DB.batch=async statements=>{if(!intercepted++)f.DB.sqlite.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(f.token));return batch(statements);};
+ assert.equal((await f.memory(a,{action:'edit',id:old.id,expectedContent:old.content,content:'Unauthorized correction'})).status,401);
+ assert.equal(f.DB.sqlite.prepare('SELECT content FROM core_chat_workspace_memories WHERE id=?').get(old.id).content,old.content);
+});
