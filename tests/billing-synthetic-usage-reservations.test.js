@@ -1436,6 +1436,13 @@ test('operator recovery worker settles measured evidence once and reauthorizes b
   const denied=createSyntheticCoreRecoveryWorker({db:h.db,authorizeOperator:async()=>false,clock:()=>NOW+6000});
   assert.equal((await denied.recover({...scope,action:'settle_measured'})).status,'denied');
   assert.equal((await shared(h)).heldCredits,800);
+  let approvals=0;
+  const revoked=createSyntheticCoreRecoveryWorker({
+   db:h.db,clock:()=>NOW+6000,
+   authorizeOperator:async x=>x.action==='settle_measured'?++approvals===1:true
+  });
+  assert.equal((await revoked.recover({...scope,action:'settle_measured'})).status,'authorization_revoked');
+  assert.equal((await shared(h)).heldCredits,800);
   const worker=createSyntheticCoreRecoveryWorker({
    db:h.db,clock:()=>NOW+6000,
    authorizeOperator:async x=>x.operatorId==='ops-1'&&x.scope.userId===OWNER&&['inspect','settle_measured'].includes(x.action)
