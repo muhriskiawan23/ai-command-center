@@ -1,0 +1,55 @@
+name: BOR AI bounded scan8 QA (NO DEPLOY)
+on:
+  pull_request:
+    paths:
+      - 'evaluation/hosted-review-scan8-window.mjs'
+      - 'evaluation/hosted-review-scan8-window-entrypoint.mjs'
+      - 'tests/hosted-review-scan8-window.test.mjs'
+      - 'evaluation/hosted-review-scan8-fixture.mjs'
+      - 'tests/hosted-review-scan8-fixture.test.mjs'
+      - 'evaluation/scan8-date-cron.mjs'
+      - 'evaluation/hosted-review-scan8-date-entrypoint.mjs'
+      - 'tests/scan8-date-cron.test.mjs'
+      - 'tests/hosted-review-scan8-integration.test.mjs'
+      - 'src/core/automation/**'
+      - '.github/workflows/bor-scan8-bounded-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      WRANGLER_SEND_METRICS: "false"
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify exact source and bounded QA tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --check evaluation/hosted-review-scan8-window.mjs
+          node --check evaluation/hosted-review-scan8-date-entrypoint.mjs
+          node --test tests/hosted-review-scan8-window.test.mjs tests/hosted-review-scan8-fixture.test.mjs tests/scan8-date-cron.test.mjs tests/hosted-review-scan8-integration.test.mjs
+      - name: Build isolated QA wrapper without upload
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/bor-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+          printf 'name = "bor-review-scan8-qa-build"\ncompatibility_date = "2026-10-28"\n' > "$RUNNER_TEMP/scan8-qa.toml"
+          node "$RUNNER_TEMP/bor-native/node_modules/wrangler/wrangler-dist/cli.js" deploy "$GITHUB_WORKSPACE/evaluation/hosted-review-scan8-date-entrypoint.mjs" --dry-run --experimental-auto-create=false --name bor-review-scan8-qa-build --compatibility-date 2026-10-28 --compatibility-flags nodejs_compat --outdir "$RUNNER_TEMP/scan8-qa-bundle" --config "$RUNNER_TEMP/scan8-qa.toml"
+          node --input-type=module -e 'import {readdirSync,readFileSync,writeFileSync} from "node:fs";import {createHash} from "node:crypto";const d=process.argv[1], files=readdirSync(d).filter(x=>/\.(m?js)$/.test(x));if(files.length!==1)throw Error("unexpected bundle");const bytes=readFileSync(d+"/"+files[0]);const m={sourceCommit:process.env.EXPECTED_HEAD,entrypoint:files[0],bundleSha256:createHash("sha256").update(bytes).digest("hex"),scope:"QA-only calendar-bounded wrapper",deployAuthorized:false,hostedCpuVerified:false};writeFileSync(d+"/manifest.json",JSON.stringify(m,null,2));console.log(m)' "$RUNNER_TEMP/scan8-qa-bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bor-scan8-qa-calendar-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/scan8-qa-bundle/
+          if-no-files-found: error
+          retention-days: 3
