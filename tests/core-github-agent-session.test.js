@@ -60,7 +60,7 @@ async function fixture(t,phase,directory=null){
      assert.match(context,/"?src/);
      assert.doesNotMatch(context,/never return raw payload|\.env|outside\/other|submodule_git_url|synthetic-token/);
      if(phase==='followup')revoke();
-     return {response:'The repository directory contains README.md and src. These are immediate entries obtained using the bounded read-only GitHub connector. No files were changed and no pull request was created.'};
+     return {response:'The repository directory contains README.md and src. These are immediate entries obtained using the bounded read-only GitHub connector. No files were changed and no pull request was created.\nThe directory listing contains only immediate paths; additional file contents would require a separate authorized read.'};
     }
     if(phase==='expiry')assert.doesNotMatch(JSON.stringify(payload.messages),/Synthetic private repository documentation/);
     else assert.ok(JSON.stringify(payload.messages).includes(marker));
