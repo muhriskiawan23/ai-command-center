@@ -1132,6 +1132,11 @@ test('mixed Core task settles six modalities across seven capability labels in o
   const r=await mixedAudit(h);assert.equal(r.settledSteps,8);assert.equal(r.reservedMaximumMicroUsd,'94500');
   assert.equal(r.settledCostMicroUsd,'45522');assert.equal(r.billedCredits,'458');assert.equal(r.remainingTaskBudgetMicroUsd,'0');
   assert.equal(r.unresolvedSteps,0);assert.equal(r.inconsistentSteps,0);assert.equal((await shared(h)).availableCredits,2542);
+  const unified=await inspectUnifiedSyntheticBillingWindow(h.db,{userId:OWNER,startMs:NOW,endMs:NOW+86400000});
+  assert.equal(unified.status,'bounded_snapshot');assert.equal(unified.complete,true);assert.equal(unified.reviewRequired,false);
+  assert.equal(unified.textReservations.settled,3);assert.equal(unified.managedTextRecovery.settled,3);
+  assert.equal(unified.typed.settled,5);assert.equal(unified.unreservedDebits.unreservedDebits,0);
+  assert.equal(unified.sharedWallet.reconciled,true);assert.equal(unified.sharedWallet.heldCredits,0);
   assert.equal((await mixedStep(h,6)).providerInvoked,false);
   assert.equal((await inspectMixedCoreTask(h.db,{...mixedScope,userId:OTHER})).status,'not_found');
  }finally{h.close()}
