@@ -11,8 +11,10 @@ export default {
   // Closed binding surface, exact versioned enable latch; never inherit app secrets.
   if(Object.keys(env).sort().join(',')!=='BOR_REVIEW_SCHEDULER_PROFILE,DB')return;
   const profile=env.BOR_REVIEW_SCHEDULER_PROFILE;
-  const budget=profile==='review-single-v1'?'single':profile==='review-single-scan8-v1'?'reviewScan8':profile==='review-single-scan8-lean-experiment'?'reviewScan8Lean':null;
+  const budget=profile==='review-single-v1'?'single':profile==='review-single-scan8-v1'?'reviewScan8':profile==='review-single-scan8-lean-experiment'?'reviewScan8Lean':profile==='review-single-retention-cursor-v1'?'single':null;
   if(budget===null)return;
-  ctx.waitUntil(runD1AutomationCheckpoint({DB:env.DB,BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_AUTOMATION_TICK_ENABLED:'true'},{budget}));
+  const runtimeEnv={DB:env.DB,BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_AUTOMATION_TICK_ENABLED:'true'};
+  if(profile==='review-single-retention-cursor-v1')runtimeEnv.BOR_CORE_AUTOMATION_RETENTION_ENABLED='cursor-v1';
+  ctx.waitUntil(runD1AutomationCheckpoint(runtimeEnv,{budget}));
  }
 };
