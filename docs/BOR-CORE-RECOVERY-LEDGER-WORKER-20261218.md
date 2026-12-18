@@ -35,7 +35,7 @@ Then run the exact-head native local Workerd/D1 recovery proof. The local runner
 
 ```sh
 BOR_LOCAL_WRANGLER=/absolute/path/to/wrangler \
-BOR_LOCAL_WRANGLER_VERSION=4.x.y \
+BOR_LOCAL_WRANGLER_VERSION=4.0.0 # example; replace with the installed exact version \
 node tools/recovery/billing-native-local.mjs
 ```
 
@@ -45,7 +45,7 @@ For the separate native automation-retention proof, point to the module entry fi
 
 ```sh
 BOR_LOCAL_WRANGLER_MODULE=/absolute/path/to/wrangler/module-entry.js \
-BOR_LOCAL_WRANGLER_VERSION=4.x.y \
+BOR_LOCAL_WRANGLER_VERSION=4.0.0 # example; replace with the installed exact version \
 node --test tests/fixtures/probe-core-automation-retention-native-d1.mjs
 ```
 
