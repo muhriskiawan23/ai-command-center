@@ -8,6 +8,7 @@ This is an offline synthetic engineering candidate. It does not connect a paymen
 
 - `inspectTypedSettlementWindow` adds a 500-row, account-scoped report for image, voice, embedding, tool, and external-request attempts. It distinguishes settled, cancelled, undispatched, measured-pending, unknown-pending, and inconsistent records. Unknown and pending maximum exposure remains counted as held.
 - `inspectUnifiedSyntheticBillingWindow` joins the existing text reservation report, managed text recovery report, typed report, unreserved-debit inventory, and shared wallet snapshot. The managed-text report is a subset of the text reservation report; consumers must not add those counts together.
+- The unreserved-debit inventory now recognizes immutable typed attempts as valid reservation sources when migration 0013 exists, while remaining compatible with older text-only fixtures where that table is absent.
 - `createSyntheticCoreRecoveryWorker` adds an operator-triggered local workflow over the existing mixed Core ledger. Its server-owned authorization callback is checked for the exact operator, action, and task/step scope, including a second check before mutation.
 - The only recovery actions are `settle_measured` for durable measured-pending evidence and `cancel_undispatched` for a proven absence of dispatch. Unknown outcomes and inconsistent evidence remain held. The worker never invokes a provider, retries a provider request, scans automatically, or releases an unknown charge.
 
