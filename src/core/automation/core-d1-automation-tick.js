@@ -8,7 +8,7 @@ const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 // Internal evaluation selector only; deployed callers retain the v2 default.
 // One eligible attempt consumes nine statements; a checkpoint tick then
 // uses at most 15 statements (16 if independent retention is enabled).
-export const AUTOMATION_TICK_BUDGETS=Object.freeze({v2:Object.freeze({attempts:3,scan:32}),single:Object.freeze({attempts:1,scan:32}),reviewScan8:Object.freeze({attempts:1,scan:8})});
+export const AUTOMATION_TICK_BUDGETS=Object.freeze({v2:Object.freeze({attempts:3,scan:32}),single:Object.freeze({attempts:1,scan:32}),reviewScan8:Object.freeze({attempts:1,scan:8}),reviewScan8Lean:Object.freeze({attempts:1,scan:8})});
 export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000),checkpoint=null,budget='v2'}={}){
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
  if(!Object.hasOwn(AUTOMATION_TICK_BUDGETS,budget))throw Error('invalid_tick_budget');
@@ -19,6 +19,8 @@ export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floo
  // Bind the acquired checkpoint lease to both guards of every enqueue batch.
  const proof=checkpoint===null?null:Object.freeze({...checkpoint});
  if(proof!==null&&(!Number.isSafeInteger(proof.generation)||proof.generation<1||!id(proof.leaseId)||!time(proof.leaseUntil)||proof.leaseUntil<=t||proof.cursorJson!==(cursor===null?null:JSON.stringify(cursor))))throw Error('invalid_tick_checkpoint');
+ const lean=budget==='reviewScan8Lean';
+ if(lean&&proof===null)throw Error('invalid_tick_checkpoint');
  const leaseFence=proof===null?'':' AND EXISTS (SELECT 1 FROM core_automation_tick_state WHERE id=1 AND generation=? AND cursor_json IS ? AND lease_id=? AND lease_until=? AND lease_until>unixepoch())';
  const leaseArgs=proof===null?[]:[proof.generation,proof.cursorJson,proof.leaseId,proof.leaseUntil];
  const where=cursor?' AND (s.next_due,s.user_id,s.workspace_id,s.schedule_id)>(?,?,?,?)':'';
@@ -38,7 +40,7 @@ export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floo
   // Database time and current consent are checked at both ends of each write.
   const guard=()=>db.prepare(`SELECT json(CASE WHEN unixepoch()>=? AND unixepoch()<=? AND EXISTS (SELECT 1 FROM core_automation_schedules s JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version WHERE s.user_id=? AND s.workspace_id=? AND s.schedule_id=? AND s.consent_version=? AND s.revoked=0 AND c.issued_at<=unixepoch() AND c.expires_at>unixepoch())${leaseFence} THEN 'null' ELSE 'automation tick expired' END)`).bind(t,t+60,s.userId,s.workspaceId,s.scheduleId,row.consent_version,...leaseArgs);
   const scoped={prepare:sql=>db.prepare(sql),async batch(items){if(items.length!==6)throw Error('invalid_tick_batch');const result=await db.batch([guard(),...items,guard()]);if(!Array.isArray(result)||result.length!==8||!result.every(x=>x?.success===true))throw Error('automation_tick_unconfirmed');return result.slice(1,-1);}};
-  try{const result=await enqueueD1AutomationReview(scoped,s,{expectedVersion:row.consent_version,expectedDue:row.next_due,now:t});if(!result)blocked++;else if(result.replayed)replayed++;else created++;}catch{unconfirmed++;}
+  try{const result=await enqueueD1AutomationReview(lean?db:scoped,s,{expectedVersion:row.consent_version,expectedDue:row.next_due,now:t,...(lean?{checkpointFence:proof}:{})});if(!result)blocked++;else if(result.replayed)replayed++;else created++;}catch{unconfirmed++;}
   if(attempted===LIMIT)break;
  }
  // Cursor advances even for unresolved/corrupt work; on end of scan restart.

@@ -285,3 +285,33 @@ test('experimental scheduler profile still denies unknown profile and mixed bind
  const {default:worker,REVIEW_SCHEDULER_CRON}=await import('../src/core/automation/review-scheduler-worker.js');
  worker.scheduled({cron:REVIEW_SCHEDULER_CRON,noRetry(){}},{BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-experiment',get DB(){assert.fail('unexpected DB access')}},{waitUntil(){assert.fail('unexpected dispatch')}});
  });
+
+// The lean experiment preserves both temporal/consent/lease guards inside
+// the existing atomic snapshot and verification statements.
+test('lean scan8 combines guards, preserves cursor and one-attempt budget',async t=>{
+ const f=fixture(t);for(let i=0;i<10;i++){const n='lean:'+String(i).padStart(2,'0');f.add(n);if(i<8)f.db.prepare('DELETE FROM core_automation_consents WHERE schedule_id=?').run(n);}
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'reviewScan8Lean'});
+ const statements=()=>f.reads()+f.batches.reduce((a,b)=>a+b,0);
+ const a=await run();assert.deepEqual([a.scanned,a.blocked,a.created],[8,8,0]);assert.equal(statements(),6);
+ for(let i=1;i<=2;i++){const before=statements(),out=await run();assert.equal(out.created,1);assert.equal(out.unconfirmed,0);assert.equal(statements()-before,13);assert.equal(f.count(),i);}
+ assert.equal((await run()).scanned,0);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+ await assert.rejects(tickD1AutomationReviews(f.env,{now:()=>f.at,budget:'reviewScan8Lean'}),/invalid_tick_checkpoint/);
+});
+test('lean scan8 first fence denies revocation after snapshot and preserves later task',async t=>{
+ const f=fixture(t),a=f.add('a');f.add('b');let calls=0;const batch=f.api.batch;
+ f.api.batch=async items=>{if(++calls===2)f.service.revoke(a,1);return batch.call(f.api,items);};
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'reviewScan8Lean'});
+ const out=await run();assert.deepEqual([out.created,out.unconfirmed],[0,1]);assert.equal(f.count(),0);assert.equal((await run()).created,1);assert.equal(f.count(),1);
+});
+test('lean scan8 last fence rolls back enqueue if lease changes inside transaction',async t=>{
+ const f=fixture(t);f.add('a');
+ f.db.exec("CREATE TRIGGER drift_lease AFTER INSERT ON core_tasks BEGIN UPDATE core_automation_tick_state SET lease_id='tick:changed' WHERE id=1; END;");
+ const out=await runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'reviewScan8Lean'});
+ assert.deepEqual([out.created,out.unconfirmed],[0,1]);assert.equal(f.count(),0);assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks').get().n,0);assert.equal(f.db.prepare('SELECT lease_id FROM core_automation_tick_state').get().lease_id,null);
+});
+test('lean dedicated profile is explicit and retains noRetry and bounded checkpoint',async t=>{
+ const {default:worker,REVIEW_SCHEDULER_CRON}=await import('../src/core/automation/review-scheduler-worker.js');
+ const f=fixture(t);f.add('a');let noRetry=0;const jobs=[];
+ worker.scheduled({cron:REVIEW_SCHEDULER_CRON,noRetry(){noRetry++;}},{DB:f.api,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-lean-experiment'},{waitUntil:p=>jobs.push(p)});
+ assert.equal(jobs.length,1);assert.equal((await jobs[0]).created,1);assert.equal(noRetry,1);assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0),13);
+});
