@@ -37,7 +37,8 @@ Then run the exact-head native local Workerd/D1 recovery proof. The local runner
 # Replace 4.0.0 with the installed exact Wrangler version.
 BOR_LOCAL_WRANGLER=/absolute/path/to/wrangler \
 BOR_LOCAL_WRANGLER_VERSION=4.0.0 \
-```
+node tools/recovery/billing-native-local.mjs
+```sh
 
 The runner creates a temporary local D1 database, uses no provider bindings or remote database, and requires an already-installed Wrangler CLI. It executes `wrangler --version` and refuses to run unless the output exactly matches `BOR_LOCAL_WRANGLER_VERSION`.
 
@@ -47,6 +48,7 @@ For the separate native automation-retention proof, point to the module entry fi
 # Use the same installed exact version as the billing runner.
 BOR_LOCAL_WRANGLER_MODULE=/absolute/path/to/wrangler/module-entry.js \
 BOR_LOCAL_WRANGLER_VERSION=4.0.0 \
+node --test tests/fixtures/probe-core-automation-retention-native-d1.mjs
 ```
 
 That fixture resolves the Wrangler package metadata from the supplied module path and verifies the exact same version variable before importing its local D1 proxy. Use the same `x.y.z` version for both native proofs. These commands use only local fixtures; passing offline tests alone is not hosted acceptance, provider invoice verification, or production financial authorization.
