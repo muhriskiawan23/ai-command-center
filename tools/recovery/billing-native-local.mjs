@@ -10,13 +10,13 @@ import {setTimeout as sleep} from 'node:timers/promises';
 const wrangler=process.env.BOR_LOCAL_WRANGLER;
 const expectedWranglerVersion=process.env.BOR_LOCAL_WRANGLER_VERSION;
 assert.ok(wrangler?.startsWith('/'),'absolute pinned Wrangler required');
-assert.match(expectedWranglerVersion??'',/^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$/,'exact BOR_LOCAL_WRANGLER_VERSION required');
+assert.match(expectedWranglerVersion??'',/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,'exact BOR_LOCAL_WRANGLER_VERSION required');
 const versionEnv={PATH:process.env.PATH??'',HOME:process.env.HOME??tmpdir(),CI:'true',
  WRANGLER_SEND_METRICS:'false',CLOUDFLARE_API_TOKEN:'',CLOUDFLARE_ACCOUNT_ID:''};
 const versionCheck=spawnSync(wrangler,['--version'],{env:versionEnv,encoding:'utf8',timeout:15000,maxBuffer:256*1024});
 assert.equal(versionCheck.status,0,'unable to execute pinned Wrangler: '+String(versionCheck.error??versionCheck.stderr??'').slice(-1200));
-const versionOutput=String(versionCheck.stdout??'')+'\\n'+String(versionCheck.stderr??'');
-const versionMatch=versionOutput.match(/\\bwrangler\\s+v?(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)/i);
+const versionOutput=String(versionCheck.stdout??'')+'\n'+String(versionCheck.stderr??'');
+const versionMatch=versionOutput.match(/\bwrangler\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/i);
 assert.ok(versionMatch,'unable to read Wrangler version from --version output');
 assert.equal(versionMatch[1],expectedWranglerVersion,'Wrangler version does not match BOR_LOCAL_WRANGLER_VERSION');
 const root=mkdtempSync(join(tmpdir(),'bor-native-billing-')),persist=join(root,'state'),configPath=join(root,'wrangler.json');
