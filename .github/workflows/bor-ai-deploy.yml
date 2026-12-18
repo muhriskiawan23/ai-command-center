@@ -8,6 +8,11 @@ on:
         type: boolean
         required: true
         default: false
+      promote_attested_v762:
+        description: "Reuse attested v762 only: CONFIRM_V762_PROMOTION_WITH_BOUNDED_SMOKE (one live chat smoke; no feature/schema/budget changes)"
+        type: string
+        required: false
+        default: ""
       text_budget_action:
         description: "Text provider daily cap (both providers); explicit owner-approved increase or rollback"
         type: choice
@@ -124,6 +129,7 @@ jobs:
     environment: production
     env:
       BOR_INACTIVE_CANDIDATE_ONLY: ${{ inputs.inactive_candidate_only && 'true' || 'false' }}
+      BOR_PROMOTE_ATTESTED_V762: ${{ inputs.promote_attested_v762 }}
       TEXT_BUDGET_ACTION: ${{ inputs.text_budget_action }}
       LUNA_OWNER_STREAM_ACTION: ${{ inputs.luna_owner_stream }}
       EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
@@ -150,6 +156,22 @@ jobs:
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "::error::Production deployment must be dispatched from the main branch. Selected ref: $GITHUB_REF"
             exit 1
+          fi
+          # Reusing the exact attested candidate is separate from ordinary upload.
+          if [[ -n "$BOR_PROMOTE_ATTESTED_V762" ]]; then
+            if [[ "$BOR_PROMOTE_ATTESTED_V762" != "CONFIRM_V762_PROMOTION_WITH_BOUNDED_SMOKE" ||
+                  "$BOR_INACTIVE_CANDIDATE_ONLY" != "false" ||
+                  "$TEXT_BUDGET_ACTION" != "unchanged" || "$LUNA_OWNER_STREAM_ACTION" != "unchanged" ||
+                  "$EXA_OWNER_SMOKE_ACTION" != "unchanged" || "$FREE_FEATURE_QUOTAS" != "unchanged" ||
+                  "$EXA_PUBLIC_ROLLOUT" != "unchanged" || "$BOR_IMAGES_ENABLED" != "false" ||
+                  "$IMAGE_PILOT_RELEASE_APPROVED" != "false" || "$BOR_BILLING_SHADOW_ENABLED" != "false" ||
+                  "${{ inputs.apply_db_migrations }}" != "false" || "${{ inputs.allow_reader_shutdown }}" != "false" ||
+                  "${{ inputs.run_tavily_smoke }}" != "false" ||
+                  "${{ inputs.preserve_active_tavily_reader }}" != "true" ||
+                  "${{ inputs.allow_luna_with_preserved_reader }}" != "true" ]]; then
+              echo "::error::Exact v762 promotion requires explicit bounded smoke consent and unchanged feature, budget and schema settings."
+              exit 1
+            fi
           fi
           # Inactive candidate guard: no feature, budget, schema or smoke changes.
           if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then
@@ -184,6 +206,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
+
+      - name: Verify exact v762 source tree before promotion
+        if: ${{ inputs.promote_attested_v762 != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=19a9df1d0f41b5e51ad522c71586c38cd4ac1a40
+          git fetch --no-tags --depth=1 origin "$source"
+          git diff --exit-code "$source" "$GITHUB_SHA" -- . \
+            ':(exclude).github/workflows/bor-ai-deploy.yml' \
+            ':(exclude)tests/inactive-production-candidate.test.mjs'
+          echo "Exact v762 runtime source tree unchanged; only reviewed release workflow and test may differ."
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -432,6 +466,17 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc
 
+      - name: Require no pending migrations for exact v762 promotion
+        if: ${{ inputs.promote_attested_v762 != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc | tee "$RUNNER_TEMP/v762-d1-migrations.txt"
+          grep -Fq 'No migrations to apply!' "$RUNNER_TEMP/v762-d1-migrations.txt"
+
       # Synthetic 0013..0015 billing SQL must remain in staging/billing and
       # must never re-enter the primary production D1 migration directory.
       - name: Reject synthetic billing migrations in production D1 directory
@@ -658,6 +703,33 @@ jobs:
           release_dir="$(mktemp -d)"
           trap 'rm -rf "$release_dir"' EXIT
           upload_output="$release_dir/wrangler-output.jsonl"
+          if [[ -n "$BOR_PROMOTE_ATTESTED_V762" ]]; then
+            # Exact candidate from successful inactive release run 50216887271.
+            # No re-upload; the shared parity and pre-promotion checks below still run.
+            if [[ "$BOR_PROMOTE_ATTESTED_V762" != "CONFIRM_V762_PROMOTION_WITH_BOUNDED_SMOKE" ||
+                  "$BOR_INACTIVE_CANDIDATE_ONLY" != "false" ||
+                  "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" ||
+                  "${BOR_CANDIDATE_PREVIEWS_ENABLED:-true}" != "false" ||
+                  "$BOR_EXPECTED_ACTIVE_VERSION" != "32cc771f-3e48-48bf-8eb5-228ee4952631" ||
+                  "$BOR_DEPLOY_CONFIG" != "wrangler.active-preserve.generated.jsonc" ]]; then
+              echo "::error::Exact v762 promotion preflight drifted; refuse promotion."
+              exit 1
+            fi
+            node --input-type=module <<'NODE'
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN;
+          const id="c9cd2279-74b3-477d-ad3b-a9f0c310f5a4";
+          const url="https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/ai-command-center/versions/"+id;
+          const r=await fetch(url,{headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(20000)});
+          if(!r.ok)throw Error("Cannot verify attested v762 candidate");
+          const j=await r.json(),v=j.result;
+          if(j.success!==true||v?.id!==id||v?.number!==762||v?.metadata?.source!=="wrangler"||
+             v?.annotations?.["workers/message"]!=="github-sha:19a9df1d0f41b5e51ad522c71586c38cd4ac1a40")
+            throw Error("Exact v762 candidate identity or provenance mismatch");
+          NODE
+            version_id="c9cd2279-74b3-477d-ad3b-a9f0c310f5a4"
+            candidate_url="none"
+            echo "Reusing exact attested v762; no additional Worker upload."
+          else
           upload_args=()
           if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" ]] && [[ "$BOR_TEXT_LUNA_PRIMARY" == "true" || "${BOR_UPLOAD_GUEST_SECRET:-false}" == "true" ]]; then
             node --input-type=module - "$release_dir/worker-secrets.json" <<'NODE'
@@ -733,6 +805,7 @@ jobs:
           NODE
           )"
           read -r version_id candidate_url <<< "$candidate"
+          fi
           # Routine releases cannot promote a candidate that lost any active configuration.
           # Explicit feature/schema change workflows retain their existing independent gates.
           if [[ "$BOR_IMAGES_ENABLED" != "true" &&
