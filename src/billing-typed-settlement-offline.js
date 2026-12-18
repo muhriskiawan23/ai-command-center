@@ -91,6 +91,60 @@ export async function simulateTypedSettlement(db,{userId,requestId,nowMs,card,ma
    report('reconciliation_required','settlement_unconfirmed',true);
  }catch{return report('reconciliation_required','settlement_unconfirmed',true);}
 }
+
+const TYPED_WINDOW_QUERY=`SELECT a.*,d.dispatched_at,o.outcome,o.measured_units,o.recorded_at,
+ f.resolution,f.cost_micro_usd,f.billed_credits,f.finalized_at,l.delta,l.created_at AS ledger_at
+ FROM billing_typed_attempts a
+ LEFT JOIN billing_typed_dispatches d USING(user_id,request_id)
+ LEFT JOIN billing_typed_outcomes o USING(user_id,request_id)
+ LEFT JOIN billing_typed_finalizations f USING(user_id,request_id)
+ LEFT JOIN billing_credit_ledger l ON l.user_id=a.user_id AND l.source_key=a.request_id AND l.event_type='usage'
+ WHERE a.user_id=? AND a.admitted_at>=? AND a.admitted_at<?
+ ORDER BY a.admitted_at,a.request_id LIMIT 501`;
+const nonnegative=v=>Number.isSafeInteger(v)&&v>=0;
+const positive=v=>Number.isSafeInteger(v)&&v>0;
+const nullableTime=v=>v===null||time(v);
+function validTypedAuditRow(r){
+ return providers.includes(r.provider_kind)&&['image','voice','embedding','tool','external'].includes(r.modality)&&
+  typeof r.model_id==='string'&&r.model_id.length>0&&typeof r.rate_version==='string'&&r.rate_version.length>0&&
+  positive(r.max_units)&&positive(r.rate_micro_usd)&&positive(r.unit_divisor)&&positive(r.credit_value_micro_usd)&&
+  positive(r.max_cost_micro_usd)&&positive(r.max_credits)&&time(r.admitted_at)&&nonnegative(r.utc_day)&&
+  nullableTime(r.dispatched_at)&&nullableTime(r.recorded_at)&&nullableTime(r.finalized_at)&&
+  (r.outcome===null||['measured','unknown','invalid','over_ceiling'].includes(r.outcome))&&
+  (r.measured_units===null||positive(r.measured_units))&&
+  (r.resolution===null||['measured','undispatched_cancelled'].includes(r.resolution))&&
+  (r.cost_micro_usd===null||nonnegative(r.cost_micro_usd))&&
+  (r.billed_credits===null||nonnegative(r.billed_credits))&&
+  (r.delta===null||Number.isSafeInteger(r.delta)&&r.delta<0)&&nullableTime(r.ledger_at);
+}
+// Bounded account-scoped snapshot across every typed modality. This is a
+// read-only recovery report; pending/unknown exposure is never released here.
+export async function inspectTypedSettlementWindow(db,{userId,startMs,endMs}={}){
+ if(typeof userId!=='string'||!userId.trim()||userId.length>255||!time(startMs)||!time(endMs)||
+  endMs<=startMs||endMs-startMs>31*86400000)throw TypeError('invalid typed settlement window');
+ const result=await db.prepare(TYPED_WINDOW_QUERY).bind(userId,startMs,endMs).all();
+ if(!Array.isArray(result?.results))throw Error('typed settlement snapshot unavailable');
+ const rows=result.results,counts={settled:0,cancelled:0,undispatched:0,measured_pending:0,unknown_pending:0,inconsistent:0};
+ let settledCost=0n,settledCredits=0n,unresolvedCost=0n,unresolvedCredits=0n;
+ for(const row of rows.slice(0,500)){
+  if(!validTypedAuditRow(row))throw Error('invalid typed settlement row');
+  const classified=classify(row),state=classified.status;
+  if(!Object.hasOwn(counts,state))throw Error('invalid typed settlement state');
+  counts[state]++;
+  if(state==='settled'){
+   settledCost+=BigInt(classified.costMicroUsd);settledCredits+=BigInt(classified.billedCredits);
+  }else if(row.resolution===null){
+   unresolvedCost+=BigInt(row.max_cost_micro_usd);unresolvedCredits+=BigInt(row.max_credits);
+  }
+ }
+ const complete=rows.length<=500;
+ const reviewRequired=!complete||counts.inconsistent+counts.undispatched+counts.measured_pending+counts.unknown_pending>0;
+ return safe({...counts,rowsInspected:Math.min(rows.length,500),complete,
+  settledCostMicroUsd:String(settledCost),settledCredits:String(settledCredits),
+  unresolvedCostMicroUsd:String(unresolvedCost),unresolvedCredits:String(unresolvedCredits),
+  reviewRequired,automaticRecoveryAuthorized:false,holdReleaseAuthorized:false});
+}
+
 export async function inspectSharedSyntheticWallet(db,{userId}={}){
  if(typeof userId!=='string'||!userId.trim()||userId.length>255)throw TypeError('invalid wallet scope');
  const r=await db.prepare(`SELECT w.available_credits,w.debt_credits,
