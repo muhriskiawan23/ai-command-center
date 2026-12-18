@@ -27,10 +27,11 @@ export async function runD1AutomationCheckpoint(env,{now=()=>Math.floor(Date.now
  const lease='tick:'+crypto.randomUUID(),until=t+90,g=old.generation+1;
  const guard=(condition,...args)=>p(`SELECT json(CASE WHEN (${condition}) THEN 'null' ELSE 'tick checkpoint conflict' END)`,...args);
  const exact='id=1 AND generation=? AND cursor_json IS ? AND lease_id IS ? AND lease_until IS ?';
+ const retentionSchemaFence=retentionProfile==='cursor-v1'&&t>=86400?' AND EXISTS (SELECT 1 FROM core_automation_retention_cursor WHERE id=1)':'';
  async function batch(statements){const results=await db.batch(statements);if(!Array.isArray(results)||results.length!==statements.length||!results.every(x=>x?.success===true))throw Error('tick_checkpoint_unconfirmed');}
  await batch([
   p(`UPDATE core_automation_tick_state SET generation=?,lease_id=?,lease_until=? WHERE ${exact} AND unixepoch()>=? AND unixepoch()<=? AND (lease_until IS NULL OR lease_until<=unixepoch())`,g,lease,until,old.generation,old.cursor_json,old.lease_id,old.lease_until,t,t+5),
-  guard(`EXISTS (SELECT 1 FROM core_automation_tick_state WHERE ${exact})`,g,old.cursor_json,lease,until)
+  guard(`EXISTS (SELECT 1 FROM core_automation_tick_state WHERE ${exact})${retentionSchemaFence}`,g,old.cursor_json,lease,until)
  ]);
  const out=await tickD1AutomationReviews(env,{cursor,now:()=>t,budget,checkpoint:Object.freeze({generation:g,cursorJson:old.cursor_json,leaseId:lease,leaseUntil:until})});
  if(!out)throw Error('tick_checkpoint_unconfirmed');
