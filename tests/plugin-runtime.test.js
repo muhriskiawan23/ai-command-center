@@ -105,6 +105,8 @@ test("malformed tool arguments fail before reading GitHub connection or provider
     ["list_github_repositories", { userId: "other" }],
     ["list_github_issues", {}],
     ["list_github_issues", { repository: 123 }],
+    ["list_github_directory", { repository: "owner/repo" }],
+    ["list_github_directory", { repository: "owner/repo", directory: "." , url: "https://example.invalid" }],
     ["read_github_file", { repository: "owner/repo" }],
     ["read_github_file", { repository: "owner/repo", path: "README.md", token: "synthetic" }],
     ["read_github_file", { repository: "owner/repo", path: "x".repeat(4001) }]

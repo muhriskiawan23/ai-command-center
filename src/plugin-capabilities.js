@@ -66,7 +66,7 @@ export function pluginCapabilities(env = {}) {
         repositoryBrowser: true,
         inChatActions: githubChatEnabled,
         chatTools: githubChatEnabled
-          ? ["list_github_repositories", "list_github_issues", "read_github_file"]
+          ? ["list_github_repositories", "list_github_issues", "list_github_directory", "read_github_file"]
           : [],
         writes: false,
         // Read-only readiness surface only. The authenticated endpoint still
