@@ -145,7 +145,8 @@ export async function inspectTypedSettlementWindow(db,{userId,startMs,endMs}={})
   counts[state]++;
   if(state==='settled'){
    settledCost+=BigInt(classified.costMicroUsd);settledCredits+=BigInt(classified.billedCredits);
-  }else if(row.resolution===null){
+  }else if(state==='inconsistent'||row.resolution===null){
+   // An inconsistent finalization is still treated as fully encumbered.
    unresolvedCost+=BigInt(row.max_cost_micro_usd);unresolvedCredits+=BigInt(row.max_credits);
   }
  }
