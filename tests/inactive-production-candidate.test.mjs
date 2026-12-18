@@ -36,7 +36,43 @@ test('inactive candidate denies legacy config, preview URLs and budget drift',()
  for(const v of [{useActiveSnapshot:false},{previewsEnabled:true},{budgetAction:'increase_015'}])assert.throws(()=>evaluate(v),/Inactive candidate requires/);
 });
 test('inactive branch skips candidate chat and exits before any traffic promotion',()=>{
- const gate=slice('          if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then\n            if [[ "$'+'{BOR_ACTIVE_SNAPSHOT_PRESERVE', '          # A manual Cloudflare change');
+ const gate=slice('          if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then\n            if [[ "
+ const script='set -euo pipefail\nsmoke_chat(){ exit 17; }; smoke_chat_composer(){ exit 17; }; smoke_reader_preservation(){ exit 17; }; smoke_billing_shadow_auth_guard(){ exit 17; };\n'+gate.replace(/\$\{\{[^}]+\}\}/g,'false');
+ const exec=env=>spawnSync('bash',['-c',script],{encoding:'utf8',env:{PATH:process.env.PATH,BOR_INACTIVE_CANDIDATE_ONLY:'true',BOR_ACTIVE_SNAPSHOT_PRESERVE:'true',candidate_url:'none',...env}});
+ assert.equal(exec().status,0);
+ assert.equal(exec({candidate_url:'https://example.test'}).status,1);
+ assert.equal(exec({BOR_ACTIVE_SNAPSHOT_PRESERVE:'false'}).status,1);
+ const stop=workflow.indexOf('No runtime smoke or promotion performed.');
+ const parity=workflow.indexOf('result = assertActiveSnapshotRoutineParity');
+ const recheck=workflow.indexOf('Active Worker version remains unchanged since candidate preflight');
+ const promote=workflow.indexOf('wrangler versions deploy "$version_id@100"');
+ assert.ok(parity<recheck&&recheck<stop&&stop<promote);
+ assert.match(workflow.slice(stop,promote),/exit 0/);
+ assert.match(workflow,/inactive_candidate_only:\n[\s\S]*?default: false/);
+ for(const name of ['Verify production endpoints','Verify image feature deployment state without paid inference']){
+  const step=workflow.split('      - name: '+name+'\n')[1];
+  assert.ok(step.startsWith('        if: $'+'{{ !inputs.inactive_candidate_only }}'));
+ }
+});
+
+test('API-origin upload relaxes strict only on an explicitly inactive preserved snapshot',()=>{
+ const gate=slice('          # An API-origin Worker triggers Wrangler', '          WRANGLER_OUTPUT_FILE_PATH=').replace(/^ {10}/gm,'');
+ const script='set -euo pipefail\nupload_args=()\nnode(){ cat >/dev/null; return "${MOCK_PREFLIGHT_STATUS:-0}"; }\n'+gate+'\nprintf "ARG:%s\\n" "${upload_args[@]}"';
+ const env={PATH:process.env.PATH,BOR_INACTIVE_CANDIDATE_ONLY:'true',BOR_ACTIVE_SNAPSHOT_PRESERVE:'true',BOR_UPLOAD_KEEP_VARS_STRICT:'true',BOR_CANDIDATE_PREVIEWS_ENABLED:'false',BOR_DEPLOY_CONFIG:'wrangler.active-preserve.generated.jsonc',TEXT_BUDGET_ACTION:'unchanged'};
+ const exec=(overrides={})=>spawnSync('bash',['-c',script],{encoding:'utf8',env:{...env,...overrides}});
+ const ok=exec();
+ assert.equal(ok.status,0,ok.stderr);
+ assert.match(ok.stdout,/ARG:--keep-vars/);
+ assert.doesNotMatch(ok.stdout,/ARG:--strict/);
+ for(const v of [{BOR_ACTIVE_SNAPSHOT_PRESERVE:'false'},{BOR_UPLOAD_KEEP_VARS_STRICT:'false'},{BOR_CANDIDATE_PREVIEWS_ENABLED:'true'},{BOR_DEPLOY_CONFIG:'wrangler.jsonc'},{TEXT_BUDGET_ACTION:'increase_015'},{MOCK_PREFLIGHT_STATUS:'1'}]){
+  assert.notEqual(exec(v).status,0,JSON.stringify(v));
+  assert.doesNotMatch(exec(v).stdout,/ARG:--keep-vars/);
+ }
+ const normal=exec({BOR_INACTIVE_CANDIDATE_ONLY:'false'});
+ assert.equal(normal.status,0,normal.stderr);
+ assert.match(normal.stdout,/ARG:--strict\nARG:--keep-vars/);
+});
++'{BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" || "$candidate_url" != "none" ]]; then', '          # A manual Cloudflare change');
  const script='set -euo pipefail\nsmoke_chat(){ exit 17; }; smoke_chat_composer(){ exit 17; }; smoke_reader_preservation(){ exit 17; }; smoke_billing_shadow_auth_guard(){ exit 17; };\n'+gate.replace(/\$\{\{[^}]+\}\}/g,'false');
  const exec=env=>spawnSync('bash',['-c',script],{encoding:'utf8',env:{PATH:process.env.PATH,BOR_INACTIVE_CANDIDATE_ONLY:'true',BOR_ACTIVE_SNAPSHOT_PRESERVE:'true',candidate_url:'none',...env}});
  assert.equal(exec().status,0);
