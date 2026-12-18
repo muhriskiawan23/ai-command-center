@@ -1417,10 +1417,11 @@ test('typed ledger audit rejects impossible dispatch and finalization chronology
   dispatched_at:at-1,outcome:'measured',measured_units:1,recorded_at:at,resolution:'measured',
   cost_micro_usd:100,billed_credits:1,finalized_at:at+1,delta:-1,ledger_at:at+1
  };
- const db={prepare:()=>({bind:()=>({all:async()=>({results:[row]})})})};
+ const orphan={...row,request_id:'TYPED-WINDOW-ORPHAN-LEDGER',dispatched_at:at,delta:null};
+ const db={prepare:()=>({bind:()=>({all:async()=>({results:[row,orphan]})})})};
  const r=await inspectTypedSettlementWindow(db,{userId:OWNER,startMs:NOW,endMs:NOW+10000});
- assert.equal(r.inconsistent,1);assert.equal(r.unresolvedCostMicroUsd,'100');
- assert.equal(r.unresolvedCredits,'1');assert.equal(r.reviewRequired,true);
+ assert.equal(r.inconsistent,2);assert.equal(r.unresolvedCostMicroUsd,'200');
+ assert.equal(r.unresolvedCredits,'2');assert.equal(r.reviewRequired,true);
 });
 
 test('unified synthetic ledger report joins text, typed and shared-wallet evidence without authorizing financial actions',async()=>{
