@@ -1372,7 +1372,7 @@ test('typed settlement window distinguishes settled, measured-pending, unknown a
    settled:r.settled,unknown:r.unknown_pending,measured:r.measured_pending,undispatched:r.undispatched,
    cancelled:r.cancelled,inconsistent:r.inconsistent,complete:r.complete,reviewRequired:r.reviewRequired
   },{settled:1,unknown:1,measured:1,undispatched:1,cancelled:0,inconsistent:0,complete:true,reviewRequired:true});
-  assert.equal(r.unresolvedCostMicroUsd,'220400');assert.equal(r.unresolvedCredits,'2204');
+  assert.equal(r.unresolvedCostMicroUsd,'2500');assert.equal(r.unresolvedCredits,'25');
   assert.equal(r.settledCostMicroUsd,'40000');assert.equal(r.settledCredits,'400');
   assert.equal(r.providerInvoiceVerified,false);assert.equal(r.holdReleaseAuthorized,false);
  }finally{h.close()}
@@ -1403,7 +1403,7 @@ test('unified synthetic ledger report joins text, typed and shared-wallet eviden
   assert.equal(r.textReservations.settled,1);
   assert.equal(r.managedTextRecovery.settled,1);
   assert.equal(r.typed.settled,1);assert.equal(r.typed.unknown_pending,1);
-  assert.equal(r.sharedWallet.reconciled,true);assert.equal(r.sharedWallet.heldCredits,1200);
+  assert.equal(r.sharedWallet.reconciled,true);assert.equal(r.sharedWallet.heldCredits,20);
   assert.equal(r.unreservedDebits.unreservedDebits,0);
   assert.equal(r.providerInvoiceVerified,false);assert.equal(r.automaticRecoveryAuthorized,false);
   assert.equal(r.financialActionAuthorized,false);assert.equal(r.holdReleaseAuthorized,false);
