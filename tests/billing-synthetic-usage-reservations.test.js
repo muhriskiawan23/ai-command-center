@@ -1,8 +1,10 @@
 import {createTextProtocolFixtureAdapter} from '../tools/recovery/core-provider-protocol-offline.mjs';
 import {createLocalCoreGateway,recoverGatewayArtifact} from '../src/billing-core-gateway-offline.js';
 import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../src/billing-core-mixed-offline.js';
-import {simulateTypedSettlement,recoverTypedSettlement,inspectTypedSettlement,inspectSharedSyntheticWallet} from '../src/billing-typed-settlement-offline.js';
+import {simulateTypedSettlement,recoverTypedSettlement,inspectTypedSettlement,inspectTypedSettlementWindow,inspectSharedSyntheticWallet} from '../src/billing-typed-settlement-offline.js';
 import {createSyntheticUsageMeter} from '../src/core/usage-cost-contract.js';
+import {inspectUnifiedSyntheticBillingWindow} from '../src/billing-unified-reconciliation-offline.js';
+import {createSyntheticCoreRecoveryWorker} from '../src/billing-core-recovery-worker-offline.js';
 import {validateLocalMeteredPlan,runLocalMeteredCoreScenario} from '../tools/recovery/core-metered-scenario-offline.mjs';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../src/billing-core-integration-offline.js';
 import {inspectSignedSyntheticStatement,syntheticStatementBytes} from '../src/billing-provider-attestation-offline.js';
@@ -1352,5 +1354,121 @@ test('protocol response failures retain uncertain hold; missing artifact never c
   const r=await gatewayRun(h,g,0);assert.equal(r.status,'reconciliation_required');
   assert.equal((await mixedAudit(h)).unresolvedSteps,1);
   assert.equal((await gatewayRun(h,g,0)).providerInvoked,false);
+ }finally{h.close()}
+});
+
+test('typed settlement window distinguishes settled, measured-pending, unknown and undispatched rows',async()=>{
+ const h=await typedHarness({globalCap:1000000,openaiCap:1000000});try{
+  assert.equal((await typedCall(h,'TYPED-WINDOW-SETTLED','image')).status,'settled');
+  assert.equal((await typedCall(h,'TYPED-WINDOW-UNKNOWN','voice',{invoke:async()=>{throw Error('timeout')}})).status,'reconciliation_required');
+  h.s.exec("CREATE TRIGGER typed_window_debit_fault BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await typedCall(h,'TYPED-WINDOW-MEASURED','embedding')).reason,'settlement_unconfirmed');
+  h.s.exec('DROP TRIGGER typed_window_debit_fault');
+  h.s.exec("CREATE TRIGGER typed_window_dispatch_fault BEFORE INSERT ON billing_typed_dispatches BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await typedCall(h,'TYPED-WINDOW-UNDISPATCHED','tool')).reason,'dispatch_unconfirmed');
+  h.s.exec('DROP TRIGGER typed_window_dispatch_fault');
+  const r=await inspectTypedSettlementWindow(h.db,{userId:OWNER,startMs:NOW,endMs:NOW+86400000});
+  assert.deepEqual({
+   settled:r.settled,unknown:r.unknown_pending,measured:r.measured_pending,undispatched:r.undispatched,
+   cancelled:r.cancelled,inconsistent:r.inconsistent,complete:r.complete,reviewRequired:r.reviewRequired
+  },{settled:1,unknown:1,measured:1,undispatched:1,cancelled:0,inconsistent:0,complete:true,reviewRequired:true});
+  assert.equal(r.unresolvedCostMicroUsd,'220400');assert.equal(r.unresolvedCredits,'2204');
+  assert.equal(r.settledCostMicroUsd,'40000');assert.equal(r.settledCredits,'400');
+  assert.equal(r.providerInvoiceVerified,false);assert.equal(r.holdReleaseAuthorized,false);
+ }finally{h.close()}
+});
+
+test('typed settlement window fails closed at the 500-row inspection bound',async()=>{
+ const at=NOW+5000,day=Math.floor(at/86400000);
+ const rows=Array.from({length:501},(_,i)=>({
+  request_id:'TYPED-WINDOW-BOUND-'+String(i).padStart(3,'0'),
+  provider_kind:'openai-chat-completions',model_id:'fixture-image',rate_version:'FIXTURE-001',modality:'image',
+  max_units:1,rate_micro_usd:100,unit_divisor:1,credit_value_micro_usd:100,max_cost_micro_usd:100,max_credits:1,
+  admitted_at:at,utc_day:day,dispatched_at:at,outcome:'measured',measured_units:1,recorded_at:at+1,
+  resolution:'measured',cost_micro_usd:100,billed_credits:1,finalized_at:at+2,delta:-1,ledger_at:at+2
+ }));
+ const db={prepare:()=>({bind:()=>({all:async()=>({results:rows})})})};
+ const r=await inspectTypedSettlementWindow(db,{userId:OWNER,startMs:NOW,endMs:NOW+10000});
+ assert.equal(r.rowsInspected,500);assert.equal(r.settled,500);assert.equal(r.complete,false);
+ assert.equal(r.settledCostMicroUsd,'50000');assert.equal(r.reviewRequired,true);
+});
+
+test('unified synthetic ledger report joins text, typed and shared-wallet evidence without authorizing financial actions',async()=>{
+ const h=await typedHarness({globalCap:1000000,openaiCap:1000000});try{
+  assert.equal((await journalCall(h,'UNIFIED-TEXT-0001',async()=>RAW_OPENAI)).status,'settled');
+  assert.equal((await typedCall(h,'UNIFIED-TYPED-0001','image')).status,'settled');
+  assert.equal((await typedCall(h,'UNIFIED-TYPED-UNKNOWN','voice',{invoke:async()=>{throw Error('timeout')}})).status,'reconciliation_required');
+  const r=await inspectUnifiedSyntheticBillingWindow(h.db,{userId:OWNER,startMs:NOW,endMs:NOW+86400000});
+  assert.equal(r.status,'review_required');assert.equal(r.complete,true);assert.equal(r.reviewRequired,true);
+  assert.equal(r.textReservations.settled,1);
+  assert.equal(r.managedTextRecovery.settled,1);
+  assert.equal(r.typed.settled,1);assert.equal(r.typed.unknown_pending,1);
+  assert.equal(r.sharedWallet.reconciled,true);assert.equal(r.sharedWallet.heldCredits,1200);
+  assert.equal(r.unreservedDebits.unreservedDebits,0);
+  assert.equal(r.providerInvoiceVerified,false);assert.equal(r.automaticRecoveryAuthorized,false);
+  assert.equal(r.financialActionAuthorized,false);assert.equal(r.holdReleaseAuthorized,false);
+ }finally{h.close()}
+});
+
+test('operator recovery worker settles measured evidence once and reauthorizes before mutation',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h,[{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]}],{maxCostMicroUsd:83000});
+  let calls=0;
+  h.s.exec("CREATE TRIGGER recovery_worker_debit_fault BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await mixedStep(h,6,{invoke:async q=>{calls++;return receipt(q,{images:1});}})).reason,'settlement_unconfirmed');
+  h.s.exec('DROP TRIGGER recovery_worker_debit_fault');
+  const scope={operatorId:'ops-1',...mixedScope,stepId:'m6'};
+  const denied=createSyntheticCoreRecoveryWorker({db:h.db,authorizeOperator:async()=>false,clock:()=>NOW+6000});
+  assert.equal((await denied.recover({...scope,action:'settle_measured'})).status,'denied');
+  assert.equal((await shared(h)).heldCredits,800);
+  const worker=createSyntheticCoreRecoveryWorker({
+   db:h.db,clock:()=>NOW+6000,
+   authorizeOperator:async x=>x.operatorId==='ops-1'&&x.scope.userId===OWNER&&['inspect','settle_measured'].includes(x.action)
+  });
+  const snapshot=await worker.inspect(scope);
+  assert.equal(snapshot.status,'snapshot');assert.equal(snapshot.attempt.status,'measured_pending');
+  const recovered=await worker.recover({...scope,action:'settle_measured'});
+  assert.equal(recovered.status,'recovered');assert.equal(recovered.after.status,'settled');
+  assert.equal(recovered.after.consistent,true);assert.equal(recovered.providerInvoked,false);
+  assert.equal(calls,1);assert.equal((await shared(h)).availableCredits,2600);assert.equal((await shared(h)).heldCredits,0);
+  assert.equal((await worker.recover({...scope,action:'settle_measured'})).status,'already_terminal');
+ }finally{h.close()}
+});
+
+test('operator recovery worker never releases unknown provider outcomes, even on explicit cancel request',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h,[{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]}],{maxCostMicroUsd:83000});
+  let calls=0;
+  assert.equal((await mixedStep(h,6,{invoke:async()=>{calls++;throw Error('timeout');}})).status,'reconciliation_required');
+  const worker=createSyntheticCoreRecoveryWorker({
+   db:h.db,clock:()=>NOW+6000,
+   authorizeOperator:async x=>x.operatorId==='ops-1'&&x.scope.userId===OWNER&&['inspect','settle_measured','cancel_undispatched'].includes(x.action)
+  });
+  const scope={operatorId:'ops-1',...mixedScope,stepId:'m6'};
+  assert.equal((await worker.recover({...scope,action:'settle_measured'})).status,'held_unknown_outcome');
+  assert.equal((await worker.recover({...scope,action:'cancel_undispatched'})).status,'held_unknown_outcome');
+  assert.equal(calls,1);assert.equal((await shared(h)).heldCredits,800);
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_typed_finalizations').get().n,0);
+ }finally{h.close()}
+});
+
+test('operator recovery worker cancels only a proven undispatched attempt after explicit operator authorization',async()=>{
+ const h=await mixedHarness();try{
+  await mixedProvision(h,[{id:'m6',capability:'studio',action:'studio.image',dependsOn:[]}],{maxCostMicroUsd:83000});
+  let calls=0;
+  h.s.exec("CREATE TRIGGER recovery_worker_dispatch_fault BEFORE INSERT ON billing_typed_dispatches BEGIN SELECT RAISE(ABORT,'injected'); END");
+  assert.equal((await mixedStep(h,6,{invoke:async q=>{calls++;return receipt(q,{images:1});}})).reason,'dispatch_unconfirmed');
+  h.s.exec('DROP TRIGGER recovery_worker_dispatch_fault');
+  const worker=createSyntheticCoreRecoveryWorker({
+   db:h.db,clock:()=>NOW+6000,
+   authorizeOperator:async x=>x.operatorId==='ops-1'&&x.scope.userId===OWNER&&['inspect','settle_measured','cancel_undispatched'].includes(x.action)
+  });
+  const scope={operatorId:'ops-1',...mixedScope,stepId:'m6'};
+  assert.equal((await worker.recover({...scope,action:'settle_measured'})).status,'action_state_mismatch');
+  const cancelled=await worker.recover({...scope,action:'cancel_undispatched'});
+  assert.equal(cancelled.status,'recovered');assert.equal(cancelled.after.status,'cancelled');
+  assert.equal(cancelled.after.consistent,true);assert.equal((await shared(h)).heldCredits,0);
+  assert.equal(calls,0);assert.equal((await mixedStep(h,6)).providerInvoked,false);
+  assert.equal(h.s.prepare('SELECT COUNT(*) AS n FROM billing_typed_finalizations').get().n,1);
  }finally{h.close()}
 });
