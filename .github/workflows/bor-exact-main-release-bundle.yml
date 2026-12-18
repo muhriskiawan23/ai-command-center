@@ -1,0 +1,55 @@
+name: BOR AI exact main release bundle (NO DEPLOY)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/bor-exact-main-release-bundle.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'wrangler.jsonc'
+      - 'package*.json'
+      - '.github/workflows/bor-exact-main-release-bundle.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      CLOUDFLARE_API_TOKEN: ""
+      CLOUDFLARE_ACCOUNT_ID: ""
+      OPENAI_API_KEY: ""
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Build canonical production source locally without upload
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          npm ci --no-audit --no-fund
+          npx --yes wrangler@4.165.0 deploy --dry-run --experimental-auto-create=false --config wrangler.jsonc --outdir "$RUNNER_TEMP/bor-release-bundle"
+          git diff --exit-code HEAD -- src public wrangler.jsonc package.json package-lock.json
+      - name: Attest exact source and immutable artifact hashes
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bor-release-proof"
+          mkdir -p "$out"
+          tar --sort=name -C "$RUNNER_TEMP/bor-release-bundle" -cf "$out/worker.tar" .
+          tar --sort=name -C public -cf "$out/public.tar" .
+          cp wrangler.jsonc "$out/config.jsonc"
+          node --input-type=module -e 'import {createHash} from "node:crypto";import {readFileSync,writeFileSync} from "node:fs";const dir=process.argv[1];const hashes=Object.fromEntries(["worker.tar","public.tar","config.jsonc"].map(n=>[n,createHash("sha256").update(readFileSync(dir+"/"+n)).digest("hex")]));writeFileSync(dir+"/manifest.json",JSON.stringify({sourceCommit:process.env.EXPECTED_HEAD,wranglerVersion:"4.165.0",hashes,buildOnly:true,deployAuthorized:false,hostedVerified:false,productionBindingsVerified:false},null,2));' "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bor-exact-release-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/bor-release-proof/
+          if-no-files-found: error
+          retention-days: 3
