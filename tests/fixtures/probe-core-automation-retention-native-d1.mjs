@@ -5,12 +5,27 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {runD1AutomationCheckpoint} from '../../src/core/automation/core-d1-automation-checkpoint.js';
 
 const cliPath=process.argv[2];
 if(!cliPath||cliPath.startsWith('-'))throw Error('Pass an installed local Wrangler module path; no automatic download');
+const expectedWranglerVersion=process.env.BOR_LOCAL_WRANGLER_VERSION;
+assert.match(expectedWranglerVersion??'',/^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$/,'exact BOR_LOCAL_WRANGLER_VERSION required');
+async function findWranglerPackageVersion(path){
+ let dir=dirname(resolve(path));
+ for(let i=0;i<10;i++){
+  try{
+   const pkg=JSON.parse(await readFile(join(dir,'package.json'),'utf8'));
+   if(pkg.name==='wrangler')return pkg.version;
+  }catch{}
+  const parent=dirname(dir);if(parent===dir)break;dir=parent;
+ }
+ return null;
+}
+const installedWranglerVersion=await findWranglerPackageVersion(cliPath);
+assert.equal(installedWranglerVersion,expectedWranglerVersion,'Wrangler module version does not match BOR_LOCAL_WRANGLER_VERSION');
 const {getPlatformProxy,unstable_splitSqlQuery}=await import(pathToFileURL(resolve(cliPath)));
 const root=new URL('../../',import.meta.url);
 const digest='a'.repeat(64);
