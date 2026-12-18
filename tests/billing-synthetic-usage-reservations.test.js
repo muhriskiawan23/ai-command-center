@@ -1408,6 +1408,21 @@ test('typed ledger audit keeps the full maximum encumbrance for inconsistent fin
  assert.equal(r.unresolvedCredits,'1');assert.equal(r.reviewRequired,true);
 });
 
+test('typed ledger audit rejects impossible dispatch and finalization chronology while retaining the full hold',async()=>{
+ const at=NOW+5000,day=Math.floor(at/86400000);
+ const row={
+  request_id:'TYPED-WINDOW-TIME-ORDER',provider_kind:'openai-chat-completions',model_id:'fixture-image',
+  rate_version:'FIXTURE-001',modality:'image',max_units:1,rate_micro_usd:100,unit_divisor:1,
+  credit_value_micro_usd:100,max_cost_micro_usd:100,max_credits:1,admitted_at:at,utc_day:day,
+  dispatched_at:at-1,outcome:'measured',measured_units:1,recorded_at:at,resolution:'measured',
+  cost_micro_usd:100,billed_credits:1,finalized_at:at+1,delta:-1,ledger_at:at+1
+ };
+ const db={prepare:()=>({bind:()=>({all:async()=>({results:[row]})})})};
+ const r=await inspectTypedSettlementWindow(db,{userId:OWNER,startMs:NOW,endMs:NOW+10000});
+ assert.equal(r.inconsistent,1);assert.equal(r.unresolvedCostMicroUsd,'100');
+ assert.equal(r.unresolvedCredits,'1');assert.equal(r.reviewRequired,true);
+});
+
 test('unified synthetic ledger report joins text, typed and shared-wallet evidence without authorizing financial actions',async()=>{
  const h=await typedHarness({globalCap:1000000,openaiCap:1000000});try{
   assert.equal((await journalCall(h,'UNIFIED-TEXT-0001',async()=>RAW_OPENAI)).status,'settled');
