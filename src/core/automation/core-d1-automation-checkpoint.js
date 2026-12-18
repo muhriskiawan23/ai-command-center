@@ -16,7 +16,7 @@ export async function runD1AutomationCheckpoint(env,{now=()=>Math.floor(Date.now
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
  if(!Object.hasOwn(AUTOMATION_TICK_BUDGETS,budget))throw Error('invalid_tick_budget');
  const retentionProfile=env.BOR_CORE_AUTOMATION_RETENTION_ENABLED;
- if(retentionProfile!==undefined&&retentionProfile!=='cursor-v1')throw Error('invalid_retention_profile');
+ if(retentionProfile!==undefined&&retentionProfile!=='false'&&retentionProfile!=='cursor-v1')throw Error('invalid_retention_profile');
  const db=env.DB,t=now();
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function'||!time(t)||!time(t+90))throw Error('automation_tick_unavailable');
  const p=(sql,...args)=>db.prepare(sql).bind(...args);
