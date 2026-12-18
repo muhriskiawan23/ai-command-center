@@ -24,6 +24,17 @@ function amounts(r){
 }
 function classify(r){
  if(!r)return safe({status:'not_found'});
+ // A row can satisfy the column types while still describing impossible event
+ // ordering. Treat that evidence as inconsistent and keep the full hold.
+ const invalidTimeline=
+  r.dispatched_at!==null&&r.dispatched_at<r.admitted_at||
+  r.recorded_at!==null&&(r.dispatched_at===null||r.recorded_at<r.dispatched_at)||
+  r.finalized_at!==null&&r.finalized_at<r.admitted_at||
+  r.resolution==='measured'&&r.finalized_at!==null&&r.recorded_at!==null&&r.finalized_at<r.recorded_at||
+  (r.delta===null)!==(r.ledger_at===null)||
+  r.ledger_at!==null&&(r.finalized_at===null||r.ledger_at!==r.finalized_at);
+ if(invalidTimeline)return safe({status:'inconsistent',consistent:false,
+  heldMicroUsd:String(r.max_cost_micro_usd),heldCredits:r.max_credits});
  if(r.resolution==='measured'){
   const a=amounts(r),ok=!!a&&r.dispatched_at!==null&&r.finalized_at!==null&&a.cost===r.cost_micro_usd&&a.credits===r.billed_credits&&r.delta===-a.credits&&r.ledger_at===r.finalized_at;
   return safe({status:ok?'settled':'inconsistent',consistent:ok,costMicroUsd:String(r.cost_micro_usd),billedCredits:r.billed_credits});
