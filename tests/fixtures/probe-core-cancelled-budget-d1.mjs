@@ -125,7 +125,8 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
       prepare: db.prepare.bind(db),
       async batch(statements) {
         batches++;
-        if (batches === 2) {
+        // Read snapshot, inspect commercial schema, then inject immediately before the write batch.
+        if (batches === 3) {
           await db.prepare('UPDATE core_task_events SET event_id=? WHERE user_id=? AND workspace_id=? AND task_id=?')
             .bind('changed-event-id', ...fixture.keys).run();
         }
@@ -133,7 +134,7 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
       }
     };
     await assert.rejects(release(fixture, interleaved), /cancellation_release_unavailable/);
-    assert.equal(batches, 2);
+    assert.equal(batches, 3);
     assert.deepEqual(await snapshot(), before);
     assert.equal(await proof(fixture), null);
   });
@@ -179,7 +180,7 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
     const interleaved = {
       prepare: db.prepare.bind(db),
       async batch(statements) {
-        if (++batches === 2) {
+        if (++batches === 3) {
           await db.prepare('UPDATE core_task_events SET event_id=? WHERE user_id=? AND workspace_id=? AND task_id=? AND revision=1')
             .bind('changed-earlier-event', ...fixture.keys).run();
         }
@@ -197,7 +198,8 @@ test('cancellation budget recovery and provider acceptance in isolated workerd D
       prepare: db.prepare.bind(db),
       async batch(statements) {
         const result = await db.batch(statements);
-        if (++batches === 2) throw Error('synthetic lost batch response');
+        // Only lose the response after the release transaction has committed.
+        if (++batches === 3) throw Error('synthetic lost batch response');
         return result;
       }
     };

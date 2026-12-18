@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createNativeRecoveryWorker as worker,recoveryWorkerSql} from './core-agent-commercial-recovery-worker.mjs';
+const fixtureId='f'.repeat(64),key=x=>'task-budget:'+x.repeat(64),a=key('a'),b=key('b');
+const flags={dispatchAuthorized:false,debitAuthorized:false,releaseAuthorized:false,taskFinalized:false};
+const item=operationKey=>({operationKey,status:'observation_recorded',...flags});
+function fixture(t){const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(`CREATE TABLE bor_native_agent_fixture(id INTEGER PRIMARY KEY,fixture_id TEXT); INSERT INTO bor_native_agent_fixture VALUES(1,'${fixtureId}');`+recoveryWorkerSql);
+ const app={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null},async run(){return {success:true,meta:db.prepare(sql).run(...args)}}}}}}};
+ let now=100;const queue={async scanPage({after}){return {status:'page_observed',items:[item(after===a?b:a)],next:after===a?null:a}}};
+ const w=worker({app,queue,rehearsal:true,fixtureId,clock:()=>now,limit:1});return {db,app,queue,w,set:x=>now=x,row:()=>db.prepare('SELECT * FROM core_agent_recovery_worker').get()};}
+test('successful pages advance persisted cursor then complete',async t=>{const f=fixture(t);assert.equal((await f.w.tick()).status,'ready');assert.equal(f.row().cursor,a);assert.equal((await f.w.tick()).status,'complete');assert.equal(f.row().cursor,b);assert.equal((await f.w.tick()).status,'complete');});
+test('five failures schedule bounded retries then manual review',async t=>{const f=fixture(t);f.queue.scanPage=async()=>{throw Error('unavailable')};for(let i=1;i<=5;i++){assert.equal((await f.w.tick()).status,i===5?'manual_review':'retry_scheduled');assert.equal(f.row().attempts,i);assert.equal(f.row().cursor,'');if(i<5){assert.equal((await f.w.tick()).status,'not_due');f.set(f.row().next_ms);}}assert.equal((await f.w.tick()).status,'manual_review');});
+test('successful retry resets attempt count',async t=>{const f=fixture(t);const good=f.queue.scanPage;f.queue.scanPage=async()=>({status:'page_review_required'});await f.w.tick();f.set(f.row().next_ms);f.queue.scanPage=good;assert.equal((await f.w.tick()).status,'ready');assert.equal(f.row().attempts,0);});
+test('active lease excludes a second tick',async t=>{const f=fixture(t);let release,entered;const wait=new Promise(r=>entered=r);f.queue.scanPage=async()=>{entered();await new Promise(r=>release=r);return {status:'page_observed',items:[],next:null}};const pending=f.w.tick();await wait;assert.equal((await f.w.tick()).status,'not_due');release();assert.equal((await pending).status,'complete');});
+test('expired lease cannot advance cursor; next tick recovers',async t=>{const f=fixture(t);const good=f.queue.scanPage;f.queue.scanPage=async()=>{f.set(60100);return {status:'page_observed',items:[item(a)],next:a}};assert.equal((await f.w.tick()).status,'lease_lost');assert.equal(f.row().cursor,'');f.queue.scanPage=good;assert.equal((await f.w.tick()).status,'ready');});
+test('malformed or authority-bearing page never advances',async t=>{const f=fixture(t);f.queue.scanPage=async()=>({status:'page_observed',items:[{...item(a),debitAuthorized:true}],next:a});assert.equal((await f.w.tick()).status,'retry_scheduled');assert.equal(f.row().cursor,'');});
+test('fixture mismatch cannot claim worker',async t=>{const f=fixture(t);f.db.exec("UPDATE bor_native_agent_fixture SET fixture_id='wrong'");assert.equal((await f.w.tick()).status,'worker_unavailable');assert.equal(f.row().attempts,0);});
+test('crashed fifth attempt escalates when lease expires',async t=>{const f=fixture(t);f.db.exec("UPDATE core_agent_recovery_worker SET state='running',attempts=5,lease_until_ms=100,token='old'");assert.equal((await f.w.tick()).status,'manual_review');assert.equal(f.row().token,null);});
