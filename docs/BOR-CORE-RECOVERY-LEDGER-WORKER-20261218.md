@@ -16,6 +16,7 @@ This is an offline synthetic engineering candidate. It does not connect a paymen
 
 The existing synthetic billing suite now includes cases for:
 - bounded typed-window classification and 500-row truncation;
+- impossible typed event chronology and orphan ledger timestamps remaining fully encumbered;
 - unified text/typed/shared-wallet reconciliation;
 - operator-denied recovery;
 - measured-pending recovery for both text and typed steps without a second provider invocation or duplicate debit;
