@@ -1393,7 +1393,7 @@ test('typed settlement window fails closed at the 500-row inspection bound',asyn
  assert.equal(r.settledCostMicroUsd,'50000');assert.equal(r.reviewRequired,true);
 });
 
-test('typed ledger audit keeps the full maximum encumbrance for inconsistent finalization evidence',async()=>{
+test('typed ledger audit keeps the full maximum encumbrance for inconsistent finalization and admission quote evidence',async()=>{
  const at=NOW+5000,day=Math.floor(at/86400000);
  const row={
   request_id:'TYPED-WINDOW-INCONSISTENT',provider_kind:'openai-chat-completions',model_id:'fixture-image',
@@ -1402,10 +1402,11 @@ test('typed ledger audit keeps the full maximum encumbrance for inconsistent fin
   dispatched_at:at,outcome:'measured',measured_units:1,recorded_at:at+1,resolution:'measured',
   cost_micro_usd:100,billed_credits:1,finalized_at:at+2,delta:null,ledger_at:null
  };
- const db={prepare:()=>({bind:()=>({all:async()=>({results:[row]})})})};
+ const badQuote={...row,request_id:'TYPED-WINDOW-QUOTE-MISMATCH',max_cost_micro_usd:101,max_credits:2};
+ const db={prepare:()=>({bind:()=>({all:async()=>({results:[row,badQuote]})})})};
  const r=await inspectTypedSettlementWindow(db,{userId:OWNER,startMs:NOW,endMs:NOW+10000});
- assert.equal(r.inconsistent,1);assert.equal(r.unresolvedCostMicroUsd,'100');
- assert.equal(r.unresolvedCredits,'1');assert.equal(r.reviewRequired,true);
+ assert.equal(r.inconsistent,2);assert.equal(r.unresolvedCostMicroUsd,'201');
+ assert.equal(r.unresolvedCredits,'3');assert.equal(r.reviewRequired,true);
 });
 
 test('typed ledger audit rejects impossible dispatch and finalization chronology while retaining the full hold',async()=>{
