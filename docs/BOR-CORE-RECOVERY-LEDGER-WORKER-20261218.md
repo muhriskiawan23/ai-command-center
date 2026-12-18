@@ -39,6 +39,8 @@ BOR_LOCAL_WRANGLER=/absolute/path/to/pinned/wrangler node tools/recovery/billing
 
 The runner creates a temporary local D1 database, uses no provider bindings or remote database, and requires an already-installed Wrangler CLI. Passing offline tests alone is not hosted acceptance, provider invoice verification, or production financial authorization.
 
+Tooling prerequisite: at this branch head, `package.json` invokes `npx --yes wrangler@4` for general development commands, but `wrangler` is not a dependency in `package.json` or `package-lock.json`. That floating major-version command is not an exact reproducible pin for this acceptance runner. Supply an already-installed, exact-version Wrangler CLI using `BOR_LOCAL_WRANGLER=/absolute/path/to/wrangler`, or separately approve pinning Wrangler in the project dependencies before running this proof.
+
 ## Explicitly unchanged
 
 - `main` and production Worker configuration;
