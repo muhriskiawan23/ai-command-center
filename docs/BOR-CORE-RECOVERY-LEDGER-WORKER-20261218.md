@@ -1,0 +1,40 @@
+# BOR Core recovery worker and unified ledger audit — 2026-12-18
+
+## Scope and safety
+
+This is an offline synthetic engineering candidate. It does not connect a payment gateway, provider API, customer account, production D1, or deployed Worker. It adds no migration and is not imported by `src/index.js`. No cron, HTTP route, deployment, live tariff, price, or entitlement flag is changed.
+
+## Added work
+
+- `inspectTypedSettlementWindow` adds a 500-row, account-scoped report for image, voice, embedding, tool, and external-request attempts. It distinguishes settled, cancelled, undispatched, measured-pending, unknown-pending, and inconsistent records. Unknown and pending maximum exposure remains counted as held.
+- `inspectUnifiedSyntheticBillingWindow` joins the existing text reservation report, managed text recovery report, typed report, unreserved-debit inventory, and shared wallet snapshot. The managed-text report is a subset of the text reservation report; consumers must not add those counts together.
+- `createSyntheticCoreRecoveryWorker` adds an operator-triggered local workflow over the existing mixed Core ledger. Its server-owned authorization callback is checked for the exact operator, action, and task/step scope, including a second check before mutation.
+- The only recovery actions are `settle_measured` for durable measured-pending evidence and `cancel_undispatched` for a proven absence of dispatch. Unknown outcomes and inconsistent evidence remain held. The worker never invokes a provider, retries a provider request, scans automatically, or releases an unknown charge.
+
+## Regression added
+
+The existing synthetic billing suite now includes cases for:
+- bounded typed-window classification and 500-row truncation;
+- unified text/typed/shared-wallet reconciliation;
+- operator-denied recovery;
+- measured-pending recovery without a second provider invocation or duplicate debit;
+- unknown outcomes remaining held even when cancellation is requested;
+- cancellation only after a proven undispatched state and explicit operator authorization.
+
+## Verification status
+
+The source and test changes have been committed to this experiment branch, but the new tests have **not yet been executed** on this exact head. Run:
+
+```sh
+node --test tests/billing-synthetic-usage-reservations.test.js
+```
+
+Then run the exact-head native local Workerd/D1 recovery proof. Passing offline tests alone is not hosted acceptance, provider invoice verification, or production financial authorization.
+
+## Explicitly unchanged
+
+- `main` and production Worker configuration;
+- all production and staging databases;
+- payment gateway / DANA checkout / settlement work;
+- real provider calls, live credits, pricing, or paid inference;
+- production migrations and deployment workflows.
