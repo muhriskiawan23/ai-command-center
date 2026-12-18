@@ -105,17 +105,29 @@ const nonnegative=v=>Number.isSafeInteger(v)&&v>=0;
 const positive=v=>Number.isSafeInteger(v)&&v>0;
 const nullableTime=v=>v===null||time(v);
 function validTypedAuditRow(r){
- return providers.includes(r.provider_kind)&&['image','voice','embedding','tool','external'].includes(r.modality)&&
+ const base=typeof r.request_id==='string'&&/^[A-Za-z0-9:_-]{10,160}$/.test(r.request_id)&&
+  providers.includes(r.provider_kind)&&['image','voice','embedding','tool','external'].includes(r.modality)&&
   typeof r.model_id==='string'&&r.model_id.length>0&&typeof r.rate_version==='string'&&r.rate_version.length>0&&
   positive(r.max_units)&&positive(r.rate_micro_usd)&&positive(r.unit_divisor)&&positive(r.credit_value_micro_usd)&&
   positive(r.max_cost_micro_usd)&&positive(r.max_credits)&&time(r.admitted_at)&&nonnegative(r.utc_day)&&
-  nullableTime(r.dispatched_at)&&nullableTime(r.recorded_at)&&nullableTime(r.finalized_at)&&
+  r.utc_day===Math.floor(r.admitted_at/86400000)&&nullableTime(r.dispatched_at)&&
+  nullableTime(r.recorded_at)&&nullableTime(r.finalized_at)&&
   (r.outcome===null||['measured','unknown','invalid','over_ceiling'].includes(r.outcome))&&
   (r.measured_units===null||positive(r.measured_units))&&
   (r.resolution===null||['measured','undispatched_cancelled'].includes(r.resolution))&&
   (r.cost_micro_usd===null||nonnegative(r.cost_micro_usd))&&
   (r.billed_credits===null||nonnegative(r.billed_credits))&&
   (r.delta===null||Number.isSafeInteger(r.delta)&&r.delta<0)&&nullableTime(r.ledger_at);
+ if(!base)return false;
+ if(r.dispatched_at===null&&(r.outcome!==null||r.recorded_at!==null))return false;
+ if(r.outcome==='measured'&&(r.dispatched_at===null||r.measured_units===null||r.recorded_at===null))return false;
+ if(r.outcome!==null&&r.recorded_at===null)return false;
+ if(r.outcome!== 'measured'&&r.measured_units!==null)return false;
+ if(r.resolution==='measured'&&(r.dispatched_at===null||r.outcome!=='measured'||r.finalized_at===null))return false;
+ if(r.resolution==='undispatched_cancelled'&&(r.dispatched_at!==null||r.outcome!==null||r.recorded_at!==null||r.finalized_at===null))return false;
+ if(r.resolution===null&&(r.finalized_at!==null||r.cost_micro_usd!==null||r.billed_credits!==null))return false;
+ if(r.delta===null&&r.ledger_at!==null||r.delta!==null&&r.ledger_at===null)return false;
+ return true;
 }
 // Bounded account-scoped snapshot across every typed modality. This is a
 // read-only recovery report; pending/unknown exposure is never released here.
