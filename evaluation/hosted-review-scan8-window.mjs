@@ -10,7 +10,7 @@ export function parseQaWindow(value,now){
  return {start,end};
 }
 export function createBoundedScan8Probe({now=()=>Math.floor(Date.now()/1000),scheduler=worker,log=console.log,profile='review-single-scan8-v1'}={}){
- if(!['review-single-scan8-v1','review-single-scan8-lean-experiment'].includes(profile))throw Error('invalid_qa_profile');
+ if(!['review-single-scan8-v1','review-single-scan8-lean-experiment','review-single-scan8-batch-experiment'].includes(profile))throw Error('invalid_qa_profile');
  return {
   async fetch(){return new Response(null,{status:404});},
   async scheduled(event,env){
