@@ -72,3 +72,35 @@ test('API-origin upload relaxes strict only on an explicitly inactive preserved 
  assert.equal(normal.status,0,normal.stderr);
  assert.match(normal.stdout,/ARG:--strict\nARG:--keep-vars/);
 });
+
+test('exact v762 promotion is explicit, bounded, and cannot combine feature changes',()=>{
+ const gate=slice('          # Reusing the exact attested candidate', '          # Inactive candidate guard:');
+ const env={...baseline,BOR_INACTIVE_CANDIDATE_ONLY:'false',BOR_PROMOTE_ATTESTED_V762:'CONFIRM_V762_PROMOTION_WITH_BOUNDED_SMOKE'};
+ const exec=(overrides={},inputs={})=>{
+  const shell=gate.replace(/\$\{\{ inputs\.(\w+) \}\}/g,(_,key)=>inputs[key]??(['preserve_active_tavily_reader','allow_luna_with_preserved_reader'].includes(key)?'true':'false'));
+  return spawnSync('bash',['-c','set -euo pipefail\n'+shell+'\necho passed'],{encoding:'utf8',env:{PATH:process.env.PATH,...env,...overrides}});
+ };
+ assert.equal(exec().status,0);
+ for(const v of [{BOR_PROMOTE_ATTESTED_V762:'wrong'},{BOR_INACTIVE_CANDIDATE_ONLY:'true'},{TEXT_BUDGET_ACTION:'increase_015'},{BOR_IMAGES_ENABLED:'true'},{BOR_BILLING_SHADOW_ENABLED:'true'},{FREE_FEATURE_QUOTAS:'enable'},{LUNA_OWNER_STREAM_ACTION:'disable'},{EXA_PUBLIC_ROLLOUT:'enable'},{EXA_OWNER_SMOKE_ACTION:'enable'},{IMAGE_PILOT_RELEASE_APPROVED:'true'}])assert.equal(exec(v).status,1,JSON.stringify(v));
+ for(const key of ['apply_db_migrations','allow_reader_shutdown','run_tavily_smoke'])assert.equal(exec({}, {[key]:'true'}).status,1,key);
+ for(const key of ['preserve_active_tavily_reader','allow_luna_with_preserved_reader'])assert.equal(exec({}, {[key]:'false'}).status,1,key);
+ assert.equal(exec({BOR_PROMOTE_ATTESTED_V762:''}).status,0);
+});
+test('exact v762 selection refuses active drift, reuses candidate, and retains smoke gate',()=>{
+ const marker='          if [[ -n "$BOR_PROMOTE_ATTESTED_V762" ]]; then\n            # Exact candidate';
+ const gate=slice(marker,'          upload_args=()').replace(/^ {10}/gm,'');
+ const env={PATH:process.env.PATH,BOR_PROMOTE_ATTESTED_V762:'CONFIRM_V762_PROMOTION_WITH_BOUNDED_SMOKE',BOR_INACTIVE_CANDIDATE_ONLY:'false',BOR_ACTIVE_SNAPSHOT_PRESERVE:'true',BOR_CANDIDATE_PREVIEWS_ENABLED:'false',BOR_EXPECTED_ACTIVE_VERSION:'32cc771f-3e48-48bf-8eb5-228ee4952631',BOR_DEPLOY_CONFIG:'wrangler.active-preserve.generated.jsonc'};
+ const shell='set -euo pipefail\nnode(){ cat >/dev/null; return "${MOCK_PREFLIGHT_STATUS:-0}"; }\n'+gate+'\necho ordinary-upload\nfi\nprintf "VERSION:%s\\n" "${version_id:-none}"';
+ const exec=(overrides={})=>spawnSync('bash',['-c',shell],{encoding:'utf8',env:{...env,...overrides}});
+ assert.equal(exec().status,0,exec().stderr);
+ assert.match(exec().stdout,/VERSION:c9cd2279-74b3-477d-ad3b-a9f0c310f5a4/);
+ assert.doesNotMatch(exec().stdout,/ordinary-upload/);
+ for(const v of [{BOR_EXPECTED_ACTIVE_VERSION:'wrong'},{BOR_ACTIVE_SNAPSHOT_PRESERVE:'false'},{BOR_CANDIDATE_PREVIEWS_ENABLED:'true'},{BOR_DEPLOY_CONFIG:'wrangler.jsonc'},{BOR_INACTIVE_CANDIDATE_ONLY:'true'},{MOCK_PREFLIGHT_STATUS:'1'}])assert.notEqual(exec(v).status,0,JSON.stringify(v));
+ assert.match(exec({BOR_PROMOTE_ATTESTED_V762:''}).stdout,/ordinary-upload/);
+ assert.match(workflow,/git diff --exit-code/);
+ assert.match(workflow,/Require no pending migrations for exact v762 promotion/);
+ const parity=workflow.indexOf('result = assertActiveSnapshotRoutineParity');
+ const promote=workflow.indexOf('wrangler versions deploy "$version_id@100"');
+ const smoke=workflow.indexOf('smoke_chat "https://ai-command-center');
+ assert.ok(parity>=0&&parity<promote&&promote<smoke);
+});
