@@ -9,7 +9,8 @@ export function parseQaWindow(value,now){
  if(end<=start||end-start>MAX_WINDOW_SECONDS||now<start||now>=end)return null;
  return {start,end};
 }
-export function createBoundedScan8Probe({now=()=>Math.floor(Date.now()/1000),scheduler=worker,log=console.log}={}){
+export function createBoundedScan8Probe({now=()=>Math.floor(Date.now()/1000),scheduler=worker,log=console.log,profile='review-single-scan8-v1'}={}){
+ if(!['review-single-scan8-v1','review-single-scan8-lean-experiment'].includes(profile))throw Error('invalid_qa_profile');
  return {
   async fetch(){return new Response(null,{status:404});},
   async scheduled(event,env){
@@ -25,7 +26,7 @@ export function createBoundedScan8Probe({now=()=>Math.floor(Date.now()/1000),sch
    const marker=await db.prepare("SELECT 1 AS armed FROM hosted_review_scan8_window_control WHERE id=1 AND window_start=? AND window_end=? AND unixepoch()>=? AND unixepoch()<?").bind(window.start,window.end,window.start,window.end).first();
    if(marker?.armed!==1||!parseQaWindow(env.QA_SCAN8_WINDOW,now()))return;
    let pending;
-   scheduler.scheduled(event,{DB:db,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-v1'},{waitUntil(p){if(pending!==undefined)throw Error('qa_duplicate_dispatch');pending=p;}});
+   scheduler.scheduled(event,{DB:db,BOR_REVIEW_SCHEDULER_PROFILE:profile},{waitUntil(p){if(pending!==undefined)throw Error('qa_duplicate_dispatch');pending=p;}});
    if(!pending)throw Error('qa_dispatch_missing');
    const result=await pending;
    if(!result||result.status!=='completed'&&result.status!=='busy')throw Error('qa_result_invalid');

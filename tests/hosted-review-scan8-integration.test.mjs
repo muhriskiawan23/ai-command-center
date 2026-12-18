@@ -7,7 +7,7 @@ import {planScan8DateCron} from '../evaluation/scan8-date-cron.mjs';
 
 // Isolated local schema fixture, matching the scheduler's actual SQL contract.
 // SQLite adapter, not evidence of hosted Worker CPU or a D1 deployment.
-function fixture(t){
+function fixture(t,selectedWorker=worker){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const realNow=Date.now,realLog=console.log,realFetch=globalThis.fetch;
  const now=Date.parse('2026-12-17T05:49:00Z')/1000;let clock=now;
@@ -40,7 +40,7 @@ function fixture(t){
  const api={prepare(sql){return {bind(...args){return {sql,args,async first(){count++;return db.prepare(sql).get(...args)??null;},async all(){count++;return {success:true,results:db.prepare(sql).all(...args)};}};}};},async batch(items){count+=items.length;db.exec('BEGIN IMMEDIATE');try{for(const {sql,args} of items){const q=db.prepare(sql);if(/^SELECT/i.test(sql))q.all(...args);else q.run(...args);}db.exec('COMMIT');return items.map(()=>({success:true}));}catch(e){db.exec('ROLLBACK');errors.push(e.message);throw e;}}};
  const env={DB:api,QA_SCAN8_WINDOW:p.window};
  const events=planScan8DateCron(start,end).flatMap(g=>g.slots.map(slot=>({slot,event:{cron:g.cron,scheduledTime:slot*1000,noRetry(){}}})));
- const run=async i=>{const {slot,event}=events[i];clock=slot;const before=count;await worker.scheduled(event,env);return {statements:count-before,tasks:db.prepare('SELECT count(*) n FROM core_tasks').get().n};};
+ const run=async i=>{const {slot,event}=events[i];clock=slot;const before=count;await selectedWorker.scheduled(event,env);return {statements:count-before,tasks:db.prepare('SELECT count(*) n FROM core_tasks').get().n};};
  return {db,p,env,events,run,logs,errors,old,history,start,end,count:()=>count,setClock:x=>{clock=x;}};
 }
 test('calendar-bound full scheduler creates exactly three pending reviews across four slots, preserves 89 historical schedules',async t=>{
@@ -123,4 +123,18 @@ test('retry of expired no-op benchmark preserves every existing schedule and rej
  const env={DB:f.env.DB,QA_SCAN8_WINDOW:p.window};for(const g of planScan8DateCron(input.start,input.end))for(const slot of g.slots){f.setClock(slot+37);await worker.scheduled({cron:g.cron,scheduledTime:slot+37,noRetry(){}},env);}
  assert.equal(f.db.prepare('SELECT count(*) n FROM core_tasks').get().n,3);assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_occurrences').get().n,3);
  assert.equal(oldRows(),before);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('calendar-bound lean scheduler creates exactly three reviews using 14 rather than 16 statements per creation',async t=>{
+ const {default:lean}=await import('../evaluation/hosted-review-scan8-lean-date-entrypoint.mjs');
+ const f=fixture(t,lean);const result=[];
+ for(let i=0;i<4;i++)result.push(await f.run(i));
+ assert.deepEqual(result.map(r=>r.tasks),[1,2,3,3]);assert.deepEqual(result.map(r=>r.statements),[14,14,14,7]);
+ assert.deepEqual(f.errors,[]);assert.equal(f.old(),f.history);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_occurrences').get().n,3);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_journals WHERE revision=0').get().n,3);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_events').get().n,0);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+ f.setClock(f.end);const before=f.count();await lean.scheduled(f.events[3].event,f.env);assert.equal(f.count(),before);
+ assert.equal((await lean.fetch()).status,404);
 });

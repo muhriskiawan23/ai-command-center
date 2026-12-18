@@ -38,9 +38,19 @@ export function automationJournalStatus(taskId,rev,stored,count,e1,e2){
  if(rev===2&&count===2&&same(e1,'review-start',{taskId,expectedRevision:0,type:'start',stepId:'review',runId:'review:'+taskId,admissionRef:'owner-ack:'+taskId})&&same(e2,'review-finish',{taskId,expectedRevision:1,type:'finish',stepId:'review',runId:'review:'+taskId,receiptRef:'reviewed:'+taskId,outcome:'succeeded'}))return 'succeeded';
  return 'unverified';
 }
-export async function enqueueD1AutomationReview(db,s,{expectedVersion,expectedDue,now}={}){
+export async function enqueueD1AutomationReview(db,s,{expectedVersion,expectedDue,now,checkpointFence=null}={}){
  if(!s||![s.userId,s.workspaceId,s.scheduleId].every(id)||!Number.isSafeInteger(expectedVersion)||expectedVersion<1||!time(expectedDue)||!time(now)||typeof db?.prepare!=='function'||typeof db?.batch!=='function')throw Error('invalid_schedule_tick');
  const keys=[s.userId,s.workspaceId,s.scheduleId,expectedVersion];
+ // Opt-in scheduler optimization: combine the existing clock, consent and
+ // lease fences into the first and last SQL guards of the SAME atomic batch.
+ // No caller-supplied SQL; ordinary enqueue keeps its existing contract.
+ let fence='',fenceArgs=[];
+ if(checkpointFence!==null){
+  const p=checkpointFence;
+  if(!Number.isSafeInteger(p.generation)||p.generation<1||!id(p.leaseId)||!time(p.leaseUntil)||p.leaseUntil<=now||!time(now+60)||!(p.cursorJson===null||typeof p.cursorJson==='string'&&p.cursorJson.length<=600))throw Error('invalid_tick_checkpoint');
+  fence=` AND unixepoch()>=? AND unixepoch()<=? AND EXISTS (SELECT 1 FROM core_automation_schedules fs JOIN core_automation_consents fc ON fc.user_id=fs.user_id AND fc.workspace_id=fs.workspace_id AND fc.schedule_id=fs.schedule_id AND fc.consent_version=fs.consent_version WHERE fs.user_id=? AND fs.workspace_id=? AND fs.schedule_id=? AND fs.consent_version=? AND fs.revoked=0 AND fc.issued_at<=unixepoch() AND fc.expires_at>unixepoch()) AND EXISTS (SELECT 1 FROM core_automation_tick_state WHERE id=1 AND generation=? AND cursor_json IS ? AND lease_id=? AND lease_until=? AND lease_until>unixepoch())`;
+  fenceArgs=[now,now+60,...keys,p.generation,p.cursorJson,p.leaseId,p.leaseUntil];
+ }
  const p=(sql,...args)=>db.prepare(sql).bind(...args);
  const row=await p(automationScheduleSnapshot,...keys).first();
  if(!row)return null;
@@ -59,12 +69,12 @@ export async function enqueueD1AutomationReview(db,s,{expectedVersion,expectedDu
  const next=due+(Math.floor((now-due)/interval)+1)*interval;
  if(!time(next)||next<=now)throw Error('schedule_overflow');
  const taskId=await automationTaskKey(keys,due);
- const guard=p(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM (${automationScheduleSnapshot}) AS proof WHERE proof.evidence=?) THEN 'null' ELSE 'schedule snapshot changed' END)`,...keys,row.evidence);
+ const guard=p(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM (${automationScheduleSnapshot}) AS proof WHERE proof.evidence=?)${fence} THEN 'null' ELSE 'schedule snapshot changed' END)`,...keys,row.evidence,...fenceArgs);
  const task=p('INSERT INTO core_tasks(id,user_id,workspace_id,request_id,created_at) VALUES(?,?,?,?,?)',taskId,keys[0],keys[1],taskId,now);
  const journal=p('INSERT INTO core_task_journals(user_id,workspace_id,task_id,plan_json,revision) VALUES(?,?,?,?,0)',keys[0],keys[1],taskId,plan);
  const occurrence=p('INSERT INTO core_automation_occurrences(user_id,workspace_id,schedule_id,consent_version,due_at,task_id) VALUES(?,?,?,?,?,?)',...keys,due,taskId);
  const advance=p('UPDATE core_automation_schedules SET next_due=? WHERE user_id=? AND workspace_id=? AND schedule_id=? AND consent_version=? AND next_due=? AND revoked=0',next,...keys,due);
- const verify=p(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM core_automation_schedules s JOIN core_automation_occurrences o ON o.user_id=s.user_id AND o.workspace_id=s.workspace_id AND o.schedule_id=s.schedule_id AND o.consent_version=s.consent_version JOIN core_task_journals j ON j.user_id=o.user_id AND j.workspace_id=o.workspace_id AND j.task_id=o.task_id JOIN core_tasks t ON t.user_id=j.user_id AND t.workspace_id=j.workspace_id AND t.id=j.task_id WHERE s.user_id=? AND s.workspace_id=? AND s.schedule_id=? AND s.consent_version=? AND s.revoked=0 AND s.next_due=? AND o.due_at=? AND o.task_id=? AND j.revision=0 AND j.plan_json=? AND t.request_id=o.task_id AND t.created_at=? AND NOT EXISTS (SELECT 1 FROM core_task_events e WHERE e.user_id=j.user_id AND e.workspace_id=j.workspace_id AND e.task_id=j.task_id)) THEN 'null' ELSE 'schedule enqueue incomplete' END)`,...keys,next,due,taskId,plan,now);
+ const verify=p(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM core_automation_schedules s JOIN core_automation_occurrences o ON o.user_id=s.user_id AND o.workspace_id=s.workspace_id AND o.schedule_id=s.schedule_id AND o.consent_version=s.consent_version JOIN core_task_journals j ON j.user_id=o.user_id AND j.workspace_id=o.workspace_id AND j.task_id=o.task_id JOIN core_tasks t ON t.user_id=j.user_id AND t.workspace_id=j.workspace_id AND t.id=j.task_id WHERE s.user_id=? AND s.workspace_id=? AND s.schedule_id=? AND s.consent_version=? AND s.revoked=0 AND s.next_due=? AND o.due_at=? AND o.task_id=? AND j.revision=0 AND j.plan_json=? AND t.request_id=o.task_id AND t.created_at=? AND NOT EXISTS (SELECT 1 FROM core_task_events e WHERE e.user_id=j.user_id AND e.workspace_id=j.workspace_id AND e.task_id=j.task_id))${fence} THEN 'null' ELSE 'schedule enqueue incomplete' END)`,...keys,next,due,taskId,plan,now,...fenceArgs);
  const results=await db.batch([guard,task,journal,occurrence,advance,verify]);
  if(!Array.isArray(results)||results.length!==6||!results.every(r=>r.success===true))throw Error('enqueue_unconfirmed');
  return Object.freeze({taskId,replayed:false});
