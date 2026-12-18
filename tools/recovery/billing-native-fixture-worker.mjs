@@ -320,7 +320,8 @@ async function phaseRecoveryWorker(db){
  const held=await worker.recover({...unknownScope,action:'settle_measured'});
  const cancelUnknown=await worker.recover({...unknownScope,action:'cancel_undispatched'});
  check(held.status==='held_unknown_outcome'&&cancelUnknown.status==='held_unknown_outcome','unknown outcome remains held');
- check((await inspectSharedSyntheticWallet(db,{userId:OWNER})).heldCredits===10,'unknown typed hold retained');
+ const unknownSnapshot=await worker.inspect(unknownScope);
+ check(unknownSnapshot.attempt.status==='unknown_pending'&&unknownSnapshot.attempt.heldCredits===10,'unknown typed hold retained');
  cases.push('unknown typed outcome remains held despite cancellation request');
 
  await provision('native-recovery-undispatched','native-recovery-undispatched-root',
