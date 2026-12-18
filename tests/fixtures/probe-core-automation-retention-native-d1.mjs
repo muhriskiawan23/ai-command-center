@@ -5,12 +5,12 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {dirname,join,resolve} from 'node:path';
+import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {runD1AutomationCheckpoint} from '../../src/core/automation/core-d1-automation-checkpoint.js';
 
-const cliPath=process.argv[2];
-if(!cliPath||cliPath.startsWith('-'))throw Error('Pass an installed local Wrangler module path; no automatic download');
+const cliPath=process.env.BOR_LOCAL_WRANGLER_MODULE;
+if(!cliPath||!isAbsolute(cliPath))throw Error('Set BOR_LOCAL_WRANGLER_MODULE to an absolute installed Wrangler module path; no automatic download');
 const expectedWranglerVersion=process.env.BOR_LOCAL_WRANGLER_VERSION;
 assert.match(expectedWranglerVersion??'',/^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$/,'exact BOR_LOCAL_WRANGLER_VERSION required');
 async function findWranglerPackageVersion(path){
