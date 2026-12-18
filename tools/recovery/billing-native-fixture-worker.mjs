@@ -295,7 +295,8 @@ async function phaseRecoveryWorker(db){
  const textScope={operatorId:'native-recovery-operator',userId:OWNER,workspaceId,taskId:'native-recovery-text',stepId:'t0'};
  const denied=createSyntheticCoreRecoveryWorker({db,authorizeOperator:async()=>false,clock:()=>now+6000});
  check((await denied.recover({...textScope,action:'settle_measured'})).status==='denied','recovery worker operator denial');
- check((await inspectJournaledSettlement(db,{userId:OWNER,requestId:'native-recovery-text-root'})).state==='measured_pending','denied recovery retains hold');
+ const textMapping=await db.prepare('SELECT request_id FROM billing_core_step_scopes WHERE user_id=? AND workspace_id=? AND task_id=? AND step_id=?').bind(OWNER,workspaceId,'native-recovery-text','t0').first();
+ check(typeof textMapping?.request_id==='string'&&(await inspectJournaledSettlement(db,{userId:OWNER,requestId:textMapping.request_id})).state==='measured_pending','denied recovery retains hold');
  let approvals=0;
  const revoked=createSyntheticCoreRecoveryWorker({db,clock:()=>now+6000,
   authorizeOperator:async x=>x.action==='settle_measured'?++approvals===1:true});
