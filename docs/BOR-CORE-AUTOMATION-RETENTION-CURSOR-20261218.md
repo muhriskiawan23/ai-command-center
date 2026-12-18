@@ -23,6 +23,12 @@ The required additive schema remains only at `evaluation/core-automation-retenti
 
 ## Verification prepared
 
+Run the repository SQLite lease/retention and scheduler integration suite with:
+
+```sh
+node --test tests/core-d1-retention-lease-integration.test.mjs
+```
+
 - Existing SQLite lease/retention integration now imports the actual `src/core/automation/core-d1-automation-checkpoint.js`.
 - A native local Workerd/D1 probe is added at `tests/fixtures/probe-core-automation-retention-native-d1.mjs`.
 - Run it with an already-installed exact-version Wrangler module path:
