@@ -18,7 +18,7 @@ The existing synthetic billing suite now includes cases for:
 - bounded typed-window classification and 500-row truncation;
 - unified text/typed/shared-wallet reconciliation;
 - operator-denied recovery;
-- measured-pending recovery without a second provider invocation or duplicate debit;
+- measured-pending recovery for both text and typed steps without a second provider invocation or duplicate debit;
 - unknown outcomes remaining held even when cancellation is requested;
 - cancellation only after a proven undispatched state and explicit operator authorization.
 
