@@ -436,6 +436,57 @@ function safeRepoPath(path) {
   return parts.every((part) => part && part !== "." && part !== ".." && !/[\\\\\u0000-\u001f]/.test(part) && !sensitiveName.test(part));
 }
 
+// Read-only repository navigation for the existing chat connector. No recursive
+// traversal, arbitrary URL, raw contents, credential exposure or write permission.
+export async function listGitHubDirectoryForChat(user, env, fullName, directory) {
+  if (directory !== "." && !safeRepoPath(directory)) return { error: "Provide a valid repository directory or . for the root." };
+  const context = await authorizedChatRepository(user, env, fullName);
+  if (context.error) return { error: context.error };
+  if (context.repository.full_name.toLowerCase() !== fullName.toLowerCase()) return { error: "Repository identity changed. Select it again." };
+  const parent = directory === "." ? "" : directory + "/";
+  const repoPath = fullName.split("/").map(encodeURIComponent).join("/");
+  const suffix = directory === "." ? "" : "/" + directory.split("/").map(encodeURIComponent).join("/");
+  if (!(await chatSessionIsActive(env))) return chatSessionDenied();
+  try {
+    const response = await fetch(GITHUB_API + "/repos/" + repoPath + "/contents" + suffix, {
+      method: "GET", redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "BOR-AI",
+        Authorization: "Bearer " + context.token, "X-GitHub-Api-Version": "2022-11-28" }
+    });
+    if (!response.ok || !response.body) {
+      try { await response.body?.cancel(); } catch {}
+      return { error: "The repository directory could not be read." };
+    }
+    const reader = response.body.getReader(), decoder = new TextDecoder("utf-8", {fatal:true});
+    let size=0, body="";
+    try {
+      for (;;) {
+        const {done,value}=await reader.read(); if(done) break;
+        size+=value.byteLength;
+        if(size>1000000) throw Error("directory_response_limit");
+        body+=decoder.decode(value,{stream:true});
+      }
+      body+=decoder.decode();
+    } catch (error) { try { await reader.cancel(); } catch {} throw error; }
+    finally { reader.releaseLock(); }
+    if (!(await chatSessionIsActive(env))) return chatSessionDenied();
+    const items=JSON.parse(body);
+    if (!Array.isArray(items) || items.length>1000) return { error: "The requested path is not an available directory." };
+    const entries=[], seen=new Set(), encoder=new TextEncoder();
+    let bytes=0, truncated=items.length===1000;
+    for(const item of items) {
+      if (!item || !["file","dir"].includes(item.type) || item.submodule_git_url || item.target ||
+          typeof item.name!=="string" || item.name.includes("/") ||
+          item.path!==parent+item.name || !safeRepoPath(item.path) || seen.has(item.path)) continue;
+      const entry={path:item.path,type:item.type};
+      const length=encoder.encode(JSON.stringify(entry)).length+1;
+      if(entries.length>=80 || bytes+length>16000){truncated=true;break;}
+      seen.add(item.path);entries.push(entry);bytes+=length;
+    }
+    return await chatSessionIsActive(env) ? {repository:fullName,directory,entries,truncated} : chatSessionDenied();
+  } catch { return { error: "The repository directory could not be read safely." }; }
+}
+
 export async function readGitHubFileForChat(user, env, fullName, path) {
   if (!safeRepoPath(path)) return { error: "Provide a valid file path inside the repository." };
   const context = await authorizedChatRepository(user, env, fullName);

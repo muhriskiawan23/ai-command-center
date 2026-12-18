@@ -2,6 +2,7 @@ import {
   hasGitHubChatConnection,
   listGitHubRepositoriesForChat,
   listGitHubIssuesForChat,
+  listGitHubDirectoryForChat,
   readGitHubFileForChat
 } from "./github-oauth.js";
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
@@ -26,6 +27,18 @@ export const GITHUB_CHAT_TOOLS = Object.freeze([
       type: "object", additionalProperties: false,
       properties: Object.freeze({ repository: Object.freeze({ type: "string", description: "Repository full name, selected from list_github_repositories." }) }),
       required: Object.freeze(["repository"])
+    })
+  }),
+  Object.freeze({
+    name: "list_github_directory",
+    description: "Browse one directory of an authorized GitHub repository to locate relevant code. Use . for the root. Read-only, bounded; do not infer missing entries from truncated results.",
+    parameters: Object.freeze({
+      type: "object", additionalProperties: false,
+      properties: Object.freeze({
+        repository: Object.freeze({ type: "string", description: "Repository full name selected from list_github_repositories." }),
+        directory: Object.freeze({ type: "string", description: "Repository directory path, or . for root." })
+      }),
+      required: Object.freeze(["repository", "directory"])
     })
   }),
   Object.freeze({
@@ -125,6 +138,7 @@ export async function executeGitHubChatTool(user, env, name, rawArguments) {
   }
   if (name === "list_github_repositories") return listGitHubRepositoriesForChat(user, env);
   if (name === "list_github_issues") return listGitHubIssuesForChat(user, env, args.repository);
+  if (name === "list_github_directory") return listGitHubDirectoryForChat(user, env, args.repository, args.directory);
   if (name === "read_github_file") return readGitHubFileForChat(user, env, args.repository, args.path);
   return { error: "That plugin action is not available." };
 }
