@@ -25,11 +25,11 @@ function amounts(r){
 function classify(r){
  if(!r)return safe({status:'not_found'});
  if(r.resolution==='measured'){
-  const a=amounts(r),ok=!!a&&a.cost===r.cost_micro_usd&&a.credits===r.billed_credits&&r.delta===-a.credits&&r.ledger_at===r.finalized_at;
+  const a=amounts(r),ok=!!a&&r.dispatched_at!==null&&r.finalized_at!==null&&a.cost===r.cost_micro_usd&&a.credits===r.billed_credits&&r.delta===-a.credits&&r.ledger_at===r.finalized_at;
   return safe({status:ok?'settled':'inconsistent',consistent:ok,costMicroUsd:String(r.cost_micro_usd),billedCredits:r.billed_credits});
  }
  if(r.resolution==='undispatched_cancelled'){
-  const ok=r.dispatched_at===null&&r.outcome===null&&r.delta===null&&r.cost_micro_usd===0&&r.billed_credits===0;
+  const ok=r.dispatched_at===null&&r.outcome===null&&r.finalized_at!==null&&r.delta===null&&r.ledger_at===null&&r.cost_micro_usd===0&&r.billed_credits===0;
   return safe({status:ok?'cancelled':'inconsistent',consistent:ok,costMicroUsd:'0',billedCredits:0});
  }
  return safe({status:r.delta!==null?'inconsistent':r.dispatched_at===null?'undispatched':amounts(r)?'measured_pending':'unknown_pending',
@@ -126,7 +126,6 @@ function validTypedAuditRow(r){
  if(r.resolution==='measured'&&(r.dispatched_at===null||r.outcome!=='measured'||r.finalized_at===null))return false;
  if(r.resolution==='undispatched_cancelled'&&(r.dispatched_at!==null||r.outcome!==null||r.recorded_at!==null||r.finalized_at===null))return false;
  if(r.resolution===null&&(r.finalized_at!==null||r.cost_micro_usd!==null||r.billed_credits!==null))return false;
- if(r.delta===null&&r.ledger_at!==null||r.delta!==null&&r.ledger_at===null)return false;
  return true;
 }
 // Bounded account-scoped snapshot across every typed modality. This is a
