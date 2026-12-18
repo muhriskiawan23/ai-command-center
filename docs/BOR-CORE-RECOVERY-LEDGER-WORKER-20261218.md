@@ -30,7 +30,13 @@ The source and test changes have been committed to this experiment branch. Isola
 node --test tests/billing-synthetic-usage-reservations.test.js
 ```
 
-Then run the exact-head native local Workerd/D1 recovery proof. Passing offline tests alone is not hosted acceptance, provider invoice verification, or production financial authorization.
+Then run the exact-head native local Workerd/D1 recovery proof. The local runner now includes dedicated operator-recovery and post-Worker-restart phases:
+
+```sh
+BOR_LOCAL_WRANGLER=/absolute/path/to/pinned/wrangler node tools/recovery/billing-native-local.mjs
+```
+
+The runner creates a temporary local D1 database, uses no provider bindings or remote database, and requires an already-installed Wrangler CLI. Passing offline tests alone is not hosted acceptance, provider invoice verification, or production financial authorization.
 
 ## Explicitly unchanged
 
