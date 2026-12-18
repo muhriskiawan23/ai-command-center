@@ -14,7 +14,7 @@ test('bounded scan8 window rejects malformed, future, expired and oversized wind
 function fixture({clock=start,armed=1,expireAfterMarker=false,result={status:'completed',scanned:8,created:1,blocked:7,replayed:0,unconfirmed:0}}={}){
  let reads=0,dispatches=0,retries=0;const logs=[];
  const db={prepare(sql){reads++;assert.match(sql,/hosted_review_scan8_window_control/);return {bind(...args){assert.deepEqual(args,[start,end,start,end]);return {async first(){if(expireAfterMarker)clock=end;return {armed};}};}};},batch(){assert.fail('wrapper cannot write');}};
- const scheduler={scheduled(event,env,ctx){dispatches++;assert.equal(event.cron,REVIEW_SCHEDULER_CRON);assert.deepEqual(env,{DB:db,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-experiment'});ctx.waitUntil(Promise.resolve(result));}};
+ const scheduler={scheduled(event,env,ctx){dispatches++;assert.equal(event.cron,REVIEW_SCHEDULER_CRON);assert.deepEqual(env,{DB:db,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-v1'});ctx.waitUntil(Promise.resolve(result));}};
  const probe=createBoundedScan8Probe({now:()=>clock,scheduler,log:(...args)=>logs.push(args)});
  const event={cron:REVIEW_SCHEDULER_CRON,noRetry(){retries++;}};
  return {probe,db,event,logs,stats:()=>({reads,dispatches,retries})};
