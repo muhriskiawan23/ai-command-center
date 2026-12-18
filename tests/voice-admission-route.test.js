@@ -124,3 +124,41 @@ test('creative voice status requires dedicated commercial identity, not just fla
  assert.deepEqual(await status(flags),{speech:true,transcribe:true});
  assert.equal(reads,2);
 });
+
+test('creative voice status denies a revoked session after commercial identity read',async()=>{
+ const {handleCreativeVoice}=await import('../src/core/creative-voice-route.js');
+ let alive=true;
+ const db={prepare(sql){assert.match(sql,/bor_commercial_identity/);return {bind(){return {first:async()=>{alive=false;return {service:'bor-dana-commercial-v1',schema_version:1};}};}};},batch(){assert.fail('unexpected write');}};
+ const env={BOR_CREATIVE_VOICE_ENABLED:'true',BOR_VOICE_LEGACY_RECONCILED:'true',DANA_COMMERCIAL_MODE:'production-authorized-v1',BOR_OPENAI_SPEECH_ENABLED:'true',BOR_VOICE_OPENAI_API_KEY:'fixture-only',DANA_COMMERCIAL_DB:db,DANA_PRODUCTION_MERCHANT_ID:'fixture',DANA_PRODUCTION_CLIENT_ID:'fixture'};
+ const res=await handleCreativeVoice(new Request(origin+'/api/voice/creative/status'),env,{getSession:async()=>alive?{id:'111111'}:null});
+ assert.equal(res.status,401);assert.deepEqual(await res.json(),{error:'voice_auth_required'});
+});
+
+for(const kind of ['speech','transcribe']){
+ for(const phase of ['rate','body','identity','hold','hold-read']){
+  test('creative '+kind+' fences revoked session during '+phase+' before OpenAI dispatch',async(t)=>{
+   const {handleCreativeVoice}=await import('../src/core/creative-voice-route.js');
+   const {pcmToWav}=await import('../src/core/openai-transcribe.js');
+   let alive=true,holds=0,reads=0,providerCalls=0,identityReads=0,quote,heldAt;
+   const revoke=at=>{if(phase===at)alive=false;};
+   const db={batch(){assert.fail('unexpected batch');},prepare(sql){
+    if(sql.includes('bor_commercial_identity'))return {bind(){return {first:async()=>{identityReads++;revoke('identity');return {service:'bor-dana-commercial-v1',schema_version:1};}};}};
+    if(sql.startsWith('INSERT INTO dana_review_meter_hold'))return {bind(...args){quote=args[4];heldAt=args[6];return {run:async()=>{holds++;revoke('hold');return {success:true,meta:{changes:1}};}};}};
+    if(sql.startsWith('SELECT invoice_id,quote_json,held_ms'))return {bind(){return {first:async()=>{reads++;revoke('hold-read');return {invoice_id:'fixture-invoice',quote_json:quote,held_ms:heldAt};}};}};
+    assert.fail('unexpected SQL');
+   }};
+   const env={BOR_CREATIVE_VOICE_ENABLED:'true',BOR_VOICE_LEGACY_RECONCILED:'true',DANA_COMMERCIAL_MODE:'production-authorized-v1',BOR_OPENAI_SPEECH_ENABLED:'true',BOR_OPENAI_TRANSCRIBE_ENABLED:'true',BOR_VOICE_OPENAI_API_KEY:'fixture-only',DANA_COMMERCIAL_DB:db,DANA_PRODUCTION_MERCHANT_ID:'fixture',DANA_PRODUCTION_CLIENT_ID:'fixture',CHAT_LIMITER:{limit:async()=>{revoke('rate');return {success:true};}}};
+   const prev=globalThis.fetch;t.after(()=>{globalThis.fetch=prev;});
+   globalThis.fetch=async()=>{providerCalls++;throw Error('unexpected provider call');};
+   const wav=pcmToWav(new Uint8Array([0,0]));
+   const request=new Request(origin+'/api/voice/creative/'+kind,{method:'POST',headers:{'Content-Type':kind==='speech'?'application/json':'audio/wav','X-BOR-Voice-Request':'00000000-0000-4000-8000-000000000001'},body:kind==='speech'?'{"text":"hello"}':wav});
+   const deps={sameOrigin:()=>true,getSession:async()=>alive?{id:'111111'}:null,readJsonRequest:async()=>{revoke('body');return {body:{text:'hello'}};},readRequestBytesWithinLimit:async()=>{revoke('body');return {bytes:wav};}};
+   const res=await handleCreativeVoice(request,env,deps);
+   const reserved=['hold','hold-read'].includes(phase);
+   assert.equal(res.status,reserved?503:401);
+   assert.deepEqual(await res.json(),{error:reserved?'voice_reconciliation_required':'voice_auth_required'});
+   assert.equal(providerCalls,0);assert.equal(holds,reserved?1:0);assert.equal(reads,reserved?1:0);
+   assert.equal(identityReads,['rate','body'].includes(phase)?0:1);
+  });
+ }
+}

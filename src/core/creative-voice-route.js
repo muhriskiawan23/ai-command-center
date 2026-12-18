@@ -45,12 +45,14 @@ export async function handleCreativeVoice(request, env, {getSession, sameOrigin,
       if (features.speech || features.transcribe) {
         try { await getDanaCommercialAccountContext(env); }
         catch { return json({speech:false,transcribe:false}); }
+        if ((await getSession(request,env))?.id !== user.id) return json({error:'voice_auth_required'},401);
       }
       return json(features);
     }
     if (!features[kind] || !env.CHAT_LIMITER?.limit) return json({error:'voice_unavailable'},503);
     const quota = await env.CHAT_LIMITER.limit({key:'creative-voice:'+user.id});
     if (!quota?.success) return json({error:'voice_rate_limit'},429,{'Retry-After':'60'});
+    if ((await getSession(request,env))?.id !== user.id) return json({error:'voice_auth_required'},401);
 
     let input;
     if (kind === 'speech') {
@@ -66,19 +68,30 @@ export async function handleCreativeVoice(request, env, {getSession, sameOrigin,
       input = {wav};
     }
 
+    if ((await getSession(request,env))?.id !== user.id) return json({error:'voice_auth_required'},401);
     const meter = await createVoiceMeter(env, user.id, kind, request.headers.get('X-BOR-Voice-Request'));
     if (!meter) return json({error:'voice_request_invalid'},400);
-    let claimed = false;
+    let claimed = false, sessionLost = false;
+    const currentOwner = async () => {
+      if ((await getSession(request,env))?.id === user.id) return true;
+      sessionLost = true;
+      return false;
+    };
     const claimDispatch = async evidence => {
-      if ((await getSession(request,env))?.id !== user.id) return false;
+      if (!await currentOwner()) return false;
       claimed = await meter.claim(evidence);
-      return claimed;
+      if (!claimed) return false;
+      // The durable hold may await D1. Never dispatch paid inference after
+      // session revocation during that interval. Preserve the existing hold
+      // for reconciliation rather than deleting or pretending it was settled.
+      return await currentOwner();
     };
     const options = {...input, operationId:meter.operationId, claimDispatch};
     let result;
     try {
       result = kind === 'speech' ? await synthesizeSpeech(env, options) : await transcribeSpeech(env, options);
     } catch (error) {
+      if (sessionLost && !claimed) return json({error:'voice_auth_required'},401);
       return !claimed && error?.message === 'voice_dispatch_denied'
         ? json({error:'voice_credit_or_pilot_limit'},409)
         : json({error:'voice_reconciliation_required'},503);
