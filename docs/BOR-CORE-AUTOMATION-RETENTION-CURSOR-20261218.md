@@ -14,7 +14,7 @@ The old opt-in cleanup selects the first 32 expired, unconfirmed proposals and t
 - Retain a separate cursor in `core_automation_retention_cursor`; protected rows still advance the cursor.
 - Preserve confirmed proposals, consent receipts, and consent history. The 24-hour grace period remains.
 - Verify the exact scheduler lease, retention cursor, page snapshot, and database clock inside one D1 batch. A failed guard aborts the batch; the lease is not released on partial cleanup.
-- Remove the old boolean `true` retention mode. The new exact profile is `BOR_CORE_AUTOMATION_RETENTION_ENABLED=cursor-v1`.
+- Remove the old boolean `true` retention mode. The new exact enable profile is `BOR_CORE_AUTOMATION_RETENTION_ENABLED=cursor-v1`; an omitted or explicit `false` value keeps retention disabled and does not require the additive schema.
 - Add the dedicated scheduler profile `review-single-retention-cursor-v1`; all other profiles remain unchanged and default-off.
 
 ## Schema and activation boundary
@@ -31,4 +31,4 @@ The required additive schema remains only at `evaluation/core-automation-retenti
 
 ## Current status
 
-This branch is an unvalidated development candidate. No test command, GitHub Actions workflow, deployment, production D1 operation, paid API, or external provider call was run or triggered in this continuation. Exact-head full regression and native Workerd/D1 proof remain required before a review PR or merge.
+This branch is an unvalidated development candidate. The explicit-off checkpoint path passed a temporary Node 22 smoke check without the additive retention schema, and the legacy `true` enable value was rejected before a D1 read. This is not the repository lease/retention regression or native Workerd/D1 proof. No GitHub Actions workflow, deployment, production D1 operation, paid API, or external provider call was run or triggered in this continuation. Exact-head full regression and native Workerd/D1 proof remain required before a review PR or merge.
