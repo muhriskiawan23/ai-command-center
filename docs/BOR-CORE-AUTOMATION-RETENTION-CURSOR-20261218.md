@@ -25,8 +25,14 @@ The required additive schema remains only at `evaluation/core-automation-retenti
 
 - Existing SQLite lease/retention integration now imports the actual `src/core/automation/core-d1-automation-checkpoint.js`.
 - A native local Workerd/D1 probe is added at `tests/fixtures/probe-core-automation-retention-native-d1.mjs`.
-- Run it with an already-installed Wrangler CLI module path, for example:
-  `node tests/fixtures/probe-core-automation-retention-native-d1.mjs /path/to/wrangler/wrangler-dist/cli.js`.
+- Run it with an already-installed exact-version Wrangler module path:
+  ```sh
+  # Replace 4.0.0 with the installed exact Wrangler version.
+  BOR_LOCAL_WRANGLER_MODULE=/absolute/path/to/wrangler/module-entry.js \
+  BOR_LOCAL_WRANGLER_VERSION=4.0.0 \
+  node --test tests/fixtures/probe-core-automation-retention-native-d1.mjs
+  ```
+  The probe verifies the installed Wrangler package version before importing its local D1 proxy; it never downloads Wrangler.
 - The probe covers 32 protected rows ahead of 40 abandoned rows, cursor progress, task uniqueness, and rollback/recovery after a rejected lease release.
 
 ## Current status
