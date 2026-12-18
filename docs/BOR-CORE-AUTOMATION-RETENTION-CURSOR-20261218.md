@@ -34,6 +34,7 @@ The required additive schema remains only at `evaluation/core-automation-retenti
   ```
   The probe verifies the installed Wrangler package version before importing its local D1 proxy; it never downloads Wrangler.
 - The probe covers 32 protected rows ahead of 40 abandoned rows, cursor progress, task uniqueness, and rollback/recovery after a rejected lease release.
+- The scheduler integration test now also asserts fail-closed behavior for a wrong cron, a missing `noRetry` hook, unknown/legacy profiles, and any extra binding (including provider-secret-shaped keys). An isolated Node harness verified all four allowlisted profile mappings and these rejection cases; this is not a repository regression run.
 
 ## Current status
 
