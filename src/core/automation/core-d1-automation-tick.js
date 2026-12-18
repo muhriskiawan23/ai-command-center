@@ -8,8 +8,14 @@ const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 // Internal evaluation selector only; deployed callers retain the v2 default.
 // One eligible attempt consumes nine statements; a checkpoint tick then
 // uses at most 15 statements (16 if independent retention is enabled).
-export const AUTOMATION_TICK_BUDGETS=Object.freeze({v2:Object.freeze({attempts:3,scan:32}),single:Object.freeze({attempts:1,scan:32}),reviewScan8:Object.freeze({attempts:1,scan:8}),reviewScan8Lean:Object.freeze({attempts:1,scan:8})});
-export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000),checkpoint=null,budget='v2'}={}){
+export const AUTOMATION_TICK_BUDGETS=Object.freeze({v2:Object.freeze({attempts:3,scan:32}),single:Object.freeze({attempts:1,scan:32}),reviewScan8:Object.freeze({attempts:1,scan:8}),reviewScan8Lean:Object.freeze({attempts:1,scan:8}),reviewScan8Batch:Object.freeze({attempts:1,scan:8})});
+// Internal prepared read, shared with the checkpoint's atomic acquire+scan batch.
+export function prepareAutomationDueScan(db,cursor,t,SCAN_LIMIT){
+ const where=cursor?' AND (s.next_due,s.user_id,s.workspace_id,s.schedule_id)>(?,?,?,?)':'';
+ // Bound the indexed due window before joining consent; expired/missing consent still advances the cursor.
+ return db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due,CASE WHEN c.issued_at<=? AND c.expires_at>? THEN 1 ELSE 0 END AS eligible FROM (SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s INDEXED BY core_automation_due_scan WHERE s.revoked=0 AND s.next_due<=?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT ?) s LEFT JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id`).bind(t,t,t,...(cursor??[]),SCAN_LIMIT);
+}
+export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floor(Date.now()/1000),checkpoint=null,budget='v2',prefetchedRows=null}={}){
  if(env.BOR_CORE_AUTOMATIONS_ENABLED!=='true'||env.BOR_CORE_AUTOMATION_TICK_ENABLED!=='true')return null;
  if(!Object.hasOwn(AUTOMATION_TICK_BUDGETS,budget))throw Error('invalid_tick_budget');
  const {attempts:LIMIT,scan:SCAN_LIMIT}=AUTOMATION_TICK_BUDGETS[budget];
@@ -19,13 +25,12 @@ export async function tickD1AutomationReviews(env,{cursor=null,now=()=>Math.floo
  // Bind the acquired checkpoint lease to both guards of every enqueue batch.
  const proof=checkpoint===null?null:Object.freeze({...checkpoint});
  if(proof!==null&&(!Number.isSafeInteger(proof.generation)||proof.generation<1||!id(proof.leaseId)||!time(proof.leaseUntil)||proof.leaseUntil<=t||proof.cursorJson!==(cursor===null?null:JSON.stringify(cursor))))throw Error('invalid_tick_checkpoint');
- const lean=budget==='reviewScan8Lean';
+ const lean=budget==='reviewScan8Lean'||budget==='reviewScan8Batch';
+ if((budget==='reviewScan8Batch')!==(prefetchedRows!==null))throw Error('invalid_prefetched_scan');
  if(lean&&proof===null)throw Error('invalid_tick_checkpoint');
  const leaseFence=proof===null?'':' AND EXISTS (SELECT 1 FROM core_automation_tick_state WHERE id=1 AND generation=? AND cursor_json IS ? AND lease_id=? AND lease_until=? AND lease_until>unixepoch())';
  const leaseArgs=proof===null?[]:[proof.generation,proof.cursorJson,proof.leaseId,proof.leaseUntil];
- const where=cursor?' AND (s.next_due,s.user_id,s.workspace_id,s.schedule_id)>(?,?,?,?)':'';
- // Bound the indexed due window before joining consent; expired/missing consent still advances the cursor.
- const rows=await db.prepare(`SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due,CASE WHEN c.issued_at<=? AND c.expires_at>? THEN 1 ELSE 0 END AS eligible FROM (SELECT s.user_id,s.workspace_id,s.schedule_id,s.consent_version,s.next_due FROM core_automation_schedules s INDEXED BY core_automation_due_scan WHERE s.revoked=0 AND s.next_due<=?${where} ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id LIMIT ?) s LEFT JOIN core_automation_consents c ON c.user_id=s.user_id AND c.workspace_id=s.workspace_id AND c.schedule_id=s.schedule_id AND c.consent_version=s.consent_version ORDER BY s.next_due,s.user_id,s.workspace_id,s.schedule_id`).bind(t,t,t,...(cursor??[]),SCAN_LIMIT).all();
+ const rows=budget==='reviewScan8Batch'?prefetchedRows:await prepareAutomationDueScan(db,cursor,t,SCAN_LIMIT).all();
  if(rows?.success!==true||!Array.isArray(rows.results)||rows.results.length>SCAN_LIMIT)throw Error('automation_tick_unavailable');
  let created=0,replayed=0,blocked=0,unconfirmed=0;
  let last=null,scanned=0,attempted=0;

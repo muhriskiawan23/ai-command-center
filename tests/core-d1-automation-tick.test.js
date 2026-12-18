@@ -13,7 +13,7 @@ function fixture(t){
  for(const name of ['core-workspace-schema.sql','core-task-journal.sql','core-automation-schedule.sql','core-automation-consent.sql'])db.exec(readFileSync(new URL('../evaluation/'+name,import.meta.url),'utf8'));
  const at=db.prepare('SELECT unixepoch() t').get().t;db.exec("INSERT INTO core_workspaces(id,user_id,title,created_at) VALUES('workspace','owner','Fixture',0)");
  const service=createAutomationSchedule(db),batches=[];let reads=0;
- const api={beforeBatch:null,prepare(sql){return {bind(...args){return {sql,args,first:async()=>{reads++;return db.prepare(sql).get(...args)??null;},all:async()=>{reads++;return {success:true,results:db.prepare(sql).all(...args)};}};}};},async batch(items){api.beforeBatch?.();batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))stmt.all(...args);else stmt.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const api={beforeBatch:null,prepare(sql){return {bind(...args){return {sql,args,first:async()=>{reads++;return db.prepare(sql).get(...args)??null;},all:async()=>{reads++;return {success:true,results:db.prepare(sql).all(...args)};}};}};},async batch(items){api.beforeBatch?.();batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))return {success:true,results:stmt.all(...args)};stmt.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
  const env={DB:api,BOR_CORE_AUTOMATIONS_ENABLED:'true',BOR_CORE_AUTOMATION_TICK_ENABLED:'true'};
  const add=(name,due=at-60)=>{const s={...scope,scheduleId:name};service.create(s,{consentRef:'consent:'+name,intervalSeconds:60,firstDue:due,now:at-500,expiresAt:at+600});return s;};
  const count=()=>db.prepare('SELECT count(*) n FROM core_automation_occurrences').get().n;
@@ -314,4 +314,30 @@ test('lean dedicated profile is explicit and retains noRetry and bounded checkpo
  const f=fixture(t);f.add('a');let noRetry=0;const jobs=[];
  worker.scheduled({cron:REVIEW_SCHEDULER_CRON,noRetry(){noRetry++;}},{DB:f.api,BOR_REVIEW_SCHEDULER_PROFILE:'review-single-scan8-lean-experiment'},{waitUntil:p=>jobs.push(p)});
  assert.equal(jobs.length,1);assert.equal((await jobs[0]).created,1);assert.equal(noRetry,1);assert.equal(f.reads()+f.batches.reduce((a,b)=>a+b,0),13);
+});
+
+test('batch scan8 uses the acquired lease transaction to read the bounded due page',async t=>{
+ const f=fixture(t);for(let i=0;i<10;i++){const n='batch:'+String(i).padStart(2,'0');f.add(n);if(i<8)f.db.prepare('DELETE FROM core_automation_consents WHERE schedule_id=?').run(n);}
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'reviewScan8Batch'});
+ const a=await run();assert.deepEqual([a.scanned,a.blocked,a.created],[8,8,0]);assert.deepEqual(f.batches,[3,2]);assert.equal(f.reads(),1);
+ const b=await run();assert.deepEqual([b.created,b.unconfirmed],[1,0]);assert.deepEqual(f.batches.slice(2),[3,6,2]);assert.equal(f.reads(),3);
+ assert.equal((await run()).created,1);assert.equal(f.count(),2);assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+ assert.equal((await run()).scanned,0);
+});
+test('batch scan8 refuses direct invocation without acquired rows and lease proof',async t=>{
+ const f=fixture(t);f.add('a');await assert.rejects(tickD1AutomationReviews(f.env,{now:()=>f.at,budget:'reviewScan8Batch'}),/invalid_prefetched_scan/);assert.equal(f.reads(),0);
+});
+test('batch scan8 retains revoked-consent fence after atomic scan',async t=>{
+ const f=fixture(t),a=f.add('a');f.add('b');const batch=f.api.batch;let calls=0;
+ f.api.batch=async items=>{if(++calls===2)f.service.revoke(a,1);return batch.call(f.api,items);};
+ const run=()=>runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'reviewScan8Batch'});
+ const first=await run();assert.deepEqual([first.created,first.unconfirmed],[0,1]);assert.equal(f.count(),0);assert.equal((await run()).created,1);assert.equal(f.count(),1);
+});
+test('batch scan8 rolls back acquisition before scan if checkpoint guard fails',async t=>{
+ const f=fixture(t);f.add('a');f.db.exec("CREATE TRIGGER drift_acquire AFTER UPDATE ON core_automation_tick_state WHEN NEW.lease_id IS NOT NULL BEGIN UPDATE core_automation_tick_state SET lease_id='tick:drift' WHERE id=1; END;");
+ await assert.rejects(runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'reviewScan8Batch'}));assert.equal(f.count(),0);assert.equal(f.db.prepare('SELECT generation FROM core_automation_tick_state').get().generation,0);
+});
+test('batch scan8 rejects malformed D1 scan result and never enqueues',async t=>{
+ const f=fixture(t);f.add('a');const batch=f.api.batch;f.api.batch=async items=>{const results=await batch.call(f.api,items);if(items.length===3)results[2]={success:true};return results;};
+ await assert.rejects(runD1AutomationCheckpoint(f.env,{now:()=>f.at,budget:'reviewScan8Batch'}),/automation_tick_unavailable/);assert.equal(f.count(),0);
 });
