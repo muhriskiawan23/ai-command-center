@@ -25,6 +25,15 @@ test('retention disabled needs no additive schema, 33 statements',async t=>{cons
 test('disabled tick makes no reads or writes',async t=>{const f=fixture(t);f.env.BOR_CORE_AUTOMATION_TICK_ENABLED='false';assert.equal(await f.run(),null);assert.equal(f.statements(),0);});
 
 
+test('cursor profile requires its schema before claiming the scheduler lease',async t=>{
+ const f=fixture(t);f.schedule('schema-missing');
+ f.db.exec('DROP TABLE core_automation_retention_cursor');
+ await assert.rejects(f.run(),/no such table/i);
+ assert.equal(f.count('core_automation_occurrences'),0);
+ assert.equal(f.db.prepare('SELECT generation,lease_id FROM core_automation_tick_state').get().generation,0);
+ assert.equal(f.db.prepare('SELECT lease_id FROM core_automation_tick_state').get().lease_id,null);
+});
+
 test('legacy boolean retention profile fails closed before reading D1',async t=>{
  const f=fixture(t);f.env.BOR_CORE_AUTOMATION_RETENTION_ENABLED='true';
  await assert.rejects(f.run(),/invalid_retention_profile/);
