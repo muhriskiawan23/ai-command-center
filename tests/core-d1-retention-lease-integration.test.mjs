@@ -56,3 +56,21 @@ test('dedicated scheduler exposes cursor retention only through its exact versio
  assert.equal(f.retention().consent_ref,'a-protected:31');
  assert.equal(noRetry,1);
 });
+
+test('dedicated scheduler fails closed on cron, retry hook, profile, or binding drift',async()=>{
+ const {default:worker,REVIEW_SCHEDULER_CRON}=await import('../src/core/automation/review-scheduler-worker.js');
+ const cases=[
+  {name:'wrong cron',event:{cron:'0 * * * *',noRetry(){}},env:{DB:{},BOR_REVIEW_SCHEDULER_PROFILE:'review-single-retention-cursor-v1'},noRetry:0},
+  {name:'missing noRetry hook',event:{cron:REVIEW_SCHEDULER_CRON},env:{DB:{},BOR_REVIEW_SCHEDULER_PROFILE:'review-single-retention-cursor-v1'},noRetry:0},
+  {name:'extra binding',event:{cron:REVIEW_SCHEDULER_CRON,noRetry(){}},env:{DB:{},BOR_REVIEW_SCHEDULER_PROFILE:'review-single-retention-cursor-v1',OPENAI_API_KEY:'must-not-be-inherited'},noRetry:1},
+  {name:'unknown profile',event:{cron:REVIEW_SCHEDULER_CRON,noRetry(){}},env:{DB:{},BOR_REVIEW_SCHEDULER_PROFILE:'review-single-retention-cursor-v2'},noRetry:1},
+  {name:'legacy boolean profile',event:{cron:REVIEW_SCHEDULER_CRON,noRetry(){}},env:{DB:{},BOR_REVIEW_SCHEDULER_PROFILE:'true'},noRetry:1}
+ ];
+ for(const item of cases){
+  const jobs=[];let noRetry=0;
+  const event={...item.event,noRetry:typeof item.event.noRetry==='function'?()=>{noRetry++;}:undefined};
+  worker.scheduled(event,item.env,{waitUntil:p=>jobs.push(p)});
+  assert.equal(jobs.length,0,item.name+' must not schedule');
+  assert.equal(noRetry,item.noRetry,item.name+' retry-hook behavior');
+ }
+});
