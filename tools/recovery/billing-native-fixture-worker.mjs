@@ -1,4 +1,6 @@
 import {createLocalCoreGateway,recoverGatewayArtifact} from '../../src/billing-core-gateway-offline.js';
+import {createSyntheticCoreRecoveryWorker} from '../../src/billing-core-recovery-worker-offline.js';
+import {inspectUnifiedSyntheticBillingWindow} from '../../src/billing-unified-reconciliation-offline.js';
 import {provisionMixedCoreTask,simulateMixedCoreStep,inspectMixedCoreTask,recoverMixedCoreStep} from '../../src/billing-core-mixed-offline.js';
 import {simulateTypedSettlement,recoverTypedSettlement,inspectSharedSyntheticWallet} from '../../src/billing-typed-settlement-offline.js';
 import {provisionSyntheticCoreBillingTask,simulateCoreMeteredStep,inspectSyntheticCoreBillingTask} from '../../src/billing-core-integration-offline.js';
@@ -262,10 +264,112 @@ async function phaseOutboxRecovery(db){
  check((await recoverGatewayArtifact(db,{...scope,userId:OTHER})).status==='not_found','native outbox owner fence');
  return {cases:['native outbox recovery after Worker restart','native artifact recovery single debit and owner fence'],syntheticInvocations:0,providerBindings:0,remoteDatabase:false};
 }
+
+async function phaseRecoveryWorker(db){
+ const now=NOW+8*86400000+5000,day=Math.floor(now/86400000),cases=[];
+ for(const k of ['global','openai-chat-completions'])
+  await db.prepare('INSERT INTO billing_provider_daily_limits VALUES(?,?,?)').bind(day,k,250000).run();
+ const workspaceId='native-recovery-workspace';
+ const context=(taskId,requestId,maxCostMicroUsd)=>({
+  principal:{kind:'user',subjectId:OWNER},channel:'chat',requestId,workspaceId,taskId,
+  deadlineAt:now+60000,maxCostMicroUsd,maxSteps:1
+ });
+ const provision=async(taskId,requestId,step,maxCostMicroUsd)=>provisionMixedCoreTask(db,{
+  context:context(taskId,requestId,maxCostMicroUsd),steps:[step],nowMs:now
+ });
+ const textStep=(taskId,stepId,invoke=async()=>{calls++;return response;})=>simulateMixedCoreStep(db,{
+  userId:OWNER,workspaceId,taskId,stepId,nowMs:now+10,providerKind:'openai-chat-completions',tariff,invoke
+ });
+ const imageCard={key:'native-recovery-image',provider:'openai-chat-completions',model:'fixture-image',
+  version:'NATIVE-RECOVERY-001',modality:'image',rates:{images:1000n},creditValueMicroUsd:100n};
+ const imageStep=(taskId,stepId,invoke)=>simulateMixedCoreStep(db,{
+  userId:OWNER,workspaceId,taskId,stepId,nowMs:now+10,card:imageCard,maxUnits:{images:1},invoke
+ });
+ let calls=0;
+ await provision('native-recovery-text','native-recovery-text-root',
+  {id:'t0',capability:'chat',action:'chat.text',dependsOn:[]},3000);
+ await db.prepare("CREATE TRIGGER native_recovery_text_fail BEFORE INSERT ON billing_credit_ledger WHEN NEW.event_type='usage' BEGIN SELECT RAISE(ABORT,'native recovery text injection'); END").run();
+ const textPending=await textStep('native-recovery-text','t0');
+ await db.prepare('DROP TRIGGER native_recovery_text_fail').run();
+ check(textPending.reason==='settlement_unconfirmed','recovery worker measured text fixture');
+ const textScope={operatorId:'native-recovery-operator',userId:OWNER,workspaceId,taskId:'native-recovery-text',stepId:'t0'};
+ const denied=createSyntheticCoreRecoveryWorker({db,authorizeOperator:async()=>false,clock:()=>now+6000});
+ check((await denied.recover({...textScope,action:'settle_measured'})).status==='denied','recovery worker operator denial');
+ check((await inspectJournaledSettlement(db,{userId:OWNER,requestId:'native-recovery-text-root'})).state==='measured_pending','denied recovery retains hold');
+ let approvals=0;
+ const revoked=createSyntheticCoreRecoveryWorker({db,clock:()=>now+6000,
+  authorizeOperator:async x=>x.action==='settle_measured'?++approvals===1:true});
+ check((await revoked.recover({...textScope,action:'settle_measured'})).status==='authorization_revoked','recovery worker reauthorization');
+ const authorize=async x=>x.operatorId==='native-recovery-operator'&&x.scope.userId===OWNER&&
+  ['inspect','settle_measured','cancel_undispatched'].includes(x.action);
+ const worker=createSyntheticCoreRecoveryWorker({db,authorizeOperator:authorize,clock:()=>now+6000});
+ const snapshot=await worker.inspect(textScope);
+ check(snapshot.status==='snapshot'&&snapshot.attempt.state==='measured_pending','recovery worker scoped text snapshot');
+ const recovered=await worker.recover({...textScope,action:'settle_measured'});
+ check(recovered.status==='recovered'&&recovered.after.state==='settled'&&recovered.after.consistent,'recovery worker measured text recovery');
+ check((await worker.recover({...textScope,action:'settle_measured'})).status==='already_terminal','recovery worker text replay');
+ check(!(await textStep('native-recovery-text','t0')).providerInvoked&&calls===1,'recovery worker does not redispatch text');
+ cases.push('operator-gated measured text recovery and replay fence');
+
+ await provision('native-recovery-unknown','native-recovery-unknown-root',
+  {id:'u0',capability:'studio',action:'studio.image',dependsOn:[]},1000);
+ const unknown=await imageStep('native-recovery-unknown','u0',async()=>{calls++;throw Error('native provider timeout');});
+ check(unknown.status==='reconciliation_required'&&unknown.providerInvoked,'native unknown typed fixture');
+ const unknownScope={operatorId:'native-recovery-operator',userId:OWNER,workspaceId,taskId:'native-recovery-unknown',stepId:'u0'};
+ const held=await worker.recover({...unknownScope,action:'settle_measured'});
+ const cancelUnknown=await worker.recover({...unknownScope,action:'cancel_undispatched'});
+ check(held.status==='held_unknown_outcome'&&cancelUnknown.status==='held_unknown_outcome','unknown outcome remains held');
+ check((await inspectSharedSyntheticWallet(db,{userId:OWNER})).heldCredits===10,'unknown typed hold retained');
+ cases.push('unknown typed outcome remains held despite cancellation request');
+
+ await provision('native-recovery-undispatched','native-recovery-undispatched-root',
+  {id:'d0',capability:'studio',action:'studio.image',dependsOn:[]},1000);
+ await db.prepare("CREATE TRIGGER native_recovery_dispatch_fail BEFORE INSERT ON billing_typed_dispatches BEGIN SELECT RAISE(ABORT,'native recovery dispatch injection'); END").run();
+ const undispatched=await imageStep('native-recovery-undispatched','d0',async q=>{calls++;return {provider:q.provider,model:q.model,version:q.version,modality:q.modality,measured:true,units:q.maxUnits};});
+ await db.prepare('DROP TRIGGER native_recovery_dispatch_fail').run();
+ check(undispatched.reason==='dispatch_unconfirmed'&&!undispatched.providerInvoked&&calls===2,'native undispatched typed fixture');
+ const undispatchedScope={operatorId:'native-recovery-operator',userId:OWNER,workspaceId,taskId:'native-recovery-undispatched',stepId:'d0'};
+ check((await worker.recover({...undispatchedScope,action:'settle_measured'})).status==='action_state_mismatch','undispatched cannot settle as measured');
+ const cancelled=await worker.recover({...undispatchedScope,action:'cancel_undispatched'});
+ check(cancelled.status==='recovered'&&cancelled.after.status==='cancelled'&&cancelled.after.consistent,'explicit undispatched cancellation');
+ check(!(await imageStep('native-recovery-undispatched','d0')).providerInvoked&&calls===2,'cancelled typed attempt cannot redispatch');
+ cases.push('proven undispatched typed attempt cancelled with explicit action');
+
+ const report=await inspectUnifiedSyntheticBillingWindow(db,{userId:OWNER,startMs:now,endMs:now+86400000});
+ check(report.complete&&report.reviewRequired&&report.textReservations.settled===1&&report.managedTextRecovery.settled===1,'unified text ledger snapshot');
+ check(report.typed.unknown_pending===1&&report.typed.cancelled===1&&report.unreservedDebits.unreservedDebits===0,'unified typed and debit-source snapshot');
+ check(report.sharedWallet.reconciled&&report.providerInvoiceVerified===false&&report.financialActionAuthorized===false,'unified shared wallet safety');
+ cases.push('unified text and typed ledger audit with no false unreserved debit');
+ return {cases,syntheticInvocations:calls,providerBindings:0,remoteDatabase:false};
+}
+async function phaseRecoveryWorkerRestart(db){
+ const now=NOW+8*86400000+5000,workspaceId='native-recovery-workspace',cases=[];
+ const authorize=async x=>x.operatorId==='native-recovery-operator'&&x.scope.userId===OWNER&&
+  ['inspect','settle_measured','cancel_undispatched'].includes(x.action);
+ const worker=createSyntheticCoreRecoveryWorker({db,authorizeOperator:authorize,clock:()=>now+7000});
+ const textScope={operatorId:'native-recovery-operator',userId:OWNER,workspaceId,taskId:'native-recovery-text',stepId:'t0'};
+ const unknownScope={operatorId:'native-recovery-operator',userId:OWNER,workspaceId,taskId:'native-recovery-unknown',stepId:'u0'};
+ const undispatchedScope={operatorId:'native-recovery-operator',userId:OWNER,workspaceId,taskId:'native-recovery-undispatched',stepId:'d0'};
+ const [text,unknown,undispatched]=await Promise.all([
+  worker.inspect(textScope),worker.inspect(unknownScope),worker.inspect(undispatchedScope)
+ ]);
+ check(text.attempt.state==='settled'&&text.attempt.consistent===true,'restart persisted text recovery');
+ check(unknown.attempt.status==='unknown_pending'&&undispatched.attempt.status==='cancelled','restart persisted typed recovery states');
+ check((await worker.recover({...textScope,action:'settle_measured'})).status==='already_terminal'&&
+  (await worker.recover({...unknownScope,action:'cancel_undispatched'})).status==='held_unknown_outcome'&&
+  (await worker.recover({...undispatchedScope,action:'cancel_undispatched'})).status==='already_terminal','restart recovery is idempotent');
+ cases.push('operator recovery state survives native Worker restart');
+ const report=await inspectUnifiedSyntheticBillingWindow(db,{userId:OWNER,startMs:now,endMs:now+86400000});
+ check(report.sharedWallet.reconciled&&report.typed.unknown_pending===1&&report.typed.cancelled===1&&
+  report.unreservedDebits.unreservedDebits===0,'restart unified ledger reconciliation');
+ cases.push('restart unified ledger and shared wallet remain reconciled');
+ return {cases,syntheticInvocations:0,providerBindings:0,remoteDatabase:false};
+}
+
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(request.method==='GET'&&path==='/health')return Response.json({localFixture:true});
- if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed','/phase-mixed','/phase-gateway','/phase-outbox','/phase-outbox-recovery'].includes(path))return new Response(null,{status:404});
- try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:path==='/phase-typed'?phaseTyped:path==='/phase-mixed'?phaseMixed:path==='/phase-gateway'?phaseGateway:path==='/phase-outbox'?phaseOutbox:phaseOutboxRecovery)(env.DB));}
+ if(request.method!=='POST'||!['/phase-one','/phase-two','/phase-core','/phase-typed','/phase-mixed','/phase-gateway','/phase-outbox','/phase-outbox-recovery','/phase-recovery-worker','/phase-recovery-worker-restart'].includes(path))return new Response(null,{status:404});
+ try{return Response.json(await (path==='/phase-one'?phaseOne:path==='/phase-two'?phaseTwo:path==='/phase-core'?phaseCore:path==='/phase-typed'?phaseTyped:path==='/phase-mixed'?phaseMixed:path==='/phase-gateway'?phaseGateway:path==='/phase-outbox'?phaseOutbox:path==='/phase-recovery-worker'?phaseRecoveryWorker:path==='/phase-recovery-worker-restart'?phaseRecoveryWorkerRestart:phaseOutboxRecovery)(env.DB));}
  catch(e){return Response.json({error:String(e?.message??e).slice(0,500)},{status:500});}
 }};
