@@ -38,7 +38,7 @@ Then run the exact-head native local Workerd/D1 recovery proof. The local runner
 BOR_LOCAL_WRANGLER=/absolute/path/to/wrangler \
 BOR_LOCAL_WRANGLER_VERSION=4.0.0 \
 node tools/recovery/billing-native-local.mjs
-```sh
+```
 
 The runner creates a temporary local D1 database, uses no provider bindings or remote database, and requires an already-installed Wrangler CLI. It executes `wrangler --version` and refuses to run unless the output exactly matches `BOR_LOCAL_WRANGLER_VERSION`.
 
