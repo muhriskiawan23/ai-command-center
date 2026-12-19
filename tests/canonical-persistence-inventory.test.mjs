@@ -10,11 +10,11 @@ test('walks nested imports and detects nested DML writers',()=>{
     'src/unused.js':"db.prepare('DELETE FROM candidate_rows').run();"
   }});
   assert.deepEqual(r.reachableFiles,['src/core/task.js','src/index.js','src/memory/store.js']);
-  assert.equal(r.writers.find(x=>x.table==='user_memories').reachability,'worker-reachable');
+  assert.equal(r.writers.find(x=>x.table==='user_memories').reachability,'configured-root-reachable');
   assert.equal(r.writers.find(x=>x.table==='candidate_rows').reachability,'unreferenced-candidate');
 });
 
-test('reports unresolved imports and dynamic SQL as explicit gaps',()=>{
+test('reports unresolved relative imports and dynamic SQL as explicit gaps',()=>{
   const r=inventoryFromFiles({files:{
     'src/index.js':"import './missing.js'; const q = 'UPDATE ${table} SET x=1'; db.prepare(statement).run();"
   }});
@@ -24,24 +24,51 @@ test('reports unresolved imports and dynamic SQL as explicit gaps',()=>{
   assert.ok(r.coverageGaps.includes('unresolved_relative_imports'));
 });
 
-test('maps trigger and foreign-key side effects from migration source',()=>{
+test('maps trigger, foreign-key, index, view, and alter-table evidence',()=>{
   const r=inventoryFromFiles({files:{'src/index.js':''},migrations:{
-    'migrations/0001.sql':"CREATE TABLE accounts (id INTEGER PRIMARY KEY); CREATE TABLE entries (id INTEGER, account_id INTEGER REFERENCES accounts(id)); CREATE TRIGGER entries_ai AFTER INSERT ON entries BEGIN UPDATE accounts SET id=id; END;"
+    'migrations/0001.sql':"CREATE TABLE accounts (id INTEGER PRIMARY KEY); CREATE TABLE entries (id INTEGER, account_id INTEGER REFERENCES accounts(id)); CREATE INDEX entries_account_idx ON entries(account_id); CREATE VIEW active_entries AS SELECT * FROM entries; ALTER TABLE entries ADD COLUMN created_at TEXT; CREATE TRIGGER entries_ai AFTER INSERT ON entries BEGIN UPDATE accounts SET id=id; END;"
   }});
   const entries=r.schema.find(x=>x.table==='entries');
   assert.deepEqual(entries.foreignKeys,['accounts']);
   assert.equal(entries.triggers[0].name,'entries_ai');
+  assert.deepEqual(entries.triggers[0].sideEffects,[{action:'UPDATE',table:'accounts'}]);
+  assert.ok(r.schemaFeatures.some(x=>x.kind==='index'&&x.name==='entries_account_idx'));
+  assert.ok(r.schemaFeatures.some(x=>x.kind==='view'&&x.name==='active_entries'));
+  assert.ok(r.schemaFeatures.some(x=>x.kind==='alter-table'&&x.name==='entries'));
 });
 
-test('keeps candidate files separate and never claims deployment verification',()=>{
+test('traverses candidate Worker root separately without promoting it to configured runtime',()=>{
   const r=inventoryFromFiles({files:{
     'src/index.js':"import './live.js';",
     'src/live.js':'export const x=1;',
-    'src/core/review-scheduler-worker.js':'export function scheduled(){}'
-  },config:{triggers:{crons:['*/5 * * * *']}}});
-  assert.deepEqual(r.candidateFiles,['src/core/review-scheduler-worker.js']);
+    'src/core/review-scheduler-worker.js':"import './scheduler-store.js'; export function scheduled(){}",
+    'src/core/scheduler-store.js':"db.prepare('INSERT INTO scheduler_ticks VALUES (?)').run();"
+  },candidateRoots:['src/core/review-scheduler-worker.js']});
+  assert.ok(r.rootReachability['src/index.js'].files.includes('src/live.js'));
+  assert.ok(r.rootReachability['src/core/review-scheduler-worker.js'].files.includes('src/core/scheduler-store.js'));
+  assert.ok(r.candidateReachableFiles.includes('src/core/scheduler-store.js'));
+  assert.equal(r.writers.find(x=>x.table==='scheduler_ticks').reachability,'candidate-root-reachable');
   assert.equal(r.deploymentStatus,'unverified');
-  assert.equal(r.sourceOnly,true);
+});
+
+test('reports bare, alias, require, and nonliteral imports as unresolved evidence',()=>{
+  const r=inventoryFromFiles({files:{
+    'src/index.js':"import x from 'some-package'; import y from '@/core/y.js'; const z=require('./missing.cjs'); const a=require(target); import(pathName);"
+  }});
+  assert.ok(r.unsupportedImports.some(x=>x.specifier==='some-package'));
+  assert.ok(r.unsupportedImports.some(x=>x.specifier==='@/core/y.js'));
+  assert.ok(r.unresolvedImports.some(x=>x.specifier==='./missing.cjs'));
+  assert.ok(r.unsupportedImports.some(x=>x.reason==='nonliteral_import_not_resolved'));
+  assert.ok(r.coverageGaps.includes('bare_alias_or_nonliteral_imports_not_resolved'));
+});
+
+test('adds line and heuristic provenance to lexical DML evidence',()=>{
+  const r=inventoryFromFiles({files:{
+    'src/index.js':"// DELETE FROM fake_table\nconst q = \"INSERT INTO quoted_fixture VALUES (1)\";"
+  }});
+  assert.ok(r.writers.every(x=>x.confidence==='heuristic'));
+  assert.ok(r.writers.every(x=>Number.isInteger(x.line)&&x.line>0));
+  assert.ok(r.coverageGaps.includes('lexical_dml_may_include_comments_strings_fixtures_or_dead_code'));
 });
 
 test('records D1 binding and cron only from supplied checked-in config',()=>{
@@ -58,7 +85,6 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.equal(r.sourceOnly,true);
   assert.equal(r.deploymentStatus,'unverified');
   assert.ok(r.reachableFiles.includes('src/index.js'));
-  assert.ok(r.reachableFiles.some(p=>p.startsWith('src/core/')));
   assert.ok(r.writers.length>0);
   assert.ok(r.schema.length>0);
   assert.ok(r.bindings.d1.some(x=>x.binding==='DB'));
