@@ -166,3 +166,14 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.ok(!r.unresolvedImports.some(x=>x.root==='src/core/automation/review-scheduler-worker.js'&&x.reason==='root_file_not_found'));
   assert.ok(r.coverageGaps.includes('live_d1_schema_and_trigger_state_not_verified'));
 });
+
+test('flags destructive and complex DDL for manual review',()=>{
+  for(const [path,sql] of [
+    ['migrations/drop.sql','DROP TABLE old_records;'],
+    ['migrations/rename.sql','ALTER TABLE records RENAME TO archived_records;'],
+    ['migrations/virtual.sql','CREATE VIRTUAL TABLE search_index USING fts5(content);']
+  ]){
+    const r=inventoryFromFiles({files:{'src/index.js':''},migrations:{[path]:sql}});
+    assert.ok(r.migrationGaps.some(x=>x.file===path&&x.reason==='complex_or_destructive_ddl_requires_manual_review'),path);
+  }
+});
