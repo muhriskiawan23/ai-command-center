@@ -1,7 +1,7 @@
 // READ-ONLY source inventory. No network, Cloudflare, D1, secrets, or customer data.
 // This is a static audit aid, not proof of deployed configuration or live DB state.
 import {readdirSync,readFileSync} from 'node:fs';
-import {join,posix,relative,sep} from 'node:path';
+import {join,posix,relative} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT=fileURLToPath(new URL('../../',import.meta.url));
@@ -72,7 +72,6 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
       if(table){(schema[table]??={table,definedIn:[],triggers:[],foreignKeys:[],migrationFamily:family}).foreignKeys.push(m[1].toLowerCase());}
     }
   }
-  const configText=JSON.stringify(config);
   const d1Bindings=(config.d1_databases||[]).map(x=>({binding:x.binding,database_name:x.database_name,migrations_dir:x.migrations_dir||null}));
   const serviceBindings=(config.services||[]).map(x=>({binding:x.binding,service:x.service}));
   const crons=config.triggers?.crons||[];
