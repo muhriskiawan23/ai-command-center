@@ -2,11 +2,11 @@ import { targetSearchPackage } from "../evaluation/web-search-package-policy.js"
 import { consumeUsage, refundUsage } from "./daily-limits.js";
 import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
 import { isSearchProviderConfigured, searchExternal } from "./research.js";
-import { validPublicSearchPlan, sensitiveCitationUrl } from "./web-search-v2.js";
+import { validPublicSearchPlan, sensitiveCitationUrl, runWebSearchV2, webSearchPilotAllowed } from "./web-search-v2.js";
 
 // Candidate only. No commercial entitlement, provider access or budget expansion.
 // Use the verified identity already admitted by the chat handler.
-const FALLBACK = new Set(["provider_daily_budget_exhausted","provider_empty_results","provider_no_usable_results","tier_pool_exhausted","exa_personal_quota_exhausted"]);
+const FALLBACK = new Set(["provider_daily_budget_exhausted","provider_empty_results","provider_no_usable_results","tier_pool_exhausted","exa_personal_quota_exhausted","provider_not_configured"]);
 const ATTEMPTS = 2;
 // Independent logical Exa searches, not upstream retry attempts. Paid plans
 // remain unavailable until a verified entitlement resolver exists.
@@ -42,10 +42,13 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
   const policy = targetSearchPackage(tier);
   // There is no live paid entitlement resolver. Never promote via input.
   const order = mode === "news" ? ["tavily","exa"] : ["exa","tavily"];
+  const openAiFallbackEligible = env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED === "true" &&
+    env.BOR_WEB_SEARCH_KILL_SWITCH !== "true" && Boolean(sessionUser?.id) &&
+    webSearchPilotAllowed(env, sessionUser.id);
   const candidates = order.filter(provider => policy.providers.includes(provider))
     .map(provider => ({provider, selected:{...env,SEARCH_PROVIDER:provider}, limit:attemptLimit(env,provider)}))
     .filter(({selected,limit}) => limit && isSearchProviderConfigured(selected));
-  if (!candidates.length) return empty("provider_not_configured");
+  if (!candidates.length && !openAiFallbackEligible) return empty("provider_not_configured");
   // One logical charge for this user turn, even if two providers are tried.
   // All upstream attempts still require separate provider budget reservations.
   if (!searchTurnLimit(env,sessionUser?"user":"guest") ||
@@ -105,6 +108,26 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
     // Never retry via a different provider on upstream auth, permission,
     // rate-limit, moderation, malformed response or uncertain DB failure.
     if (!FALLBACK.has(last.reason)) return last;
+  }
+  // OpenAI is a separate, explicitly armed owner-pilot fallback. It is not a
+  // Basic/Pro entitlement: paid tiers remain closed until a trusted billing
+  // entitlement resolver exists. V2 reserves its own per-user and shared cost.
+  if (openAiFallbackEligible && !signal?.aborted && FALLBACK.has(last.reason)) {
+    let dispatched = false;
+    const openAi = await runWebSearchV2(env, plan, {
+      allowGoogle: false, signal, now, userId: sessionUser.id, singleOpenAiAttempt: true,
+      tieredFallback: true,
+      onSearch: provider => { dispatched = true; onSearch?.(provider); }
+    });
+    if (dispatched) onlyLocalCapacityRefusals = false;
+    if (openAi?.provider === "OpenAI" && openAi.links?.length) {
+      const results = openAi.links.map(link => ({
+        title: link.title, url: link.url, content: openAi.text,
+        highlights: [openAi.text], ok: true, provider: "openai"
+      }));
+      return { configured:true, mode, provider:"openai", results, reason:"", diagnostics:{attempts:1},
+        corroborated:openAi.corroborated, publishers:openAi.publishers, partial:Boolean(openAi.partial) };
+    }
   }
   if (onlyLocalCapacityRefusals && (LOCAL_CAPACITY.has(last.reason) || last.reason === "exa_personal_quota_exhausted")) {
     if (!await releaseUnsentTurn(env, usage)) return empty("tier_quota_unavailable");
