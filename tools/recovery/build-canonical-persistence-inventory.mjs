@@ -207,7 +207,7 @@ export function buildCanonicalPersistenceInventory(){
     workerConfigs.push({
       configPath,name:parsed.name||null,main,
       classification:configPath==='wrangler.jsonc'?'primary-configured-worker':'isolated-configured-worker',
-      d1Bindings:(parsed.d1_databases||[]).map(x=>({binding:x.binding,database_name:x.database_name,migrations_dir:x.migrations_dir||null})),
+      d1Bindings:(parsed.d1_databases||[]).map(x=>({binding:x.binding,database_name:x.database_name,database_id:x.database_id||null,migrations_dir:x.migrations_dir||null})),
       crons:parsed.triggers?.crons||[]
     });
   }
