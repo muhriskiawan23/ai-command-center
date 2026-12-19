@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createBoundedResponsesRehearsal} from '../evaluation/core-bounded-responses-rehearsal.js';
 import {createTaskJournal} from '../evaluation/core-task-journal.js';
 import {createAgentApprovalStore,agentApprovalSnapshotDigest} from '../evaluation/core-approval.js';
 import {createD1AgentBudget,agentBudgetOperationKey} from '../evaluation/core-d1-agent-budget.js';
@@ -312,4 +313,32 @@ test('installed company bridge denies cancellation without finance configuration
  assert.deepEqual(f.usage(),before);assert.equal(companyExposure(f).pending_exposure,10);assert.equal(companyReceipts(f).length,0);
  assert.equal(f.raw.prepare('SELECT count(*) n FROM core_task_budget_cancellation_releases').get().n,0);
  assert.equal((await f.service().releaseCancelled(f.auth,cancel)).status,'cancelled_reservation_released');assert.equal(companyExposure(f).pending_exposure,0);
+});
+
+test('bounded Responses request composes with existing atomic Agent reserve, dispatch and settlement fixture',async t=>{
+ const f=fixture(t);let calls=0,observed=null;
+ const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
+  countInput:async q=>({verified:true,requestDigest:q.requestDigest,modelId:q.modelId,inputTokens:6}),
+  send:async q=>{
+   calls++;const body=JSON.parse(q.serialized);
+   assert.equal(body.model,'fixture-luna');assert.equal(body.input[0].content[0].text,'write-marker');assert.equal(body.max_output_tokens,4);
+   assert.deepEqual(body.tools,[]);assert.equal(body.service_tier,'default');assert.equal(body.truncation,'disabled');
+   observed=q;
+   return {object:'response',id:requestId,model:'fixture-luna',service_tier:'default',metadata:{bor_dispatch_correlation:q.correlation}};
+  }});
+ const {runner,target}=await meteredEvidence(f,{invoke,verifyEffect:async b=>observed?{verified:true,bindingDigest:b.bindingDigest,receiptRef:b.receiptRef,effectDigest:'e'.repeat(64),observedAt:f.clock()}:null});
+ assert.equal(calls,1);assert.equal((await runner.finishVerified(f.auth,target)).actualMicroUsd,3);
+ assert.equal(f.journal.read(scope).status,'succeeded');assert.equal(settlements(f).length,1);
+});
+test('bounded Responses denies mismatched or excessive token proof after claim, never calls send or retries',async t=>{
+ for(const mode of ['digest','overbound','expired']){
+  const f=fixture(t);let calls=0;
+  const invoke=createBoundedResponsesRehearsal({rehearsal:true,projectRef:'proj_fixture',modelId:'fixture-luna',rateVersion:'fixture-v1',clock:f.clock,
+   countInput:async q=>{if(mode==='expired')f.advance(300000);return {verified:true,requestDigest:mode==='digest'?'f'.repeat(64):q.requestDigest,modelId:q.modelId,inputTokens:mode==='overbound'?7:6};},
+   send:async()=>{calls++;throw Error('must not send');}});
+  const {runner}=meteredRunner(f,{invoke});await f.reserve();await runner.start(f.auth,f.targets[0]);const target=externalTarget(f.targets[0]);
+  assert.equal((await runner.executeExternal(f.auth,target)).status,'dispatch_outcome_unknown');assert.equal(calls,0);
+  await assert.rejects(runner.executeExternal(f.auth,target));assert.equal(calls,0);assert.equal(settlements(f).length,0);
+  assert.ok(f.usage().every(x=>x.units===10));
+ }
 });
