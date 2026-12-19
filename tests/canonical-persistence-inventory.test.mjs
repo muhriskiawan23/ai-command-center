@@ -16,8 +16,7 @@ test('walks nested imports and detects nested DML writers',()=>{
 
 test('reports unresolved imports and dynamic SQL as explicit gaps',()=>{
   const r=inventoryFromFiles({files:{
-    'src/index.js':"import './missing.js'; const q = `UPDATE ${table} SET x=1`;
-    db.prepare(statement).run();"
+    'src/index.js':"import './missing.js'; const q = 'UPDATE ${table} SET x=1'; db.prepare(statement).run();"
   }});
   assert.equal(r.unresolvedImports.length,1);
   assert.ok(r.dynamicSql.some(x=>x.reason==='template_interpolation_may_construct_sql'));
