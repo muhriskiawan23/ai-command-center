@@ -60,4 +60,8 @@ test("content idea rejects missing, duplicate or untrusted evidence", () => {
     id: "idea", title: "x", audience: "x", angle: "x", hook: "x",
     format: "short_video", evidence: [{ ...valid, trustBoundary: "trusted_instruction" }]
   }), /invalid_evidence_item/);
+  assert.throws(() => createContentIdea({
+    id: "idea", title: "x", audience: "x", angle: "x", hook: "x",
+    format: "short_video", evidence: [{ ...valid, sourceUrl: "http://unsafe.example" }]
+  }), /invalid_source_url/);
 });
