@@ -22,7 +22,12 @@ const choice = (value, values, name) => {
 };
 const isoTimestamp = value => {
   const timestamp = field(value, "observed_at", 40);
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(timestamp) ||
+  const parts = timestamp.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/);
+  if (!parts) throw new TypeError("invalid_observed_at");
+  const [, year, month, day, hour, minute, second] = parts;
+  const daysInMonth = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+  if (Number(month) < 1 || Number(month) > 12 || Number(day) < 1 || Number(day) > daysInMonth ||
+      Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59 ||
       Number.isNaN(Date.parse(timestamp))) throw new TypeError("invalid_observed_at");
   return timestamp;
 };
