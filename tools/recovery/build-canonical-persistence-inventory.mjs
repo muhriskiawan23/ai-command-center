@@ -9,6 +9,34 @@ const SOURCE=/\.(?:[cm]?js|jsx|ts|tsx)$/i;
 const DML=/\b(INSERT\s+INTO|INSERT\s+OR\s+(?:IGNORE|REPLACE)\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+["'`]?([A-Za-z_][\w]*)/gi;
 const normalize=p=>p.replaceAll('\\','/').replace(/^\.\//,'');
 const lineAt=(source,index)=>source.slice(0,index).split('\n').length;
+const maskSql=source=>source.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|\`(?:\`\`|[^\`])*\`|\[(?:[^\]])*\]/g,m=>m.replace(/[^\n]/g,' '));
+function extractTriggerBlocks(sql){
+  const masked=maskSql(sql),blocks=[],ranges=[];
+  const triggerRe=/\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/gi;
+  for(const match of masked.matchAll(triggerRe)){
+    const beginRe=/\bBEGIN\b/gi;beginRe.lastIndex=match.index;
+    const begin=beginRe.exec(masked);
+    if(!begin)continue;
+    const tokenRe=/\b(BEGIN|CASE|END)\b/gi;tokenRe.lastIndex=begin.index;
+    let blockDepth=0,caseDepth=0,endToken=null,token;
+    while((token=tokenRe.exec(masked))){
+      const word=token[1].toUpperCase();
+      if(word==='BEGIN')blockDepth++;
+      else if(word==='CASE')caseDepth++;
+      else if(caseDepth>0)caseDepth--;
+      else blockDepth--;
+      if(blockDepth===0){endToken=token;break;}
+    }
+    if(!endToken)continue;
+    let end=endToken.index+endToken[0].length;
+    while(end<sql.length&&/\s/.test(sql[end]))end++;
+    if(sql[end]===';')end++;
+    ranges.push([match.index,end]);blocks.push(sql.slice(match.index,end));
+  }
+  let ordinary=sql;
+  for(const [start,end] of ranges.reverse())ordinary=ordinary.slice(0,start)+ordinary.slice(start,end).replace(/[^\n]/g,' ')+ordinary.slice(end);
+  return {blocks,ordinary,unclosed:(masked.match(triggerRe)||[]).length-blocks.length};
+}
 const resolveImport=(from,spec,files)=>{
   if(!spec.startsWith('./')&&!spec.startsWith('../'))return null;
   const base=posix.normalize(posix.join(posix.dirname(from),spec));
@@ -84,7 +112,9 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   for(const [path,sql] of Object.entries(migrations)){
     const family=path.startsWith('commercial/')?'separate-commercial-candidate':
       path.startsWith('staging/')||path.startsWith('evaluation/')||path.startsWith('sandbox/')?'isolated-candidate':'root-migrations-source-only';
-    const statements=sql.split(';');
+    const extracted=extractTriggerBlocks(sql);
+    if(extracted.unclosed>0)migrationGaps.push({file:path,reason:'trigger_block_unbalanced_or_unparsed',count:extracted.unclosed});
+    const statements=extracted.ordinary.split(';');
     for(const statement of statements){
       const tableMatch=statement.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`]?([\w]+)/i);
       if(tableMatch){
@@ -92,11 +122,6 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
         const entry=schema[name]??={table:name,definedIn:[],triggers:[],foreignKeys:[],migrationFamily:family};
         entry.definedIn.push(path);
         for(const fk of statement.matchAll(/REFERENCES\s+["'`]?([\w]+)/gi))entry.foreignKeys.push(fk[1].toLowerCase());
-      }
-      const trigger=statement.match(/CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`]?([\w]+)[\s\S]*?\bON\s+["'`]?([\w]+)/i);
-      if(trigger){
-        const table=trigger[2].toLowerCase();
-        (schema[table]??={table,definedIn:[],triggers:[],foreignKeys:[],migrationFamily:family}).triggers.push({name:trigger[1],migration:path,sideEffects:[...statement.matchAll(DML)].map(m=>({action:m[1].replace(/\s+/g,' ').toUpperCase(),table:m[2].toLowerCase()}))});
       }
       for(const [kind,re] of [
         ['index',/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`]?([\w]+)/i],
@@ -107,7 +132,16 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
         if(m)schemaFeatures.push({kind,name:m[1].toLowerCase(),migration:path,family,confidence:'heuristic'});
       }
     }
-    if(/\b(?:DROP|RENAME|CREATE\s+VIRTUAL\s+TABLE)\b/i.test(sql))migrationGaps.push({file:path,reason:'complex_or_destructive_ddl_requires_manual_review'});
+    for(const block of extracted.blocks){
+      const trigger=block.match(/CREATE\\s+(?:TEMP(?:ORARY)?\\s+)?TRIGGER\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["'`]?([\\w]+)[\\s\\S]*?\\bON\\s+["'`]?([\\w]+)/i);
+      if(!trigger){migrationGaps.push({file:path,reason:'trigger_header_not_parsed'});continue;}
+      const table=trigger[2].toLowerCase();
+      (schema[table]??={table,definedIn:[],triggers:[],foreignKeys:[],migrationFamily:family}).triggers.push({
+        name:trigger[1],migration:path,
+        sideEffects:[...block.matchAll(DML)].map(m=>({action:m[1].replace(/\\s+/g,' ').toUpperCase(),table:m[2].toLowerCase()}))
+      });
+    }
+    if(/\\b(?:DROP|RENAME|CREATE\\s+VIRTUAL\\s+TABLE)\\b/i.test(sql))migrationGaps.push({file:path,reason:'complex_or_destructive_ddl_requires_manual_review'});
   }
 
   const d1Bindings=(config.d1_databases||[]).map(x=>({binding:x.binding,database_name:x.database_name,migrations_dir:x.migrations_dir||null}));
