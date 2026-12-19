@@ -71,6 +71,26 @@ test('adds line and heuristic provenance to lexical DML evidence',()=>{
   assert.ok(r.coverageGaps.includes('lexical_dml_may_include_comments_strings_fixtures_or_dead_code'));
 });
 
+test('keeps complete multi-statement trigger bodies including CASE END tokens',()=>{
+  const r=inventoryFromFiles({files:{'src/index.js':''},migrations:{
+    'migrations/0002.sql':"CREATE TABLE accounts (id INTEGER PRIMARY KEY); CREATE TRIGGER account_guard AFTER INSERT ON accounts BEGIN SELECT CASE WHEN NEW.id<0 THEN RAISE(ABORT,'bad; END token') END; UPDATE accounts SET id=id WHERE id=NEW.id; INSERT INTO account_audit VALUES(NEW.id); END;"
+  }});
+  const trigger=r.schema.find(x=>x.table==='accounts').triggers[0];
+  assert.equal(trigger.name,'account_guard');
+  assert.deepEqual(trigger.sideEffects,[
+    {action:'UPDATE',table:'accounts'},
+    {action:'INSERT INTO',table:'account_audit'}
+  ]);
+  assert.equal(r.migrationGaps.length,0);
+});
+
+test('flags an unclosed SQL trigger instead of silently dropping trigger evidence',()=>{
+  const r=inventoryFromFiles({files:{'src/index.js':''},migrations:{
+    'migrations/0003.sql':"CREATE TABLE records (id INTEGER); CREATE TRIGGER records_guard AFTER INSERT ON records BEGIN UPDATE records SET id=id;"
+  }});
+  assert.ok(r.migrationGaps.some(x=>x.reason==='trigger_block_unbalanced_or_unparsed'));
+});
+
 test('classifies sandbox migration sources as isolated candidates, not production roots',()=>{
   const r=inventoryFromFiles({files:{'src/index.js':''},migrations:{
     'migrations/0001.sql':'CREATE TABLE app_records (id INTEGER PRIMARY KEY);',
