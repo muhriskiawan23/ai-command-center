@@ -104,7 +104,7 @@ export function buildCanonicalPersistenceInventory(){
   const migrationFiles=[];
   for(const dir of ['migrations','commercial/billing/migrations','staging','evaluation']){
     const full=join(ROOT,dir);
-    try{for(const p of walk(full,full,/\.sql$/i)))migrationFiles.push(normalize(dir+'/'+p));}catch{}
+    try{for(const p of walk(full,full,/\.sql$/i))migrationFiles.push(normalize(dir+'/'+p));}catch{}
   }
   const migrations={};
   for(const p of migrationFiles)migrations[p]=readFileSync(join(ROOT,p),'utf8');
