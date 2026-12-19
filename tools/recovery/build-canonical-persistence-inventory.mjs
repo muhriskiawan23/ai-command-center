@@ -143,7 +143,7 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
         sideEffects:[...block.matchAll(DML)].map(m=>({action:m[1].replace(/\s+/g,' ').toUpperCase(),table:m[2].toLowerCase()}))
       });
     }
-    if(/\\b(?:DROP|RENAME|CREATE\\s+VIRTUAL\\s+TABLE)\\b/i.test(sql))migrationGaps.push({file:path,reason:'complex_or_destructive_ddl_requires_manual_review'});
+    if(/\b(?:DROP|RENAME|CREATE\s+VIRTUAL\s+TABLE)\b/i.test(sql))migrationGaps.push({file:path,reason:'complex_or_destructive_ddl_requires_manual_review'});
   }
 
   const d1Bindings=(config.d1_databases||[]).map(x=>({binding:x.binding,database_name:x.database_name,migrations_dir:x.migrations_dir||null}));
