@@ -71,6 +71,21 @@ test('adds line and heuristic provenance to lexical DML evidence',()=>{
   assert.ok(r.coverageGaps.includes('lexical_dml_may_include_comments_strings_fixtures_or_dead_code'));
 });
 
+test('classifies sandbox migration sources as isolated candidates, not production roots',()=>{
+  const r=inventoryFromFiles({files:{'src/index.js':''},migrations:{
+    'migrations/0001.sql':'CREATE TABLE app_records (id INTEGER PRIMARY KEY);',
+    'sandbox/dana/migrations/0001.sql':'CREATE TABLE dana_orders (id INTEGER PRIMARY KEY);',
+    'sandbox/duitku/migrations/0001.sql':'CREATE TABLE duitku_orders (id INTEGER PRIMARY KEY);'
+  }});
+  assert.equal(r.schema.find(x=>x.table==='app_records').migrationFamily,'root-migrations-source-only');
+  assert.equal(r.schema.find(x=>x.table==='dana_orders').migrationFamily,'isolated-candidate');
+  assert.equal(r.schema.find(x=>x.table==='duitku_orders').migrationFamily,'isolated-candidate');
+  assert.deepEqual(r.migrationSourceSummary,{
+    'root-migrations-source-only':1,
+    'isolated-candidate':2
+  });
+});
+
 test('records D1 binding and cron only from supplied checked-in config',()=>{
   const r=inventoryFromFiles({files:{'src/index.js':''},config:{
     d1_databases:[{binding:'DB',database_name:'bor-ai-chat',migrations_dir:'migrations'}],
