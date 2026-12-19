@@ -145,7 +145,10 @@ test('runs the full read-only inventory against this repository source tree',()=
     'isolated-candidate':92
   });
   assert.ok(r.bindings.d1.some(x=>x.binding==='DB'));
-  assert.equal(r.rootReachability['src/core/automation/review-scheduler-worker.js'].kind,'candidate-source-root');
+  assert.equal(r.workerConfigs.length,5);
+  assert.ok(r.workerConfigs.some(x=>x.configPath==='wrangler.dana-sandbox.jsonc'&&x.main==='src/dana-sandbox-worker.js'));
+  assert.ok(r.isolatedReachableFiles.includes('src/dana-sandbox-worker.js'));
+  assert.ok(r.rootReachability['src/core/automation/review-scheduler-worker.js'].kind,'candidate-source-root');
   assert.ok(r.rootReachability['src/core/automation/review-scheduler-worker.js'].files.includes('src/core/automation/review-scheduler-worker.js'));
   assert.ok(!r.unresolvedImports.some(x=>x.root==='src/core/automation/review-scheduler-worker.js'&&x.reason==='root_file_not_found'));
   assert.ok(r.coverageGaps.includes('live_d1_schema_and_trigger_state_not_verified'));
