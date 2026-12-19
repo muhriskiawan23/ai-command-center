@@ -151,12 +151,16 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   const crons=config.triggers?.crons||[];
   const flags=[...new Set(Object.values(normalized).flatMap(s=>[...s.matchAll(/\b[A-Z][A-Z0-9_]*(?:_ENABLED|_MODE|_ACTIVE|_READY|_TICK_ENABLED)\b/g)].map(m=>m[0])))].sort();
   const schedulerEntrypoints=Object.entries(normalized).filter(([p,s])=>/export\s+(?:async\s+)?function\s+scheduled|scheduled\s*\(/.test(s)).map(([path])=>path);
-  const schedulerWarnings=schedulerEntrypoints.filter(path=>candidateReachable.has(path)||isolatedReachable.has(path)).map(path=>({
-    kind:'candidate-or-isolated-scheduler-needs-deployment-and-cron-exclusion-review',file:path,
-    rootKinds:rootSpecs.filter(root=>rootReachability[root.path]?.files.includes(path)).map(root=>root.kind),
-    configuredCrons:crons,confidence:'manual-review-required',
-    evidence:'candidate source exports or references scheduled(); checked-in config alone cannot prove deployed cron registration'
-  }));
+  const schedulerWarnings=schedulerEntrypoints.filter(path=>candidateReachable.has(path)||isolatedReachable.has(path)).map(path=>{
+    const matchingConfigs=workerConfigs.filter(worker=>worker.main===path);
+    return {
+      kind:'candidate-or-isolated-scheduler-needs-deployment-and-cron-exclusion-review',file:path,
+      rootKinds:rootSpecs.filter(root=>rootReachability[root.path]?.files.includes(path)).map(root=>root.kind),
+      configPaths:matchingConfigs.map(worker=>worker.configPath),
+      configuredCrons:matchingConfigs.flatMap(worker=>worker.crons),confidence:'manual-review-required',
+      evidence:'candidate or isolated source exports/references scheduled(); checked-in config alone cannot prove deployed cron registration'
+    };
+  });
   const coverageGaps=[
     ...(unresolvedImports.length?['unresolved_relative_imports']:[]),
     ...(unsupportedImports.length?['bare_alias_or_nonliteral_imports_not_resolved']:[]),
