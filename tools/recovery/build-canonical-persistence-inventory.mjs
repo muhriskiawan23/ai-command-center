@@ -75,7 +75,7 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   const d1Bindings=(config.d1_databases||[]).map(x=>({binding:x.binding,database_name:x.database_name,migrations_dir:x.migrations_dir||null}));
   const serviceBindings=(config.services||[]).map(x=>({binding:x.binding,service:x.service}));
   const crons=config.triggers?.crons||[];
-  const flags=[...new Set(Object.values(normalized).flatMap(s=>[...s.matchAll(/\b[A-Z][A-Z0-9_]*(?:_ENABLED|_MODE|_ACTIVE|_READY|_TICK_ENABLED)\b/g)].map(m=>m[0]))].sort();
+  const flags=[...new Set(Object.values(normalized).flatMap(s=>[...s.matchAll(/\b[A-Z][A-Z0-9_]*(?:_ENABLED|_MODE|_ACTIVE|_READY|_TICK_ENABLED)\b/g)].map(m=>m[0])))].sort();
   const schedulerEntrypoints=Object.entries(normalized).filter(([p,s])=>/export\s+(?:async\s+)?function\s+scheduled|scheduled\s*\(/.test(s)).map(([path])=>path);
   const cronOverlap=crons.length>0&&schedulerEntrypoints.length>1;
   return {
