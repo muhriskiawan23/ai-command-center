@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inventoryFromFiles} from '../tools/recovery/build-canonical-persistence-inventory.mjs';
+import {inventoryFromFiles,buildCanonicalPersistenceInventory} from '../tools/recovery/build-canonical-persistence-inventory.mjs';
 
 test('walks nested imports and detects nested DML writers',()=>{
   const r=inventoryFromFiles({files:{
@@ -51,4 +51,16 @@ test('records D1 binding and cron only from supplied checked-in config',()=>{
   }});
   assert.equal(r.bindings.d1[0].binding,'DB');
   assert.equal(r.configuredCrons.length,1);
+});
+
+test('runs the full read-only inventory against this repository source tree',()=>{
+  const r=buildCanonicalPersistenceInventory();
+  assert.equal(r.sourceOnly,true);
+  assert.equal(r.deploymentStatus,'unverified');
+  assert.ok(r.reachableFiles.includes('src/index.js'));
+  assert.ok(r.reachableFiles.some(p=>p.startsWith('src/core/')));
+  assert.ok(r.writers.length>0);
+  assert.ok(r.schema.length>0);
+  assert.ok(r.bindings.d1.some(x=>x.binding==='DB'));
+  assert.ok(r.coverageGaps.includes('live_d1_schema_and_trigger_state_not_verified'));
 });
