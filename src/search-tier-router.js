@@ -2,7 +2,7 @@ import { targetSearchPackage } from "../evaluation/web-search-package-policy.js"
 import { consumeUsage, refundUsage } from "./daily-limits.js";
 import { reserveSearchTurn, searchTurnLimit, searchTurnSubject, separateSearchQuota } from "./web-search-turn-quota.js";
 import { isSearchProviderConfigured, searchExternal } from "./research.js";
-import { validPublicSearchPlan, sensitiveCitationUrl, runWebSearchV2, webSearchPilotAllowed } from "./web-search-v2.js";
+import { validPublicSearchPlan, sensitiveCitationUrl, runWebSearchV2, webSearchPilotAllowed, searchV2Configured } from "./web-search-v2.js";
 
 // Candidate only. No commercial entitlement, provider access or budget expansion.
 // Use the verified identity already admitted by the chat handler.
@@ -44,7 +44,8 @@ export async function runTieredSearch(env, usage, sessionUser, plan, {signal,onS
   const order = mode === "news" ? ["tavily","exa"] : ["exa","tavily"];
   const openAiFallbackEligible = env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED === "true" &&
     env.BOR_WEB_SEARCH_KILL_SWITCH !== "true" && Boolean(sessionUser?.id) &&
-    webSearchPilotAllowed(env, sessionUser.id);
+    webSearchPilotAllowed(env, sessionUser.id) &&
+    searchV2Configured(env, false, { tieredFallback: true });
   const candidates = order.filter(provider => policy.providers.includes(provider))
     .map(provider => ({provider, selected:{...env,SEARCH_PROVIDER:provider}, limit:attemptLimit(env,provider)}))
     .filter(({selected,limit}) => limit && isSearchProviderConfigured(selected));
