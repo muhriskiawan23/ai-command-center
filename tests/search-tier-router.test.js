@@ -208,11 +208,19 @@ test("OpenAI tier fallback stays closed without its explicit flag and owner pilo
   const result=await runTieredSearch(f.env,usage,user,plan,{now});
   assert.notEqual(result.provider,"openai");
   assert.equal(calls,0);
-  f.env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED="true";
-  f.env.BOR_WEB_SEARCH_PILOT_USER_IDS="someone-else";
-  const denied=await runTieredSearch(f.env,usage,user,plan,{now});
-  assert.notEqual(denied.provider,"openai");
-  assert.equal(calls,0);
+  const denied=fixture(t,()=>Response.json({results:[]}));
+  denied.env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED="true";
+  denied.env.BOR_WEB_SEARCH_PILOT_USER_IDS="someone-else";
+  denied.env.BOR_WEB_SEARCH_USER_DAILY_CALLS="1";
+  denied.env.BOR_WEB_SEARCH_OPENAI_KEY="synthetic-openai-key";
+  denied.env.BOR_WEB_SEARCH_DAILY_CALLS="1";
+  denied.env.BOR_WEB_SEARCH_DAILY_MICRO_USD="260000";
+  denied.env.BOR_WEB_SEARCH_MONTHLY_MICRO_USD="260000";
+  denied.env.BOR_WEB_SEARCH_OPENAI_CALL_MICRO_USD="260000";
+  let deniedCalls=0;denied.env.WEB_SEARCH_V2_FETCHER=async()=>{deniedCalls++;throw Error("must not dispatch");};
+  const deniedResult=await runTieredSearch(denied.env,usage,user,plan,{now});
+  assert.notEqual(deniedResult.provider,"openai");
+  assert.equal(deniedCalls,0);
 });
 
 test("OpenAI tier fallback does not bypass an upstream provider permission error",async t=>{
