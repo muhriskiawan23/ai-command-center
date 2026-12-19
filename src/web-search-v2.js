@@ -38,6 +38,13 @@ function limits(env) {
   };
 }
 
+export function webSearchPilotAllowed(env, userId) {
+  const pilot = env.BOR_WEB_SEARCH_PILOT_USER_IDS;
+  const perUser = env.BOR_WEB_SEARCH_USER_DAILY_CALLS;
+  return typeof userId === "string" && Boolean(userId) && Boolean(amount(perUser, 1000)) &&
+    typeof pilot === "string" && pilot.split(",").some(id => id.trim() === userId);
+}
+
 export function webSearchUserAllowed(env, userId) {
   const pilot = env.BOR_WEB_SEARCH_PILOT_USER_IDS;
   const perUser = env.BOR_WEB_SEARCH_USER_DAILY_CALLS;
@@ -94,9 +101,14 @@ export function googleGroundingAllowed(env, user) {
   return Boolean(user?.id && googleEligibleAccounts(env).includes(user.id));
 }
 
-export function searchV2Configured(env, allowGoogle = true) {
+export function searchV2Configured(env, allowGoogle = true, { tieredFallback = false } = {}) {
   const { calls, daily, monthly } = limits(env);
-  return searchMode(env) === "v2" && Boolean(env.DB?.prepare && calls && daily && monthly &&
+  const tieredFallbackAllowed = tieredFallback === true &&
+    env.BOR_WEB_SEARCH_MODE === "tiered" &&
+    env.BOR_TIERED_SEARCH_ENABLED === "true" &&
+    env.BOR_WEB_SEARCH_KILL_SWITCH !== "true" &&
+    env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED === "true";
+  return (searchMode(env) === "v2" || tieredFallbackAllowed) && Boolean(env.DB?.prepare && calls && daily && monthly &&
     providers(env, allowGoogle).some(provider => provider.cost <= Math.min(daily, monthly)));
 }
 
@@ -415,8 +427,11 @@ async function callProvider(provider, plan, deeper, fetcher, signal, onProviderR
   }
 }
 
-export async function runWebSearchV2(env, plan, { allowGoogle = false, signal, onSearch, now = Date.now(), singleOpenAiAttempt = false, onProviderReceipt, userId, onOutcome } = {}) {
-  if (!webSearchUserAllowed(env, userId) || !searchV2Configured(env, allowGoogle) ||
+export async function runWebSearchV2(env, plan, { allowGoogle = false, signal, onSearch, now = Date.now(), singleOpenAiAttempt = false, onProviderReceipt, userId, onOutcome, tieredFallback = false } = {}) {
+  const eligible = tieredFallback
+    ? env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED === "true" && webSearchPilotAllowed(env, userId)
+    : webSearchUserAllowed(env, userId);
+  if (!eligible || !searchV2Configured(env, allowGoogle, { tieredFallback }) ||
       !categories.has(plan?.category) || !plan?.query || publicText(plan.query, PUBLIC_QUERY_BYTES) !== plan.query) { onOutcome?.("not_eligible"); return null; }
   const fetcher = env.WEB_SEARCH_V2_FETCHER || fetch;
   // The successful Luna evaluation used a 40-second request deadline. Keep a bounded
