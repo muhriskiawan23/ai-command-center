@@ -63,11 +63,14 @@ export function createContentIdea(input) {
     throw new TypeError("invalid_evidence");
   }
   const evidenceIds = input.evidence.map(item => {
-    if (!item || item.version !== 1 || item.trustBoundary !== "untrusted_reference_only" ||
-        !PLATFORMS.includes(item.platform) || !EVIDENCE_TYPES.includes(item.sourceType)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new TypeError("invalid_evidence_item");
     }
-    return identifier(item.id);
+    const validated = createTrendEvidence(item);
+    if (item.trustBoundary !== "untrusted_reference_only") {
+      throw new TypeError("invalid_evidence_item");
+    }
+    return validated.id;
   });
   if (new Set(evidenceIds).size !== evidenceIds.length) throw new TypeError("duplicate_evidence");
   return Object.freeze({
