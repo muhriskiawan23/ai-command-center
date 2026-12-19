@@ -59,7 +59,7 @@ const readTree=(dir,root=dir)=>{
 };
 const stripJsonc=s=>s.replace(/\/\*[\s\S]*?\*\//g,'').replace(/(^|[^:])\/\/.*$/gm,'$1').replace(/,\s*([}\]])/g,'$1');
 
-function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.js'],candidateRoots=[],isolatedRoots=[],workerConfigs=[]}={}){
+function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.js'],candidateRoots=[],isolatedRoots=[],workerConfigs=[],sharedD1DatabaseConfigs=[]}={}){
   const normalized={};
   for(const [p,s] of Object.entries(files))normalized[normalize(p)]=String(s);
   const rootSpecs=[
@@ -177,7 +177,7 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   return {
     generatedAt:null,sourceOnly:true,deploymentStatus:'unverified',
     roots:rootSpecs,rootReachability,reachableFiles:[...configuredReachable].sort(),
-    candidateReachableFiles:[...candidateReachable].sort(),isolatedReachableFiles:[...isolatedReachable].sort(),workerConfigs,
+    candidateReachableFiles:[...candidateReachable].sort(),isolatedReachableFiles:[...isolatedReachable].sort(),workerConfigs,sharedD1DatabaseConfigs,
     candidateFiles:Object.keys(normalized).filter(p=>!configuredReachable.has(p)&&!candidateReachable.has(p)&&!isolatedReachable.has(p)).sort(),
     importEdges,unresolvedImports,unsupportedImports,writers,dynamicSql,
     schema:Object.values(schema).sort((a,b)=>a.table.localeCompare(b.table)),schemaFeatures,migrationGaps,migrationSourceSummary,
@@ -211,6 +211,14 @@ export function buildCanonicalPersistenceInventory(){
       crons:parsed.triggers?.crons||[]
     });
   }
+  const d1Groups=new Map();
+  for(const worker of workerConfigs)for(const binding of worker.d1Bindings){
+    const key=binding.database_id||binding.database_name||binding.binding;
+    const group=d1Groups.get(key)||{databaseName:binding.database_name||null,configs:[]};
+    group.configs.push({configPath:worker.configPath,binding:binding.binding,migrationsDir:binding.migrations_dir});
+    d1Groups.set(key,group);
+  }
+  const sharedD1DatabaseConfigs=[...d1Groups.values()].filter(group=>group.configs.length>1);
   const migrationFiles=[];
   for(const dir of ['migrations','commercial/billing/migrations','staging','evaluation','sandbox']){
     const full=join(ROOT,dir);
@@ -225,7 +233,7 @@ export function buildCanonicalPersistenceInventory(){
       'hosted-qa-phase-worker.mjs','hosted-qa-private-worker.mjs',
       'hosted-qa-provider-worker.mjs','hosted-qa-worker.mjs','hosted-qa-workspace-worker.mjs'
     ],
-    isolatedRoots,workerConfigs
+    isolatedRoots,workerConfigs,sharedD1DatabaseConfigs
   });
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1])
