@@ -83,7 +83,7 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   const schema={},schemaFeatures=[],migrationGaps=[];
   for(const [path,sql] of Object.entries(migrations)){
     const family=path.startsWith('commercial/')?'separate-commercial-candidate':
-      path.startsWith('staging/')||path.startsWith('evaluation/')?'isolated-candidate':'root-migrations-source-only';
+      path.startsWith('staging/')||path.startsWith('evaluation/')||path.startsWith('sandbox/')?'isolated-candidate':'root-migrations-source-only';
     const statements=sql.split(';');
     for(const statement of statements){
       const tableMatch=statement.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`]?([\w]+)/i);
@@ -132,13 +132,18 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
     'live_d1_schema_and_trigger_state_not_verified',
     'nonliteral_sql_and_indirect_storage_access_may_be_missed'
   ];
+  const migrationSourceSummary=Object.entries(migrations).reduce((acc,[path])=>{
+    const family=path.startsWith('commercial/')?'separate-commercial-candidate':
+      path.startsWith('staging/')||path.startsWith('evaluation/')||path.startsWith('sandbox/')?'isolated-candidate':'root-migrations-source-only';
+    acc[family]=(acc[family]||0)+1;return acc;
+  },{});
   return {
     generatedAt:null,sourceOnly:true,deploymentStatus:'unverified',
     roots:rootSpecs,rootReachability,reachableFiles:[...configuredReachable].sort(),
     candidateReachableFiles:[...candidateReachable].sort(),
     candidateFiles:Object.keys(normalized).filter(p=>!configuredReachable.has(p)&&!candidateReachable.has(p)).sort(),
     importEdges,unresolvedImports,unsupportedImports,writers,dynamicSql,
-    schema:Object.values(schema).sort((a,b)=>a.table.localeCompare(b.table)),schemaFeatures,migrationGaps,
+    schema:Object.values(schema).sort((a,b)=>a.table.localeCompare(b.table)),schemaFeatures,migrationGaps,migrationSourceSummary,
     bindings:{d1:d1Bindings,services:serviceBindings},configuredCrons:crons,
     featureFlagReferences:flags,schedulerEntrypoints,schedulerWarnings,coverageGaps
   };
@@ -148,7 +153,7 @@ export function buildCanonicalPersistenceInventory(){
   const files=readTree(join(ROOT,'src'));
   const config=JSON.parse(stripJsonc(readFileSync(join(ROOT,'wrangler.jsonc'),'utf8')));
   const migrationFiles=[];
-  for(const dir of ['migrations','commercial/billing/migrations','staging','evaluation']){
+  for(const dir of ['migrations','commercial/billing/migrations','staging','evaluation','sandbox']){
     const full=join(ROOT,dir);
     try{for(const p of walk(full,full,/\.sql$/i))migrationFiles.push(normalize(dir+'/'+p));}catch{}
   }
