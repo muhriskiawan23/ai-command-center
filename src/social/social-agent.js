@@ -14,7 +14,7 @@ const text = (value, field, max, min = 1) => {
   return value.trim();
 };
 const enumValue = (value, allowed, field) => {
-  if (!allowed.includes(value)) throw new TypeError("invalid_" + field);
+  if (!Array.isArray(allowed) || !allowed.includes(value)) throw new TypeError("invalid_" + field);
   return value;
 };
 const list = (value, field, max, itemValidator) => {
@@ -22,7 +22,11 @@ const list = (value, field, max, itemValidator) => {
     throw new TypeError("invalid_" + field);
   return Object.freeze(value.map(itemValidator));
 };
-const safeId = value => {\n  const id = text(value, "id", 96);\n  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(id)) throw new TypeError("invalid_id");\n  return id;\n};
+const safeId = value => {
+  const id = text(value, "id", 96);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(id)) throw new TypeError("invalid_id");
+  return id;
+};
 
 export function createSocialBrief(input) {
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -48,7 +52,11 @@ export function createSocialBrief(input) {
 export function createSocialDraft(input) {
   if (!input || typeof input !== "object" || Array.isArray(input) ||
       input.brief?.version !== SOCIAL_CONTRACT_VERSION ||
-      input.brief?.status !== "draft_only" || input.brief?.publishable !== false)
+      input.brief?.status !== "draft_only" || input.brief?.publishable !== false ||
+      !Array.isArray(input.brief?.platforms) || input.brief.platforms.length < 1 ||
+      input.brief.platforms.length > SOCIAL_PLATFORMS.length ||
+      !input.brief.platforms.every(platform => SOCIAL_PLATFORMS.includes(platform)) ||
+      new Set(input.brief.platforms).size !== input.brief.platforms.length)
     throw new TypeError("invalid_social_brief");
   const hashtags = input.hashtags == null ? [] : input.hashtags;
   if (!Array.isArray(hashtags) || hashtags.length > 20 ||
