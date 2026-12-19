@@ -87,8 +87,9 @@ export function createSocialCalendarProposal(entries) {
     const id = safeId(entry.id);
     if (seen.has(id)) throw new TypeError("duplicate_calendar_entry");
     seen.add(id);
-    if (typeof entry.date !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(entry.date) ||
-        Number.isNaN(Date.parse(entry.date + "T00:00:00Z")) ||\n        new Date(entry.date + "T00:00:00Z").toISOString().slice(0, 10) !== entry.date)
+    if (typeof entry.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) ||
+        Number.isNaN(Date.parse(entry.date + "T00:00:00Z")) ||
+        new Date(entry.date + "T00:00:00Z").toISOString().slice(0, 10) !== entry.date)
       throw new TypeError("invalid_calendar_date");
     return Object.freeze({
       id, date: entry.date,
