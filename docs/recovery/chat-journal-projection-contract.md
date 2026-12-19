@@ -37,7 +37,7 @@ The additive mapping is a proposed design, not an approved migration. Confirm al
 
 - The browser creates one UUID request ID per user submit and retains it unchanged until the request receives a confirmed saved response. Network retries reuse the same ID.
 - Journal-enabled turn writes reject missing or malformed request IDs. Do not silently create a new server UUID on each retry; that defeats lost-ack deduplication.
-- The Worker canonicalizes the validated request after authentication and derives stable event/message IDs from account + request ID + role. The event payload includes the canonical request ID, timestamp, both message IDs, both contents, and sanitized links.
+- The Worker canonicalizes the validated request after authentication. It derives the event ID from account + request ID + event kind, and derives each message ID from account + request ID + role. The event payload includes the canonical request ID, timestamp, both message IDs, both contents, and sanitized links.
 - The journal enforces both unique `event_id` and unique `request_id`. Same IDs + same payload return the original sequence; same IDs + changed payload return conflict.
 - The existing optional D1 `idempotency_key` remains a secondary guard during rolling migration, not the source of journal identity.
 - Replacement requests need their own stable request ID. A replacement event must include old message IDs, new message IDs, request ID, timestamp, and sanitized links so it is independently replayable and deduplicable.
