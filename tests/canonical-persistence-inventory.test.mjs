@@ -37,6 +37,23 @@ test('maps trigger, foreign-key, index, view, and alter-table evidence',()=>{
   assert.ok(r.schemaFeatures.some(x=>x.kind==='alter-table'&&x.name==='entries'));
 });
 
+test('keeps isolated configured Worker roots separate from the primary Worker',()=>{
+  const r=inventoryFromFiles({files:{
+    'src/index.js':"import './app-store.js';",
+    'src/app-store.js':"db.prepare('INSERT INTO app_records VALUES (?)').run();",
+    'src/dana-sandbox-worker.js':"import './dana-store.js';",
+    'src/dana-store.js':"db.prepare('INSERT INTO dana_sandbox_orders VALUES (?)').run();"
+  },isolatedRoots:['src/dana-sandbox-worker.js'],workerConfigs:[
+    {configPath:'wrangler.jsonc',main:'src/index.js',classification:'primary-configured-worker'},
+    {configPath:'wrangler.dana-sandbox.jsonc',main:'src/dana-sandbox-worker.js',classification:'isolated-configured-worker'}
+  ]});
+  assert.ok(r.reachableFiles.includes('src/app-store.js'));
+  assert.ok(r.isolatedReachableFiles.includes('src/dana-store.js'));
+  assert.equal(r.writers.find(x=>x.table==='app_records').reachability,'configured-root-reachable');
+  assert.equal(r.writers.find(x=>x.table==='dana_sandbox_orders').reachability,'isolated-config-root-reachable');
+  assert.equal(r.workerConfigs.length,2);
+});
+
 test('traverses candidate Worker root separately without promoting it to configured runtime',()=>{
   const r=inventoryFromFiles({files:{
     'src/index.js':"import './live.js';",
