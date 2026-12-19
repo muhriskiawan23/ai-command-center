@@ -135,12 +135,12 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
       }
     }
     for(const block of extracted.blocks){
-      const trigger=block.match(/CREATE\\s+(?:TEMP(?:ORARY)?\\s+)?TRIGGER\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["'`]?([\\w]+)[\\s\\S]*?\\bON\\s+["'`]?([\\w]+)/i);
+      const trigger=block.match(/CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`]?([\w]+)[\s\S]*?\bON\s+["'`]?([\w]+)/i);
       if(!trigger){migrationGaps.push({file:path,reason:'trigger_header_not_parsed'});continue;}
       const table=trigger[2].toLowerCase();
       (schema[table]??={table,definedIn:[],triggers:[],foreignKeys:[],migrationFamily:family}).triggers.push({
         name:trigger[1],migration:path,
-        sideEffects:[...block.matchAll(DML)].map(m=>({action:m[1].replace(/\\s+/g,' ').toUpperCase(),table:m[2].toLowerCase()}))
+        sideEffects:[...block.matchAll(DML)].map(m=>({action:m[1].replace(/\s+/g,' ').toUpperCase(),table:m[2].toLowerCase()}))
       });
     }
     if(/\\b(?:DROP|RENAME|CREATE\\s+VIRTUAL\\s+TABLE)\\b/i.test(sql))migrationGaps.push({file:path,reason:'complex_or_destructive_ddl_requires_manual_review'});
