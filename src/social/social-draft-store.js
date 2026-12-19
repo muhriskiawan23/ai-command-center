@@ -196,6 +196,31 @@ export function createD1SocialDraftStore(db, {
     });
   }
 
+  async function listRevisions(request, input) {
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+        Object.keys(input).length !== 3 || !id(input.workspaceId) || !id(input.draftId) ||
+        !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 50)
+      throw new TypeError("invalid_social_revision_list");
+    return withSession(request, async (principal, scoped) => {
+      const at = clock();
+      const rows = await scoped.prepare(`SELECT r.revision,r.payload_json,r.payload_digest,r.created_at
+        FROM social_drafts d JOIN social_draft_revisions r
+        ON r.user_id=d.user_id AND r.workspace_id=d.workspace_id AND r.draft_id=d.draft_id
+        WHERE d.user_id=? AND d.workspace_id=? AND d.draft_id=? AND d.expires_at>?
+        ORDER BY r.revision DESC LIMIT ?`)
+        .bind(principal.subjectId, input.workspaceId, input.draftId, at, input.limit).all();
+      const revisions = [];
+      for (const row of rows.results) {
+        if (await digest(row.payload_json) !== row.payload_digest) throw new Error("social_draft_integrity_failure");
+        revisions.push(Object.freeze({
+          revision: row.revision, createdAt: row.created_at,
+          draft: Object.freeze(JSON.parse(row.payload_json))
+        }));
+      }
+      return Object.freeze({ draftId: input.draftId, revisions: Object.freeze(revisions) });
+    });
+  }
+
   async function purgeExpired(request, input) {
     if (!input || typeof input !== "object" || Array.isArray(input) ||
         Object.keys(input).length !== 1 || !id(input.workspaceId))
@@ -210,5 +235,5 @@ export function createD1SocialDraftStore(db, {
     });
   }
 
-  return Object.freeze({ confirmConsent, revokeConsent, saveDraft, getDraft, purgeExpired });
+  return Object.freeze({ confirmConsent, revokeConsent, saveDraft, getDraft, listRevisions, purgeExpired });
 }
