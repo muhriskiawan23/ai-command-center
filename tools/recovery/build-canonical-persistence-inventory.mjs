@@ -99,9 +99,9 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   const writers=[],dynamicSql=[];
   for(const [path,src] of Object.entries(normalized)){
     for(const m of src.matchAll(DML)){
-      const inConfigured=configuredReachable.has(path),inCandidate=candidateReachable.has(path);
+      const inConfigured=configuredReachable.has(path),inCandidate=candidateReachable.has(path),inIsolated=isolatedReachable.has(path);
       writers.push({file:path,line:lineAt(src,m.index),action:m[1].replace(/\s+/g,' ').toUpperCase(),table:m[2].toLowerCase(),
-        reachability:inConfigured?'configured-root-reachable':inCandidate?'candidate-root-reachable':'unreferenced-candidate',
+        reachability:inConfigured?'configured-root-reachable':inIsolated?'isolated-config-root-reachable':inCandidate?'candidate-root-reachable':'unreferenced-candidate',
         confidence:'heuristic',evidence:'lexical DML token; review SQL callsite and surrounding control flow'});
     }
     if(/\$\{/.test(src)&&/(?:\.prepare\s*\(|\.exec\s*\(|\bSELECT\b|\bINSERT\b|\bUPDATE\b|\bDELETE\b)/i.test(src))
