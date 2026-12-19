@@ -238,3 +238,16 @@ test("OpenAI tier fallback does not bypass an upstream provider permission error
   assert.equal(result.reason,"provider_permission_error");
   assert.equal(calls,0);
 });
+test("unconfigured OpenAI fallback is rejected before consuming a logical search turn",async t=>{
+  const f=fixture(t,()=>{throw Error("no upstream provider should be called");});
+  f.env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED="true";
+  f.env.BOR_WEB_SEARCH_PILOT_USER_IDS="quota-user";
+  f.env.BOR_WEB_SEARCH_USER_DAILY_CALLS="1";
+  f.env.EXA_API_KEY="";
+  f.env.TAVILY_API_KEY="";
+  // Deliberately omit the OpenAI key and its budget reservation settings.
+  const result=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.equal(result.reason,"provider_not_configured");
+  assert.equal(f.calls.length,0);
+  assert.equal(f.read("feature:web-search:user:quota-user"),0);
+});
