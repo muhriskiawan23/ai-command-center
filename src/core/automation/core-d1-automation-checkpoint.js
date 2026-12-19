@@ -1,7 +1,7 @@
 // Internal durable tick coordination, evaluated locally. No cron is registered.
 // A failed or abandoned invocation leaves the lease to expire; a retry starts
 // from the last committed cursor. The enqueue transaction prevents duplicates.
-import {tickD1AutomationReviews,AUTOMATION_TICK_BUDGETS} from './core-d1-automation-tick.js';
+import {tickD1AutomationReviews,AUTOMATION_TICK_BUDGETS,prepareAutomationDueScan} from './core-d1-automation-tick.js';
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 function parseCursor(text){
@@ -24,12 +24,14 @@ export async function runD1AutomationCheckpoint(env,{now=()=>Math.floor(Date.now
  const lease='tick:'+crypto.randomUUID(),until=t+90,g=old.generation+1;
  const guard=(condition,...args)=>p(`SELECT json(CASE WHEN (${condition}) THEN 'null' ELSE 'tick checkpoint conflict' END)`,...args);
  const exact='id=1 AND generation=? AND cursor_json IS ? AND lease_id IS ? AND lease_until IS ?';
- async function batch(statements){const results=await db.batch(statements);if(!Array.isArray(results)||results.length!==statements.length||!results.every(x=>x?.success===true))throw Error('tick_checkpoint_unconfirmed');}
- await batch([
+ async function batch(statements){const results=await db.batch(statements);if(!Array.isArray(results)||results.length!==statements.length||!results.every(x=>x?.success===true))throw Error('tick_checkpoint_unconfirmed');return results;}
+ const batchRead=budget==='reviewScan8Batch';
+ const acquired=await batch([
   p(`UPDATE core_automation_tick_state SET generation=?,lease_id=?,lease_until=? WHERE ${exact} AND unixepoch()>=? AND unixepoch()<=? AND (lease_until IS NULL OR lease_until<=unixepoch())`,g,lease,until,old.generation,old.cursor_json,old.lease_id,old.lease_until,t,t+5),
-  guard(`EXISTS (SELECT 1 FROM core_automation_tick_state WHERE ${exact})`,g,old.cursor_json,lease,until)
+  guard(`EXISTS (SELECT 1 FROM core_automation_tick_state WHERE ${exact})`,g,old.cursor_json,lease,until),
+  ...(batchRead?[prepareAutomationDueScan(db,cursor,t,AUTOMATION_TICK_BUDGETS[budget].scan)]:[])
  ]);
- const out=await tickD1AutomationReviews(env,{cursor,now:()=>t,budget,checkpoint:Object.freeze({generation:g,cursorJson:old.cursor_json,leaseId:lease,leaseUntil:until})});
+ const out=await tickD1AutomationReviews(env,{cursor,now:()=>t,budget,checkpoint:Object.freeze({generation:g,cursorJson:old.cursor_json,leaseId:lease,leaseUntil:until}),...(batchRead?{prefetchedRows:acquired[2]}:{})});
  if(!out)throw Error('tick_checkpoint_unconfirmed');
  const next=out.nextCursor===null?null:JSON.stringify(out.nextCursor);parseCursor(next);
  // Opt-in maintenance: remove at most 32 abandoned proposals after a 24-hour

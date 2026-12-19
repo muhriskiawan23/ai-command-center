@@ -36,12 +36,12 @@ function fixture(t,selectedWorker=worker){
  const old=()=>JSON.stringify(db.prepare("SELECT * FROM core_automation_schedules WHERE user_id='history' ORDER BY schedule_id").all());const history=old();
  const start=now+60,end=start+2700,p=planScan8Fixture({runId:'a'.repeat(24),start,end,oldestDue,generation:26,now});
  db.exec('BEGIN');try{for(const {sql,params} of p.statements)db.prepare(sql).run(...params);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
- let count=0;const errors=[];
- const api={prepare(sql){return {bind(...args){return {sql,args,async first(){count++;return db.prepare(sql).get(...args)??null;},async all(){count++;return {success:true,results:db.prepare(sql).all(...args)};}};}};},async batch(items){count+=items.length;db.exec('BEGIN IMMEDIATE');try{for(const {sql,args} of items){const q=db.prepare(sql);if(/^SELECT/i.test(sql))q.all(...args);else q.run(...args);}db.exec('COMMIT');return items.map(()=>({success:true}));}catch(e){db.exec('ROLLBACK');errors.push(e.message);throw e;}}};
+ let count=0,calls=0;const errors=[];
+ const api={prepare(sql){return {bind(...args){return {sql,args,async first(){count++;calls++;return db.prepare(sql).get(...args)??null;},async all(){count++;calls++;return {success:true,results:db.prepare(sql).all(...args)};}};}};},async batch(items){count+=items.length;calls++;db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const q=db.prepare(sql);if(/^SELECT/i.test(sql))return {success:true,results:q.all(...args)};q.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');errors.push(e.message);throw e;}}};
  const env={DB:api,QA_SCAN8_WINDOW:p.window};
  const events=planScan8DateCron(start,end).flatMap(g=>g.slots.map(slot=>({slot,event:{cron:g.cron,scheduledTime:slot*1000,noRetry(){}}})));
  const run=async i=>{const {slot,event}=events[i];clock=slot;const before=count;await selectedWorker.scheduled(event,env);return {statements:count-before,tasks:db.prepare('SELECT count(*) n FROM core_tasks').get().n};};
- return {db,p,env,events,run,logs,errors,old,history,start,end,count:()=>count,setClock:x=>{clock=x;}};
+ return {db,p,env,events,run,logs,errors,old,history,start,end,count:()=>count,calls:()=>calls,setClock:x=>{clock=x;}};
 }
 test('calendar-bound full scheduler creates exactly three pending reviews across four slots, preserves 89 historical schedules',async t=>{
  const f=fixture(t);assert.equal(f.events.length,4);const result=[];
@@ -137,4 +137,18 @@ test('calendar-bound lean scheduler creates exactly three reviews using 14 rathe
  assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
  f.setClock(f.end);const before=f.count();await lean.scheduled(f.events[3].event,f.env);assert.equal(f.count(),before);
  assert.equal((await lean.fetch()).status,404);
+});
+
+test('calendar-bound batch scheduler preserves exact lean results with one fewer D1 call per tick',async t=>{
+ const {default:batch}=await import('../evaluation/hosted-review-scan8-batch-date-entrypoint.mjs');
+ const f=fixture(t,batch),results=[],calls=[];
+ for(let i=0;i<4;i++){const before=f.calls();results.push(await f.run(i));calls.push(f.calls()-before);}
+ assert.deepEqual(results.map(r=>r.tasks),[1,2,3,3]);assert.deepEqual(results.map(r=>r.statements),[14,14,14,7]);assert.deepEqual(calls,[6,6,6,4]);
+ assert.deepEqual(f.errors,[]);assert.equal(f.old(),f.history);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_automation_occurrences').get().n,3);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_journals WHERE revision=0').get().n,3);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM core_task_events').get().n,0);
+ assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
+ f.setClock(f.end);const before=f.calls();await batch.scheduled(f.events[3].event,f.env);assert.equal(f.calls(),before);
+ assert.equal((await batch.fetch()).status,404);
 });
