@@ -31,7 +31,7 @@ const readTree=dir=>{
 };
 const stripJsonc=s=>s.replace(/\/\*[\s\S]*?\*\//g,'').replace(/(^|[^:])\/\/.*$/gm,'$1').replace(/,\s*([}\]])/g,'$1');
 
-function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.js'],candidateRoots=['src/core/automation/review-scheduler-worker.js']}={}){
+function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.js'],candidateRoots=[]}={}){
   const normalized={};
   for(const [p,s] of Object.entries(files))normalized[normalize(p)]=String(s);
   const rootSpecs=[
@@ -154,7 +154,7 @@ export function buildCanonicalPersistenceInventory(){
   }
   const migrations={};
   for(const p of migrationFiles)migrations[p]=readFileSync(join(ROOT,p),'utf8');
-  return inventoryFromFiles({files,config,migrations});
+  return inventoryFromFiles({files,config,migrations,candidateRoots:['src/core/automation/review-scheduler-worker.js']});
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1])
   process.stdout.write(JSON.stringify(buildCanonicalPersistenceInventory(),null,2)+'\n');
