@@ -37,6 +37,18 @@ test('maps trigger, foreign-key, index, view, and alter-table evidence',()=>{
   assert.ok(r.schemaFeatures.some(x=>x.kind==='alter-table'&&x.name==='entries'));
 });
 
+test('binds isolated scheduler warnings to their own Wrangler cron config',()=>{
+  const r=inventoryFromFiles({files:{
+    'src/index.js':'export default {};',
+    'src/qa-scheduler.js':'export function scheduled(){}'
+  },isolatedRoots:['src/qa-scheduler.js'],workerConfigs:[
+    {configPath:'wrangler.qa.jsonc',main:'src/qa-scheduler.js',crons:['*/15 * * * *']}
+  ]});
+  assert.equal(r.schedulerWarnings.length,1);
+  assert.deepEqual(r.schedulerWarnings[0].configPaths,['wrangler.qa.jsonc']);
+  assert.deepEqual(r.schedulerWarnings[0].configuredCrons,['*/15 * * * *']);
+});
+
 test('keeps isolated configured Worker roots separate from the primary Worker',()=>{
   const r=inventoryFromFiles({files:{
     'src/index.js':"import './app-store.js';",
