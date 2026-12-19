@@ -147,6 +147,7 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.ok(r.bindings.d1.some(x=>x.binding==='DB'));
   assert.equal(r.workerConfigs.length,5);
   assert.ok(r.workerConfigs.some(x=>x.configPath==='wrangler.dana-sandbox.jsonc'&&x.main==='src/dana-sandbox-worker.js'));
+  assert.ok(r.sharedD1DatabaseConfigs.some(x=>x.databaseName==='bor-ai-dana-sandbox-v2'&&x.configs.length===3));
   assert.ok(r.isolatedReachableFiles.includes('src/dana-sandbox-worker.js'));
   assert.equal(r.rootReachability['src/core/automation/review-scheduler-worker.js'].kind,'candidate-source-root');
   assert.ok(r.rootReachability['src/core/automation/review-scheduler-worker.js'].files.includes('src/core/automation/review-scheduler-worker.js'));
