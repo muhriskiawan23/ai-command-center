@@ -14,12 +14,12 @@ const resolveImport=(from,spec,files)=>{
   const candidates=[base,base+'.js',base+'.mjs',posix.join(base,'index.js')];
   return candidates.find(x=>Object.hasOwn(files,x))||null;
 };
-const walk=(dir,root=dir)=>{
+const walk=(dir,root=dir,filter=JS)=>{
   const out=[];
   for(const ent of readdirSync(dir,{withFileTypes:true})){
     const p=join(dir,ent.name);
-    if(ent.isDirectory())out.push(...walk(p,root));
-    else if(JS.test(ent.name))out.push(normalize(relative(root,p)));
+    if(ent.isDirectory())out.push(...walk(p,root,filter));
+    else if(filter.test(ent.name))out.push(normalize(relative(root,p)));
   }
   return out;
 };
