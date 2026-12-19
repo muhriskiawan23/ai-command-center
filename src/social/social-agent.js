@@ -22,7 +22,7 @@ const list = (value, field, max, itemValidator) => {
     throw new TypeError("invalid_" + field);
   return Object.freeze(value.map(itemValidator));
 };
-const safeId = value => text(value, "id", 96).replace(/[^A-Za-z0-9._:-]/g, "");
+const safeId = value => {\n  const id = text(value, "id", 96);\n  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(id)) throw new TypeError("invalid_id");\n  return id;\n};
 
 export function createSocialBrief(input) {
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -65,7 +65,7 @@ export function createSocialDraft(input) {
   return Object.freeze({
     version: SOCIAL_CONTRACT_VERSION,
     id: safeId(input.id),
-    briefId: input.brief.id,
+    briefId: safeId(input.brief.id),
     status: "needs_owner_review",
     publishable: false,
     caption: text(input.caption, "caption", 5000),
