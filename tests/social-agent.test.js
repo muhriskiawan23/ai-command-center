@@ -71,6 +71,9 @@ test("calendar rejects invalid dates and duplicate ids", () => {
     {id:"slot",date:"not-a-date",draftId:"draft"}
   ]), /invalid_calendar_date/);
   assert.throws(() => createSocialCalendarProposal([
+    {id:"slot",date:"2027-02-30",draftId:"draft"}
+  ]), /invalid_calendar_date/);
+  assert.throws(() => createSocialCalendarProposal([
     {id:"slot",date:"2027-01-10",draftId:"d"},
     {id:"slot",date:"2027-01-11",draftId:"d"}
   ]), /duplicate_calendar_entry/);
