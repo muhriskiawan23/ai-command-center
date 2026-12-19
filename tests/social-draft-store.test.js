@@ -102,7 +102,7 @@ test("explicit consent, durable revisions, integrity, and idempotent retry work 
   const request = makeRequest(tokenA);
   const principal = await f.resolver(request);
   const store = createD1SocialDraftStore(f.db, { expectedPrincipal: principal });
-  assert.throws(() => store.confirmConsent(request, { workspaceId: "workspace", consentId: "social", confirmed: false }), /explicit_social_consent_required/);
+  await assert.rejects(store.confirmConsent(request, { workspaceId: "workspace", consentId: "social", confirmed: false }), /explicit_social_consent_required/);
   const consent = await store.confirmConsent(request, { workspaceId: "workspace", consentId: "social", confirmed: true });
   assert.equal(consent.status, "active");
   const firstInput = {
