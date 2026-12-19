@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 const ROOT=fileURLToPath(new URL('../../',import.meta.url));
 const SOURCE=/\.(?:[cm]?js|jsx|ts|tsx)$/i;
 const DML=/\b(INSERT\s+INTO|INSERT\s+OR\s+(?:IGNORE|REPLACE)\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+["'`]?([A-Za-z_][\w]*)/gi;
-const normalize=p=>p.replaceAll('\\\\','/').replace(/^\.\//,'');
+const normalize=p=>p.replaceAll('\\','/').replace(/^\.\//,'');
 const lineAt=(source,index)=>source.slice(0,index).split('\n').length;
 const resolveImport=(from,spec,files)=>{
   if(!spec.startsWith('./')&&!spec.startsWith('../'))return null;
