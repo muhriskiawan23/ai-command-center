@@ -122,6 +122,11 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.ok(r.reachableFiles.includes('src/index.js'));
   assert.ok(r.writers.length>0);
   assert.ok(r.schema.length>0);
+  assert.deepEqual(r.migrationSourceSummary,{
+    'root-migrations-source-only':18,
+    'separate-commercial-candidate':1,
+    'isolated-candidate':92
+  });
   assert.ok(r.bindings.d1.some(x=>x.binding==='DB'));
   assert.equal(r.rootReachability['src/core/automation/review-scheduler-worker.js'].kind,'candidate-source-root');
   assert.ok(r.rootReachability['src/core/automation/review-scheduler-worker.js'].files.includes('src/core/automation/review-scheduler-worker.js'));
