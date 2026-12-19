@@ -98,7 +98,7 @@ test("Social Agent registry and planning proposal reuse BOR Core contracts witho
   assert.equal(proposal.contentPillars.pillars.length, 1);
   assert.equal(proposal.reviewChecklist.complete, false);
   assert.ok(proposal.reviewChecklist.items.every(item => item.required && !item.checked));
-  assert.deepEqual(proposal.plan.dependencyLayers.map(layer => layer.length), [1, 1, 1, 1, 1]);
+  assert.deepEqual(proposal.plan.dependencyLayers.map(layer => layer.length), [1, 1, 1, 1, 1, 1]);
 });
 
 test("explicit consent, durable revisions, integrity, and idempotent retry work within owner scope", async t => {
