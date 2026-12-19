@@ -61,6 +61,12 @@ const validateReview=bytes=>{
  if(!Array.isArray(pairs)||pairs.length!==2||pairs.some((p,i)=>!Array.isArray(p)||p.length!==2||p[0]!==paths[i]||typeof p[1]!=='string'||Buffer.byteLength(p[1])>8192))return null;
  return pairs.map(([path,content])=>({path,content}));
 };
+export function parseForgeExpectedRevision(value){
+ if(typeof value!=='string'||!/^[1-9][0-9]{0,2}$/.test(value))return null;
+ const revision=Number(value);
+ return Number.isSafeInteger(revision)&&revision>=1&&revision<=510?revision:null;
+}
+
 async function parse(request){
  const reader=request.body?.getReader();
  if(!reader)throw Error('request_body_required');
@@ -80,7 +86,9 @@ async function parse(request){
  if(request.headers.get('content-type')==='application/x-www-form-urlencoded'){
   const p=new URLSearchParams(text);
   if(p.size!==new Set(p.keys()).size)throw Error('duplicate_form_fields');
-  return {...Object.fromEntries(p),expectedRevision:Number(p.get('expectedRevision'))};
+  const expectedRevision=parseForgeExpectedRevision(p.get('expectedRevision'));
+  if(expectedRevision===null)throw Error('invalid_expected_revision');
+  return {...Object.fromEntries(p),expectedRevision};
  }
  throw Error('invalid_request_type');
 }
@@ -165,8 +173,8 @@ export async function handleForgeStaging(request,env){
 
   if(op==='review'&&request.method==='GET'){
    const {searchParams}=url;
-   const workspaceId=searchParams.get('workspaceId'),taskId=searchParams.get('taskId'),stepId=searchParams.get('stepId'),expectedRevision=Number(searchParams.get('expectedRevision'));
-   if(![workspaceId,taskId,stepId].every(id)||!Number.isSafeInteger(expectedRevision))return reject(400);
+   const workspaceId=searchParams.get('workspaceId'),taskId=searchParams.get('taskId'),stepId=searchParams.get('stepId'),expectedRevision=parseForgeExpectedRevision(searchParams.get('expectedRevision'));
+   if(![workspaceId,taskId,stepId].every(id)||expectedRevision===null)return reject(400);
    // This GET only renders review. The native same-origin POST is fenced again.
    const check=new Request(url,{method:'POST',headers:{Origin:url.origin,Cookie:request.headers.get('cookie')??''}});
    const principal=await createAutomationSessionResolver(env.DB)(check);
