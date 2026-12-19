@@ -160,3 +160,73 @@ test("Free Exa allowance is three logical searches; Tavily does not consume Exa 
   assert.equal(f.read("feature:web-search:exa-pool:free"),3);
   assert.deepEqual(f.calls,[...Array(3).fill("https://api.exa.ai/search"),"https://api.tavily.com/search"]);
 });
+
+
+test("OpenAI is a separately reserved, owner-pilot-only fallback after empty Exa and Tavily results",async t=>{
+  const f=fixture(t,()=>Response.json({results:[]}));
+  f.env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED="true";
+  f.env.BOR_WEB_SEARCH_PILOT_USER_IDS="quota-user";
+  f.env.BOR_WEB_SEARCH_USER_DAILY_CALLS="1";
+  f.env.BOR_WEB_SEARCH_DAILY_CALLS="1";
+  f.env.BOR_WEB_SEARCH_DAILY_MICRO_USD="260000";
+  f.env.BOR_WEB_SEARCH_MONTHLY_MICRO_USD="260000";
+  f.env.BOR_WEB_SEARCH_OPENAI_CALL_MICRO_USD="260000";
+  f.env.BOR_WEB_SEARCH_OPENAI_MODEL="gpt-6-luna";
+  f.env.BOR_WEB_SEARCH_OPENAI_KEY="synthetic-openai-key";
+  let openAiCalls=0;
+  f.env.WEB_SEARCH_V2_FETCHER=async(url,init)=>{
+    openAiCalls++;
+    assert.equal(url,"https://api.openai.com/v1/responses");
+    const request=JSON.parse(init.body);
+    assert.equal(request.store,false);
+    assert.equal(request.tool_choice.type,"web_search");
+    const answer="Synthetic OpenAI web evidence for the public university question.";
+    return Response.json({status:"completed",output:[
+      {type:"web_search_call",status:"completed"},
+      {type:"message",role:"assistant",content:[{type:"output_text",text:answer,annotations:[
+        "https://example.edu/about","https://example.org/university"
+      ].map(url=>({type:"url_citation",url,title:"Synthetic source",start_index:0,end_index:answer.length}))}]}
+    ]});
+  };
+  const result=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.equal(result.provider,"openai");
+  assert.equal(result.results.length,2);
+  assert.ok(result.results.every(item=>item.ok&&item.content.includes("Synthetic OpenAI")));
+  assert.equal(f.calls.length,2);
+  assert.equal(openAiCalls,1);
+  assert.equal(f.read("feature:web-search:user:quota-user"),1);
+  const ledger=f.DB.sqlite.prepare("SELECT calls,reserved_micro_usd FROM web_search_v2_usage WHERE day=?").get(day);
+  assert.deepEqual({...ledger},{calls:1,reserved_micro_usd:260000});
+});
+
+test("OpenAI tier fallback stays closed without its explicit flag and owner pilot allowlist",async t=>{
+  const f=fixture(t,()=>Response.json({results:[]}));
+  f.env.BOR_WEB_SEARCH_PILOT_USER_IDS="quota-user";
+  f.env.BOR_WEB_SEARCH_USER_DAILY_CALLS="1";
+  f.env.BOR_WEB_SEARCH_OPENAI_KEY="synthetic-openai-key";
+  let calls=0;f.env.WEB_SEARCH_V2_FETCHER=async()=>{calls++;throw Error("must not dispatch");};
+  const result=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.notEqual(result.provider,"openai");
+  assert.equal(calls,0);
+  f.env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED="true";
+  f.env.BOR_WEB_SEARCH_PILOT_USER_IDS="someone-else";
+  const denied=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.notEqual(denied.provider,"openai");
+  assert.equal(calls,0);
+});
+
+test("OpenAI tier fallback does not bypass an upstream provider permission error",async t=>{
+  const f=fixture(t,()=>new Response("synthetic permission rejection",{status:403}));
+  f.env.BOR_WEB_SEARCH_OPENAI_TIER_FALLBACK_ENABLED="true";
+  f.env.BOR_WEB_SEARCH_PILOT_USER_IDS="quota-user";
+  f.env.BOR_WEB_SEARCH_USER_DAILY_CALLS="1";
+  f.env.BOR_WEB_SEARCH_OPENAI_KEY="synthetic-openai-key";
+  f.env.BOR_WEB_SEARCH_DAILY_CALLS="1";
+  f.env.BOR_WEB_SEARCH_DAILY_MICRO_USD="260000";
+  f.env.BOR_WEB_SEARCH_MONTHLY_MICRO_USD="260000";
+  f.env.BOR_WEB_SEARCH_OPENAI_CALL_MICRO_USD="260000";
+  let calls=0;f.env.WEB_SEARCH_V2_FETCHER=async()=>{calls++;throw Error("must not dispatch");};
+  const result=await runTieredSearch(f.env,usage,user,plan,{now});
+  assert.equal(result.reason,"provider_permission_error");
+  assert.equal(calls,0);
+});
