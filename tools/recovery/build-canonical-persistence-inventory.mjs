@@ -47,24 +47,25 @@ const walk=(dir,root=dir,filter=SOURCE)=>{
   const out=[];
   for(const ent of readdirSync(dir,{withFileTypes:true})){
     const p=join(dir,ent.name);
-    if(ent.isDirectory())out.push(...walk(p,root,filter));
+    if(ent.isDirectory()&&!['.git','node_modules','.wrangler','coverage','dist'].includes(ent.name))out.push(...walk(p,root,filter));
     else if(filter.test(ent.name))out.push(normalize(relative(root,p)));
   }
   return out;
 };
-const readTree=dir=>{
+const readTree=(dir,root=dir)=>{
   const files={};
-  for(const p of walk(dir))files['src/'+p]=readFileSync(join(dir,p),'utf8');
+  for(const p of walk(dir,root))files[normalize(p)]=readFileSync(join(root,p),'utf8');
   return files;
 };
 const stripJsonc=s=>s.replace(/\/\*[\s\S]*?\*\//g,'').replace(/(^|[^:])\/\/.*$/gm,'$1').replace(/,\s*([}\]])/g,'$1');
 
-function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.js'],candidateRoots=[]}={}){
+function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.js'],candidateRoots=[],isolatedRoots=[],workerConfigs=[]}={}){
   const normalized={};
   for(const [p,s] of Object.entries(files))normalized[normalize(p)]=String(s);
   const rootSpecs=[
     ...roots.map(path=>({path:normalize(path),kind:'configured-source-root'})),
-    ...candidateRoots.map(path=>({path:normalize(path),kind:'candidate-source-root'}))
+    ...candidateRoots.map(path=>({path:normalize(path),kind:'candidate-source-root'})),
+    ...isolatedRoots.map(path=>({path:normalize(path),kind:'isolated-config-source-root'}))
   ];
   const rootReachability={},unresolvedImports=[],importEdges=[],unsupportedImports=[];
   for(const root of rootSpecs){
@@ -94,6 +95,7 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
 
   const configuredReachable=new Set(rootSpecs.filter(x=>x.kind==='configured-source-root').flatMap(x=>rootReachability[x.path]?.files||[]));
   const candidateReachable=new Set(rootSpecs.filter(x=>x.kind==='candidate-source-root').flatMap(x=>rootReachability[x.path]?.files||[]));
+  const isolatedReachable=new Set(rootSpecs.filter(x=>x.kind==='isolated-config-source-root').flatMap(x=>rootReachability[x.path]?.files||[]));
   const writers=[],dynamicSql=[];
   for(const [path,src] of Object.entries(normalized)){
     for(const m of src.matchAll(DML)){
@@ -149,8 +151,9 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   const crons=config.triggers?.crons||[];
   const flags=[...new Set(Object.values(normalized).flatMap(s=>[...s.matchAll(/\b[A-Z][A-Z0-9_]*(?:_ENABLED|_MODE|_ACTIVE|_READY|_TICK_ENABLED)\b/g)].map(m=>m[0])))].sort();
   const schedulerEntrypoints=Object.entries(normalized).filter(([p,s])=>/export\s+(?:async\s+)?function\s+scheduled|scheduled\s*\(/.test(s)).map(([path])=>path);
-  const schedulerWarnings=schedulerEntrypoints.filter(path=>candidateReachable.has(path)).map(path=>({
-    kind:'candidate-scheduler-needs-deployment-and-cron-exclusion-review',file:path,
+  const schedulerWarnings=schedulerEntrypoints.filter(path=>candidateReachable.has(path)||isolatedReachable.has(path)).map(path=>({
+    kind:'candidate-or-isolated-scheduler-needs-deployment-and-cron-exclusion-review',file:path,
+    rootKinds:rootSpecs.filter(root=>rootReachability[root.path]?.files.includes(path)).map(root=>root.kind),
     configuredCrons:crons,confidence:'manual-review-required',
     evidence:'candidate source exports or references scheduled(); checked-in config alone cannot prove deployed cron registration'
   }));
@@ -174,8 +177,8 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
   return {
     generatedAt:null,sourceOnly:true,deploymentStatus:'unverified',
     roots:rootSpecs,rootReachability,reachableFiles:[...configuredReachable].sort(),
-    candidateReachableFiles:[...candidateReachable].sort(),
-    candidateFiles:Object.keys(normalized).filter(p=>!configuredReachable.has(p)&&!candidateReachable.has(p)).sort(),
+    candidateReachableFiles:[...candidateReachable].sort(),isolatedReachableFiles:[...isolatedReachable].sort(),workerConfigs,
+    candidateFiles:Object.keys(normalized).filter(p=>!configuredReachable.has(p)&&!candidateReachable.has(p)&&!isolatedReachable.has(p)).sort(),
     importEdges,unresolvedImports,unsupportedImports,writers,dynamicSql,
     schema:Object.values(schema).sort((a,b)=>a.table.localeCompare(b.table)),schemaFeatures,migrationGaps,migrationSourceSummary,
     bindings:{d1:d1Bindings,services:serviceBindings},configuredCrons:crons,
@@ -184,8 +187,30 @@ function inventoryFromFiles({files={},config={},migrations={},roots=['src/index.
 }
 export {inventoryFromFiles};
 export function buildCanonicalPersistenceInventory(){
-  const files=readTree(join(ROOT,'src'));
-  const config=JSON.parse(stripJsonc(readFileSync(join(ROOT,'wrangler.jsonc'),'utf8')));
+  const files=readTree(ROOT,ROOT);
+  const configPaths=[
+    'wrangler.jsonc',
+    'wrangler.dana-notify-qa.jsonc',
+    'wrangler.dana-sandbox.jsonc',
+    'wrangler.dana-uat-qa.jsonc',
+    'tools/egress-proxy/containers/wrangler.local.jsonc'
+  ];
+  const workerConfigs=[],roots=[],isolatedRoots=[];
+  let config={};
+  for(const configPath of configPaths){
+    const full=join(ROOT,configPath);
+    let parsed;
+    try{parsed=JSON.parse(stripJsonc(readFileSync(full,'utf8')));}catch{continue;}
+    const main=typeof parsed.main==='string'?normalize(posix.join(posix.dirname(configPath),parsed.main)):null;
+    if(configPath==='wrangler.jsonc'){config=parsed;if(main)roots.push(main);}
+    else if(main)isolatedRoots.push(main);
+    workerConfigs.push({
+      configPath,name:parsed.name||null,main,
+      classification:configPath==='wrangler.jsonc'?'primary-configured-worker':'isolated-configured-worker',
+      d1Bindings:(parsed.d1_databases||[]).map(x=>({binding:x.binding,database_name:x.database_name,migrations_dir:x.migrations_dir||null})),
+      crons:parsed.triggers?.crons||[]
+    });
+  }
   const migrationFiles=[];
   for(const dir of ['migrations','commercial/billing/migrations','staging','evaluation','sandbox']){
     const full=join(ROOT,dir);
@@ -193,7 +218,15 @@ export function buildCanonicalPersistenceInventory(){
   }
   const migrations={};
   for(const p of migrationFiles)migrations[p]=readFileSync(join(ROOT,p),'utf8');
-  return inventoryFromFiles({files,config,migrations,candidateRoots:['src/core/automation/review-scheduler-worker.js']});
+  return inventoryFromFiles({
+    files,config,migrations,roots,
+    candidateRoots:[
+      'src/core/automation/review-scheduler-worker.js',
+      'hosted-qa-phase-worker.mjs','hosted-qa-private-worker.mjs',
+      'hosted-qa-provider-worker.mjs','hosted-qa-worker.mjs','hosted-qa-workspace-worker.mjs'
+    ],
+    isolatedRoots,workerConfigs
+  });
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1])
   process.stdout.write(JSON.stringify(buildCanonicalPersistenceInventory(),null,2)+'\n');
