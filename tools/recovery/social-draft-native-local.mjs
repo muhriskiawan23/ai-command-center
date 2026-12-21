@@ -144,8 +144,10 @@ try {
     expectedRevision: 2, draft: makeDraft("Must not persist")
   }), null);
 
-  // Advance only the deterministic test clock to exercise real D1 retention cleanup.
-  now = nowStart + 91 * 86400;
+  // Backdate only this synthetic draft row. Keep the session clock aligned with
+  // Workerd's real SQLite unixepoch() so the session fence remains meaningful.
+  await db.prepare("UPDATE social_drafts SET created_at=?,updated_at=?,expires_at=? WHERE user_id=? AND workspace_id=? AND draft_id=?")
+    .bind(nowStart - 2, nowStart - 2, nowStart - 1, "owner", "workspace-owner", "draft-native").run();
   const purge = await store.purgeExpired(ownerRequest, { workspaceId: "workspace-owner" });
   assert.equal(purge.purged, true);
   const remaining = await db.prepare("SELECT COUNT(*) AS count FROM social_drafts").first();
