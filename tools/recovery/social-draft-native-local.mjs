@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createSocialBrief, createSocialDraft } from "../../src/social/social-agent.js";
 import { createD1SocialDraftStore } from "../../src/social/social-draft-store.js";
 import { createAutomationSessionResolver } from "../../src/core/automation-session.js";
@@ -14,6 +16,8 @@ assert.ok(wranglerBin?.startsWith("/"), "absolute pinned local Wrangler binary r
 const wranglerRequire = createRequire(wranglerBin);
 const wranglerPackage = wranglerRequire.resolve("wrangler/package.json");
 const { Miniflare, convertV4MiniflareOptions } = createRequire(wranglerPackage)("miniflare");
+const { unstable_splitSqlQuery } = await import(pathToFileURL(join(dirname(wranglerPackage), "wrangler-dist/cli.js")).href);
+assert.equal(typeof unstable_splitSqlQuery, "function");
 assert.equal(typeof Miniflare, "function");
 assert.equal(typeof convertV4MiniflareOptions, "function");
 
@@ -53,9 +57,13 @@ const makeDraft = caption => {
 
 try {
   const db = await mf.getD1Database("DB");
-  await db.exec(read("migrations/0001_auth_and_chat.sql"));
-  await db.exec(read("evaluation/core-workspace-schema.sql"));
-  await db.exec(read("evaluation/social-draft-schema.sql"));
+  const schemaStatements = unstable_splitSqlQuery([
+    read("migrations/0001_auth_and_chat.sql"),
+    read("evaluation/core-workspace-schema.sql"),
+    read("evaluation/social-draft-schema.sql")
+  ].join("\\n"));
+  const schemaResults = await db.batch(schemaStatements.map(sql => db.prepare(sql)));
+  assert.ok(schemaResults.every(result => result.success === true));
 
   await db.prepare("INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)")
     .bind("owner", "owner@example.invalid", now, now).run();
