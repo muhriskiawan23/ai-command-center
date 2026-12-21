@@ -71,12 +71,13 @@ test('verified DO events rebuild BOR AI actual core D1 migrations with integer I
     assert.equal(result.originalMessageIdsPreserved,false);
     assert.equal(result.originalSessionsPreserved,false);
     assert.equal(result.originalLinksPreserved,false);
-    const m=rows(h.target,'SELECT id,role,content,links_json,idempotency_key FROM messages ORDER BY id');
+    const m=rows(h.target,'SELECT id,role,content,links_json,idempotency_key,journal_message_id FROM messages ORDER BY id');
     assert.deepEqual(m.map(x=>x.role),['user','assistant']);
     assert.ok(m.every(x=>Number.isSafeInteger(x.id)&&x.id>0&&x.links_json===null&&x.idempotency_key===null));
     const map=rows(h.target,'SELECT stable_message_id,d1_message_id FROM offline_recovery_messages ORDER BY d1_message_id');
     assert.deepEqual(map.map(x=>x.stable_message_id),['stable-user-one','stable-assistant-one']);
     assert.deepEqual(map.map(x=>x.d1_message_id),m.map(x=>x.id));
+    assert.deepEqual(m.map(x=>x.journal_message_id),map.map(x=>x.stable_message_id));
     const feedback=rows(h.target,'SELECT message_id,rating FROM answer_feedback');
     assert.equal(feedback[0].message_id,m[1].id);
     assert.equal(feedback[0].rating,'helpful');
@@ -223,7 +224,8 @@ const ATOMIC_TURN={
   assistant_content:'SYNTHETIC_ATOMIC_ASSISTANT_RESPONSE',
   request_id:'synthetic-request-atomic-one',
   created_at:1780001234,
-  links_json:JSON.stringify([{url:'https://example.invalid/synthetic',title:'Synthetic source'}])
+  links_json:JSON.stringify([{sourceId:1,ok:true,url:'https://example.invalid/synthetic',
+    host:'example.invalid',title:'Synthetic source'}])
 };
 
 test('one durable turn.saved projects BOTH real SQLite messages atomically with idempotency key, original timestamp and citation links',async()=>{
@@ -246,9 +248,12 @@ test('one durable turn.saved projects BOTH real SQLite messages atomically with 
     assert.equal(result.head,3);
     assert.equal(result.messages,2);
     const msgs=rows(h.target,
-      'SELECT id,role,content,created_at,idempotency_key,links_json FROM messages ORDER BY id');
+      'SELECT id,role,content,created_at,idempotency_key,links_json,journal_message_id FROM messages ORDER BY id');
     assert.equal(msgs.length,2);
     assert.ok(msgs.every(x=>Number.isSafeInteger(x.id)&&x.id>0));
+    assert.deepEqual(msgs.map(x=>x.journal_message_id),[
+      'atomic-user-one','atomic-assistant-one'
+    ]);
     assert.deepEqual(msgs.map(x=>x.role),['user','assistant']);
     assert.equal(msgs[0].idempotency_key,'synthetic-request-atomic-one');
     assert.equal(msgs[1].idempotency_key,null);
@@ -294,6 +299,7 @@ test('journal-first crash before D1 commit rolls back WHOLE pair and checkpoint,
     assert.equal(h.target.prepare('SELECT seq FROM offline_recovery_guard').get().seq,2);
     assert.equal(h.target.prepare('SELECT COUNT(*) AS n FROM messages').get().n,0);
     assert.equal(h.target.prepare('SELECT COUNT(*) AS n FROM offline_recovery_messages').get().n,0);
+    assert.equal(h.target.prepare('SELECT COUNT(*) AS n FROM messages WHERE journal_message_id IS NOT NULL').get().n,0);
     const same=await h.push('atomic-single-turn','turn.saved',ATOMIC_TURN);
     assert.equal(same.duplicate,true);
     assert.equal(same.seq,3);
