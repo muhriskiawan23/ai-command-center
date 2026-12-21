@@ -59,6 +59,31 @@ test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequen
   }finally{db.close();}
 });
 
+test('0041 adds a unique stable journal identity without changing integer message IDs or historical rows',()=>{
+  const db=createFullSchemaSyntheticFixture();
+  try{
+    const columns=db.prepare("PRAGMA table_info('messages')").all().map(x=>x.name);
+    assert.ok(columns.includes('journal_message_id'));
+    const index=db.prepare("PRAGMA index_list('messages')").all()
+      .find(x=>x.name==='idx_messages_journal_message_id');
+    assert.ok(index);
+    assert.equal(index.unique,1);
+    assert.equal(index.partial,1);
+    assert.equal(get(db,'SELECT COUNT(*) AS n FROM messages WHERE journal_message_id IS NULL').n,4);
+    db.prepare('UPDATE messages SET journal_message_id=? WHERE id=?')
+      .run('msg_u_synthetic_request','1001');
+    db.prepare('UPDATE messages SET journal_message_id=? WHERE id=?')
+      .run('msg_a_synthetic_request','1002');
+    assert.equal(get(db,'SELECT id FROM messages WHERE journal_message_id=?','msg_u_synthetic_request').id,1001);
+    assert.equal(get(db,'SELECT id FROM messages WHERE journal_message_id=?','msg_a_synthetic_request').id,1002);
+    assert.throws(()=>db.prepare('UPDATE messages SET journal_message_id=? WHERE id=?')
+      .run('msg_u_synthetic_request',1003),/UNIQUE constraint failed/);
+    assert.equal(get(db,'SELECT id FROM messages WHERE id=1001').id,1001);
+    assert.equal(get(db,'SELECT COUNT(*) AS n FROM messages WHERE journal_message_id IS NULL').n,2);
+    assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+  }finally{db.close();}
+});
+
 test('real ON DELETE cascade and image job SET NULL survive referential integrity under synthetic erasure',()=>{
   const db=createFullSchemaSyntheticFixture();
   try{
