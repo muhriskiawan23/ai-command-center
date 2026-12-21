@@ -164,14 +164,18 @@ to claim production zero-loss without explicit independent approval.
 
 `tools/recovery/replay-do-journal-to-real-chat-schema-offline.mjs`
 now exercises private DO journal snapshots against **actual checked-in BOR AI
-core chat migrations** `0001`, `0004`, `0005`, `0006`, `0007` and `0008`
-in a brand-new, ephemeral SQLite database. It never has a Cloudflare D1
+core chat migrations** `0001`, `0004`, `0005`, `0006`, `0007`, `0008`
+and additive `0041` in a brand-new, ephemeral SQLite database. It never has a Cloudflare D1
 binding, production credentials, public API, storage cost, or access to real
 users' data.
 
 The offline projection maps each journal's stable string `message_id`
-to the new SQLite `messages.id INTEGER PRIMARY KEY AUTOINCREMENT` using a
-transactional private mapping table. It maps assistant-only feedback to the
+to the new SQLite `messages.id INTEGER PRIMARY KEY AUTOINCREMENT`. Migration
+`0041_chat_journal_message_identity.sql` adds nullable
+`messages.journal_message_id TEXT` plus a unique partial index, retaining
+all historical integer IDs and permitting historical NULL values. The offline
+replay writes the stable ID into that column and verifies it against its
+transactional replay index. It maps assistant-only feedback to the
 correct new integer message ID, verifies foreign keys, replays chat create,
 post-checkpoint turns, updates, replacement, deletion and account tombstones,
 and writes its replay checkpoint in the **same** transaction as the projected
@@ -525,3 +529,19 @@ export or restore; the third production export remains HARD LOCKED.
 RPO=0 is unproven. This is not an authorization to enable live journaling,
 modify the main Worker or incur further Cloudflare staging expenses.
 Issue #382 remains OPEN, and actual billed usage was not measured.
+
+
+## 22 Dec 2026 — additive D1 journal message identity (source-only)
+
+Migration `0041_chat_journal_message_identity.sql` adds a nullable
+`messages.journal_message_id` column and a unique partial index for non-NULL
+values. It does not replace or rebuild the existing integer primary key; old
+rows remain NULL and unchanged. The full-schema synthetic SQLite drill now
+includes this migration and tests duplicate-ID rejection, multiple historical
+NULL rows, and preservation of existing integer IDs. The offline DO-to-D1
+replay also writes and verifies the stable ID on the projected message row.
+
+This is a checked-in additive migration and offline test change only. It has
+not been applied to production D1, does not wire the live Worker to the journal,
+and does not prove historical backfill, production message identity mapping,
+RPO, or disaster recovery.
