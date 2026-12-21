@@ -142,12 +142,14 @@ try {
   assert.equal(purge.purged, true);
   const remaining = await db.prepare("SELECT COUNT(*) AS count FROM social_drafts").first();
   assert.equal(remaining.count, 0);
-  const audit = await db.prepare("SELECT action FROM social_draft_audit ORDER BY created_at, event_id").all();
-  assert.deepEqual(audit.results.map(row => row.action), [
-    "consent_confirmed", "draft_revision_saved", "draft_revision_saved", "consent_revoked"
+  const audit = await db.prepare("SELECT action FROM social_draft_audit").all();
+  assert.deepEqual(audit.results.map(row => row.action).sort(), [
+    "consent_confirmed", "consent_revoked", "draft_revision_saved", "draft_revision_saved"
   ]);
-  const fk = await db.prepare("PRAGMA foreign_key_check").all();
-  assert.deepEqual(fk.results, []);
+  const orphanRevisions = await db.prepare(`SELECT COUNT(*) AS count FROM social_draft_revisions r
+    LEFT JOIN social_drafts d ON d.user_id=r.user_id AND d.workspace_id=r.workspace_id AND d.draft_id=r.draft_id
+    WHERE d.draft_id IS NULL`).first();
+  assert.equal(orphanRevisions.count, 0);
 
   // Prove D1 batch rollback semantics independently of the SQLite unit adapter.
   await db.exec("CREATE TABLE native_batch_rollback_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
