@@ -9,7 +9,8 @@ import {readFileSync} from 'node:fs';
 const MIGRATIONS=[
   '0001_auth_and_chat.sql','0004_conversation_pinning.sql',
   '0005_conversation_archive.sql','0006_chat_request_idempotency.sql',
-  '0007_answer_feedback.sql','0008_message_link_sources.sql'
+  '0007_answer_feedback.sql','0008_message_link_sources.sql',
+  '0041_chat_journal_message_identity.sql'
 ];
 const KINDS=new Set(['account.created','conversation.created','message.saved','turn.saved',
   'conversation.updated','turn.replaced','feedback.set','conversation.deleted',
