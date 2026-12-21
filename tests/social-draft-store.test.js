@@ -17,7 +17,7 @@ const makeRequest = token => new Request(origin + "/social-drafts", {
   headers: { Origin: origin, Cookie: "__Host-borai_session=" + token }
 });
 
-function d1Adapter(sqlite) {
+function d1Adapter(sqlite, { beforeBatch } = {}) {
   return {
     prepare(sql) {
       return {
@@ -26,6 +26,9 @@ function d1Adapter(sqlite) {
             async first() { return sqlite.prepare(sql).get(...values) ?? null; },
             async all() { return { results: sqlite.prepare(sql).all(...values) }; },
             async run() {
+              if (/^\s*SELECT\b/i.test(sql)) {
+                return { success: true, results: sqlite.prepare(sql).all(...values) };
+              }
               const result = sqlite.prepare(sql).run(...values);
               return { success: true, meta: { changes: Number(result.changes) } };
             }
@@ -36,6 +39,7 @@ function d1Adapter(sqlite) {
     async batch(statements) {
       sqlite.exec("BEGIN IMMEDIATE");
       try {
+        if (beforeBatch) await beforeBatch(sqlite);
         const results = [];
         for (const statement of statements) results.push(await statement.run());
         sqlite.exec("COMMIT");
@@ -48,7 +52,7 @@ function d1Adapter(sqlite) {
   };
 }
 
-function fixture(t) {
+function fixture(t, adapterOptions = {}) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
   sqlite.exec("PRAGMA foreign_keys=ON");
@@ -66,7 +70,7 @@ function fixture(t) {
     sqlite.prepare("INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)")
       .run(hash(token), user, now - 10, now + 3600);
   }
-  const db = d1Adapter(sqlite);
+  const db = d1Adapter(sqlite, adapterOptions);
   const resolver = createAutomationSessionResolver(db);
   return { sqlite, db, resolver, now };
 }
@@ -184,6 +188,34 @@ test("revocation blocks subsequent draft writes and retention purge deletes expi
   assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM social_drafts").get().n, 0);
   assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM social_draft_audit WHERE action='consent_revoked'").get().n, 1);
   assert.deepEqual(f.sqlite.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("session guard failure aborts the entire D1 batch before consent is persisted", async t => {
+  let invalidate = false;
+  const f = fixture(t, { beforeBatch(sqlite) {
+    if (invalidate) sqlite.prepare("DELETE FROM sessions WHERE user_id='owner'").run();
+  }});
+  const request = makeRequest(tokenA);
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request) });
+  invalidate = true;
+  await assert.rejects(store.confirmConsent(request, {
+    workspaceId: "workspace", consentId: "social", confirmed: true
+  }));
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM social_draft_consents").get().n, 0);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM social_draft_audit").get().n, 0);
+});
+
+test("workspace guard failure aborts the entire D1 batch before consent is persisted", async t => {
+  const f = fixture(t, { beforeBatch(sqlite) {
+    sqlite.prepare("DELETE FROM core_workspaces WHERE id='workspace'").run();
+  }});
+  const request = makeRequest(tokenA);
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request) });
+  await assert.rejects(store.confirmConsent(request, {
+    workspaceId: "workspace", consentId: "social", confirmed: true
+  }));
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM social_draft_consents").get().n, 0);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM social_draft_audit").get().n, 0);
 });
 
 test("session change invalidates a store instance pinned to the previously admitted session", async t => {

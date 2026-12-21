@@ -40,6 +40,13 @@ export function createAutomationSessionResolver(db,{now=()=>Math.floor(Date.now(
  const lookup=createSessionLookup(db,now);
  return async request=>(await lookup(request))?.principal??null;
 }
+function hasGuardColumn(result,key){
+ return Array.isArray(result?.results)&&result.results.length===1&&
+  Object.prototype.hasOwnProperty.call(result.results[0]||{},key);
+}
+function hasGuardValue(result,key){
+ return result?.success===true&&hasGuardColumn(result,key)&&result.results[0][key]===1;
+}
 // Trusted server code only. Guard both ends of each atomic write batch with
 // the exact session row and the database clock. Never expose the session hash.
 // The callback must be a server-selected operation, not client-provided code.
@@ -59,17 +66,23 @@ export function createAutomationSessionWriteBoundary(db,{now=()=>Math.floor(Date
   const {principal,tokenHash,createdAt,checkedAt}=session;
   if(admitted&&(principal.kind!==admitted.kind||principal.subjectId!==admitted.subjectId||
     principal.sessionRef!==admitted.sessionRef||principal.expiresAt!==admitted.expiresAt))return null;
-  const guard=()=>db.prepare(`SELECT json(CASE WHEN EXISTS (
+  const guard=()=>db.prepare(`SELECT CASE WHEN EXISTS (
    SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
    WHERE s.token_hash=? AND s.user_id=? AND s.created_at=? AND s.expires_at=?
    AND unixepoch()>=? AND s.created_at<=unixepoch() AND s.expires_at>unixepoch()
-  ) THEN 'null' ELSE 'automation session changed' END)`).bind(tokenHash,principal.subjectId,createdAt,principal.expiresAt,checkedAt);
+  ) THEN 1 ELSE abs(-9223372036854775808) END AS session_guard`).bind(tokenHash,principal.subjectId,createdAt,principal.expiresAt,checkedAt);
   let used=false;
   const fenced=Object.freeze({prepare:sql=>db.prepare(sql),async batch(items){
    if(used||!Array.isArray(items)||items.length<1||items.length>12)throw Error('invalid_session_batch');
    used=true;
    const result=await db.batch([guard(),...items,guard()]);
-   if(!Array.isArray(result)||result.length!==items.length+2||!result.every(x=>x?.success===true))throw Error('session_write_unconfirmed');
+   if(!Array.isArray(result)||result.length!==items.length+2||
+      !result.every(x=>x?.success===true)||
+      !hasGuardValue(result[0],"session_guard")||
+      !hasGuardValue(result[result.length-1],"session_guard")||
+      !result.every((entry,index)=>index===0||index===result.length-1||
+        !hasGuardColumn(entry,"social_guard")||hasGuardValue(entry,"social_guard")))
+     throw Error('session_write_unconfirmed');
    return result.slice(1,-1);
   }});
   return operation(principal,fenced);

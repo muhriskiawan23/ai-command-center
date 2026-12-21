@@ -9,7 +9,7 @@ const digest = async value => {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
 };
 const guard = (db, condition, ...values) =>
-  db.prepare("SELECT json(CASE WHEN (" + condition + ") THEN 'null' ELSE 'social draft conflict' END)").bind(...values);
+  db.prepare("SELECT CASE WHEN (" + condition + ") THEN 1 ELSE abs(-9223372036854775808) END AS social_guard").bind(...values);
 
 function validateDraft(value) {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
