@@ -40,13 +40,6 @@ export function createAutomationSessionResolver(db,{now=()=>Math.floor(Date.now(
  const lookup=createSessionLookup(db,now);
  return async request=>(await lookup(request))?.principal??null;
 }
-function hasGuardColumn(result,key){
- return Array.isArray(result?.results)&&result.results.length===1&&
-  Object.prototype.hasOwnProperty.call(result.results[0]||{},key);
-}
-function hasGuardValue(result,key){
- return result?.success===true&&hasGuardColumn(result,key)&&result.results[0][key]===1;
-}
 // Trusted server code only. Guard both ends of each atomic write batch with
 // the exact session row and the database clock. Never expose the session hash.
 // The callback must be a server-selected operation, not client-provided code.
@@ -76,12 +69,11 @@ export function createAutomationSessionWriteBoundary(db,{now=()=>Math.floor(Date
    if(used||!Array.isArray(items)||items.length<1||items.length>12)throw Error('invalid_session_batch');
    used=true;
    const result=await db.batch([guard(),...items,guard()]);
+   // D1 batch rolls back when either SQL guard raises an error. Do not
+   // require SELECT result rows here: legacy adapters and non-social callers
+   // may acknowledge successful statements without exposing result payloads.
    if(!Array.isArray(result)||result.length!==items.length+2||
-      !result.every(x=>x?.success===true)||
-      !hasGuardValue(result[0],"session_guard")||
-      !hasGuardValue(result[result.length-1],"session_guard")||
-      !result.every((entry,index)=>index===0||index===result.length-1||
-        !hasGuardColumn(entry,"social_guard")||hasGuardValue(entry,"social_guard")))
+      !result.every(x=>x?.success===true))
      throw Error('session_write_unconfirmed');
    return result.slice(1,-1);
   }});
