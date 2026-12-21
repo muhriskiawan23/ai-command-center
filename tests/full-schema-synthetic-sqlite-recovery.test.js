@@ -15,7 +15,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
   const out=await runFullSchemaSyntheticSqliteRestoreDrill();
   assert.equal(out.passed,true);
   assert.equal(out.temporaryFilesDeleted,true);
-  assert.equal(out.migrationCount,18);
+  assert.equal(out.migrationCount,19);
   assert.ok(out.tableCount>=15);
   assert.ok(out.indexCount>=15);
   assert.ok(out.triggerCount>=4);
@@ -36,7 +36,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
 test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequence and real image DB triggers',()=>{
   assert.deepEqual(REVIEWED_MIGRATIONS.map(x=>x.split('_')[0]),
     ['0001','0002','0003','0004','0005','0006','0007','0008',
-      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040']);
+      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040','0041']);
   const db=createFullSchemaSyntheticFixture();
   try{
     const first=fingerprintFullSyntheticSchema(db);
