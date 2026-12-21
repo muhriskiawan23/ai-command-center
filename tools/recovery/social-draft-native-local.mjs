@@ -61,7 +61,7 @@ try {
     read("migrations/0001_auth_and_chat.sql"),
     read("evaluation/core-workspace-schema.sql"),
     read("evaluation/social-draft-schema.sql")
-  ].join("\\n"));
+  ].join("\n"));
   const schemaResults = await db.batch(schemaStatements.map(sql => db.prepare(sql)));
   assert.ok(schemaResults.every(result => result.success === true));
 
