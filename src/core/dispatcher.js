@@ -114,10 +114,12 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
             observed.actualCostMicroUsd > admission.maxCostMicroUsd)
           throw new Error("authoritative_outcome_unavailable_or_over_budget");
         const settlement = await ports.settleBudget({principal,workspaceId:request.workspaceId,task,step,approval,reservation,observed,operationKey});
+        // A positive acknowledgement can still be malformed or cross-bound to the
+        // wrong receipt. Preserve that the debit may have committed for reconciliation.
+        settled = settlement?.settled === true;
         if (!settlement || settlement.settled !== true || !ref(settlement.settlementRef) ||
             settlement.receiptRef !== observed.receiptRef)
           throw new Error("budget_settlement_unconfirmed");
-        settled = true;
         const finished = await ports.finishTask({principal,workspaceId:request.workspaceId,task,step,approval,observed,settlement,operationKey});
         if (!finished || finished.finished !== true || finished.receiptRef !== observed.receiptRef ||
             finished.settlementRef !== settlement.settlementRef)
