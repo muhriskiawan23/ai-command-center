@@ -2117,7 +2117,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     if (request.method === "POST" && url.pathname === "/api/chat") {
       if (!/^\s*application\/json(?:\s*;|\s*$)/i.test(request.headers.get("Content-Type") || "")) return json({ error: "Content-Type harus application/json." }, 415);
       const visionRequest = request.headers.get("X-BOR-Vision") === "1";
-      const requestLimit = visionRequest ? VISION_MAX_REQUEST_BYTES : MAX_REQUEST_BYTES;
+      const attachmentRequest = request.headers.get("X-BOR-Attachments") === "1";
+      const requestLimit = visionRequest || attachmentRequest ? VISION_MAX_REQUEST_BYTES : MAX_REQUEST_BYTES;
       const contentLength = Number(request.headers.get("Content-Length") || 0);
       if (Number.isFinite(contentLength) && contentLength > requestLimit) return json({ error: "Ukuran request terlalu besar." }, 413);
       let bodyResult;
@@ -2144,6 +2145,29 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (imageVision && env.BOR_VISION_ENABLED !== "true") return json({ error: "Analisis foto belum diaktifkan pada layanan ini." }, 503);
       const wordDocument = body?.wordDocument;
       if (wordDocument !== undefined && (!wordDocument || typeof wordDocument !== "object" || typeof wordDocument.name !== "string" || typeof wordDocument.content !== "string" || !wordDocument.content.trim() || wordDocument.content.length > WORD_CONTEXT_MAX_CHARS)) return json({ error: "Konteks Word tidak valid atau terlalu besar. Unggah ulang file." }, 400);
+      const attachments = body?.attachments === undefined ? [] : body.attachments;
+      if (!Array.isArray(attachments) || attachments.length > 20 || attachments.some(item => !item || typeof item !== "object" || Array.isArray(item))) return json({ error: "Maksimal 20 lampiran per pesan." }, 400);
+      const attachmentBundle = { documents: [], spreadsheets: [], presentations: [], wordDocuments: [], imageOcrs: [], imageVisions: [] };
+      for (const item of attachments) {
+        const valid = item.kind === "pdf" && item.document && typeof item.document.name === "string" && typeof item.document.content === "string" && item.document.content.trim() && item.document.content.length <= PDF_CONTEXT_MAX_CHARS
+          || item.kind === "spreadsheet" && item.spreadsheet && typeof item.spreadsheet.name === "string" && typeof item.spreadsheet.content === "string" && item.spreadsheet.content.trim() && item.spreadsheet.content.length <= SPREADSHEET_CONTEXT_MAX_CHARS
+          || item.kind === "presentation" && item.presentation && typeof item.presentation.name === "string" && typeof item.presentation.content === "string" && item.presentation.content.trim() && item.presentation.content.length <= PRESENTATION_CONTEXT_MAX_CHARS
+          || item.kind === "word-document" && item.wordDocument && typeof item.wordDocument.name === "string" && typeof item.wordDocument.content === "string" && item.wordDocument.content.trim() && item.wordDocument.content.length <= WORD_CONTEXT_MAX_CHARS
+          || item.kind === "image-ocr" && item.imageOcr && typeof item.imageOcr.name === "string" && /\\.(jpg|jpeg|png|webp)$/i.test(item.imageOcr.name) && typeof item.imageOcr.content === "string" && item.imageOcr.content.trim() && item.imageOcr.content.length <= IMAGE_OCR_CONTEXT_MAX_CHARS
+          || item.kind === "image-vision" && validateImageVision(item.imageVision);
+        if (!valid) return json({ error: "Salah satu lampiran tidak valid atau terlalu besar." }, 400);
+        if (item.kind === "pdf") attachmentBundle.documents.push(item.document);
+        else if (item.kind === "spreadsheet") attachmentBundle.spreadsheets.push(item.spreadsheet);
+        else if (item.kind === "presentation") attachmentBundle.presentations.push(item.presentation);
+        else if (item.kind === "word-document") attachmentBundle.wordDocuments.push(item.wordDocument);
+        else if (item.kind === "image-ocr") attachmentBundle.imageOcrs.push(item.imageOcr);
+        else if (item.kind === "image-vision") attachmentBundle.imageVisions.push(validateImageVision(item.imageVision));
+        else return json({ error: "Jenis lampiran tidak didukung." }, 400);
+      }
+      const legacyAttachmentCount = [document, spreadsheet, presentation, wordDocument, imageOcr, imageVision].filter(Boolean).length;
+      if (attachments.length + legacyAttachmentCount > 20) return json({ error: "Maksimal 20 lampiran per pesan." }, 400);
+      const imageVisions = [...(imageVision ? [imageVision] : []), ...attachmentBundle.imageVisions];
+      if (visionRequest !== (imageVisions.length > 0) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
       if (body?.agent !== undefined && (typeof body.agent !== "string" || !Object.prototype.hasOwnProperty.call(AGENTS, body.agent))) return json({ error: "Agent tidak dikenal." }, 400);
       const agentId = body?.agent || "coordinator";
       if (!message) return json({ error: "Pesan tidak boleh kosong." }, 400);
