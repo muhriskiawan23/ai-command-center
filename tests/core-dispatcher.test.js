@@ -28,7 +28,7 @@ test("dispatcher executes one admitted step in strict reserve-claim-observe-sett
  const f=fixture(),result=await f.dispatcher.dispatch(request);
  assert.equal(result.status,"completed");
  assert.equal(f.calls.filter(x=>x==="dispatchOnce").length,1);
- assert.deepEqual(f.calls.slice(-7),["persistDispatchIntent","claimDispatch","dispatchOnce","observeOutcome","settleBudget","finishTask"]);
+ assert.deepEqual(f.calls.slice(-6),["persistDispatchIntent","claimDispatch","dispatchOnce","observeOutcome","settleBudget","finishTask"]);
 });
 test("authentication and workspace scope fail closed before budget reservation",async()=>{
  const unauth=fixture({authenticate:async()=>null});
@@ -50,7 +50,7 @@ test("duplicate claim does not invoke provider and releases unused reservation",
  const f=fixture({claimDispatch:async()=>({claimed:false})});
  assert.equal((await f.dispatcher.dispatch(request)).reason,"dispatch_already_claimed");
  assert.equal(f.calls.includes("dispatchOnce"),false);
- assert.equal(f.calls.includes("releaseReservation"),false);
+ assert.equal(f.calls.includes("releaseReservation"),true);
 });
 test("ambiguous post-claim failure is marked uncertain and never retried",async()=>{
  const f=fixture({dispatchOnce:async()=>{throw Error("network lost");}});
