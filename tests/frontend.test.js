@@ -206,3 +206,22 @@ test("unified navigation keeps unfinished modules disabled and existing actions 
   assert.match(page,/id="openPlugins"/);
   assert.match(page,/id="modelPicker"/);
 });
+
+
+test("image intents cannot silently consume a multi-attachment chat batch", () => {
+  assert.match(appJs, /mode==="generate"&&selectedAttachments\.length>0/);
+  assert.match(appJs, /mode==="edit"&&selectedAttachments\.length>0/);
+  assert.match(appJs, /Edit hanya mendukung satu foto sumber/);
+});
+
+test("large attachment request admission checks session and rate limit before body read", () => {
+  assert.ok(appJs.indexOf("preflightUser = await getSession(request, env)") < appJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
+  assert.ok(appJs.indexOf("await env.CHAT_LIMITER.limit({ key: clientKey })") < appJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
+  assert.match(appJs, /if \(!env\.CHAT_LIMITER\?\.limit\) return json\(\{ error: "Pembatasan permintaan belum tersedia untuk unggahan besar\." \}, 503\)/);
+});
+
+test("spreadsheet batch metadata preserves the legacy single-source field", () => {
+  assert.match(appJs, /if \(allSpreadsheets\.length\)/);
+  assert.match(appJs, /result\.spreadsheet = spreadsheetMetadata\[0\]/);
+  assert.match(appJs, /result\.spreadsheets = spreadsheetMetadata/);
+});
