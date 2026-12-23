@@ -62,6 +62,20 @@ test("one chat turn analyzes multiple attached photos together",async()=>{
  }finally{await app.close()}
 });
 
+test("chat API accepts exactly twenty document attachments in one turn",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Bandingkan seluruh dokumen.",agent:"coordinator",language:"id",attachments:Array.from({length:20},(_,index)=>({kind:"pdf",document:{name:"file-"+index+".pdf",content:"Dokumen "+index+" berisi data ringkas."}}))})
+   });
+   if(response.status!==200)throw Error("Twenty-file chat failed: "+await response.text());
+   const body=await response.json();
+   assert.equal(typeof body.response,"string");
+ }finally{await app.close()}
+});
+
 test("chat API rejects attachment batches larger than twenty",async()=>{
  const app=await startHarness();
  try{
