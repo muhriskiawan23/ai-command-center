@@ -152,7 +152,7 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.ok(r.writers.length>0);
   assert.ok(r.schema.length>0);
   assert.deepEqual(r.migrationSourceSummary,{
-    'root-migrations-source-only':18,
+    'root-migrations-source-only':19,
     'separate-commercial-candidate':1,
     'isolated-candidate':93
   });
