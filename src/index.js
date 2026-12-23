@@ -2171,6 +2171,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const allPresentations = [...(presentation ? [presentation] : []), ...attachmentBundle.presentations];
       const allWordDocuments = [...(wordDocument ? [wordDocument] : []), ...attachmentBundle.wordDocuments];
       const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
+      const attachmentTextChars = [...allDocuments, ...allSpreadsheets, ...allPresentations, ...allWordDocuments, ...allImageOcrs].reduce((total, item) => total + item.content.length, 0);
+      if (attachmentTextChars > 160_000) return json({ error: "Gabungan teks lampiran terlalu besar. Kurangi jumlah atau ukuran dokumen." }, 413);
       const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
       if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest && !hasAttachments) || (attachments.length > 0 && !attachmentRequest) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
       if (body?.agent !== undefined && (typeof body.agent !== "string" || !Object.prototype.hasOwnProperty.call(AGENTS, body.agent))) return json({ error: "Agent tidak dikenal." }, 400);
