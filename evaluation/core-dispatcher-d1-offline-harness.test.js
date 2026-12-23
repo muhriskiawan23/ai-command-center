@@ -20,7 +20,11 @@ test("server-derived operation key is stable across client correlation IDs",()=>
  assert.notEqual(first.operationKey,"client-request-1");
  assert.equal(first.operationKey,retry.operationKey);
  assert.notEqual(first.requestId,retry.requestId);
- assert.match(first.operationKey,/^op_[a-f0-9]{64}$/);
+ assert.match(first.operationKey,/^op_v1_[a-f0-9]{64}$/);
+ const afterReservation={...b,reservationRef:"reservation-created-after-key",reservedMicroUsd:400};
+ const after=createTrustedOperationRequest({requestId:"client-request-after-reservation",binding:afterReservation,serverSecret});
+ assert.equal(first.operationKey,after.operationKey);
+ assert.notEqual(first.bindingDigest,after.bindingDigest);
 });
 test("canonical operation digest is independent of object property order",()=>{
  const b=binding(),reordered=Object.fromEntries(Object.entries(b).reverse());
