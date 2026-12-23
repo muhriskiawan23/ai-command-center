@@ -18,7 +18,7 @@ const changes=r=>Number(r?.meta?.changes??0);
 const ok=rs=>{assert.ok(Array.isArray(rs));for(const r of rs)assert.equal(r?.success,true,"D1 batch statement failed");return rs};
 const schema=[
 "CREATE TABLE eval_task_journals(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 512),plan_json TEXT NOT NULL,plan_digest TEXT NOT NULL CHECK(length(plan_digest)=64),status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed','cancelled','uncertain')),stop_requested INTEGER NOT NULL DEFAULT 0 CHECK(stop_requested IN (0,1)),updated_at INTEGER NOT NULL,PRIMARY KEY(owner_id,workspace_id,task_id))",
-"CREATE TABLE eval_task_events(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,revision INTEGER NOT NULL,event_id TEXT NOT NULL,event_type TEXT NOT NULL,payload_json TEXT NOT NULL,event_digest TEXT NOT NULL CHECK(length(event_digest)=64),created_at INTEGER NOT NULL,PRIMARY KEY(owner_id,workspace_id,task_id,revision),UNIQUE(owner_id,workspace_id,task_id,event_id),FOREIGN KEY(owner_id,workspace_id,task_id) REFERENCES eval_task_journals(owner_id,workspace_id,task_id))",
+"CREATE TABLE eval_task_events(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,revision INTEGER NOT NULL,event_id TEXT NOT NULL,event_type TEXT NOT NULL,next_status TEXT NOT NULL,payload_json TEXT NOT NULL,event_digest TEXT NOT NULL CHECK(length(event_digest)=64),created_at INTEGER NOT NULL,PRIMARY KEY(owner_id,workspace_id,task_id,revision),UNIQUE(owner_id,workspace_id,task_id,event_id),FOREIGN KEY(owner_id,workspace_id,task_id) REFERENCES eval_task_journals(owner_id,workspace_id,task_id))",
 "CREATE TRIGGER eval_task_events_no_update BEFORE UPDATE ON eval_task_events BEGIN SELECT RAISE(ABORT,'append_only'); END",
 "CREATE TRIGGER eval_task_events_no_delete BEFORE DELETE ON eval_task_events BEGIN SELECT RAISE(ABORT,'append_only'); END",
 "CREATE TABLE eval_budget_accounts(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,available_micro_usd INTEGER NOT NULL CHECK(available_micro_usd>=0),held_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK(held_micro_usd>=0),spent_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK(spent_micro_usd>=0),PRIMARY KEY(owner_id,workspace_id))",
@@ -37,12 +37,12 @@ class D1TaskJournal{
   const eventPayload=canonical({planDigest}),eventDigest=sha(canonical({ownerId,workspaceId,taskId,revision:0,eventId,eventType:"task.created",payload:{planDigest}}));
   const batch=ok(await this.db.batch([
    this.db.prepare("INSERT INTO eval_task_journals(owner_id,workspace_id,task_id,revision,plan_json,plan_digest,status,stop_requested,updated_at) VALUES(?,?,?,0,?,?,'pending',0,?) ON CONFLICT(owner_id,workspace_id,task_id) DO NOTHING").bind(ownerId,workspaceId,taskId,planJson,planDigest,now),
-   this.db.prepare("INSERT INTO eval_task_events(owner_id,workspace_id,task_id,revision,event_id,event_type,payload_json,event_digest,created_at) SELECT owner_id,workspace_id,task_id,0,?,'task.created',?,?,? FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=0 AND plan_digest=? ON CONFLICT(owner_id,workspace_id,task_id,revision) DO NOTHING").bind(eventId,eventPayload,eventDigest,now,ownerId,workspaceId,taskId,planDigest)
+   this.db.prepare("INSERT INTO eval_task_events(owner_id,workspace_id,task_id,revision,event_id,event_type,next_status,payload_json,event_digest,created_at) SELECT owner_id,workspace_id,task_id,0,?,'task.created','pending',?,?,? FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=0 AND plan_digest=? ON CONFLICT(owner_id,workspace_id,task_id,revision) DO NOTHING").bind(eventId,eventPayload,eventDigest,now,ownerId,workspaceId,taskId,planDigest)
   ]));
   const head=await this.read(ownerId,workspaceId,taskId);
   if(!head||sha(canonical(head.plan))!==planDigest)return {created:false,reason:"task_conflict"};
   const initial=head.events[0];
-  if(head.revision!==0||initial?.event_id!==eventId||initial?.event_digest!==eventDigest)return {created:false,reason:"task_creation_conflict"};
+  if(head.revision!==0||initial?.event_type!=="task.created")return {created:false,reason:"task_creation_conflict"};
   return {created:true,replayed:changes(batch[0])===0,revision:head.revision};
  }
  async append({ownerId,workspaceId,taskId,expectedRevision,eventId,eventType,payload,nextStatus,now=2}){
@@ -51,7 +51,7 @@ class D1TaskJournal{
   if(!["pending","running","succeeded","failed","cancelled","uncertain"].includes(nextStatus))throw Error("invalid_task_status");
   const payloadJson=safeJson(payload),eventDigest=sha(canonical({ownerId,workspaceId,taskId,revision:expectedRevision+1,eventId,eventType,payload}));
   const results=ok(await this.db.batch([
-   this.db.prepare("INSERT INTO eval_task_events(owner_id,workspace_id,task_id,revision,event_id,event_type,payload_json,event_digest,created_at) SELECT owner_id,workspace_id,task_id,?,?,?,?,?,? FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=? ON CONFLICT(owner_id,workspace_id,task_id,revision) DO NOTHING").bind(expectedRevision+1,eventId,eventType,payloadJson,eventDigest,now,ownerId,workspaceId,taskId,expectedRevision),
+   this.db.prepare("INSERT INTO eval_task_events(owner_id,workspace_id,task_id,revision,event_id,event_type,next_status,payload_json,event_digest,created_at) SELECT owner_id,workspace_id,task_id,?,?,?,?,?,?,? FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=? ON CONFLICT(owner_id,workspace_id,task_id,revision) DO NOTHING").bind(expectedRevision+1,eventId,eventType,nextStatus,payloadJson,eventDigest,now,ownerId,workspaceId,taskId,expectedRevision),
    this.db.prepare("UPDATE eval_task_journals SET revision=?,status=?,stop_requested=CASE WHEN ?='task.stop_requested' THEN 1 ELSE stop_requested END,updated_at=? WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=? AND EXISTS(SELECT 1 FROM eval_task_events e WHERE e.owner_id=eval_task_journals.owner_id AND e.workspace_id=eval_task_journals.workspace_id AND e.task_id=eval_task_journals.task_id AND e.revision=? AND e.event_id=? AND e.event_digest=?) AND ((status='pending' AND ? IN ('running','cancelled')) OR (status='running' AND ? IN ('running','succeeded','failed','cancelled','uncertain')))") .bind(expectedRevision+1,nextStatus,eventType,now,ownerId,workspaceId,taskId,expectedRevision,expectedRevision+1,eventId,eventDigest,nextStatus,nextStatus)
   ]));
   const head=await this.db.prepare("SELECT revision,status FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=?").bind(ownerId,workspaceId,taskId).first();
@@ -64,8 +64,8 @@ class D1TaskJournal{
   if(!h)return null;
   const q=await this.db.prepare("SELECT * FROM eval_task_events WHERE owner_id=? AND workspace_id=? AND task_id=? ORDER BY revision").bind(ownerId,workspaceId,taskId).all(),events=q.results??[];
   if(events.length!==h.revision+1)throw Error("journal_event_gap");
-  for(let i=0;i<events.length;i++){const e=events[i];if(e.revision!==i)throw Error("journal_revision_gap");const payload=JSON.parse(e.payload_json);if(sha(canonical({ownerId,workspaceId,taskId,revision:e.revision,eventId:e.event_id,eventType:e.event_type,payload}))!==e.event_digest)throw Error("journal_event_digest_mismatch")}
-  if(sha(h.plan_json)!==h.plan_digest)throw Error("journal_plan_digest_mismatch");
+  for(let i=0;i<events.length;i++){const e=events[i];if(e.revision!==i)throw Error("journal_revision_gap");const payload=JSON.parse(e.payload_json);if(sha(canonical({ownerId,workspaceId,taskId,revision:e.revision,eventId:e.event_id,eventType:e.event_type,payload,...(e.revision===0?{}:{nextStatus:e.next_status})}))!==e.event_digest)throw Error("journal_event_digest_mismatch")}
+  if(sha(h.plan_json)!==h.plan_digest)throw Error("journal_plan_digest_mismatch");if(events.at(-1)?.next_status!==h.status)throw Error("journal_head_event_status_mismatch");
   return {ownerId,workspaceId,taskId,revision:h.revision,status:h.status,stopRequested:!!h.stop_requested,plan:JSON.parse(h.plan_json),events};
  }
 }
@@ -131,7 +131,7 @@ class D1BudgetLedger{
    this.db.prepare("UPDATE eval_budget_events SET applied=1 WHERE operation_key=? AND event_type='settle' AND applied=0").bind(operationKey)
   ]));
   const row=await this.db.prepare("SELECT * FROM eval_budget_settlements WHERE operation_key=?").bind(operationKey).first();
-  if(row&&row.receipt_ref===receiptRef&&row.actual_cost_micro_usd===actualCost&&row.pricing_version===pricingVersion)return {settled:true,settlementRef:row.settlement_ref};
+  if(row&&row.settlement_ref===settlementRef&&row.receipt_ref===receiptRef&&row.actual_cost_micro_usd===actualCost&&row.pricing_version===pricingVersion)return {settled:true,settlementRef:row.settlement_ref};
   return {settled:false,reason:"receipt_or_settlement_binding_conflict"};
  }
  async account(owner,workspace){return this.db.prepare("SELECT * FROM eval_budget_accounts WHERE owner_id=? AND workspace_id=?").bind(owner,workspace).first()}
