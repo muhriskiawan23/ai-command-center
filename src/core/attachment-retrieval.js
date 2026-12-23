@@ -28,7 +28,7 @@ function splitChunks(text, maxChars) {
 
 function scoreChunk(chunk, queryTerms) {
   if (!queryTerms.length) return 0;
-  const text = chunk.toLocaleLowerCase();
+  const text = String(chunk?.text || "").toLocaleLowerCase();
   let score = 0;
   for (const term of queryTerms) {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
