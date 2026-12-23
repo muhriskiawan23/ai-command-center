@@ -110,7 +110,8 @@ test('preserves all 62 active v757 bindings without leaking legacy wrangler.json
   assert.equal(built.config.workers_dev, true);
   assert.equal(built.config.preview_urls, false);
   assert.equal(built.config.keep_vars, true);
-  assert.equal(Object.keys(built.config.vars).length, 38);
+  assert.equal(Object.keys(built.config.vars).length, 39);
+  assert.equal(built.config.vars.BOR_REQUIRE_USAGE_BINDINGS, 'true');
   assert.deepEqual(built.config.secrets.required, [...V757_SECRETS].sort());
   assert.deepEqual(built.config.r2_buckets, [{ binding: 'IMAGE_FILES', bucket_name: 'bor-ai-images' }]);
   assert.deepEqual(built.config.queues, { producers: [{ binding: 'IMAGE_QUEUE', queue: 'bor-ai-image-jobs' }] });
@@ -294,4 +295,11 @@ test('production workflow installs locked dependencies before tests and candidat
   const validate = WORKFLOW.indexOf('      - name: Test and validate Worker');
   const bundle = WORKFLOW.indexOf('      - name: Select reviewed image deployment configuration');
   assert.ok(install >= 0 && install < validate && validate < bundle);
+});
+
+
+test("routine production snapshot explicitly requires quota and rate-limit bindings", () => {
+  const snapshot = make62BindingSnapshot();
+  const built = buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true });
+  assert.equal(built.config.vars.BOR_REQUIRE_USAGE_BINDINGS, "true");
 });

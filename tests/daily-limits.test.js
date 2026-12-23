@@ -402,3 +402,37 @@ test("Free file quota remains usable after standard chat ceiling; Guest file adm
   assert.equal((await file(cookie)).status,200);assert.equal(usage()["user:sub-alice"],1);assert.equal(usage()["feature:files:user:sub-alice"],1);
   assert.equal((await file(cookie)).status,429);assert.equal((await file()).status,200);assert.equal(usage().guest,1);
 });
+
+
+test("production daily quota fails closed without D1; local fixtures retain intentional no-DB behavior", async () => {
+  const request = new Request("https://example.test/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.8" },
+    body: JSON.stringify({ message: "Synthetic quota guard test" })
+  });
+  const local = await enforceDailyLimits({}, request, null, 1);
+  assert.equal(local.ok, true);
+
+  const missing = await enforceDailyLimits({ BOR_REQUIRE_USAGE_BINDINGS: "true" }, request, null, 1);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.response.status, 503);
+
+  const unavailable = await enforceDailyLimits({
+    BOR_REQUIRE_USAGE_BINDINGS: "true",
+    DB: { prepare() { throw new Error("synthetic database unavailable"); } }
+  }, request, null, 1);
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.response.status, 503);
+});
+
+test("production chat refuses inference when mandatory CHAT_LIMITER binding is absent", async t => {
+  const app = await startHarness({ chatLimit: 0, extraEnv: { BOR_REQUIRE_USAGE_BINDINGS: "true" } });
+  t.after(() => app.close());
+  const response = await fetch(app.url + "/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-BOR-Attachments": "1", Origin: app.url, "CF-Connecting-IP": "203.0.113.9" },
+    body: JSON.stringify({ message: "Synthetic fail-closed test" })
+  });
+  assert.equal(response.status, 503);
+  assert.equal(app.aiCalls.length, 0);
+});

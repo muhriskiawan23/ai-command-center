@@ -20,7 +20,7 @@ requireCheck(cfg.vpc_services?.length === 1 && cfg.vpc_services[0].binding === "
 async function cli(args, input = "") {
   await new Promise((resolve, reject) => {
     let output = "";
-    const child = spawn("npx", ["--yes", "wrangler@4", ...args], {
+    const child = spawn("npx", ["--yes", "wrangler@4.172.1", ...args], {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, WRANGLER_SEND_METRICS: "false" }
     });

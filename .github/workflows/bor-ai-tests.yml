@@ -35,6 +35,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      - name: Vendor integrity-verified browser runtime assets
+        run: npm run build:pdfjs
+
       - name: Run automated tests
         run: npm test
 
@@ -50,7 +53,7 @@ jobs:
         run: node --test --test-name-pattern='Wrangler bundles generated active 62-binding config' tests/production-active-config-preservation.test.js
 
       - name: Build isolated DANA sandbox preview (no deployment)
-        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.dana-sandbox.jsonc
+        run: npx --yes wrangler@4.172.1 deploy --dry-run --config wrangler.dana-sandbox.jsonc
 
   synthetic_chat_recovery:
     name: Synthetic journal rollback and replay (offline, no Cloudflare)
@@ -96,7 +99,7 @@ jobs:
           node --check src/chat-journal-staging-d1-recovery-drill.js
           node scripts/prepare-chat-journal-d1-recovery-staging.mjs 45125376134 8c5f0ad6-b892-48c7-b4c3-5c6e2a890ef0
       - name: Dry-run bundle only (never deploy)
-        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.chat-journal-d1-recovery.generated.jsonc
+        run: npx --yes wrangler@4.172.1 deploy --dry-run --config wrangler.chat-journal-d1-recovery.generated.jsonc
 
       - name: Exercise local Workerd Durable Object plus D1 (NO remote Cloudflare, NO credentials)
         shell: bash
@@ -108,7 +111,7 @@ jobs:
           set -euo pipefail
           node --check tests/fixtures/chat-journal-staging-d1-local-worker.js
           node --check tests/fixtures/probe-chat-journal-d1-local.mjs
-          npx --yes wrangler@4 dev --local --ip 127.0.0.1 --port 8799 --config tests/fixtures/wrangler.chat-journal-d1-recovery-local.jsonc > /tmp/bor-local-journal-workerd.log 2>&1 &
+          npx --yes wrangler@4.172.1 dev --local --ip 127.0.0.1 --port 8799 --config tests/fixtures/wrangler.chat-journal-d1-recovery-local.jsonc > /tmp/bor-local-journal-workerd.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           if ! node tests/fixtures/probe-chat-journal-d1-local.mjs; then

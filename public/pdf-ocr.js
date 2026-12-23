@@ -2,6 +2,7 @@ const MAX_OCR_PAGES = 10;
 const MAX_RENDER_DIMENSION = 1800;
 const MAX_OCR_TEXT_CHARS = 30000;
 const PDF_READ_IDLE_TIMEOUT_MS = 120000;
+const PDFJS_ASSET_BASE = "/vendor/pdfjs/6.5.438";
 
 let sharedOcrWorkerPromise=null;
 let sharedOcrWorker=null;
@@ -50,7 +51,13 @@ async function openPdf(file,pdfjs,signal,onProgress){
   onProgress({status:"loading",page:0,total:0});
   const buffer=await file.arrayBuffer();
   throwIfAborted(signal);
-  const task=pdfjs.getDocument({data:new Uint8Array(buffer)});
+  const task=pdfjs.getDocument({
+    data:new Uint8Array(buffer),
+    isEvalSupported:false,
+    cMapUrl:PDFJS_ASSET_BASE+"/cmaps/",
+    cMapPacked:true,
+    standardFontDataUrl:PDFJS_ASSET_BASE+"/standard_fonts/"
+  });
   let aborting=false;
   const abort=()=>{
     aborting=true;

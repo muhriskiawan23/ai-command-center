@@ -39,10 +39,55 @@ test("skrip CDN statis di index.html memakai SRI + crossorigin", async () => {
   const app = await startHarness();
   const html = await (await fetch(app.url + "/")).text();
   const cdn = [...html.matchAll(/<script\b[^>]*src="https:\/\/cdn\.[^"]+"[^>]*>/gi)].map(m => m[0]);
-  assert.ok(cdn.length >= 2);
+  assert.ok(cdn.length >= 1);
   for (const tag of cdn) {
     assert.match(tag, /integrity="sha384-[A-Za-z0-9+/=]+"/, tag);
     assert.match(tag, /crossorigin="anonymous"/, tag);
   }
   await app.close();
+});
+
+
+test("security headers are applied to public static HTML routes", async () => {
+  const app = await startHarness();
+  try {
+    for (const path of ["/", "/index.html", "/paket.html"]) {
+      const response = await fetch(app.url + path);
+      assert.ok(response.ok, path + " should be served");
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff", path);
+      assert.equal(response.headers.get("x-frame-options"), "DENY", path);
+      assert.equal(response.headers.get("referrer-policy"), "strict-origin-when-cross-origin", path);
+      assert.ok(response.headers.get("content-security-policy"), path + " must have CSP");
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("PDF.js is self-hosted from the pinned patched release, not a vulnerable CDN URL", async () => {
+  const app = await startHarness();
+  try {
+    const html = await (await fetch(app.url + "/")).text();
+    assert.match(html, /src="\/pdfjs-loader\.js"/);
+    assert.doesNotMatch(html, /pdfjs-dist@3\.11\.174/);
+    const loader = await (await fetch(app.url + "/pdfjs-loader.js")).text();
+    assert.match(loader, /6\.5\.438/);
+    assert.match(loader, /6\.5\.438/);
+  } finally {
+    await app.close();
+  }
+});
+
+
+test("document parsers load only integrity-verified self-hosted JSZip and SheetJS", async () => {
+  const app = await startHarness();
+  try {
+    const source = await (await fetch(app.url + "/app.js")).text();
+    assert.match(source, /\/vendor\/jszip\/3\.10\.1\/jszip\.min\.js/);
+    assert.match(source, /\/vendor\/sheetjs\/0\.20\.3\/xlsx\.full\.min\.js/);
+    assert.doesNotMatch(source, /cdn\.jsdelivr\.net\/npm\/jszip/);
+    assert.doesNotMatch(source, /cdn\.sheetjs\.com\/xlsx-/);
+  } finally {
+    await app.close();
+  }
 });

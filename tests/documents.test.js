@@ -428,3 +428,28 @@ test("OCR worker is not started for searchable PDFs after adding progress watchd
   assert.equal(result.ocr,false);
   assert.equal(workerStarted,false);
 });
+
+
+test("browser PDF.js always disables eval and uses pinned local font resources", async () => {
+  const calls=[];
+  const pdfjs={getDocument:options=>{
+    calls.push(options);
+    return {promise:Promise.resolve({
+      numPages:1,
+      getPage:async()=>({
+        getTextContent:async()=>({items:[{str:"PDF safe fixture"}]}),
+        cleanup(){}
+      }),
+      destroy:async()=>{}
+    })};
+  }};
+  const result=await extractPdfLocally(
+    {name:"safe.pdf",arrayBuffer:async()=>new ArrayBuffer(8)},
+    {pdfjs}
+  );
+  assert.equal(result.ocr,false);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].isEvalSupported,false);
+  assert.equal(calls[0].cMapUrl,"/vendor/pdfjs/6.5.438/cmaps/");
+  assert.equal(calls[0].standardFontDataUrl,"/vendor/pdfjs/6.5.438/standard_fonts/");
+});

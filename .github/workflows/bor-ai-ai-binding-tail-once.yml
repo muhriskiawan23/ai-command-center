@@ -35,7 +35,7 @@ jobs:
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           TAIL_OUT="$RUNNER_TEMP/bor-ai-binding-tail.jsonl"
           TAIL_STDERR="$RUNNER_TEMP/bor-ai-binding-tail-stderr.log"
-          npx --yes wrangler@4 tail ai-command-center --format json > "$TAIL_OUT" 2> "$TAIL_STDERR" &
+          npx --yes wrangler@4.172.1 tail ai-command-center --format json > "$TAIL_OUT" 2> "$TAIL_STDERR" &
           TAIL_PID=$!
           trap 'kill "$TAIL_PID" 2>/dev/null || true' EXIT
           sleep 10
