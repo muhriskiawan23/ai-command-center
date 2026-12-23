@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cleanupProbe } from '../tools/egress-proxy/runtime/cleanup-probe.mjs';
+import { APPROVED_SANDBOX_EGRESS_VPC, isApprovedSandboxServiceId, matchesApprovedSandboxService } from '../tools/egress-proxy/runtime/sandbox-vpc-guard.mjs';
 const env = { GITHUB_REF:'refs/heads/main', GITHUB_RUN_ID:'123', GITHUB_RUN_ATTEMPT:'2', CLOUDFLARE_ACCOUNT_ID:'test', CLOUDFLARE_API_TOKEN:'synthetic-secret' };
 test('cleanup only removes the fixed run-specific Worker', async () => {
   const calls = [];
@@ -26,7 +27,8 @@ test('sandbox proof rejects missing and production VPC bindings before network a
   const root = fileURLToPath(new URL('../', import.meta.url));
   for (const [service, error] of [
     ['', /sandbox_vpc_service_required/],
-    ['01A1CEFA-5D93-7DA2-BFCE-91AAE9FE11F1', /production_vpc_service_forbidden/],
+    ['01A1CEFA-5D93-7DA2-BFCE-91AAE9FE11F1', /unapproved_sandbox_vpc_service/],
+    ['01a27190-4b1b-7a73-848d-ce3f0aec4f60', /unapproved_sandbox_vpc_service/],
   ]) {
     const result = spawnSync(process.execPath, [script], {
       cwd: root, encoding: 'utf8',
@@ -37,4 +39,28 @@ test('sandbox proof rejects missing and production VPC bindings before network a
     assert.match(result.stderr, error);
     assert.equal(result.stdout, '');
   }
+});
+
+
+test('Sandbox VPC guard accepts only the exact staging egress service metadata', () => {
+  const valid = {
+    service_id: APPROVED_SANDBOX_EGRESS_VPC.serviceId,
+    name: APPROVED_SANDBOX_EGRESS_VPC.name,
+    type: APPROVED_SANDBOX_EGRESS_VPC.type,
+    http_port: APPROVED_SANDBOX_EGRESS_VPC.httpPort,
+    https_port: APPROVED_SANDBOX_EGRESS_VPC.httpsPort,
+    host: { ipv4: APPROVED_SANDBOX_EGRESS_VPC.hostIpv4, network: { tunnel_id: APPROVED_SANDBOX_EGRESS_VPC.tunnelId } },
+  };
+  assert.equal(isApprovedSandboxServiceId(valid.service_id), true);
+  assert.equal(matchesApprovedSandboxService(valid), true);
+  for (const changed of [
+    { ...valid, service_id: '01a1cefa-5d93-7da2-bfce-91aae9fe11f1' },
+    { ...valid, name: 'bor-forge-runner-staging' },
+    { ...valid, type: 'tcp' },
+    { ...valid, http_port: 49313 },
+    { ...valid, https_port: 443 },
+    { ...valid, host: { ...valid.host, ipv4: '10.0.0.1' } },
+    { ...valid, host: { ...valid.host, network: { tunnel_id: '91776a9a-af82-42e0-804d-bb584e16775c' } } },
+  ]) assert.equal(matchesApprovedSandboxService(changed), false);
+  assert.equal(matchesApprovedSandboxService(null), false);
 });
