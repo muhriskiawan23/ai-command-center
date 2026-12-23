@@ -62,8 +62,10 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         return blocked("reconciliation_required");
       }
       if (reservation?.reserved === false) return blocked("budget_reservation_denied");
-      if (!reservation || reservation.reserved !== true || !ref(reservation.reservationRef)) {
-        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
+      if (!reservation || reservation.reserved !== true || !ref(reservation.reservationRef) ||
+          !Number.isSafeInteger(reservation.reservedMicroUsd) || reservation.reservedMicroUsd < 0 ||
+          reservation.reservedMicroUsd > admission.maxCostMicroUsd) {
+        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation:reservation?.reservationRef?reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
         return blocked("reconciliation_required");
       }
       let claimAttempted = false;
@@ -85,13 +87,15 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           throw new Error("dispatch_claim_unconfirmed");
         claimed = true;
         // This is the only provider/runner invocation in this request. Never retry here.
-        const dispatched = await ports.dispatchOnce({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent,claim});
+        const dispatched = await ports.dispatchOnce({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent,claim,operationKey});
         if (!dispatched || dispatched.accepted !== true || !ref(dispatched.executionRef))
           throw new Error("dispatch_acceptance_unconfirmed");
         const observed = await ports.observeOutcome({principal,workspaceId:request.workspaceId,task,step,executionRef:dispatched.executionRef});
         if (!observed || observed.authoritative !== true || !ref(observed.receiptRef) ||
-            !Number.isSafeInteger(observed.actualCostMicroUsd) || observed.actualCostMicroUsd < 0)
-          throw new Error("authoritative_outcome_unavailable");
+            !Number.isSafeInteger(observed.actualCostMicroUsd) || observed.actualCostMicroUsd < 0 ||
+            observed.actualCostMicroUsd > reservation.reservedMicroUsd ||
+            observed.actualCostMicroUsd > admission.maxCostMicroUsd)
+          throw new Error("authoritative_outcome_unavailable_or_over_budget");
         const settlement = await ports.settleBudget({principal,workspaceId:request.workspaceId,task,step,reservation,observed,operationKey});
         if (!settlement || settlement.settled !== true || !ref(settlement.settlementRef))
           throw new Error("budget_settlement_unconfirmed");
