@@ -24,8 +24,8 @@ The canonical capability namespace is exactly: `chat`, `research`, `memory`, `au
 | `observeOutcome` | Independently retrieve authoritative provider/runner status and usage, bound to the durable execution pin. Actual cost above either the immutable hold or admission ceiling is quarantined for reconciliation, never silently settled. |
 | `settleBudget` | Idempotently settle from verified actual usage; operation replay must return the same settlement, not debit twice. |
 | `finishTask` | Atomically append the receipt and terminal transition with revision fencing; receipt and settlement must be cross-bound. |
-| `releaseReservation` | Release only after durable proof that no dispatch claim was acquired. The release itself must be idempotent and auditable. |
-| `markUncertain` | Persist a reconciliation fence for any ambiguous reservation, claim, dispatch, observation, settlement or finish outcome. It must prohibit further dispatch until independently reconciled. |
+| `releaseReservation` | Release only after durable proof that no dispatch claim was acquired. Bind the release to the same admission, verified approval evidence, reservation and operation digest. The release itself must be idempotent and auditable. |
+| `markUncertain` | Persist a reconciliation fence for any ambiguous reservation, claim, dispatch, observation, settlement or finish outcome, retaining the same admission and verified approval evidence when present. It must prohibit further dispatch until independently reconciled. |
 
 ## Idempotency and ambiguity
 
