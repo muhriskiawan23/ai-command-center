@@ -53,6 +53,7 @@ export function prepareV3AppStagingConfig(source, stageDatabaseId = STAGE_DB) {
     assets: { directory: './public', binding: 'ASSETS', run_worker_first: [...REVIEWED_ASSET_ROUTES] },
     d1_databases: [{binding: 'DB', database_name: 'bor-ai-v3-isolated-staging-20261130', database_id: STAGE_DB, migrations_dir: 'migrations'}],
     vars: {
+      BOR_REQUIRE_USAGE_BINDINGS: "true",
       // F7 review pilot requires separate approval for HTTP, ticks and retention.
       BOR_CORE_AUTOMATIONS_ENABLED: 'false',
       BOR_CORE_AUTOMATION_TICK_ENABLED: 'false',
