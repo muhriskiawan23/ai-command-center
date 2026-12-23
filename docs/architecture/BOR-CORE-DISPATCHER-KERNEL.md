@@ -19,7 +19,7 @@ The canonical capability namespace is exactly: `chat`, `research`, `memory`, `au
 | `verifyApproval` | Verify immutable approval against the exact owner, workspace, task, step, action, proposal digest, revision and expiry. Forge always requires approval, and any approval reference already stored on a step must match exactly. The verified approval evidence is deeply frozen and carried unchanged into reservation, intent, claim, dispatch, observation, settlement, release and reconciliation so each durable adapter can bind the same approval reference/digest. |
 | `reserveBudget` | Create or return one immutable hold, bound to the exact approved operation and an idempotency key. Return its amount in integer micro-USD, no greater than the admitted ceiling. Unknown commit outcomes must be queryable; never guess whether a hold exists. |
 | `persistDispatchIntent` | Persist the exact request/admission/reservation digest before the external side effect. |
-| `claimDispatch` | Atomically compare the journal revision and all authorization/approval/reservation bindings, then win a unique one-shot claim. Concurrent losers must receive a definitive `claimed:false`; a lost acknowledgement is ambiguous. |
+| `claimDispatch` | Atomically compare the journal revision and all authorization/approval/reservation bindings, then win a unique one-shot claim. It must also acquire a task-wide active-operation fence so two different steps from the same task revision cannot both claim. The claim row, task fence and operation state must commit atomically. Concurrent losers must receive a definitive `claimed:false`; a lost acknowledgement is ambiguous. |
 | `dispatchOnce` | Make one bounded provider/runner request only after a confirmed claim. No automatic retry, including on timeout or connection reset. |
 | `observeOutcome` | Independently retrieve authoritative provider/runner status and usage, bound to the durable execution pin, and normalize the terminal outcome to `succeeded`, `failed` or `cancelled`. Actual cost above either the immutable hold or admission ceiling is quarantined for reconciliation, never silently settled. |
 | `settleBudget` | Idempotently settle from verified actual usage; operation replay must return the same settlement, not debit twice. The settlement must reference the exact observed receipt. |
@@ -39,7 +39,7 @@ A timeout does not prove a transaction failed. In particular:
 - After a confirmed claim, any ambiguous provider/usage/settlement/finish result blocks retries and requires reconciliation.
 - A definite `claimed:false` may release its unused reservation only through an idempotent, audited release operation.
 
-The in-memory orchestration kernel cannot enforce these durable guarantees by itself. They are obligations of the ports and must be proven with concurrent D1 tests, failure injection, and replay tests.
+The in-memory orchestration kernel cannot enforce these durable guarantees by itself. They are obligations of the ports and must be proven with concurrent D1 tests, failure injection, and replay tests. The separate PR #832 evaluation probe has now demonstrated this contract against disposable local Workerd/D1 (12/12 tests passed), including task-wide active-operation exclusivity; it is evidence for the contract only, not a production adapter.
 
 ## Data and deployment boundary
 
