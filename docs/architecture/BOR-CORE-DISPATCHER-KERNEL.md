@@ -14,7 +14,7 @@ The canonical capability namespace is exactly: `chat`, `research`, `memory`, `au
 | --- | --- |
 | `authenticate` | Derive the principal from a server-verified session; ignore identity claims in request data. |
 | `authorizeWorkspace` | Prove current owner/workspace access and recheck session validity at write boundaries. |
-| `loadTask` | Return a complete, validated version-1 journal snapshot scoped to that principal and workspace. |
+| `loadTask` | Return a complete, validated version-1 journal snapshot scoped to that principal and workspace. The kernel independently rejects duplicate step IDs, unknown/self dependencies, malformed run/receipt pins and invalid step states before admission. |
 | `authorizeStep` | Check current policy, capability permission, effect class, limits, deadline and admission evidence. |
 | `verifyApproval` | Verify immutable approval against the exact owner, workspace, task, step, action, proposal digest, revision and expiry. Forge always requires approval, and any approval reference already stored on a step must match exactly. The verified approval evidence must be carried unchanged into reservation, intent, claim, dispatch, observation, settlement and finish so each durable adapter can bind the same approval reference/digest. |
 | `reserveBudget` | Create or return one immutable hold, bound to the exact approved operation and an idempotency key. Return its amount in integer micro-USD, no greater than the admitted ceiling. Unknown commit outcomes must be queryable; never guess whether a hold exists. |
