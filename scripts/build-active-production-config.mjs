@@ -129,6 +129,9 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     }
   }
 
+  // Production inference must never bypass D1 quotas or the required rate limiter.
+  vars.BOR_REQUIRE_USAGE_BINDINGS = "true";
+
   if (!hasAi || !hasAssets || d1Databases.length !== 1 || services.length !== 1 || ratelimits.length !== 1) {
     throw new Error('Required core infrastructure bindings missing from active version');
   }
