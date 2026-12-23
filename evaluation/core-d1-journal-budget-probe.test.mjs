@@ -7,7 +7,7 @@ import {mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-const wranglerPath=process.argv[2];
+const wranglerPath=process.env.WRANGLER_CLI_PATH;
 if(!wranglerPath||wranglerPath.startsWith("-"))throw Error("Pass absolute path to installed Wrangler CLI module");
 const {getPlatformProxy}=await import(pathToFileURL(resolve(wranglerPath)));
 const sha=v=>createHash("sha256").update(v).digest("hex");
