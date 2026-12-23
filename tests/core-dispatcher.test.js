@@ -83,3 +83,18 @@ test("lost claim response is uncertain: reservation is retained and provider is 
  assert.equal(f.calls.includes("releaseReservation"),false);
  assert.equal(f.calls.includes("dispatchOnce"),false);
 });
+
+test("lost budget reservation acknowledgement is reconciled without dispatch or unsafe release",async()=>{
+ const f=fixture({reserveBudget:async()=>{throw Error("reservation response lost");}});
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"reconciliation_required");
+ assert.equal(f.calls.includes("markUncertain"),true);
+ assert.equal(f.calls.includes("claimDispatch"),false);
+ assert.equal(f.calls.includes("releaseReservation"),false);
+});
+test("explicit budget denial remains a clean no-dispatch outcome",async()=>{
+ const f=fixture({reserveBudget:async()=>({reserved:false})});
+ assert.equal((await f.dispatcher.dispatch(request)).reason,"budget_reservation_denied");
+ assert.equal(f.calls.includes("markUncertain"),false);
+ assert.equal(f.calls.includes("claimDispatch"),false);
+});
