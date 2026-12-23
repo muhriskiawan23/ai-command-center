@@ -154,7 +154,7 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.deepEqual(r.migrationSourceSummary,{
     'root-migrations-source-only':18,
     'separate-commercial-candidate':1,
-    'isolated-candidate':92
+    'isolated-candidate':93
   });
   assert.ok(r.bindings.d1.some(x=>x.binding==='DB'));
   assert.equal(r.workerConfigs.length,5);
