@@ -98,3 +98,11 @@ test("explicit budget denial remains a clean no-dispatch outcome",async()=>{
  assert.equal(f.calls.includes("markUncertain"),false);
  assert.equal(f.calls.includes("claimDispatch"),false);
 });
+
+test("terminal and stopping task snapshots are rejected before admission",async()=>{
+ const terminal=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"reconciliation_required",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]})});
+ assert.equal((await terminal.dispatcher.dispatch(request)).reason,"task_stopped");
+ assert.equal(terminal.calls.includes("authorizeStep"),false);
+ const stopping=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:true,status:"running",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]})});
+ assert.equal((await stopping.dispatcher.dispatch(request)).reason,"task_stopped");
+});
