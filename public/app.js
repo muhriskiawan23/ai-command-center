@@ -2774,7 +2774,7 @@ $('imageConfirm').addEventListener('click',async()=>{
     }else{
       toast('Pekerjaan gambar diterima. Buka Gambar saya untuk memantau hasil.');
     }
-    promptEl.value='';resizePrompt();clearSelectedAttachment();resetComposerIntent();
+    promptEl.value='';resizePrompt();clearSelectedAttachment(previewUrl?[previewUrl]:[]);resetComposerIntent();
   }catch(error){$('imageQuote').textContent=error.message+' Jika mengulang, gunakan tombol ini agar job tidak ditagih dua kali.';$('imageConfirm').disabled=false;}
 });
 async function openImageGallery(){
