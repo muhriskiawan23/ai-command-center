@@ -2122,8 +2122,10 @@ function appendImageOcrSource(item){
 function renderCsvAttachment(){renderAttachmentPreview();}
 async function readPdfFile(file,onProgress){
   const {extractPdfLocally}=await import("/pdf-ocr.js");
+  const pdfjs=await (window.BOR_PDFJS_READY||Promise.resolve(window.pdfjsLib));
+  if(!pdfjs?.getDocument)throw new Error("Komponen PDF belum tersedia. Muat ulang halaman atau coba lagi nanti.");
   return extractPdfLocally(file,{
-    pdfjs:window.pdfjsLib,tesseract:window.Tesseract,
+    pdfjs,tesseract:window.Tesseract,
     onProgress:({status,page,total,progress})=>{
       const count=Number.isInteger(page)&&Number.isInteger(total)&&total>0?" "+page+"/"+total:"";
       const percent=Number.isFinite(progress)&&progress>0?" ("+Math.round(progress*100)+"%)":"";
