@@ -15,7 +15,7 @@ test('production workflow compiles generated shadow config before remote SQL wri
   const consent=workflow.indexOf('run: node scripts/review-billing-shadow-dispatch.mjs');
   const metadata=workflow.indexOf('run: node scripts/audit-cloudflare-d1-metadata-readonly.mjs');
   const generated=workflow.indexOf('run: node scripts/prepare-billing-shadow-config.mjs');
-  const dryRun=workflow.indexOf('npx --yes wrangler@4 deploy --dry-run --config "$BOR_DEPLOY_CONFIG"');
+  const dryRun=workflow.indexOf('npx --yes wrangler@4.172.1 deploy --dry-run --config "$BOR_DEPLOY_CONFIG"');
   const sql=workflow.indexOf('--file staging/billing-shadow/0001_readonly_schema.sql');
   assert.ok(consent>=0&&metadata>consent&&generated>metadata&&dryRun>generated&&sql>dryRun);
   const step=workflow.slice(workflow.lastIndexOf('      - name:',dryRun),dryRun);
