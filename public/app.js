@@ -2247,15 +2247,16 @@ function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentDa
 }
 async function submit(options={}){
   if(busy||routingImageRequest||loadingChat||!inChatView()||attachmentPending)return;
-  const selectedPdf=options.attachmentData?.pdf||activePdf;
-  const selectedCsv=options.attachmentData?.csv||activeCsv;
-  const text=promptEl.value.trim()||(composeImageMode==="auto"&&(selectedPdf||selectedCsv)?"Tolong analisis isi file terlampir.":"");
+  const selectedAttachments=options.attachmentData?.attachments||activeAttachments;
+  const selectedPdf=selectedAttachments.find(file=>file.kind==="pdf")||null;
+  const selectedCsv=selectedAttachments.find(file=>file.kind!=="pdf")||null;
+  const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?"Tolong analisis seluruh file terlampir.":"");
   if(!text)return;
   if(!options.imageApproved){
     routingImageRequest=true;
     try{
       const {imageIntent,referencesEarlierImage}=await import("/image-intent.js");
-      const selectedSource=Boolean(selectedCsv?.originalFile);
+      const selectedSource=selectedAttachments.some(file=>file.originalFile);
       const chosenJob=imageFollowupChatId===activeId?imageFollowupSource:null;
       const priorJob=mostRecentCompletedChatImageId();
       const implicitPrior=priorJob&&(referencesEarlierImage(text)||imageIntent(text,false,composeImageMode)==="edit")?priorJob:null;
@@ -2264,7 +2265,7 @@ async function submit(options={}){
       if(mode){await prepareImageRequest(text,mode,selectedCsv,mode==="edit"?sourceJobId:null);return;}
     }finally{routingImageRequest=false;}
   }
-  const savedText=packAttachmentMessage(text,selectedPdf||selectedCsv);
+  const savedText=packAttachmentMessage(text,selectedAttachments);
   if(savedText.length>12000){toast("Pesan terlalu panjang. Pendekkan teks sebelum mengirim lampiran.");return;}
   const replacing=options.replaceLastTurn===true;const previousTurn=options.previousTurn||null;
   const requestId=options.requestId||(pendingRetryRequest?.text===text&&pendingRetryRequest.conversationId===activeId?pendingRetryRequest.requestId:crypto.randomUUID());
@@ -2272,18 +2273,17 @@ async function submit(options={}){
   let createdNew=false;
   if(!activeId){activeId=id();createdNew=true;conversations.push({id:activeId,serverId:null,title:text.replace(/\s+/g," ").slice(0,72),messages:[],updated:Date.now(),loaded:true})}
   const chat=conversations.find(c=>c.id===activeId);$("exportConversation").hidden=false;$("printConversation").hidden=false;const startId=chat.id;
-  const history=buildHistory(chat);const sentPreviewUrl=options.previewUrl||attachmentThumbnailUrl;
-  if(attachmentThumbnailUrl===sentPreviewUrl)attachmentThumbnailUrl=null;
-  keepSentThumbnail(sentPreviewUrl);
-  const userEntry={role:"user",content:savedText,previewUrl:sentPreviewUrl||null};chat.messages.push(userEntry);chat.updated=Date.now();
-  welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrl:sentPreviewUrl});promptEl.value="";resizePrompt();clearSelectedAttachment();showTyping();renderHistory();
+  const history=buildHistory(chat);const sentPreviewUrls=options.previewUrls||selectedAttachments.map(file=>file.previewUrl).filter(Boolean);
+  sentPreviewUrls.forEach(keepSentThumbnail);
+  const userEntry={role:"user",content:savedText,previewUrls:sentPreviewUrls};chat.messages.push(userEntry);chat.updated=Date.now();
+  welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrls:sentPreviewUrls});promptEl.value="";resizePrompt();clearSelectedAttachment(sentPreviewUrls);showTyping();renderHistory();
   if(createdNew)replaceRoute({name:"chat",id:chat.id});
   const requestOwner=state===AppState.AUTH?currentUser?.id:null;
   const stillActive=()=>activeId===startId;const start=Date.now();let clientDraftChunks=0,clientFirstDraftMs=null;
   try{
-    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en"};const customization=readCustomization();if(customization)payload.customization=customization;if(selectedPdf)payload.document={name:selectedPdf.name,content:selectedPdf.content,truncated:selectedPdf.truncated};if(selectedCsv?.kind==="image-vision")payload.imageVision={name:selectedCsv.name,dataUrl:selectedCsv.dataUrl};else if(selectedCsv?.kind==="image-ocr")payload.imageOcr={name:selectedCsv.name,content:selectedCsv.content,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="word-document")payload.wordDocument={name:selectedCsv.name,content:selectedCsv.content,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="presentation")payload.presentation={name:selectedCsv.name,content:selectedCsv.content,slideCount:selectedCsv.slideCount,truncated:selectedCsv.truncated};else if(selectedCsv)payload.spreadsheet={name:selectedCsv.name,content:selectedCsv.content,rowCount:selectedCsv.rowCount,columnCount:selectedCsv.columnCount,truncated:selectedCsv.truncated};if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
+    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name,dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}}}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
     if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000,signal:activeChatController.signal});
-    const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedCsv?.kind==="image-vision",event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
+    const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedAttachments.some(file=>file.kind==="image-vision"),event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,researchEvidenceAvailable:data.researchEvidenceAvailable===true,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
@@ -2334,7 +2334,7 @@ async function submit(options={}){
       }
       if(stillActive()&&!noRetry){promptEl.value=text;resizePrompt();}toast(message);
     }else{
-      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent,partial,reconciliation?requestOwner:null);if(e.data?.links?.length)appendSources(e.data.links)}
+      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{attachments:selectedAttachments},sentPreviewUrls,agent,partial,reconciliation?requestOwner:null);if(e.data?.links?.length)appendSources(e.data.links)}
       toast("Permintaan gagal");
     }
   }finally{clearDraftQueue();busy=false;activeChatController=null;lockComposer();renderHistory();updateJumpButton();if(!isDrawerMode())promptEl.focus({preventScroll:true})}
@@ -2467,11 +2467,8 @@ $("attachPdf").addEventListener("keydown",event=>{
   event.preventDefault();
   if(!busy&&!loadingChat&&!attachmentPending)$("pdfFile").click();
 });
-$("pdfFile").addEventListener("change",event=>{const file=event.target.files?.[0];event.target.value="";uploadAnyFile(file)});
-$("clearPdf").addEventListener("click",()=>{clearSelectedAttachment();toast("Lampiran dilepas dari pesan.")});
-$("attachCsv").addEventListener("click",()=>{if(!busy&&!loadingChat)$("csvFile").click()});
-$("csvFile").addEventListener("change",event=>{const file=event.target.files?.[0];event.target.value="";uploadAnyFile(file)});
-$("clearCsv").addEventListener("click",()=>{clearSelectedAttachment();toast("Lampiran dilepas dari pesan.")});
+$("pdfFile").addEventListener("change",event=>{const files=Array.from(event.target.files||[]);event.target.value="";uploadAnyFile(files)});
+$("attachmentChips").addEventListener("click",event=>{const button=event.target.closest("[data-remove-attachment]");if(!button)return;const index=Number(button.dataset.removeAttachment),file=activeAttachments[index];if(!file)return;if(file.previewUrl){URL.revokeObjectURL(file.previewUrl);sentImageUrls=sentImageUrls.filter(url=>url!==file.previewUrl);}activeAttachments.splice(index,1);activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;attachmentThumbnailUrl=activeAttachments.find(item=>item.previewUrl)?.previewUrl||null;renderAttachmentPreview();lockComposer();});
 $("stopGeneration").addEventListener("click",()=>{if(busy)activeChatController?.abort()});
 promptEl.addEventListener("input",resizePrompt);
 /* Enter sengaja TIDAK mengirim: Enter = baris baru di semua perangkat. Satu-satunya cara kirim lewat UI adalah tombol panah. */
