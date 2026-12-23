@@ -295,3 +295,10 @@ test('production workflow installs locked dependencies before tests and candidat
   const bundle = WORKFLOW.indexOf('      - name: Select reviewed image deployment configuration');
   assert.ok(install >= 0 && install < validate && validate < bundle);
 });
+
+
+test("routine production snapshot explicitly requires quota and rate-limit bindings", () => {
+  const snapshot = make62BindingSnapshot();
+  const built = buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true });
+  assert.equal(built.config.vars.BOR_REQUIRE_USAGE_BINDINGS, "true");
+});
