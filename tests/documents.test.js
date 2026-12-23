@@ -450,6 +450,6 @@ test("browser PDF.js always disables eval and uses pinned local font resources",
   assert.equal(result.ocr,false);
   assert.equal(calls.length,1);
   assert.equal(calls[0].isEvalSupported,false);
-  assert.equal(calls[0].cMapUrl,"/vendor/pdfjs/4.2.67/cmaps/");
+  assert.equal(calls[0].cMapUrl,"/vendor/pdfjs/6.5.438/cmaps/");
   assert.equal(calls[0].standardFontDataUrl,"/vendor/pdfjs/4.2.67/standard_fonts/");
 });
