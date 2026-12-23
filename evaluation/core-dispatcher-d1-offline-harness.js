@@ -1,6 +1,6 @@
 // OFFLINE EVALUATION ONLY. Uses node:sqlite to exercise SQLite invariants.
 // This is not a Cloudflare D1 adapter, production schema, migration, or runtime port.
-import {createHash, randomUUID} from "node:crypto";
+import {createHash, createHmac} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 
 const identifier = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -24,9 +24,12 @@ export function digestOperationBinding(binding) {
       !(binding.approvalDigest === null || /^[a-f0-9]{64}$/.test(binding.approvalDigest))) throw new TypeError("operation_binding_invalid");
   return digest(canonical(binding));
 }
-export function createTrustedOperationRequest({requestId,binding}) {
+export function createTrustedOperationRequest({requestId,binding,serverSecret}) {
   if (!identifier(requestId)) throw new TypeError("invalid_correlation_id");
-  return Object.freeze({requestId,operationKey:"op_" + randomUUID(),bindingDigest:digestOperationBinding(binding)});
+  if (typeof serverSecret !== "string" || serverSecret.length < 32) throw new TypeError("trusted_operation_secret_required");
+  const bindingDigest=digestOperationBinding(binding);
+  const operationKey="op_" + createHmac("sha256",serverSecret).update(canonical(binding)).digest("hex");
+  return Object.freeze({requestId,operationKey,bindingDigest});
 }
 const tokenDigest = token => {
   if (typeof token !== "string" || token.length < 32 || token.length > 256) throw new TypeError("invalid_attempt_token");
@@ -75,7 +78,7 @@ export class OfflineDispatcherJournal {
     catch(error) { this.db.exec("ROLLBACK"); throw error; }
   }
   registerOperation({operationKey,binding,bindingDigest}) {
-    if (!/^op_[0-9a-f-]{36}$/.test(operationKey)) throw new TypeError("operation_key_not_server_generated");
+    if (!/^op_[0-9a-f]{64}$/.test(operationKey)) throw new TypeError("operation_key_not_server_generated");
     const computed=digestOperationBinding(binding);
     if (computed !== bindingDigest) throw new Error("operation_binding_digest_mismatch");
     return this.#transaction(()=>{
