@@ -2141,8 +2141,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const imageOcr = body?.imageOcr;
       if (imageOcr !== undefined && (!imageOcr || typeof imageOcr !== "object" || typeof imageOcr.name !== "string" || !/\.(jpg|jpeg|png|webp)$/i.test(imageOcr.name) || typeof imageOcr.content !== "string" || !imageOcr.content.trim() || imageOcr.content.length > IMAGE_OCR_CONTEXT_MAX_CHARS || (imageOcr.truncated !== undefined && typeof imageOcr.truncated !== "boolean"))) return json({ error: "Konteks OCR gambar tidak valid." }, 400);
       const imageVision = body?.imageVision === undefined ? null : validateImageVision(body.imageVision);
-      if ((body?.imageVision !== undefined && !imageVision) || (visionRequest && !imageVision) || (imageVision && !visionRequest) || (imageVision && imageOcr)) return json({ error: "Lampiran gambar AI vision tidak valid atau terlalu besar." }, 400);
-      if (imageVision && env.BOR_VISION_ENABLED !== "true") return json({ error: "Analisis foto belum diaktifkan pada layanan ini." }, 503);
+      if (body?.imageVision !== undefined && !imageVision) return json({ error: "Lampiran gambar AI vision tidak valid atau terlalu besar." }, 400);
       const wordDocument = body?.wordDocument;
       if (wordDocument !== undefined && (!wordDocument || typeof wordDocument !== "object" || typeof wordDocument.name !== "string" || typeof wordDocument.content !== "string" || !wordDocument.content.trim() || wordDocument.content.length > WORD_CONTEXT_MAX_CHARS)) return json({ error: "Konteks Word tidak valid atau terlalu besar. Unggah ulang file." }, 400);
       const attachments = body?.attachments === undefined ? [] : body.attachments;
@@ -2167,7 +2166,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const legacyAttachmentCount = [document, spreadsheet, presentation, wordDocument, imageOcr, imageVision].filter(Boolean).length;
       if (attachments.length + legacyAttachmentCount > 20) return json({ error: "Maksimal 20 lampiran per pesan." }, 400);
       const imageVisions = [...(imageVision ? [imageVision] : []), ...attachmentBundle.imageVisions];
-      if (visionRequest !== (imageVisions.length > 0) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
+      const allDocuments = [...(document ? [document] : []), ...attachmentBundle.documents];
+      const allSpreadsheets = [...(spreadsheet ? [spreadsheet] : []), ...attachmentBundle.spreadsheets];
+      const allPresentations = [...(presentation ? [presentation] : []), ...attachmentBundle.presentations];
+      const allWordDocuments = [...(wordDocument ? [wordDocument] : []), ...attachmentBundle.wordDocuments];
+      const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
+      const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
+      if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest !== hasAttachments) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
       if (body?.agent !== undefined && (typeof body.agent !== "string" || !Object.prototype.hasOwnProperty.call(AGENTS, body.agent))) return json({ error: "Agent tidak dikenal." }, 400);
       const agentId = body?.agent || "coordinator";
       if (!message) return json({ error: "Pesan tidak boleh kosong." }, 400);
@@ -2220,7 +2225,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           return json({ error: "Status permintaan sebelumnya tidak dapat diperiksa. Coba muat ulang riwayat chat." }, 503);
         }
       }
-      const requestedImageMode = imageIntent(message, Boolean(imageVision),
+      const requestedImageMode = imageIntent(message, Boolean(imageVisions.length),
         ["chat","analyze","generate","edit"].includes(body.imageMode) ? body.imageMode : "auto");
       if (requestedImageMode) {
         // Structured routing hint for non-browser clients. Never submit a paid
@@ -2233,13 +2238,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             : "Fitur buat/edit gambar belum aktif di BOR AI saat ini.",
           saved:false,imageFeatureEnabled:enabled});
       }
-      const arithmeticRequest = !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision && agentId === "coordinator" ? routeArithmetic(message) : null;
+      const arithmeticRequest = !hasAttachments && agentId === "coordinator" ? routeArithmetic(message) : null;
       const githubToolRequest = !arithmeticRequest && shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
       const toolSessionActive = githubToolRequest ? async () => Boolean(await activeChatSessionHash(request, env, user.id)) : undefined;
-      let useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
+      let useMultiAgent = !arithmeticRequest && !imageVisions.length && !hasAttachments && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
       const found = extractUrls(message);
       const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
-        !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
+        !wordDocument && !imageOcr && !imageVisions.length && !hasAttachments && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
       let commercialMeter = null;
       if (user && danaCommercialMeteringEnabled(rawTextEnv)) {
@@ -2249,8 +2254,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Every inference in metered text, including specialist and multi-agent
       // calls, shares the same commercial meter. Unpriced provider operations
       // are excluded from this path before the quota or any provider dispatch.
-      if (commercialMeter && !arithmeticRequest && (githubToolRequest || imageVision || document || spreadsheet ||
-          presentation || wordDocument || imageOcr || found.urls.length || detectResearchMode(message))) {
+      if (commercialMeter && !arithmeticRequest && (githubToolRequest || imageVisions.length || hasAttachments || found.urls.length || detectResearchMode(message))) {
         return json({error:"Jalur ini belum tersedia untuk penggunaan kredit berbayar.",code:"paid_route_not_enabled"},503);
       }
       const useSearchV2 = !commercialMeter && !arithmeticRequest && !capabilityOverview && configuredSearchMode === "v2" &&
@@ -2268,13 +2272,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia. Muat ulang halaman atau coba lagi.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
       if (guest && !sameOrigin(request)) return json({error:"Origin tidak valid."},403);
       const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true" && (!freeIsolation || Boolean(user))
-        ? imageVision ? "vision" : (document || spreadsheet || presentation || wordDocument || imageOcr) ? "files" : null
+        ? imageVisions.length ? "vision" : hasAttachments ? "files" : null
         : null;
       // A standalone Free reasoning turn reserves its own allowance before the
       // standard chat quota. Attachments keep their separate admission and any
       // additional multi-agent cost remains covered by the existing reservation.
       const isolatedReasoning = freeIsolation && independentReasoning && useMultiAgent && !attachmentFeature;
-      const extras = (imageVision ? 2 : 0) + linkCharge + researchCharge;
+      const extras = (imageVisions.length ? 2 : 0) + linkCharge + researchCharge;
       let usage = await enforceDailyLimits(env, request, user, (isolatedReasoning || (useMultiAgent && !independentReasoning) ? MULTI_AGENT_UNITS : 1) + extras, guest, isolatedReasoning ? "reasoning" : attachmentFeature, researchCharge);
       let multiAgentFallback = false;
       if (isolatedReasoning && !usage.ok && usage.reasoningLimit === true) {
@@ -2289,7 +2293,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         useMultiAgent = false;
         multiAgentFallback = true;
       }
-      if (imageVision) {
+      for (const photo of imageVisions) {
         const photoQuota = await reserveVisionDailyUsage(env, request, user, usage);
         if (!photoQuota.ok) { await refundUsage(env, usage.day, usage.charges); return photoQuota.response; }
       }
@@ -2349,7 +2353,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
-      const streamPilot = !commercialMeter&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
+      const streamPilot = !commercialMeter&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVisions.length&&!hasAttachments&&!researchMode&&!found.urls.length;
       // Report fixed operational categories to the authenticated owner only.
       // This does not grant preview access, change budgets or log message contents.
       const streamDiagnostics = env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&Boolean(env.BOR_FEEDBACK_REPORT_OWNER_ID)&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&sameOrigin(request)
@@ -2362,7 +2366,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         onDraft(event);
       }:onDraft;
       const perCallMs = streamPilot ? 105_000 : positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
-      const budgetMs = streamPilot ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVision ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
+      const budgetMs = streamPilot ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVisions.length ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
       const deadline = Date.now() + budgetMs;
       // Opt-in memory: only for signed-in users who switched it on. A failure here never blocks the chat.
       let memoryNote = "";
@@ -2421,7 +2425,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Classification is derived from validated server-side route state, not
       // a request-supplied plan or tier. Special workloads use the other pool.
       const ordinaryText = agentId === "coordinator" && !useMultiAgent && !githubToolRequest &&
-        !imageVision && !document && !spreadsheet && !presentation && !wordDocument && !imageOcr &&
+        !imageVisions.length && !hasAttachments &&
         !researchMode && !found.urls.length;
       const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
       const pooledEnv = commercialMeter
@@ -2519,7 +2523,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         let searchOutcome;
         const allowGoogle = Boolean(onSearch && sameOrigin(request) && googleGroundingAllowed(env, user));
         if (agentId === "coordinator" && !githubToolRequest && !found.urls.length &&
-            !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision &&
+            !hasAttachments &&
             rememberText === null && (useSearchV2 || useTieredSearch)) {
           const noEvidence = "Web search has not supplied evidence to this model. If the request depends on live facts, explain that those facts could not be checked. Do not invent recent names, prices, events, citations or availability.";
           if (!useTieredSearch) pages = [pages, noEvidence].filter(Boolean).join("\n\n");
