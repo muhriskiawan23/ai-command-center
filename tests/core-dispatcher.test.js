@@ -63,7 +63,7 @@ test("ambiguous post-claim failure is marked uncertain and never retried",async(
 test("stale task revision, wrong step and unsatisfied dependency are rejected",async()=>{
  const stale=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:1,stopping:false,status:"pending",steps:[]})});
  assert.equal((await stale.dispatcher.dispatch(request)).reason,"task_revision_conflict");
- const missing=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[]})});
+ const missing=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"other",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:[]}]})});
  assert.equal((await missing.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
  const dependency=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:["s0"]}]})});
  assert.equal((await dependency.dispatcher.dispatch(request)).reason,"dependency_not_satisfied");
