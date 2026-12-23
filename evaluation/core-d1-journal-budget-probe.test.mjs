@@ -15,6 +15,19 @@ const canonical=v=>{if(v===null||["string","boolean"].includes(typeof v))return 
 const id=v=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
 const safeJson=v=>{const s=canonical(v);if(Buffer.byteLength(s)>16384)throw Error("payload_too_large");const bad=/(?:password|secret|token|authorization|credential|rawprovider|providerbody|promptcontent)/i;const walk=x=>{if(Array.isArray(x))return x.forEach(walk);if(x&&typeof x==="object")for(const [k,v]of Object.entries(x)){if(bad.test(k))throw Error("sensitive_payload_key");walk(v)}};walk(v);return s};
 const changes=r=>Number(r?.meta?.changes??0);
+const knownEventTypes=new Set(["task.created","task.started","step.started","step.succeeded","step.failed","task.succeeded","task.failed","task.cancelled","task.uncertain","task.stop_requested"]);
+const validJournalTransition=(previous,eventType,next)=>{
+ if(previous===null)return eventType==="task.created"&&next==="pending";
+ if(!["pending","running"].includes(previous))return false;
+ if(eventType==="task.stop_requested")return next===previous;
+ if(eventType==="task.started")return previous==="pending"&&next==="running";
+ if(["step.started","step.succeeded","step.failed"].includes(eventType))return previous==="running"&&next==="running";
+ if(eventType==="task.succeeded")return previous==="running"&&next==="succeeded";
+ if(eventType==="task.failed")return previous==="running"&&next==="failed";
+ if(eventType==="task.cancelled")return next==="cancelled";
+ if(eventType==="task.uncertain")return previous==="running"&&next==="uncertain";
+ return false;
+};
 const ok=rs=>{assert.ok(Array.isArray(rs));for(const r of rs)assert.equal(r?.success,true,"D1 batch statement failed");return rs};
 const schema=[
 "CREATE TABLE eval_task_journals(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 512),plan_json TEXT NOT NULL,plan_digest TEXT NOT NULL CHECK(length(plan_digest)=64),status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed','cancelled','uncertain')),stop_requested INTEGER NOT NULL DEFAULT 0 CHECK(stop_requested IN (0,1)),updated_at INTEGER NOT NULL,PRIMARY KEY(owner_id,workspace_id,task_id))",
@@ -64,7 +77,14 @@ class D1TaskJournal{
   if(!h)return null;
   const q=await this.db.prepare("SELECT * FROM eval_task_events WHERE owner_id=? AND workspace_id=? AND task_id=? ORDER BY revision").bind(ownerId,workspaceId,taskId).all(),events=q.results??[];
   if(events.length!==h.revision+1)throw Error("journal_event_gap");
-  for(let i=0;i<events.length;i++){const e=events[i];if(e.revision!==i)throw Error("journal_revision_gap");const payload=JSON.parse(e.payload_json);if(sha(canonical({ownerId,workspaceId,taskId,revision:e.revision,eventId:e.event_id,eventType:e.event_type,payload,...(e.revision===0?{}:{nextStatus:e.next_status})}))!==e.event_digest)throw Error("journal_event_digest_mismatch")}
+  let previousStatus=null;
+  for(let i=0;i<events.length;i++){
+   const e=events[i];if(e.revision!==i)throw Error("journal_revision_gap");
+   if(!knownEventTypes.has(e.event_type)||!validJournalTransition(previousStatus,e.event_type,e.next_status))throw Error("journal_event_transition_invalid");
+   const payload=JSON.parse(e.payload_json);
+   if(sha(canonical({ownerId,workspaceId,taskId,revision:e.revision,eventId:e.event_id,eventType:e.event_type,payload,...(e.revision===0?{}:{nextStatus:e.next_status})}))!==e.event_digest)throw Error("journal_event_digest_mismatch");
+   previousStatus=e.next_status;
+  }
   if(sha(h.plan_json)!==h.plan_digest)throw Error("journal_plan_digest_mismatch");if(events.at(-1)?.next_status!==h.status)throw Error("journal_head_event_status_mismatch");
   return {ownerId,workspaceId,taskId,revision:h.revision,status:h.status,stopRequested:!!h.stop_requested,plan:JSON.parse(h.plan_json),events};
  }
@@ -285,4 +305,20 @@ test("D1 journal detects event digest tampering when append-only enforcement is 
  await f.db.prepare("DROP TRIGGER eval_task_events_no_update").run();
  await f.db.prepare("UPDATE eval_task_events SET payload_json='{}' WHERE revision=0").run();
  await assert.rejects(f.journal.read(scope.ownerId,scope.workspaceId,scope.taskId),/journal_event_digest_mismatch/);
+});
+
+test("D1 journal reader rejects an unknown event type even when its digest is recomputed",async t=>{
+ const f=await fixture(t);await f.journal.create({...scope,plan:{steps:[]}});
+ await f.db.prepare("DROP TRIGGER eval_task_events_no_update").run();
+ const event={ownerId:scope.ownerId,workspaceId:scope.workspaceId,taskId:scope.taskId,revision:0,eventId:"evt-created",eventType:"task.created",payload:{planDigest:sha(canonical({steps:[]}))}};
+ const changed={...event,eventType:"task.injected"};
+ await f.db.prepare("UPDATE eval_task_events SET event_type=?,event_digest=? WHERE revision=0").bind("task.injected",sha(canonical(changed))).run();
+ await assert.rejects(f.journal.read(scope.ownerId,scope.workspaceId,scope.taskId),/journal_event_transition_invalid/);
+});
+test("D1 journal refuses terminal task completion before the task starts",async t=>{
+ const f=await fixture(t);await f.journal.create({...scope,plan:{steps:[]}});
+ const r=await f.journal.append({...scope,expectedRevision:0,eventId:"evt-premature-success",eventType:"task.succeeded",payload:{},nextStatus:"succeeded"});
+ assert.equal(r.appended,false);
+ const snap=await f.journal.read(scope.ownerId,scope.workspaceId,scope.taskId);
+ assert.equal(snap.revision,0);assert.equal(snap.events.length,1);
 });
