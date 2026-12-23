@@ -80,7 +80,7 @@ export class OfflineDispatcherJournal {
     catch(error) { this.db.exec("ROLLBACK"); throw error; }
   }
   registerOperation({operationKey,binding,bindingDigest}) {
-    if (!/^op_[0-9a-f]{64}$/.test(operationKey)) throw new TypeError("operation_key_not_server_generated");
+    if (!/^op_v[1-9][0-9]{0,2}_[0-9a-f]{64}$/.test(operationKey)) throw new TypeError("operation_key_not_server_generated");
     const computed=digestOperationBinding(binding);
     if (computed !== bindingDigest) throw new Error("operation_binding_digest_mismatch");
     return this.#transaction(()=>{
