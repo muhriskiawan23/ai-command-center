@@ -7,7 +7,7 @@
 
 This document separates source presence, offline tests, route wiring, feature activation, hosted proof and production deployment. A module or green unit test is not proof that a customer-facing capability is active or that seven capabilities share one live orchestration runtime.
 
-**Scope qualification:** the repository and retrieved prior acceptance records refer to “seven capabilities” but do not provide an authoritative, founder-approved enumeration of those seven names. The rows below are a **working grouping of major Core code paths** (Chat, Research, Memory, Automations, Agent, Forge and Studio), not a claim that these are the canonical seven. Multi-agent Chat is a separate existing chat orchestration/quota path and must not be conflated with the durable OpenAI Agent lifecycle. The exact canonical seven-name list must be reconciled against the original founder-approved capability register before a final 7/7 sign-off.
+**Canonical capability scope:** the founder-approved seven capabilities are explicitly enumerated in `docs/BOR-AI-MASTER-ROADMAP-V2.md` §1: Chat, Research, Memory, Automations, Agent, BOR Forge and Studio. The rows below map current runtime evidence to those seven product capabilities. Multi-agent Chat is a separate existing chat orchestration/quota path and must not be conflated with the durable OpenAI Agent lifecycle. This matrix assesses implementation and runtime evidence; it does not redefine the canonical product scope.
 
 ## Executive result
 
@@ -23,7 +23,7 @@ The central distinction is explicit in source:
 
 Therefore the 7-capability offline workflow is useful orchestration-contract evidence, but it is not hosted or customer-facing execution proof.
 
-## Major Core surfaces — working grouping, not canonical seven-name list
+## Capability-by-capability status — canonical seven-capability scope
 
 | Capability | Current source evidence | Runtime / activation evidence | Acceptance |
 |---|---|---|---|
