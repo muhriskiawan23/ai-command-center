@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           # Capture output privately; report only status, never service names or IDs.
-          if npx --yes wrangler@latest vpc service list > /tmp/vpc-check.log 2>&1; then
+          if npx --yes wrangler@4.172.1 vpc service list > /tmp/vpc-check.log 2>&1; then
             echo "official_vpc_service_list=success"
           else
             echo "official_vpc_service_list=failed"

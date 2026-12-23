@@ -53,7 +53,7 @@ jobs:
           console.log("Encrypted connector credential prepared for the supplied Android public key; plaintext not logged.");
           NODE
       - name: Upload encrypted credential only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bor-ai-tunnel-token-encrypted
           path: tunnel-token.enc

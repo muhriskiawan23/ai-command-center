@@ -23,14 +23,14 @@ jobs:
           # Wrangler vpc service list does not promise a JSON output flag.
           # Use its documented default output; refuse to create when a matching name
           # appears, pending manual reconciliation of its settings.
-          npx --yes wrangler@latest vpc service list > /tmp/bor-vpc-list.txt 2>/tmp/bor-vpc-error.log || {
+          npx --yes wrangler@4.172.1 vpc service list > /tmp/bor-vpc-list.txt 2>/tmp/bor-vpc-error.log || {
             echo "::error::Cannot list VPC services; check CLI compatibility and permissions"; exit 1;
           }
           if grep -Fq 'bor-ai-termux-egress' /tmp/bor-vpc-list.txt; then
             echo "::error::VPC service name already exists; refusing duplicate creation without configuration verification"
             exit 1
           fi
-          if npx --yes wrangler@latest vpc service create bor-ai-termux-egress \
+          if npx --yes wrangler@4.172.1 vpc service create bor-ai-termux-egress \
               --type http \
               --tunnel-id 59f9b74c-4bf7-4f9f-9703-4eb73f6985a9 \
               --ipv4 127.0.0.1 \
