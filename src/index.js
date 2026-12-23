@@ -42,6 +42,7 @@ import { createVerifiedLinkFetcher } from "./verified-egress.js";
 import { extractWithTavily } from "./tavily-extract.js";
 import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
 import { pdfTextCoverage } from "./core/document-coverage.js";
+import { buildAttachmentRetrievalContext } from "./core/attachment-retrieval.js";
 import { validateCitationReferences } from "./citations.js";
 import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
@@ -2192,7 +2193,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
       const hasFileAttachments = allDocuments.length > 0 || allSpreadsheets.length > 0 || allPresentations.length > 0 || allWordDocuments.length > 0 || allImageOcrs.length > 0;
       const attachmentTextChars = [...allDocuments, ...allSpreadsheets, ...allPresentations, ...allWordDocuments, ...allImageOcrs].reduce((total, item) => total + item.content.length, 0);
-      if (attachmentTextChars > 160_000) return json({ error: "Gabungan teks lampiran terlalu besar. Kurangi jumlah atau ukuran dokumen." }, 413);
+      if (attachmentTextChars > 700_000) return json({ error: "Gabungan hasil ekstraksi lampiran melewati batas aman pemrosesan. Kurangi ukuran atau jumlah dokumen." }, 413);
       const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
       if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest && !hasAttachments) || (attachments.length > 0 && !attachmentRequest) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
       if (body?.agent !== undefined && (typeof body.agent !== "string" || !Object.prototype.hasOwnProperty.call(AGENTS, body.agent))) return json({ error: "Agent tidak dikenal." }, 400);
@@ -2541,8 +2542,15 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         pages = [pages, research.context].filter(Boolean).join("\n\n");
         links.push(...research.sources);
       }
-      const attachmentContexts = [...pdfContexts, ...spreadsheetContexts, ...presentationContexts, ...wordDocumentContexts, ...imageOcrContexts];
-      if (attachmentContexts.some(Boolean)) pages = [pages, ...attachmentContexts].filter(Boolean).join("\n\n");
+      const attachmentSources = [
+        ...allDocuments.map((item, index) => ({ name: item.name || "document-" + (index + 1) + ".pdf", content: pdfContexts[index] })),
+        ...allSpreadsheets.map((item, index) => ({ name: item.name || "spreadsheet-" + (index + 1), content: spreadsheetContexts[index] })),
+        ...allPresentations.map((item, index) => ({ name: item.name || "presentation-" + (index + 1), content: presentationContexts[index] })),
+        ...allWordDocuments.map((item, index) => ({ name: item.name || "document-" + (index + 1) + ".docx", content: wordDocumentContexts[index] })),
+        ...allImageOcrs.map((item, index) => ({ name: item.name || "image-" + (index + 1), content: imageOcrContexts[index] }))
+      ].filter(item => typeof item.content === "string" && item.content.trim());
+      const attachmentContext = buildAttachmentRetrievalContext(attachmentSources, message);
+      if (attachmentContext) pages = [pages, attachmentContext].filter(Boolean).join("\n\n");
         let grounded;
         let searchRequired = false;
         let tieredEvidence = false;
