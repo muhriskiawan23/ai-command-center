@@ -50,7 +50,7 @@ async function openPdf(file,pdfjs,signal,onProgress){
   onProgress({status:"loading",page:0,total:0});
   const buffer=await file.arrayBuffer();
   throwIfAborted(signal);
-  const task=pdfjs.getDocument({data:new Uint8Array(buffer)});
+  const task=pdfjs.getDocument({data:new Uint8Array(buffer),isEvalSupported:false});
   let aborting=false;
   const abort=()=>{
     aborting=true;
