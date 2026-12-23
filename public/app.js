@@ -2018,7 +2018,8 @@ function keepSentThumbnail(url){
     const removed=sentImageUrls.shift();
     URL.revokeObjectURL(removed);
     for(const chat of conversations)for(const m of chat.messages||[]){
-      if(m.previewUrl===removed)m.previewUrl=null;if(Array.isArray(m.previewUrls))m.previewUrls=m.previewUrls.filter(url=>url!==removed);
+      if(m.previewUrl===removed)m.previewUrl=null;
+      if(Array.isArray(m.previewUrls))for(let i=0;i<m.previewUrls.length;i++)if(m.previewUrls[i]===removed)m.previewUrls[i]=null;
     }
   }
 }
@@ -2274,8 +2275,7 @@ async function submit(options={}){
   if(!activeId){activeId=id();createdNew=true;conversations.push({id:activeId,serverId:null,title:text.replace(/\s+/g," ").slice(0,72),messages:[],updated:Date.now(),loaded:true})}
   const chat=conversations.find(c=>c.id===activeId);$("exportConversation").hidden=false;$("printConversation").hidden=false;const startId=chat.id;
   const history=buildHistory(chat);const sentPreviewUrls=options.previewUrls||selectedAttachments.map(file=>file.previewUrl||null);
-  sentPreviewUrls.filter(Boolean).forEach(keepSentThumbnail);
-  const userEntry={role:"user",content:savedText,previewUrls:sentPreviewUrls};chat.messages.push(userEntry);chat.updated=Date.now();
+  const userEntry={role:"user",content:savedText,previewUrls:sentPreviewUrls};chat.messages.push(userEntry);sentPreviewUrls.filter(Boolean).forEach(keepSentThumbnail);chat.updated=Date.now();
   welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrls:sentPreviewUrls});promptEl.value="";resizePrompt();clearSelectedAttachment(sentPreviewUrls.filter(Boolean));showTyping();renderHistory();
   if(createdNew)replaceRoute({name:"chat",id:chat.id});
   const requestOwner=state===AppState.AUTH?currentUser?.id:null;
