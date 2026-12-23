@@ -4,6 +4,7 @@
 // A durable implementation must back authorize/claim/settle/finish with atomic storage.
 const id = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const ref = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value);
+const capabilities = new Set(["chat","research","memory","automations","agent","forge","studio"]);
 const required = ["authenticate","authorizeWorkspace","loadTask","authorizeStep","verifyApproval","reserveBudget","persistDispatchIntent","claimDispatch","dispatchOnce","observeOutcome","settleBudget","finishTask","releaseReservation","markUncertain"];
 function assertPorts(ports) {
   if (!ports || typeof ports !== "object" || required.some(name => typeof ports[name] !== "function"))
@@ -27,10 +28,13 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
       if (await ports.authorizeWorkspace({principal,workspaceId:request.workspaceId}) !== true)
         return blocked("workspace_forbidden");
       const task = await ports.loadTask({principal,workspaceId:request.workspaceId,taskId:request.taskId});
-      if (!task || task.taskId !== request.taskId || task.revision !== request.expectedRevision ||
-          !Array.isArray(task.steps)) return blocked("task_revision_conflict");
+      if (!task || task.version !== 1 || task.taskId !== request.taskId ||
+          task.revision !== request.expectedRevision || !Array.isArray(task.steps))
+        return blocked("task_revision_conflict");
+      if (task.stopping === true || ["succeeded","failed","reconciliation_required","cancelled"].includes(task.status))
+        return blocked("task_stopped");
       const step = task.steps.find(item => item?.id === request.stepId);
-      if (!step || step.action !== request.action || !id(step.capability) ||
+      if (!step || step.action !== request.action || !capabilities.has(step.capability) ||
           !step.action.startsWith(step.capability + ".") || !Array.isArray(step.dependsOn) ||
           !["pending","awaiting_approval"].includes(step.status))
         return blocked("step_not_dispatchable");
