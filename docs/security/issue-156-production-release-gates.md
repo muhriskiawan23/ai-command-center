@@ -51,6 +51,19 @@ Use a dedicated non-production instance and controlled test DNS/TLS fixtures. Ke
 
 Require reviewer to link exact hosted evidence and independently check that the observed peer was captured **at the origin socket**, not inferred from DNS or a Gateway log.
 
+
+
+## Manual hosted Sandbox proof runner — integrated 2026-12-23
+
+The manual [BOR AI Sandbox egress proof](../../.github/workflows/sandbox-egress-proof.yml) workflow runs fixed synthetic fixtures on a temporary Worker and a dedicated non-production VPC Service. It is separate from the production application Worker and cannot select the known production VPC Service ID.
+
+Configure the protected GitHub environment `egress-proof-sandbox` before dispatch:
+
+- Variable: `SANDBOX_EGRESS_VPC_SERVICE_ID` (dedicated Sandbox VPC Service ID).
+- Secrets: `SANDBOX_EGRESS_CF_ACCOUNT_ID`, `SANDBOX_EGRESS_CF_API_TOKEN`, and `SANDBOX_EGRESS_PROXY_TOKEN`.
+
+The workflow installs pinned Wrangler `4.172.1`, dispatches only from `main`, uses a run-specific temporary Worker, redacts CLI/API diagnostics, and attempts cleanup even when the probe fails. A passing run proves only the fixed synthetic cases it executes; it does not prove the live Tavily Extract path, account-wide egress policy, production origin peer-IP/TLS, vendor SSRF behavior, or privacy/retention obligations. Gate B remains OPEN until the exact run evidence is reviewed.
+
 ## Gate C — evidence-based privacy and retention review (OPEN)
 
 Record responsible reviewer, date, evidence, findings, mitigations, and explicit pass/fail for:
