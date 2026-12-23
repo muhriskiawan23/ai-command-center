@@ -127,6 +127,8 @@ Only after TikTok audit/approval, required scopes, explicit owner opt-in, safety
 
 ## 10. Current honest status
 
-The existing PR #803 is a small draft-only contract prototype. Its CI passing validates that candidate's current tests only. It does not mean the Social Agent, video-generation pipeline, TikTok integration, or autonomous publishing is implemented.
+As of 2026-12-23, `main` contains a source-only owner-controlled planning and draft foundation: versioned brief/draft/calendar contracts; provenance-bound trend evidence marked as untrusted reference data; deterministic content-planning proposals and a read-only Core capability registry; canonical owner/session authorization; and an owner/workspace/session-fenced D1 draft store with consent, revisions, idempotency, audit receipts and bounded retention. The schema remains under `evaluation/` and is exercised by an isolated native local Workerd/D1 proof. These modules are not registered as production HTTP routes or cron jobs.
 
-This document defines the target and phased work. Every phase must be marked complete only after code, tests, and evidence exist.
+**Not implemented:** TikTok OAuth/account linking, official TikTok API transport, upload-to-inbox, Direct Post, analytics, comment operations, generated vertical-video pipeline, live scheduling, or autonomous publishing. No production migration, credential, account connection, external side effect, feature activation or deployment is authorized. This is not yet the autonomous TikTok operator described by the target product intent.
+
+This document defines the remaining target and phased work. Every phase must be marked complete only after code, tests, and evidence exist.

@@ -1,31 +1,32 @@
 # BOR Social Agent — MVP Scope and Engineering Status
 
-**Status:** source-only MVP candidate; not production-enabled.
-**Branch:** `feat/bor-social-agent-core-mvp`
+**Status:** source-only MVP foundation is present on `main`; not production-enabled.
+**Last reconciled:** 2026-12-23.
 **Tracker:** #802
 **Product boundary:** BOR Social Agent is an additive capability. It must not replace, fork, or alter BOR AI's primary chat/product experience, shared identity, model gateway, billing, or production routing.
 
 ## Implemented in this branch
 
-- Versioned v1 campaign brief contract with bounded text, enumerated content types/platforms, unique platform selection, and immutable output.
-- Draft contract with platform-specific variants limited to platforms selected in the brief, bounded caption/CTA text, hashtag validation, and mandatory owner review.
-- Content-calendar proposal contract with bounded entries, unique IDs, strict ISO calendar-date validation, and explicit `scheduled: false` / `published: false` state.
-- Unit tests covering normal creation, invalid/duplicate platforms, invalid draft/variants/hashtags, and proposal-only calendar behavior.
+- Versioned v1 campaign brief, draft and proposal-only calendar contracts with bounded fields, immutable output, platform validation, mandatory owner review and explicit non-publishable state.
+- Trend-evidence and content-idea contracts with HTTPS provenance, observation timestamps, evidence references and an untrusted-source boundary.
+- Deterministic content-planning proposal and read-only capability registry that reuses BOR Core task-plan/registry contracts without granting dispatch, provider spend, scheduling or publishing.
+- Canonical owner guard and owner/workspace/session-fenced D1 draft store supporting explicit consent/revocation, durable revisions, request idempotency, audit events, retention and purge behavior.
+- Evaluation-only schema plus isolated native local Workerd/D1 harness; focused tests cover owner denial, cross-workspace/session isolation, idempotency, stale revisions, revocation, retention, prompt-injection inertness and integrity.
 
 ## Explicitly not implemented
 
-- No trend discovery, social listening, live platform analytics, or claim of real-time data.
-- No social account linking, OAuth scopes, platform credentials, API clients, or outbound network calls.
-- No publishing, scheduling, likes, comments, follows, DMs, or other outbound engagement.
-- No durable database records, revisions, owner/workspace/session authorization adapter, retention/deletion lifecycle, or audit receipt integration.
-- No route, cron, capability activation, feature-flag change, production migration, deployment, paid model call, or production write.
-- No assertion that any platform is supported. Platform names in the contract are content-target labels only.
+- No production HTTP route, cron registration, capability activation, or live model/provider dispatch; the planning and persistence modules are not wired into the production request lifecycle.
+- No social account linking, OAuth scopes, platform credentials, TikTok API client, or outbound network calls.
+- No upload-to-inbox, Direct Post, live publishing, live scheduling, analytics, comment replies, likes, follows, DMs or other outbound engagement.
+- No generated image/voice/video pipeline or claim that BOR AI can autonomously produce and publish TikTok videos end-to-end.
+- No production D1 migration or production writes; `evaluation/social-draft-schema.sql` is only for isolated local proof.
+- No claim that TikTok API access or scopes are approved. Platform labels in contracts are planning metadata, not proof of integration.
 
 ## Required next implementation sequence
 
-1. **Contract hardening:** strict schema and size limits, malformed/untrusted input tests, deterministic normalization, and explicit prompt-injection/data-source boundaries for future research inputs.
-2. **Planning pipeline:** brief -> content pillars -> post ideas -> platform-specific draft -> owner review checklist. Keep it deterministic/pure at first; model-backed generation must reuse BOR Core policy, consent, and budget admission rather than creating a separate provider path.
-3. **Authorization and persistence design:** owner/workspace/session fencing, idempotency, revision history, bounded storage, retention/deletion, and audit provenance. Reuse canonical BOR Core identity, artifact, and task-state contracts; do not create a second identity or task ledger.
+1. **Production wiring review:** route registration, owner-only dashboard and request-bound Core identity integration remain unimplemented; design and test them without exposing customer-facing navigation or altering the primary chat experience.
+2. **Research/provider integration:** verify official source/API terms and reuse BOR Core provider admission, consent, budget and quota controls. Treat retrieved social content as untrusted; no unsupported live trend claims.
+3. **TikTok connection and upload:** complete official Login Kit OAuth, encrypted token lifecycle, scope checks and upload-to-inbox only after TikTok app permissions and founder approval. Direct Post remains separately gated.
 4. **Research and analytics adapters:** read-only first; verify each platform's official API availability, scopes, rate limits, data rights, and policy requirements before claiming support or connecting accounts. Treat retrieved posts/comments as untrusted input.
 5. **Calendar integration:** proposal-only until explicit owner approval and a separate automation/security review. Never repurpose the generic scheduler as a publisher.
 6. **Publishing:** out of MVP. Any future outbound side effect requires separate founder approval, exact-scope consent, explicit per-item review, idempotency, revocation/cancellation, audit evidence, and security review.
@@ -41,4 +42,4 @@
 
 ## Current honest status
 
-The branch contains a small, pure, non-publishing contract prototype. It is not yet a complete Social Agent, not connected to BOR AI runtime, and not production-ready. Passing its current unit tests alone would not establish platform integration, persistence safety, or production readiness.
+The current `main` contains a tested source-only planning and owner-scoped draft persistence foundation, but no production route/cron registration and no TikTok connection or publishing. It is not the complete autonomous operator and is not production-ready. Passing unit and isolated local D1 tests does not establish TikTok API access, hosted security, production data migration, or end-to-end publishing readiness.
