@@ -45,5 +45,6 @@ export function createCoreD1ReadPorts({db,httpRequest,resolveSession,resolveSess
    if(!await authorizeWorkspace({principal,workspaceId}))return null;
    return decodeTaskJournalRead(result,taskId);
  }
- return Object.freeze({authenticate,authorizeWorkspace,loadTask});
+ // Server-only composition accessor; never serialize a principal session hash.
+ return Object.freeze({authenticate,authorizeWorkspace,loadTask,sessionHashFor:principal=>sessions.get(principal)??null});
 }

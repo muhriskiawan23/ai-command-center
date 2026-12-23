@@ -1,0 +1,119 @@
+// Runs the actual registry adapter against fresh native Workerd D1 only.
+// No provider calls, production database IDs, tokens, or remote bindings.
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile,mkdtemp,writeFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
+import {pathToFileURL} from "node:url";
+import {randomUUID} from "node:crypto";
+import {createCoreD1Registry} from "../../src/core/dispatcher-d1-registry.js";
+import {createCoreD1ReadPorts} from "../../src/core/dispatcher-d1-read.js";
+import {createCoreOperationIdentity} from "../../src/core/dispatcher-operation-identity.js";
+const path=process.argv[2];
+if(!path||!path.startsWith("/"))throw Error("absolute local Wrangler path required");
+const {getPlatformProxy}=await import(pathToFileURL(resolve(path)));
+const ddl=await readFile(new URL("../../evaluation/core-dispatcher-registry-candidate.sql",import.meta.url),"utf8");
+// Split only at CREATE headers; trigger-body semicolons stay intact.
+const statements=ddl.replace(/^\s*--.*$/gm,"").trim().split(/\n(?=CREATE )/).map(s=>s.trim()).filter(Boolean);
+const sessionHash="a".repeat(64);
+const derive=createCoreOperationIdentity({keyVersion:"v1",secret:new Uint8Array(32).fill(7)});
+async function fresh(t){
+ const dir=await mkdtemp(join(tmpdir(),"bor-dispatch-registry-"));
+ let proxy;
+ t.after(async()=>{try{await proxy?.dispose()}finally{await rm(dir,{recursive:true,force:true})}});
+ const configPath=join(dir,"wrangler.json");
+ await writeFile(configPath,JSON.stringify({name:"bor-registries-local",compatibility_date:"2026-10-28",
+  d1_databases:[{binding:"DB",database_name:"bor-registry-local",database_id:randomUUID(),remote:false}]}));
+ proxy=await getPlatformProxy({configPath,persist:false,remoteBindings:false,envFiles:[]});
+ const db=proxy.env.DB;
+ const init=[
+  "CREATE TABLE users(id TEXT PRIMARY KEY)",
+  "CREATE TABLE sessions(user_id TEXT,token_hash TEXT PRIMARY KEY,expires_at INTEGER)",
+  "CREATE TABLE core_workspaces(user_id TEXT,id TEXT,PRIMARY KEY(user_id,id))",
+  "CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,PRIMARY KEY(user_id,workspace_id,id))",
+  "CREATE TABLE core_task_journals(user_id TEXT,workspace_id TEXT,task_id TEXT,plan_json TEXT,revision INTEGER,PRIMARY KEY(user_id,workspace_id,task_id))",
+  "INSERT INTO users VALUES('u1')",
+  "INSERT INTO core_workspaces VALUES('u1','w1')",
+  "INSERT INTO core_tasks VALUES('u1','w1','t1')",
+  "INSERT INTO core_task_journals VALUES('u1','w1','t1','[]',0)"
+ ];
+ const results=await db.batch([...init,...statements].map(x=>db.prepare(x)));
+ assert.ok(results.every(x=>x.success===true));
+ await db.prepare("INSERT INTO sessions VALUES('u1',?,unixepoch()+3600)").bind(sessionHash).run();
+ let fail=null;
+ const wrapped={prepare(sql){return {bind(...values){const statement=db.prepare(sql).bind(...values);return {
+   first:()=>statement.first(),async all(){const result=await statement.all();
+     if(fail&&sql.includes(fail)){fail=null;throw Error("lost acknowledgement");}
+     return result;
+   }
+ };}};}};
+ const readPorts=createCoreD1ReadPorts({db,httpRequest:new Request("https://example.test/api/chat",{method:"POST"}),
+    resolveSession:async()=>({id:"u1"}),resolveSessionHash:async()=>sessionHash});
+ const principal=await readPorts.authenticate();
+ const registry=createCoreD1Registry({db:wrapped,readPorts,deriveOperationIdentity:derive});
+ const nativeRegistry=createCoreD1Registry({db,readPorts,deriveOperationIdentity:derive});
+ async function args(stepId="s1"){
+   const a={principal,workspaceId:"w1",task:{taskId:"t1",revision:0,stopping:false,status:"pending"},
+    step:{id:stepId,capability:"chat",action:"chat.reply",status:"pending",approvalRef:null},
+    admission:{allowed:true,requiresApproval:false,admissionRef:"admit1",admissionDigest:"c".repeat(64),
+      policyVersion:"p1",provider:"p",model:"m",pricingVersion:"p1",maxCostMicroUsd:100,expiresAt:Math.floor(Date.now()/1000)+3600},
+    approval:null,reservation:{reserved:true,reservationRef:"hold:"+stepId,reservedMicroUsd:10}};
+   return {...a,operationKey:(await derive(a)).operationKey};
+ }
+ async function pin(a){
+   const results=await db.batch(await nativeRegistry.prepareReservationPin(a));
+   assert.ok(results.every(x=>x.success===true));
+ }
+ async function prepare(a){await registry.registerOperation(a);await pin(a);}
+ async function count(){return (await db.prepare("SELECT count(*) AS n FROM core_dispatch_claims").first()).n;}
+ return {db,registry,args,pin,prepare,count,failAfter:value=>{fail=value;}};
+}
+test("native D1 concurrent registration, pin and one-shot claim",async t=>{
+ const f=await fresh(t),a=await f.args();
+ const registrations=await Promise.all(Array.from({length:8},()=>f.registry.registerOperation(a)));
+ assert.equal(registrations.filter(x=>x.created).length,1);
+ await f.pin(a);await f.pin(a);
+ await assert.rejects(f.pin({...a,reservation:{...a.reservation,reservedMicroUsd:11}}));
+ const intent=await f.registry.persistDispatchIntent(a);
+ const claims=await Promise.all(Array.from({length:8},()=>f.registry.claimDispatch({...a,intent})));
+ assert.equal(claims.filter(x=>x.claimed).length,1);assert.equal(await f.count(),1);
+ assert.equal((await f.db.prepare("SELECT state FROM core_dispatch_operations").first()).state,"claimed");
+});
+test("native D1 simultaneous intents fence an entire task",async t=>{
+ const f=await fresh(t),a=await f.args(),b=await f.args("s2");
+ await f.prepare(a);await f.prepare(b);
+ const attempts=await Promise.allSettled([f.registry.persistDispatchIntent(a),f.registry.persistDispatchIntent(b)]);
+ assert.equal(attempts.filter(x=>x.status==="fulfilled").length,1);
+ const i=attempts.findIndex(x=>x.status==="fulfilled");
+ assert.equal((await f.registry.claimDispatch({...[a,b][i],intent:attempts[i].value})).claimed,true);
+ assert.equal(await f.count(),1);
+});
+test("native D1 lost intent acknowledgement retains task fence",async t=>{
+ const f=await fresh(t),a=await f.args(),b=await f.args("s2");
+ await f.prepare(a);await f.prepare(b);
+ f.failAfter("SET state='intent'");
+ await assert.rejects(f.registry.persistDispatchIntent(a),/lost acknowledgement/);
+ await assert.rejects(f.registry.persistDispatchIntent(a),/intent_unconfirmed/);
+ await assert.rejects(f.registry.persistDispatchIntent(b),/intent_unconfirmed/);
+ assert.equal(await f.count(),0);
+});
+test("native D1 lost claim acknowledgement and rollback",async t=>{
+ const f=await fresh(t),a=await f.args();await f.prepare(a);
+ const intent=await f.registry.persistDispatchIntent(a);
+ await f.db.prepare("CREATE TRIGGER injected BEFORE UPDATE OF state ON core_dispatch_operations WHEN NEW.state='claimed' BEGIN SELECT RAISE(ABORT,'injected'); END").run();
+ await assert.rejects(f.registry.claimDispatch({...a,intent}));
+ assert.equal(await f.count(),0);
+ await f.db.prepare("DROP TRIGGER injected").run();
+ f.failAfter("INSERT INTO core_dispatch_claims");
+ await assert.rejects(f.registry.claimDispatch({...a,intent}),/lost acknowledgement/);
+ assert.equal(await f.count(),1);
+ assert.equal((await f.registry.claimDispatch({...a,intent})).claimed,false);
+});
+test("native D1 revocation fences claims in the same write",async t=>{
+ const f=await fresh(t),a=await f.args();await f.prepare(a);
+ const intent=await f.registry.persistDispatchIntent(a);
+ await f.db.prepare("DELETE FROM sessions").run();
+ await assert.rejects(f.registry.claimDispatch({...a,intent}),/claim_unconfirmed/);
+ assert.equal(await f.count(),0);
+});
