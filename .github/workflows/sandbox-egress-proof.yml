@@ -16,7 +16,6 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.SANDBOX_EGRESS_CF_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.SANDBOX_EGRESS_CF_API_TOKEN }}
       EGRESS_PROXY_TOKEN: ${{ secrets.SANDBOX_EGRESS_PROXY_TOKEN }}
-      SANDBOX_EGRESS_VPC_SERVICE_ID: ${{ vars.SANDBOX_EGRESS_VPC_SERVICE_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
