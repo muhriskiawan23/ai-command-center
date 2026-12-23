@@ -65,7 +65,7 @@ test("stale task revision, wrong step and unsatisfied dependency are rejected",a
  assert.equal((await stale.dispatcher.dispatch(request)).reason,"task_revision_conflict");
  const missing=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"other",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:[]}]})});
  assert.equal((await missing.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
- const dependency=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:["s0"]}]})});
+ const dependency=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s0",capability:"chat",action:"chat.reply",status:"pending",approvalRef:null,dependsOn:[]},{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:["s0"]}]})});
  assert.equal((await dependency.dispatcher.dispatch(request)).reason,"dependency_not_satisfied");
 });
 
@@ -206,4 +206,18 @@ test("pre-claim reservation release retains the same admission and approval evid
  assert.equal(released?.admission?.admissionRef,"admit1");
  assert.equal(released?.approval?.approvalRef,approvalRef);
  assert.equal(released?.reservation?.reservationRef,"reserve1");
+});
+
+test("malformed journal snapshots with duplicate steps or invalid running pins fail closed",async()=>{
+ const duplicate=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[
+  {id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:[]},
+  {id:"s1",capability:"chat",action:"chat.reply",status:"pending",approvalRef:null,dependsOn:[]}
+ ]})});
+ assert.equal((await duplicate.dispatcher.dispatch(request)).reason,"task_revision_conflict");
+ assert.equal(duplicate.calls.includes("authorizeStep"),false);
+ const unpinned=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"running",steps:[
+  {id:"s1",capability:"research",action:"research.collect",status:"running",approvalRef:null,dependsOn:[]}
+ ]})});
+ assert.equal((await unpinned.dispatcher.dispatch(request)).reason,"task_revision_conflict");
+ assert.equal(unpinned.calls.includes("authorizeStep"),false);
 });
