@@ -93,14 +93,14 @@ function createWorkspaceObserver(ports) {
       const principal = await ports.authenticate();
       if (!principal || principal.kind !== "user" || !id(principal.subjectId))
         return blocked("authentication_required");
-      const authorize = p => ports.authorizeWorkspaces({principal:p,workspaceIds});
-      if (await authorize(principal) !== true) return blocked("workspace_forbidden");
+      const authorize = (p,phase) => ports.authorizeWorkspaces({principal:p,workspaceIds,phase});
+      if (await authorize(principal,"before") !== true) return blocked("workspace_forbidden");
       const values = [];
       for (const scope of scopes) values.push(await handlers.get(scope.action).read({principal,...scope}));
       const current = await ports.authenticate();
       if (!current || current.kind !== "user" || current.subjectId !== principal.subjectId)
         return blocked("authentication_required");
-      if (await authorize(current) !== true) return blocked("workspace_forbidden");
+      if (await authorize(current,"after") !== true) return blocked("workspace_forbidden");
       const final = await ports.authenticate();
       if (!final || final.kind !== "user" || final.subjectId !== principal.subjectId)
         return blocked("authentication_required");

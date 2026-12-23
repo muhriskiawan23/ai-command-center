@@ -76,6 +76,9 @@ test('runtime cron and shared Tasks agree on owner-scoped Automation review life
 test('Automation list uses bounded bulk Dispatcher observation and retains exact task handoff',async t=>{
  const f=fixture(t);await f.pending();
  const at=f.now();
+ // The first nine workspace picker rows contain no schedules. The live
+ // authorization query must also cover scheduled workspaces off that page.
+ for(let i=0;i<9;i++)f.raw.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run('owner-a'+i,'owner','Earlier '+i,at-100);
  for(let i=0;i<9;i++){
   const w='owner-z'+i;
   f.raw.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run(w,'owner','Fixture '+i,at-100);
@@ -88,10 +91,12 @@ test('Automation list uses bounded bulk Dispatcher observation and retains exact
  const res=await maybeHandleAutomationHttp(new Request(origin+'/api/core/automations/list'),f.env,{getSession:async()=>{auth++;return {id:'owner'};},now:f.now});
  assert.equal(res.status,200);const list=await res.json();
  assert.equal(list.schedules.length,8);assert.equal(list.truncated,true);
+ assert.equal(list.workspaces.length,8);assert.equal(list.workspacesTruncated,true);
+ assert.ok(list.workspaces.every(row=>row.id.startsWith('owner-a')));
  assert.ok(list.schedules.every(row=>row.workspaceId.startsWith('owner-')));
  assert.equal(list.schedules[0].latestReview.status,'pending');
  assert.equal(list.schedules[0].latestReview.taskId,f.raw.prepare('SELECT task_id FROM core_automation_occurrences').get().task_id);
- assert.equal(f.reads()-reads,4);assert.equal(auth,7);assert.equal(f.batches(),batches);assert.deepEqual(f.snapshot(),before);
+ assert.equal(f.reads()-reads,2);assert.equal(auth,6);assert.equal(f.batches(),batches);assert.deepEqual(f.snapshot(),before);
 });
 test('Automation list withholds all review results when session is revoked during Dispatcher observation',async t=>{
  const f=fixture(t);await f.pending();let auth=0;

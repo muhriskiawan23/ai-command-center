@@ -33,25 +33,36 @@ export async function readD1AutomationList(db,userId,now,checkpoint=async()=>{})
  if(result?.success!==true||!Array.isArray(result.results)||result.results.length>9)throw Error('automation_list_unavailable');
  // The snapshot already joins workspaces by exact owner. Group only those
  // server-read rows, then authorize all affected workspaces in live D1 at
- // both Dispatcher boundaries. No caller-supplied owner/action or fake task.
+ // both Dispatcher boundaries without expanding the two-query D1 budget.
+ // No caller-supplied owner/action or fake task.
  const groups=new Map();
  for(const row of result.results.slice(0,8)){
   if(!id(row.workspace_id))throw Error('automation_list_unavailable');
   if(!groups.has(row.workspace_id))groups.set(row.workspace_id,[]);
   groups.get(row.workspace_id).push(row);
  }
- let schedules=[];
+ let schedules=[],workspaceResult;
  if(groups.size){
-  const authorize=async({principal,workspaceIds})=>{
+  const authorize=async({principal,workspaceIds,phase})=>{
    if(principal.subjectId!==userId||!workspaceIds.every(w=>groups.has(w)))return false;
-   const scope=await db.prepare('SELECT id FROM core_workspaces WHERE user_id=? AND id IN ('+workspaceIds.map(()=>'?').join(',')+')').bind(userId,...workspaceIds).all();
-   if(scope?.success!==true||!Array.isArray(scope.results))throw Error('automation_list_unavailable');
+   // Initial authorization is proven by the owner/workspace JOIN in the
+   // schedule snapshot. Revalidate all those IDs with the live owner-scoped
+   // workspace projection before returning anything. Include the normal
+   // first nine workspaces even when scheduled IDs lie outside that page.
+   if(phase==='before')return true;
+   if(phase!=='after')return false;
+   const scope=await db.prepare(`SELECT id,title FROM core_workspaces WHERE user_id=?
+    AND (id IN (SELECT id FROM core_workspaces WHERE user_id=? ORDER BY id LIMIT 9)
+    OR id IN (${workspaceIds.map(()=>'?').join(',')})) ORDER BY id LIMIT 17`).bind(userId,userId,...workspaceIds).all();
+   if(scope?.success!==true||!Array.isArray(scope.results)||scope.results.length>9+workspaceIds.length)throw Error('automation_list_unavailable');
    const ids=new Set(scope.results.map(row=>row.id));
-   return scope.results.length===workspaceIds.length&&ids.size===workspaceIds.length&&workspaceIds.every(w=>ids.has(w));
+   if(ids.size!==scope.results.length||!workspaceIds.every(w=>ids.has(w)))return false;
+   workspaceResult={success:true,results:scope.results.slice(0,9)};
+   return true;
   };
   const dispatcher=createCoreDispatcher({mode:'observation',ports:{
    authenticate:async()=>{await checkpoint();return Object.freeze({kind:'user',subjectId:userId});},
-   authorizeWorkspace:({principal,workspaceId})=>authorize({principal,workspaceIds:[workspaceId]}),
+   authorizeWorkspace:()=>false, // This adapter is registered only for the bounded bulk observation.
    authorizeWorkspaces:authorize,
    observations:{'automations.readScheduleReviews':{scope:'workspace',async read({principal,workspaceId}){
     const verified=[];
@@ -63,10 +74,12 @@ export async function readD1AutomationList(db,userId,now,checkpoint=async()=>{})
   if(observed.status!=='observed')throw Error('automation_list_unavailable');
   schedules=observed.values.flat();
  }
- // The schedule lookup and journal verification may await remote storage.
- // Stop before fetching workspace metadata if the authenticated owner changed.
- await checkpoint();
- const workspaceResult=await db.prepare('SELECT id,title FROM core_workspaces WHERE user_id=? ORDER BY id LIMIT 9').bind(userId).all();
+ // With no schedules, keep the original standalone workspace projection.
+ // Otherwise the Dispatcher's final session check follows that same live read.
+ if(!workspaceResult){
+  await checkpoint();
+  workspaceResult=await db.prepare('SELECT id,title FROM core_workspaces WHERE user_id=? ORDER BY id LIMIT 9').bind(userId).all();
+ }
  if(workspaceResult?.success!==true||!Array.isArray(workspaceResult.results)||workspaceResult.results.length>9)throw Error('automation_list_unavailable');
  const workspaces=workspaceResult.results.slice(0,8).map(w=>{if(!id(w.id)||typeof w.title!=='string'||!w.title.length||w.title.length>180)throw Error('automation_list_unavailable');return {id:w.id,title:w.title};});
  return {version:1,schedules,truncated:result.results.length>8,workspaces,workspacesTruncated:workspaceResult.results.length>8};
