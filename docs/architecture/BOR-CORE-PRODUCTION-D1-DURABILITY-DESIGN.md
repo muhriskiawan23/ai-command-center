@@ -1,0 +1,235 @@
+# BOR Core — Production D1 Durability Design
+
+Status: **design only — not an implementation, migration, authorization, or production-readiness claim.**
+
+This document defines the persistence contract needed before the Core Dispatcher can be connected to a Worker route or any of the seven canonical capabilities. It is deliberately separate from the offline SQLite/D1 evaluation assets. No SQL migration, schema file, runtime adapter, route, feature flag, cron binding, or production operation is introduced here.
+
+## 1. Scope and non-goals
+
+The future persistence layer must provide a single durable, workspace-scoped record of task intent, approval, admission, one-shot dispatch, observed provider outcome, budget hold/settlement, and reconciliation state.
+
+Canonical capabilities: `chat`, `research`, `memory`, `automations`, `agent`, `forge`, and `studio`.
+
+This design does not authorize:
+- provider or external side effects;
+- payment gateway activation, customer billing, credit grants, or merchant settlement;
+- production D1 schema changes or writes;
+- route wiring, scheduled execution, or feature-flag changes;
+- reuse of evaluation SQL or fixture adapters as production code.
+
+The existing read-only `src/core/task-journal-read.js` remains read-only. Its caller must authenticate and authorize the owner/workspace before reading.
+
+## 2. Trust and identity boundary
+
+Every mutation must derive the principal from a server-verified session. Never accept `user_id`, workspace ownership, role, approval state, budget authority, or provider identity from request JSON.
+
+For every mutation:
+1. authenticate the current session;
+2. authorize the principal against the workspace;
+3. bind the task to the same owner/workspace tuple;
+4. re-check session validity and workspace authorization inside the write transaction/fences;
+5. compare the expected task revision;
+6. reject stale, cross-workspace, replayed, or ambiguously committed operations.
+
+All composite keys and foreign keys must include the owner and workspace scope where needed. A task ID alone is never a security boundary.
+
+## 3. Logical records and invariants
+
+These are logical entities, not proposed executable DDL. Exact table names, column types, indexes, and migration ordering require a separate schema review.
+
+### 3.1 Task journal and append-only events
+
+**Task journal** stores:
+- owner ID, workspace ID, task ID;
+- bounded canonical plan and plan digest;
+- monotonically increasing revision;
+- task lifecycle state and stop/reconciliation fence;
+- creation/update timestamps and retention class.
+
+**Task event** stores:
+- the same owner/workspace/task scope;
+- revision and unique event ID;
+- event type and bounded canonical event payload;
+- event digest and server timestamp.
+
+Invariants:
+- one journal head per owner/workspace/task;
+- one event per task revision and unique event ID per task;
+- event history is append-only; updates are prohibited;
+- revision advances with a compare-and-swap (CAS) predicate against the expected current revision;
+- journal head and event append commit atomically;
+- readers reject gaps, duplicate revisions, unknown event types, invalid transitions, oversized records, and head/history disagreement;
+- plans and events contain metadata only; never persist session tokens, secrets, raw provider payloads, or unnecessary personal content.
+
+The current lifecycle model bounds revisions and event/plan sizes. Production retention and compaction must preserve verifiability and must not silently rewrite event history.
+
+### 3.2 Operation registry and idempotency
+
+A durable operation record is required for each mutation that can be retried after a timeout or lost acknowledgement.
+
+Logical fields:
+- owner/workspace/task scope;
+- operation key supplied by a trusted server-generated caller;
+- operation type and canonical binding digest;
+- state: `prepared`, `committed`, `rejected`, or `uncertain`;
+- immutable result reference/digest when known;
+- timestamps and reconciliation metadata.
+
+The uniqueness scope must prevent a duplicate operation key from being reused for a different binding. The binding digest must cover, at minimum, principal, workspace, task, step, action, expected revision, admission, approval digest, reservation reference, and relevant policy/version identifiers.
+
+Rules:
+- same key + same digest returns the existing authoritative result;
+- same key + different digest is a hard conflict;
+- an unknown commit outcome is queried by operation key; never create a second operation to “try again”;
+- operation keys are not authorization tokens;
+- retention must exceed every supported retry and reconciliation window.
+
+### 3.3 Admission and immutable approval evidence
+
+Admission is a server-side decision bound to the exact operation:
+- capability/action and effect class;
+- permission and policy version;
+- data classification;
+- deadline and resource bounds;
+- maximum cost in integer micro-USD;
+- canonical admission digest.
+
+Approval evidence is immutable and must bind:
+- owner, workspace, task, step and action;
+- proposal/target digest and task revision;
+- approver identity and approval record reference;
+- issued/expiry timestamps and policy version.
+
+The persisted approval reference and digest must be revalidated at each mutation boundary. A live approval check must not bypass the durable journal transition from awaiting approval to approved/pending. Forge remains approval-required. Do not store raw approval UI content when a digest and minimal audit metadata suffice.
+
+### 3.4 Dispatch intent and one-shot claim
+
+Before any provider/runner call, persist a dispatch intent bound to the complete operation digest.
+
+The dispatch claim must be unique for the approved step/revision/operation. Acquisition is an atomic CAS/uniqueness operation. Exactly one caller may win.
+
+Required behavior:
+- confirmed claim winner may invoke the adapter once;
+- confirmed loser does not invoke the adapter and may release an unused hold only after durable proof no claim exists;
+- lost claim acknowledgement is uncertain: retain the hold, fence the task, do not invoke the provider, and reconcile;
+- after a confirmed claim, timeout/reset/unknown provider response never triggers automatic retry;
+- a task with an unresolved claim cannot be dispatched again.
+
+A separate execution/outbox record may carry adapter ID, bounded request digest, dispatch state, provider idempotency key where supported, and opaque receipt references. It must not contain credentials or raw request/response bodies by default.
+
+### 3.5 Budget reservation and settlement
+
+The dispatcher budget contract is technical metering only. It is not customer billing or payment activation.
+
+A reservation must bind:
+- owner/workspace/task/step;
+- operation key and binding digest;
+- admission and approval digests;
+- provider/model and pricing version;
+- reserved amount as a safe integer in micro-USD;
+- state: `held`, `released`, `settled`, or `uncertain`.
+
+A settlement must bind:
+- exactly one reservation and operation;
+- independently observed provider receipt;
+- verified usage/evidence digest and pricing version;
+- actual cost in integer micro-USD;
+- settlement result reference.
+
+Invariants:
+- one logical hold per operation; no duplicate hold on replay;
+- reservation amount cannot exceed the admission ceiling;
+- a hold is released only after durable proof that no dispatch claim was acquired;
+- a post-claim ambiguous outcome retains the hold and requires reconciliation;
+- actual cost above either the hold or admission ceiling is quarantined, not silently charged or settled;
+- settlement is idempotent and must reference the exact observed receipt;
+- a settlement acknowledgement mismatch is treated as possibly committed and fenced for reconciliation;
+- no second debit may occur on replay.
+
+Provider invoice reconciliation remains a separate blocker. This design does not establish invoice correctness or authorize charging customers.
+
+### 3.6 Reconciliation fence and recovery
+
+Any ambiguous reservation, claim, dispatch, provider observation, settlement, or task-finish acknowledgement must create or preserve a durable reconciliation fence.
+
+The fence must identify:
+- operation and task scope;
+- last confirmed lifecycle stage;
+- immutable binding digest;
+- known reservation/claim/receipt/settlement references;
+- ambiguity class and timestamps;
+- reconciliation owner/status and evidence digest.
+
+Recovery is read/verify/reconcile, not retry:
+1. load the operation by its unique key and verify the binding digest;
+2. inspect journal, claim, reservation, outbox and settlement records from a consistent snapshot;
+3. query the provider only through an independently authorized, read-only status/usage verifier;
+4. append a reconciliation event and update records atomically;
+5. clear the fence only when authoritative evidence establishes one terminal result;
+6. otherwise retain the fence and prohibit further dispatch.
+
+A lease expiry, worker restart, or timeout is not proof that the external action did not occur.
+
+## 4. Transaction and consistency contract
+
+The production adapter must document which writes share a D1 transaction/batch and which require separate idempotent operations.
+
+At minimum:
+- journal revision CAS + append-only event + operation state transition are atomic;
+- one-shot claim is protected by a unique constraint and revision/binding fences;
+- reservation creation is atomic with its operation binding and budget counter reservation;
+- settlement is atomic with the settlement receipt pin and idempotency record;
+- task finish references the same observed receipt and settlement;
+- reconciliation updates never erase the evidence that caused the fence.
+
+Every mutation must check affected-row counts or an equivalent explicit CAS result. A zero-row or contradictory result is not success. A lost acknowledgement is treated as unknown until a read-after-write query establishes the committed state.
+
+Do not assume that application-level “check then insert” is concurrency-safe. Prove uniqueness and race behavior using simultaneous requests against disposable isolated D1/Workerd.
+
+## 5. Retention, deletion, and privacy
+
+Retention policy must be defined before production schema approval:
+- raw user content and provider payloads should not be stored in the execution journal;
+- retain only the minimum event, digest, receipt and audit metadata needed for safety, support and legal obligations;
+- define separate retention windows for completed tasks, uncertain operations, budget evidence and idempotency guards;
+- do not expire an unresolved operation or its idempotency guard while replay remains possible;
+- workspace/user deletion must cascade or cryptographically erase eligible content without removing minimal financial/security evidence that must legally be retained;
+- deletion must leave no orphaned reservations, claims, receipts, or provider artifacts;
+- define backup/restore behavior so restored data cannot reopen a previously claimed operation or permit duplicate dispatch.
+
+The deletion and backup design must be reviewed together with the existing backup/restore and data-deletion audit. No retention duration is asserted by this design.
+
+## 6. Required verification before implementation can be considered
+
+A separately reviewed implementation must provide all of the following:
+
+1. Schema review: ownership, composite foreign keys, unique constraints, bounded columns, indexes, append-only enforcement, migration ordering and rollback strategy.
+2. Migration isolation: demonstrate the exact pending migration list in a disposable database. Preserve the production migration guard; do not rename, delete or bypass synthetic billing migrations.
+3. CAS/concurrency tests: simultaneous duplicate claims, duplicate reservations, duplicate settlements, stale revisions and cross-workspace attempts.
+4. Failure injection: lost acknowledgement after every write boundary, worker termination between claim and provider call, provider timeout after acceptance, settlement/finish partial uncertainty.
+5. Replay/recovery tests: same key/same digest, same key/different digest, duplicate provider receipt, expired lease, restore from backup and repeated reconciliation.
+6. Security tests: session revocation, workspace membership changes, approval expiry/revocation, policy changes, forged IDs, oversized JSON, event tampering and unauthorized reads.
+7. Data lifecycle tests: deletion, retention expiry, unresolved-operation holds, backup restore and orphan detection.
+8. Observability review: structured logs with correlation IDs and digests only; no secrets, raw provider content or unnecessary personal data.
+9. Cost controls: integer micro-USD arithmetic, maximum bounds, pricing-version pinning, provider usage evidence and invoice reconciliation.
+10. Independent code/security review and an explicit production readiness approval before any route/flag/migration is proposed.
+
+## 7. Relationship to existing repository assets
+
+- `src/core/task-state.js` defines the current in-memory lifecycle transition model.
+- `src/core/task-journal-read.js` is a read-only D1-shaped snapshot reader; it is not a writer or authorization layer.
+- `src/core/dispatcher.js` in draft PR #829 is an orchestration kernel that relies on trusted ports.
+- `evaluation/core-task-journal.sql`, `evaluation/core-task-budget-reservation.sql`, and `evaluation/core-d1-agent-*.js` are offline evaluation/rehearsal assets only. They may inform test cases, but must not be copied into production migrations or treated as approved production adapters.
+- `docs/BOR-AI-PRODUCTION-D1-MIGRATION-GUARD.md` remains authoritative for the current migration safety restriction. Its guard must not be bypassed.
+
+## 8. Exit criteria for the design
+
+This design is ready to inform an implementation proposal only after owners agree on:
+- operation-key generation and retention;
+- provider receipt and status-verification contracts;
+- reservation/settlement ownership and technical-vs-commercial billing separation;
+- deletion/legal-retention exceptions;
+- recovery operator permissions and audit requirements;
+- production schema ownership and migration sequencing.
+
+Until then, keep the dispatcher dormant, keep PR #829 draft, and do not wire routes or enable production execution.
