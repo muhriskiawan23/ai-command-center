@@ -76,6 +76,41 @@ test("chat API accepts exactly twenty document attachments in one turn",async()=
  }finally{await app.close()}
 });
 
+test("large attachment headers are rate-limited before the 16 MiB body allowance",async()=>{
+ const app=await startHarness({chatLimit:1});
+ try{
+   const send=()=>fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"not an attachment request",agent:"coordinator",language:"id"})
+   });
+   const first=await send();
+   assert.equal(first.status,400); // Header/body mismatch is rejected after bounded admission.
+   const second=await send();
+   assert.equal(second.status,429); // The IP budget blocks the next oversized-body admission.
+   assert.equal(app.limiterHits.get("unknown-client"),2);
+ }finally{await app.close()}
+});
+
+test("batch spreadsheet metadata is returned while preserving legacy singular metadata",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Analisis spreadsheet ini.",agent:"coordinator",language:"id",attachments:[
+       {kind:"spreadsheet",spreadsheet:{name:"sales.csv",content:"Month,Revenue\\nJan,120",rowCount:1,columnCount:2,truncated:false}},
+       {kind:"spreadsheet",spreadsheet:{name:"costs.csv",content:"Month,Cost\\nJan,40",rowCount:1,columnCount:2,truncated:false}}
+     ]})
+   });
+   assert.equal(response.status,200);
+   const body=await response.json();
+   assert.equal(body.spreadsheet.name,"sales.csv");
+   assert.equal(body.spreadsheets.length,2);
+   assert.equal(body.spreadsheets[1].name,"costs.csv");
+ }finally{await app.close()}
+});
+
 test("chat API rejects attachment batches larger than twenty",async()=>{
  const app=await startHarness();
  try{
