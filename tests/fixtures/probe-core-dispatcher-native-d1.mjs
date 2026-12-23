@@ -38,7 +38,7 @@ class NativeD1Journal{
  constructor(db){this.db=db}
  async seed(op,revision=op.expectedRevision){
   await this.db.batch([
-   this.db.prepare("INSERT INTO eval_task_heads VALUES(?,?,?,?)").bind(op.ownerId,op.workspaceId,op.taskId,revision),
+   this.db.prepare("INSERT INTO eval_task_heads(owner_id,workspace_id,task_id,revision) VALUES(?,?,?,?)").bind(op.ownerId,op.workspaceId,op.taskId,revision),
    this.db.prepare("INSERT INTO eval_operations(operation_key,binding_digest,owner_id,workspace_id,task_id,step_id,expected_revision,state) VALUES(?,?,?,?,?,?,?,'prepared')")
     .bind(op.operationKey,op.bindingDigest,op.ownerId,op.workspaceId,op.taskId,op.stepId,op.expectedRevision)
   ]).then(success);
@@ -72,7 +72,8 @@ class NativeD1Journal{
   throw Error(row?.state==="uncertain"?"reconciliation_required":"intent_transition_conflict");
  }
  async claim({operationKey,bindingDigest,intentRef,attemptToken,claimRef}){
-  const tokenHash=sha(attemptToken);
+  const tokenHash=sha(attemptToken),op=await this.inspect(operationKey);
+  if(!op||op.binding_digest!==bindingDigest)return {claimed:false,reason:"operation_digest_conflict"};
   const result=success(await this.db.batch([
    this.db.prepare(`INSERT INTO eval_dispatch_claims(operation_key,binding_digest,claim_ref)
     SELECT o.operation_key,o.binding_digest,? FROM eval_operations o
@@ -85,7 +86,7 @@ class NativeD1Journal{
     WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=?
     AND active_operation_key IS NULL
     AND EXISTS(SELECT 1 FROM eval_dispatch_claims c WHERE c.operation_key=? AND c.binding_digest=? AND c.claim_ref=?)`)
-    .bind(operationKey,(await this.inspect(operationKey)).owner_id,(await this.inspect(operationKey)).workspace_id,(await this.inspect(operationKey)).task_id,(await this.inspect(operationKey)).expected_revision,operationKey,bindingDigest,claimRef),
+    .bind(operationKey,op.owner_id,op.workspace_id,op.task_id,op.expected_revision,operationKey,bindingDigest,claimRef),
    this.db.prepare(`UPDATE eval_operations SET state='claimed',claim_ref=?
     WHERE operation_key=? AND binding_digest=? AND state='intent_persisted'
     AND EXISTS(SELECT 1 FROM eval_task_heads h WHERE h.owner_id=eval_operations.owner_id
