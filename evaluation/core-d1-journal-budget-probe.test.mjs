@@ -42,7 +42,7 @@ class D1TaskJournal{
   const head=await this.read(ownerId,workspaceId,taskId);
   if(!head||sha(canonical(head.plan))!==planDigest)return {created:false,reason:"task_conflict"};
   const initial=head.events[0];
-  if(head.revision!==0||initial?.event_type!=="task.created")return {created:false,reason:"task_creation_conflict"};
+  if(initial?.event_type!=="task.created")return {created:false,reason:"task_creation_conflict"};
   return {created:true,replayed:changes(batch[0])===0,revision:head.revision};
  }
  async append({ownerId,workspaceId,taskId,expectedRevision,eventId,eventType,payload,nextStatus,now=2}){
@@ -51,7 +51,7 @@ class D1TaskJournal{
   if(!["pending","running","succeeded","failed","cancelled","uncertain"].includes(nextStatus))throw Error("invalid_task_status");
   const payloadJson=safeJson(payload),eventDigest=sha(canonical({ownerId,workspaceId,taskId,revision:expectedRevision+1,eventId,eventType,payload,nextStatus}));
   const results=ok(await this.db.batch([
-   this.db.prepare("INSERT INTO eval_task_events(owner_id,workspace_id,task_id,revision,event_id,event_type,next_status,payload_json,event_digest,created_at) SELECT owner_id,workspace_id,task_id,?,?,?,?,?,?,? FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=? AND ((status='pending' AND ? IN ('running','cancelled')) OR (status='running' AND ? IN ('running','succeeded','failed','cancelled','uncertain'))) ON CONFLICT(owner_id,workspace_id,task_id,revision) DO NOTHING").bind(expectedRevision+1,eventId,eventType,nextStatus,payloadJson,eventDigest,now,ownerId,workspaceId,taskId,expectedRevision,nextStatus,nextStatus),
+   this.db.prepare("INSERT INTO eval_task_events(owner_id,workspace_id,task_id,revision,event_id,event_type,next_status,payload_json,event_digest,created_at) SELECT owner_id,workspace_id,task_id,?,?,?,?,?,?,? FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=? AND ((status='pending' AND ? IN ('pending','running','cancelled')) OR (status='running' AND ? IN ('running','succeeded','failed','cancelled','uncertain'))) ON CONFLICT(owner_id,workspace_id,task_id,revision) DO NOTHING").bind(expectedRevision+1,eventId,eventType,nextStatus,payloadJson,eventDigest,now,ownerId,workspaceId,taskId,expectedRevision,nextStatus,nextStatus),
    this.db.prepare("UPDATE eval_task_journals SET revision=?,status=?,stop_requested=CASE WHEN ?='task.stop_requested' THEN 1 ELSE stop_requested END,updated_at=? WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=? AND EXISTS(SELECT 1 FROM eval_task_events e WHERE e.owner_id=eval_task_journals.owner_id AND e.workspace_id=eval_task_journals.workspace_id AND e.task_id=eval_task_journals.task_id AND e.revision=? AND e.event_id=? AND e.event_digest=?) AND ((status='pending' AND ? IN ('running','cancelled')) OR (status='running' AND ? IN ('running','succeeded','failed','cancelled','uncertain')))") .bind(expectedRevision+1,nextStatus,eventType,now,ownerId,workspaceId,taskId,expectedRevision,expectedRevision+1,eventId,eventDigest,nextStatus,nextStatus)
   ]));
   const head=await this.db.prepare("SELECT revision,status FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=?").bind(ownerId,workspaceId,taskId).first();
@@ -75,14 +75,15 @@ class D1BudgetLedger{
  async reserve(x){
   const {operationKey,identityDigest,bindingDigest,reservationRef,ownerId,workspaceId,taskId,stepId,admissionDigest,approvalDigest=null,provider,model,pricingVersion,amount,maxCost,now=10}=x;
   if(!/^op_v[1-9][0-9]{0,2}_[a-f0-9]{64}$/.test(operationKey)||![reservationRef,ownerId,workspaceId,taskId,stepId,provider,model,pricingVersion].every(id)||!/^[a-f0-9]{64}$/.test(identityDigest)||!/^[a-f0-9]{64}$/.test(bindingDigest)||!/^[a-f0-9]{64}$/.test(admissionDigest)||!(approvalDigest===null||/^[a-f0-9]{64}$/.test(approvalDigest))||!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(maxCost)||maxCost<=0||amount>maxCost)throw Error("invalid_reservation_binding");
-  ok(await this.db.batch([
+  const results=ok(await this.db.batch([
    this.db.prepare("INSERT INTO eval_budget_reservations(reservation_ref,operation_key,identity_digest,binding_digest,owner_id,workspace_id,task_id,step_id,admission_digest,approval_digest,provider,model,pricing_version,reserved_micro_usd,max_cost_micro_usd,state,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'held',? FROM eval_budget_accounts a WHERE a.owner_id=? AND a.workspace_id=? AND a.available_micro_usd>=? ON CONFLICT(operation_key) DO NOTHING").bind(reservationRef,operationKey,identityDigest,bindingDigest,ownerId,workspaceId,taskId,stepId,admissionDigest,approvalDigest,provider,model,pricingVersion,amount,maxCost,now,ownerId,workspaceId,amount),
    this.db.prepare("INSERT INTO eval_budget_events(operation_key,event_type,amount_micro_usd,applied) SELECT operation_key,'reserve',reserved_micro_usd,0 FROM eval_budget_reservations WHERE operation_key=? AND binding_digest=? AND state='held' ON CONFLICT(operation_key,event_type) DO NOTHING").bind(operationKey,bindingDigest),
    this.db.prepare("UPDATE eval_budget_accounts SET available_micro_usd=available_micro_usd-?,held_micro_usd=held_micro_usd+? WHERE owner_id=? AND workspace_id=? AND EXISTS(SELECT 1 FROM eval_budget_events e WHERE e.operation_key=? AND e.event_type='reserve' AND e.applied=0) AND EXISTS(SELECT 1 FROM eval_budget_reservations r WHERE r.operation_key=? AND r.binding_digest=? AND r.reserved_micro_usd=?)").bind(amount,amount,ownerId,workspaceId,operationKey,operationKey,bindingDigest,amount),
    this.db.prepare("UPDATE eval_budget_events SET applied=1 WHERE operation_key=? AND event_type='reserve' AND applied=0").bind(operationKey)
   ]));
   const row=await this.db.prepare("SELECT * FROM eval_budget_reservations WHERE operation_key=?").bind(operationKey).first();
-  if(row&&row.binding_digest===bindingDigest&&row.reservation_ref===reservationRef&&row.reserved_micro_usd===amount)return {reserved:true,replayed:row.created_at!==now,reservationRef,amount};
+  if(row&&row.binding_digest===bindingDigest&&row.reservation_ref===reservationRef&&row.reserved_micro_usd===amount&&row.state==="held")return {reserved:true,replayed:changes(results[0])===0,reservationRef,amount};
+  if(row&&row.binding_digest===bindingDigest&&row.reservation_ref===reservationRef&&row.reserved_micro_usd===amount)return {reserved:false,reason:"reservation_terminal"};
   if(row)return {reserved:false,reason:"reservation_binding_conflict"};
   return {reserved:false,reason:"insufficient_budget_or_account_scope"};
  }
@@ -116,7 +117,9 @@ class D1BudgetLedger{
   const r=await this.db.prepare("SELECT * FROM eval_budget_reservations WHERE operation_key=? AND reservation_ref=?").bind(operationKey,reservationRef).first();
   if(!r)return {settled:false,reason:"reservation_not_found"};
   const observed=await this.db.prepare("SELECT * FROM eval_observed_receipts WHERE operation_key=?").bind(operationKey).first();
-  if(!observed||observed.receipt_ref!==receiptRef||observed.usage_digest!==usageDigest||observed.actual_cost_micro_usd!==actualCost||observed.pricing_version!==pricingVersion)return {settled:false,reason:"receipt_or_settlement_binding_conflict"};
+  if(!observed||observed.receipt_ref!==receiptRef||observed.usage_digest!==usageDigest||observed.actual_cost_micro_usd!==actualCost||observed.pricing_version!==pricingVersion||observed.provider!==r.provider||observed.model!==r.model)return {settled:false,reason:"receipt_or_settlement_binding_conflict"};
+  const claim=await this.db.prepare("SELECT reservation_ref FROM eval_budget_claims WHERE operation_key=?").bind(operationKey).first();
+  if(!claim||claim.reservation_ref!==reservationRef)return {settled:false,reason:"dispatch_claim_required"};
   if(actualCost>r.reserved_micro_usd||actualCost>r.max_cost_micro_usd){
    ok(await this.db.batch([
     this.db.prepare("INSERT INTO eval_budget_quarantines(operation_key,reservation_ref,receipt_ref,reason,actual_cost_micro_usd,created_at) VALUES(?,?,?,'actual_cost_exceeds_hold_or_admission',?,?) ON CONFLICT(operation_key) DO NOTHING").bind(operationKey,reservationRef,receiptRef,actualCost,now),
