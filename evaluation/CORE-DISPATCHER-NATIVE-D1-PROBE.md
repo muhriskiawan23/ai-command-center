@@ -16,11 +16,10 @@ The probe deliberately uses only synthetic `eval_*` tables created in the dispos
 
 ## Recorded execution
 
-- Earlier local native D1 runs: 10/10, then 11/11, then 12/12 passed as the test matrix expanded.
-- Latest native D1 candidate head: `bd8c0bf6c84e5ec9c1ed227a0d5a507490b9c333`; GitHub Actions run `51373787242`: **15 passed, 0 failed, 0 skipped** (TAP duration approximately 7.0 seconds).
+- Combined evaluation candidate PR head: `bd8c0bf6c84e5ec9c1ed227a0d5a507490b9c333`; GitHub Actions run `51374101125`: **24 passed, 0 failed, 0 skipped**.
+- Breakdown: offline SQLite contract **9/9**; native local Workerd/D1 **15/15**.
 - Runner: Node `v22.23.5`, Wrangler `4.165.0`.
-- The latest tests prove that the versioned operation key derives from pre-reservation identity, while the full binding digest (including reservation reference/amount) is pinned afterward. A reservation cannot be rebound to another reference/amount under the same operation key.
-- The native run used a temporary local Workerd/D1 binding; Cloudflare account token, account ID, OpenAI key, remote database, deployment and provider calls were empty/disabled.
-- A follow-up workflow revision adds the offline SQLite contract suite to the same CI job; that combined workflow rerun is pending.
+- The native tests prove that a versioned operation key derives from pre-reservation identity, while the full binding digest (including reservation reference/amount) is pinned afterward. A reservation cannot be rebound to another reference/amount under the same operation key.
+- The run used a temporary local Workerd/D1 binding; Cloudflare account token, account ID, OpenAI key, remote database, deployment and provider calls were empty/disabled.
 
-This is reproducible local native D1 evidence for the synthetic protocol only. It does not establish hosted production D1 behavior or complete Core Dispatcher integration.
+This is reproducible local evidence for the synthetic protocol only. It does not establish hosted production D1 behavior or complete Core Dispatcher integration.
