@@ -2182,14 +2182,17 @@ async function uploadAnyFile(files){
   if(activeAttachments.length+selected.length>20){toast("Maksimal 20 lampiran dalam satu pesan.");return;}
   // Validate the complete selection before reading any file. A rejected batch
   // must never leave a partially accepted set in the composer.
-  const prepared=selected.map(file=>{
-    const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
-    const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower),structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
-    if(!pdf&&!image&&!structured)throw Error("Format belum didukung: "+name);
-    const limit=pdf?8*1024*1024:5*1024*1024;
-    if(file.size<1||file.size>limit)throw Error(name+" harus berukuran 1 byte–"+(pdf?"8":"5")+" MB.");
-    return {file,name,pdf,image};
-  });
+  let prepared;
+  try{
+    prepared=selected.map(file=>{
+      const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
+      const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower),structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
+      if(!pdf&&!image&&!structured)throw Error("Format belum didukung: "+name);
+      const limit=pdf?8*1024*1024:5*1024*1024;
+      if(file.size<1||file.size>limit)throw Error(name+" harus berukuran 1 byte–"+(pdf?"8":"5")+" MB.");
+      return {file,name,pdf,image};
+    });
+  }catch(error){toast(error.message||"Lampiran tidak valid.");return;}
   const request=++attachmentSequence,staged=[],createdUrls=[];
   $("attachmentMenu").open=false;
   try{
