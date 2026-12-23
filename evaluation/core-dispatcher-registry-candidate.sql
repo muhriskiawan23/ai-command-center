@@ -27,7 +27,7 @@ CREATE TABLE core_dispatch_operations (
   PRIMARY KEY(user_id,workspace_id,task_id,operation_key),
   UNIQUE(user_id,workspace_id,task_id,identity_digest),
   UNIQUE(user_id,workspace_id,task_id,reservation_ref),
-  FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE RESTRICT
+  FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE
 );
 -- Intent itself fences the task: a lost acknowledgement must not permit a
 -- different step to claim. No TTL, automatic release, or lease expiration.
@@ -42,7 +42,7 @@ CREATE TABLE core_dispatch_claims (
   intent_ref TEXT NOT NULL UNIQUE,
   claimed_at INTEGER NOT NULL DEFAULT (unixepoch()),
   PRIMARY KEY(user_id,workspace_id,task_id,operation_key),
-  FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_operations(user_id,workspace_id,task_id,operation_key) ON DELETE RESTRICT
+  FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_operations(user_id,workspace_id,task_id,operation_key) ON DELETE CASCADE
 );
 -- The claim and registry transition commit or roll back in one statement,
 -- including when the worker dies before receiving the acknowledgement.
@@ -53,8 +53,8 @@ CREATE TRIGGER core_dispatch_claim_transition AFTER INSERT ON core_dispatch_clai
   SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'dispatch claim transition failed') END;
 END;
 
--- Protect immutable identity and pinned evidence; no terminal cleanup is
--- defined until the reviewed reconciliation and retention adapter exists.
+-- Protect immutable identity and pinned evidence while the workspace exists.
+-- Only an eligible whole-workspace deletion may cascade through this ledger.
 CREATE TRIGGER core_dispatch_operation_immutable BEFORE UPDATE ON core_dispatch_operations
 WHEN NEW.user_id<>OLD.user_id OR NEW.workspace_id<>OLD.workspace_id OR NEW.task_id<>OLD.task_id
  OR NEW.operation_key<>OLD.operation_key OR NEW.identity_digest<>OLD.identity_digest
@@ -72,10 +72,12 @@ WHEN NEW.user_id<>OLD.user_id OR NEW.workspace_id<>OLD.workspace_id OR NEW.task_
    OR (OLD.state='uncertain' AND NEW.state IN ('finished','released'))))
 BEGIN SELECT RAISE(ABORT,'immutable dispatch operation'); END;
 CREATE TRIGGER core_dispatch_operation_no_delete BEFORE DELETE ON core_dispatch_operations
+WHEN EXISTS(SELECT 1 FROM core_workspaces w WHERE w.user_id=OLD.user_id AND w.id=OLD.workspace_id)
 BEGIN SELECT RAISE(ABORT,'dispatch operation retention pending'); END;
 CREATE TRIGGER core_dispatch_claim_no_update BEFORE UPDATE ON core_dispatch_claims
 BEGIN SELECT RAISE(ABORT,'immutable dispatch claim'); END;
 CREATE TRIGGER core_dispatch_claim_no_delete BEFORE DELETE ON core_dispatch_claims
+WHEN EXISTS(SELECT 1 FROM core_workspaces w WHERE w.user_id=OLD.user_id AND w.id=OLD.workspace_id)
 BEGIN SELECT RAISE(ABORT,'dispatch claim retention pending'); END;
 -- Operator-provisioned TECHNICAL limits only: no credits, invoices or payments.
 CREATE TABLE core_dispatch_budget_accounts (
@@ -85,7 +87,7 @@ CREATE TABLE core_dispatch_budget_accounts (
  spent_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK(spent_micro_usd>=0),
  CHECK(held_micro_usd<=limit_micro_usd AND spent_micro_usd<=limit_micro_usd-held_micro_usd),
  PRIMARY KEY(user_id,workspace_id),
- FOREIGN KEY(user_id,workspace_id) REFERENCES core_workspaces(user_id,id) ON DELETE RESTRICT
+ FOREIGN KEY(user_id,workspace_id) REFERENCES core_workspaces(user_id,id) ON DELETE CASCADE
 );
 CREATE TABLE core_dispatch_budget_holds (
  user_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,operation_key TEXT NOT NULL,
@@ -94,8 +96,8 @@ CREATE TABLE core_dispatch_budget_holds (
  reserved_micro_usd INTEGER NOT NULL CHECK(reserved_micro_usd BETWEEN 0 AND 9007199254740991),
  state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','settled','released')),
  PRIMARY KEY(user_id,workspace_id,task_id,operation_key),
- FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_operations(user_id,workspace_id,task_id,operation_key) ON DELETE RESTRICT,
- FOREIGN KEY(user_id,workspace_id) REFERENCES core_dispatch_budget_accounts(user_id,workspace_id) ON DELETE RESTRICT
+ FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_operations(user_id,workspace_id,task_id,operation_key) ON DELETE CASCADE,
+ FOREIGN KEY(user_id,workspace_id) REFERENCES core_dispatch_budget_accounts(user_id,workspace_id) ON DELETE CASCADE
 );
 CREATE TABLE core_dispatch_settlements (
  user_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,operation_key TEXT NOT NULL,
@@ -105,8 +107,8 @@ CREATE TABLE core_dispatch_settlements (
  actual_cost_micro_usd INTEGER NOT NULL CHECK(actual_cost_micro_usd BETWEEN 0 AND 9007199254740991),
  outcome TEXT NOT NULL CHECK(outcome IN ('succeeded','failed','cancelled')),
  PRIMARY KEY(user_id,workspace_id,task_id,operation_key),
- FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_budget_holds(user_id,workspace_id,task_id,operation_key) ON DELETE RESTRICT,
- FOREIGN KEY(claim_ref) REFERENCES core_dispatch_claims(claim_ref) ON DELETE RESTRICT
+ FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_budget_holds(user_id,workspace_id,task_id,operation_key) ON DELETE CASCADE,
+ FOREIGN KEY(claim_ref) REFERENCES core_dispatch_claims(claim_ref) ON DELETE CASCADE
 );
 CREATE TABLE core_dispatch_reconciliation (
  user_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,operation_key TEXT NOT NULL,
@@ -118,7 +120,7 @@ CREATE TABLE core_dispatch_reconciliation (
  resolved_ref TEXT,
  CHECK((state='open' AND resolved_ref IS NULL) OR (state='resolved' AND resolved_ref IS NOT NULL)),
  PRIMARY KEY(user_id,workspace_id,task_id,operation_key),
- FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE RESTRICT
+ FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE
 );
 CREATE INDEX core_dispatch_reconciliation_open ON core_dispatch_reconciliation(user_id,workspace_id,task_id) WHERE state='open';
 -- Hold creation, capacity decrement (held counter), and immutable operation
@@ -182,12 +184,15 @@ WHEN NEW.user_id<>OLD.user_id OR NEW.workspace_id<>OLD.workspace_id OR NEW.task_
  OR (NEW.state<>OLD.state AND OLD.state<>'held')
 BEGIN SELECT RAISE(ABORT,'immutable technical hold'); END;
 CREATE TRIGGER core_dispatch_hold_no_delete BEFORE DELETE ON core_dispatch_budget_holds
+WHEN EXISTS(SELECT 1 FROM core_workspaces w WHERE w.user_id=OLD.user_id AND w.id=OLD.workspace_id)
 BEGIN SELECT RAISE(ABORT,'technical hold retention pending'); END;
 CREATE TRIGGER core_dispatch_settlement_no_update BEFORE UPDATE ON core_dispatch_settlements
 BEGIN SELECT RAISE(ABORT,'immutable technical settlement'); END;
 CREATE TRIGGER core_dispatch_settlement_no_delete BEFORE DELETE ON core_dispatch_settlements
+WHEN EXISTS(SELECT 1 FROM core_workspaces w WHERE w.user_id=OLD.user_id AND w.id=OLD.workspace_id)
 BEGIN SELECT RAISE(ABORT,'technical settlement retention pending'); END;
 CREATE TRIGGER core_dispatch_reconciliation_no_delete BEFORE DELETE ON core_dispatch_reconciliation
+WHEN EXISTS(SELECT 1 FROM core_workspaces w WHERE w.user_id=OLD.user_id AND w.id=OLD.workspace_id)
 BEGIN SELECT RAISE(ABORT,'reconciliation retention pending'); END;
 CREATE TRIGGER core_dispatch_hold_settle_guard BEFORE UPDATE OF state ON core_dispatch_budget_holds
 WHEN NEW.state='settled' AND NOT EXISTS(SELECT 1 FROM core_dispatch_settlements s
@@ -214,9 +219,59 @@ CREATE TABLE core_dispatch_chat_executions (
  correlation TEXT NOT NULL CHECK(length(correlation)=64),
  request_digest TEXT NOT NULL CHECK(length(request_digest)=64),
  PRIMARY KEY(user_id,workspace_id,task_id,operation_key),
- FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_claims(user_id,workspace_id,task_id,operation_key) ON DELETE RESTRICT
+ FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_claims(user_id,workspace_id,task_id,operation_key) ON DELETE CASCADE
 );
 CREATE TRIGGER core_dispatch_chat_execution_no_update BEFORE UPDATE ON core_dispatch_chat_executions
 BEGIN SELECT RAISE(ABORT,'immutable chat execution'); END;
 CREATE TRIGGER core_dispatch_chat_execution_no_delete BEFORE DELETE ON core_dispatch_chat_executions
+WHEN EXISTS(SELECT 1 FROM core_workspaces w WHERE w.user_id=OLD.user_id AND w.id=OLD.workspace_id)
 BEGIN SELECT RAISE(ABORT,'chat execution retention pending'); END;
+
+-- Whole-workspace retention boundary. No task/operation-level purge while a
+-- workspace is live: that would permit deterministic request IDs to be replayed.
+-- An unused technical account can disappear with its workspace. An active or
+-- uncertain operation, held reservation, or open reconciliation blocks the
+-- *entire* deletion atomically (including user/account cascades). A prepared
+-- operation with no hold, claim or open reconciliation cannot have dispatched;
+-- removing its scope also fences any in-flight future reservation.
+CREATE TRIGGER core_dispatch_budget_account_no_delete BEFORE DELETE ON core_dispatch_budget_accounts
+WHEN EXISTS(SELECT 1 FROM core_workspaces w WHERE w.user_id=OLD.user_id AND w.id=OLD.workspace_id)
+BEGIN SELECT RAISE(ABORT,'technical account retention pending'); END;
+-- A retired Dispatcher workspace ID is a security-only non-reuse marker, with
+-- no owner, task, prompt, cost, provider ID or receipt. Existing live workspaces
+-- with no dispatch evidence need no marker. Duration/backup still review-gated.
+CREATE TABLE core_dispatch_retired_workspaces (
+ workspace_id TEXT PRIMARY KEY NOT NULL
+);
+CREATE TRIGGER core_dispatch_retired_workspace_no_update BEFORE UPDATE ON core_dispatch_retired_workspaces
+BEGIN SELECT RAISE(ABORT,'immutable retired dispatcher workspace'); END;
+CREATE TRIGGER core_dispatch_retired_workspace_no_delete BEFORE DELETE ON core_dispatch_retired_workspaces
+BEGIN SELECT RAISE(ABORT,'retired dispatcher workspace retention pending'); END;
+CREATE TRIGGER core_dispatch_workspace_no_reuse BEFORE INSERT ON core_workspaces
+WHEN EXISTS(SELECT 1 FROM core_dispatch_retired_workspaces r WHERE r.workspace_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'retired dispatcher workspace cannot be reused'); END;
+CREATE TRIGGER core_dispatch_workspace_no_rekey BEFORE UPDATE OF id ON core_workspaces
+WHEN NEW.id<>OLD.id AND EXISTS(SELECT 1 FROM core_dispatch_retired_workspaces r WHERE r.workspace_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'retired dispatcher workspace cannot be reused'); END;
+CREATE TRIGGER core_dispatch_workspace_retention BEFORE DELETE ON core_workspaces
+BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM core_dispatch_operations o
+  WHERE o.user_id=OLD.user_id AND o.workspace_id=OLD.id AND
+    (o.state NOT IN ('prepared','finished','released')
+     OR (o.state='prepared' AND EXISTS(SELECT 1 FROM core_dispatch_budget_holds h
+       WHERE h.user_id=o.user_id AND h.workspace_id=o.workspace_id AND h.task_id=o.task_id AND h.operation_key=o.operation_key))
+     OR (o.state='prepared' AND EXISTS(SELECT 1 FROM core_dispatch_claims c
+       WHERE c.user_id=o.user_id AND c.workspace_id=o.workspace_id AND c.task_id=o.task_id AND c.operation_key=o.operation_key))
+     OR (o.state='released' AND EXISTS(SELECT 1 FROM core_dispatch_claims c
+       WHERE c.user_id=o.user_id AND c.workspace_id=o.workspace_id AND c.task_id=o.task_id AND c.operation_key=o.operation_key))
+     OR (o.state='finished' AND NOT EXISTS(SELECT 1 FROM core_dispatch_settlements s
+       JOIN core_dispatch_budget_holds h USING(user_id,workspace_id,task_id,operation_key)
+       WHERE s.user_id=o.user_id AND s.workspace_id=o.workspace_id AND s.task_id=o.task_id AND s.operation_key=o.operation_key AND h.state='settled'))))
+ OR EXISTS(SELECT 1 FROM core_dispatch_budget_holds h WHERE h.user_id=OLD.user_id AND h.workspace_id=OLD.id AND h.state='held')
+ OR EXISTS(SELECT 1 FROM core_dispatch_budget_accounts a WHERE a.user_id=OLD.user_id AND a.workspace_id=OLD.id AND a.held_micro_usd<>0)
+ OR EXISTS(SELECT 1 FROM core_dispatch_reconciliation r WHERE r.user_id=OLD.user_id AND r.workspace_id=OLD.id AND r.state='open')
+ THEN RAISE(ABORT,'dispatcher workspace reconciliation required') END;
+ INSERT INTO core_dispatch_retired_workspaces(workspace_id)
+ SELECT OLD.id WHERE EXISTS(SELECT 1 FROM core_dispatch_operations o WHERE o.user_id=OLD.user_id AND o.workspace_id=OLD.id)
+ OR EXISTS(SELECT 1 FROM core_dispatch_reconciliation r WHERE r.user_id=OLD.user_id AND r.workspace_id=OLD.id);
+END;

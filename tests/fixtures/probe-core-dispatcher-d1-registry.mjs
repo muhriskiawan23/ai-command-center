@@ -30,11 +30,13 @@ async function fresh(t){
  const db=proxy.env.DB;
  const init=[
   "CREATE TABLE users(id TEXT PRIMARY KEY)",
-  "CREATE TABLE sessions(user_id TEXT,token_hash TEXT PRIMARY KEY,expires_at INTEGER)",
-  "CREATE TABLE core_workspaces(user_id TEXT,id TEXT,PRIMARY KEY(user_id,id))",
-  "CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,request_id TEXT,created_at INTEGER,PRIMARY KEY(user_id,workspace_id,id))",
-  "CREATE TABLE core_task_journals(user_id TEXT,workspace_id TEXT,task_id TEXT,plan_json TEXT,revision INTEGER,PRIMARY KEY(user_id,workspace_id,task_id))",
-  "CREATE TABLE core_task_events(user_id TEXT,workspace_id TEXT,task_id TEXT,revision INTEGER,event_id TEXT,event_json TEXT,PRIMARY KEY(user_id,workspace_id,task_id,revision),UNIQUE(user_id,workspace_id,task_id,event_id))",
+  "CREATE TABLE sessions(user_id TEXT REFERENCES users(id) ON DELETE CASCADE,token_hash TEXT PRIMARY KEY,expires_at INTEGER)",
+  "CREATE TABLE core_workspaces(user_id TEXT REFERENCES users(id) ON DELETE CASCADE,id TEXT UNIQUE,PRIMARY KEY(user_id,id))",
+  "CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,request_id TEXT,created_at INTEGER,PRIMARY KEY(user_id,workspace_id,id),FOREIGN KEY(user_id,workspace_id) REFERENCES core_workspaces(user_id,id) ON DELETE CASCADE)",
+  "CREATE TABLE core_task_journals(user_id TEXT,workspace_id TEXT,task_id TEXT,plan_json TEXT,revision INTEGER,PRIMARY KEY(user_id,workspace_id,task_id),FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_tasks(user_id,workspace_id,id) ON DELETE CASCADE)",
+  "CREATE TABLE core_task_events(user_id TEXT,workspace_id TEXT,task_id TEXT,revision INTEGER,event_id TEXT,event_json TEXT,PRIMARY KEY(user_id,workspace_id,task_id,revision),UNIQUE(user_id,workspace_id,task_id,event_id),FOREIGN KEY(user_id,workspace_id,task_id) REFERENCES core_task_journals(user_id,workspace_id,task_id) ON DELETE CASCADE)",
+  "CREATE TABLE core_task_outbox(user_id TEXT,workspace_id TEXT,task_id TEXT,revision INTEGER,receipt_ref TEXT,PRIMARY KEY(user_id,workspace_id,task_id,revision),FOREIGN KEY(user_id,workspace_id,task_id,revision) REFERENCES core_task_events(user_id,workspace_id,task_id,revision) ON DELETE CASCADE)",
+  "CREATE TRIGGER core_task_event_outbox AFTER INSERT ON core_task_events BEGIN INSERT INTO core_task_outbox(user_id,workspace_id,task_id,revision) VALUES(NEW.user_id,NEW.workspace_id,NEW.task_id,NEW.revision); END",
   "INSERT INTO users VALUES('u1')",
   "INSERT INTO core_workspaces VALUES('u1','w1')",
   "INSERT INTO core_tasks(user_id,workspace_id,id) VALUES('u1','w1','t1')",
@@ -193,4 +195,38 @@ test("native local D1 Chat composition settles and pins provider evidence",async
  assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_chat_executions").first()).n,1);
  assert.deepEqual(await f.db.prepare("SELECT held_micro_usd AS held,spent_micro_usd AS spent FROM core_dispatch_budget_accounts").first(),{held:0,spent:1});
  await assert.rejects(dispatchCoreChat(args));assert.equal(starts,1);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_task_outbox").first()).n,2);
+ await assert.rejects(f.db.prepare("DELETE FROM core_tasks WHERE user_id='u1'").run(),/retention pending/);
+ await f.db.prepare("DELETE FROM users WHERE id='u1'").run();
+ for(const table of ["core_workspaces","core_tasks","core_task_journals","core_task_events","core_task_outbox","sessions",
+  "core_dispatch_operations","core_dispatch_claims","core_dispatch_budget_accounts","core_dispatch_budget_holds","core_dispatch_settlements","core_dispatch_chat_executions","core_dispatch_reconciliation"])
+   assert.equal((await f.db.prepare("SELECT count(*) n FROM "+table).first()).n,0,table);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_retired_workspaces").first()).n,1);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM pragma_foreign_key_check").first()).n,0);
+ await f.db.prepare("INSERT INTO users VALUES('u2')").run();
+ await assert.rejects(f.db.prepare("INSERT INTO core_workspaces VALUES('u2','w1')").run(),/cannot be reused/);
+ await assert.rejects(dispatchCoreChat(args));assert.equal(starts,1);
+});
+
+test("native D1 whole-workspace deletion blocks uncertainty and permits proven release",async t=>{
+ const f=await fresh(t),a=await f.args(),reservation=await f.budget.reserveBudget(a);
+ const intent=await f.registry.persistDispatchIntent({...a,reservation});
+ await f.budget.markUncertain({...a,reason:"dispatch_boundary_outcome_ambiguous",settled:false});
+ await assert.rejects(f.db.prepare("DELETE FROM users WHERE id='u1'").run(),/reconciliation required/);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM sessions").first()).n,1);
+ assert.equal((await f.db.prepare("SELECT held_micro_usd n FROM core_dispatch_budget_accounts").first()).n,100);
+ await assert.rejects(f.registry.claimDispatch({...a,reservation,intent}),/claim_unconfirmed/);
+ assert.equal((await f.budget.reconcileUnclaimed(a)).resolved,true);
+ await f.db.prepare("DELETE FROM core_workspaces WHERE id='w1'").run();
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_budget_accounts").first()).n,0);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_reconciliation").first()).n,0);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_retired_workspaces").first()).n,1);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM pragma_foreign_key_check").first()).n,0);
+});
+test("native D1 unused technical account cascades without a tombstone",async t=>{
+ const f=await fresh(t);
+ await f.db.prepare("DELETE FROM users WHERE id='u1'").run();
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_budget_accounts").first()).n,0);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_retired_workspaces").first()).n,0);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM pragma_foreign_key_check").first()).n,0);
 });

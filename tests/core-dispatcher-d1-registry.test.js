@@ -151,9 +151,9 @@ test("revoked session, stale revision, expired admission and foreign workspace c
    if(scenario==="revision")f.sql.exec("UPDATE core_task_journals SET revision=1 WHERE user_id='u1'");
    if(scenario==="expiry")f.sql.exec("UPDATE sessions SET expires_at=unixepoch()");
    if(scenario==="workspace"){
-     assert.throws(()=>f.sql.exec("DELETE FROM core_workspaces WHERE user_id='u1'"),/FOREIGN KEY/);
+     assert.throws(()=>f.sql.exec("DELETE FROM core_workspaces WHERE user_id='u1'"),/reconciliation required/);
      // Simulate inconsistent data after an external restore; guard still fails closed.
-     f.sql.exec("PRAGMA foreign_keys=OFF; DELETE FROM core_workspaces WHERE user_id='u1'");
+     f.sql.exec("PRAGMA foreign_keys=OFF; DROP TRIGGER core_dispatch_workspace_retention; DELETE FROM core_workspaces WHERE user_id='u1'");
    }
    await assert.rejects(f.registry.claimDispatch({...a,intent}),/claim_unconfirmed/);
    assert.equal(f.claims().length,0);assert.equal(f.rows()[0].state,"intent");
@@ -164,7 +164,7 @@ test("wrong intent reference cannot claim; evidence cannot be deleted by task ca
  await assert.rejects(f.registry.claimDispatch({...a,intent:{...intent,intentRef:"intent:wrong"}}),/claim_unconfirmed/);
  assert.equal(f.claims().length,0);
  assert.equal((await f.registry.claimDispatch({...a,intent})).claimed,true);
- assert.throws(()=>f.sql.exec("DELETE FROM core_task_journals WHERE user_id='u1'"),/FOREIGN KEY/);
+ assert.throws(()=>f.sql.exec("DELETE FROM core_task_journals WHERE user_id='u1'"),/retention pending/);
  assert.equal(f.claims().length,1);
 });
 
