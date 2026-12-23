@@ -64,14 +64,15 @@ test("two photos can be attached together and both reach vision in one chat turn
      const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",0.85));
      transfer.items.add(new File([blob],"photo-"+index+".jpg",{type:"image/jpeg"}));
    }
+   transfer.items.add(new File(["Item,Price\nCoffee,120000"],"sales.csv",{type:"text/csv"}));
    const input=document.getElementById("pdfFile");input.files=transfer.files;
    input.dispatchEvent(new Event("change",{bubbles:true}));
  });
- await expect(page.locator("#attachmentChips .pdf-attachment")).toHaveCount(2);
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toHaveCount(3);
  await expect(page.locator("#attachmentProgress")).toBeHidden();
  await page.locator("#prompt").fill("Bandingkan dua foto ini.");
  await page.locator("#send").click();
- await expect(page.locator(".message.user .sent-file-card")).toHaveCount(2);
+ await expect(page.locator(".message.user .sent-file-card")).toHaveCount(3);
  await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
  const visions=app.aiCalls.filter(call=>call.task==="query");
  expect(visions).toHaveLength(2);
@@ -79,6 +80,8 @@ test("two photos can be attached together and both reach vision in one chat turn
  const context=app.aiCalls.at(-1).messages.filter(message=>message.role==="user").at(-1).content;
  expect(context).toContain("IMAGE ATTACHMENT 1");
  expect(context).toContain("IMAGE ATTACHMENT 2");
+ expect(context).toContain("<spreadsheet_document");
+ expect(context).toContain("Coffee");
 });
 
 test("file-only send persists safe filename card across signed-in account reload without uploading raw CSV",async({page,context,app})=>{
