@@ -2,7 +2,7 @@ const DEFAULT_MAX_CONTEXT_CHARS = 48_000;
 const DEFAULT_CHUNK_CHARS = 4_000;
 
 function tokens(value) {
-  return [...new Set(String(value || "").toLocaleLowerCase().match(/[\\p{L}\\p{N}]{3,}/gu) || [])];
+  return [...new Set(String(value || "").toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])];
 }
 
 function splitChunks(text, maxChars) {
@@ -53,7 +53,7 @@ export function buildAttachmentRetrievalContext(sources, query, options = {}) {
     .filter(source => source && typeof source.name === "string" && typeof source.content === "string" && source.content.trim())
     .slice(0, 20)
     .map((source, index) => ({
-      name: source.name.replace(/[\\u0000-\\u001f\\u007f]/g, "").slice(0, 120) || "attachment-" + (index + 1),
+      name: source.name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120) || "attachment-" + (index + 1),
       content: source.content,
       chunks: splitChunks(source.content, chunkChars).map(chunk => ({ ...chunk, score: 0, selected: false }))
     }));
