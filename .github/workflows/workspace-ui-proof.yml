@@ -21,6 +21,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Vendor integrity-verified PDF.js assets
+        run: npm run build:pdfjs
       - run: npm test
       - run: npm run check
       - name: Check workspace scripts and unchanged original logo
@@ -50,6 +52,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Vendor integrity-verified PDF.js assets
+        run: npm run build:pdfjs
       - run: npx playwright install --with-deps chromium
       # Full browser coverage remains mandatory in BOR AI e2e on every PR.
       # Keep this independently named check and all viewport projects, but
