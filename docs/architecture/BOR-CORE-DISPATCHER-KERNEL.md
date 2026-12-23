@@ -29,6 +29,8 @@ The canonical capability namespace is exactly: `chat`, `research`, `memory`, `au
 
 ## Idempotency and ambiguity
 
+Only a step already in the journal's `pending` state can be dispatched. A step in `awaiting_approval` must first pass the separate approval-observed journal transition; a successful approval check alone must not skip that durable state transition.
+
 The caller-supplied `requestId` is passed as an operation key, but it is not proof of uniqueness or trust. A durable adapter must bind it to a canonical digest of owner, workspace, task, step, action, expected revision, admission, approval and reservation. Reuse with a different digest must fail closed.
 
 A timeout does not prove a transaction failed. In particular:
