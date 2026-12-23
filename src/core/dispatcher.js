@@ -108,16 +108,19 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           throw new Error("dispatch_acceptance_unconfirmed");
         const observed = await ports.observeOutcome({principal,workspaceId:request.workspaceId,task,step,approval,executionRef:dispatched.executionRef});
         if (!observed || observed.authoritative !== true || !ref(observed.receiptRef) ||
+            !["succeeded","failed","cancelled"].includes(observed.outcome) ||
             !Number.isSafeInteger(observed.actualCostMicroUsd) || observed.actualCostMicroUsd < 0 ||
             observed.actualCostMicroUsd > reservation.reservedMicroUsd ||
             observed.actualCostMicroUsd > admission.maxCostMicroUsd)
           throw new Error("authoritative_outcome_unavailable_or_over_budget");
         const settlement = await ports.settleBudget({principal,workspaceId:request.workspaceId,task,step,approval,reservation,observed,operationKey});
-        if (!settlement || settlement.settled !== true || !ref(settlement.settlementRef))
+        if (!settlement || settlement.settled !== true || !ref(settlement.settlementRef) ||
+            settlement.receiptRef !== observed.receiptRef)
           throw new Error("budget_settlement_unconfirmed");
         settled = true;
         const finished = await ports.finishTask({principal,workspaceId:request.workspaceId,task,step,approval,observed,settlement,operationKey});
-        if (!finished || finished.finished !== true || !ref(finished.receiptRef))
+        if (!finished || finished.finished !== true || finished.receiptRef !== observed.receiptRef ||
+            finished.settlementRef !== settlement.settlementRef)
           throw new Error("task_finish_unconfirmed");
         return Object.freeze({status:"completed",executionRef:dispatched.executionRef,receiptRef:finished.receiptRef,settlementRef:settlement.settlementRef});
       } catch (error) {
