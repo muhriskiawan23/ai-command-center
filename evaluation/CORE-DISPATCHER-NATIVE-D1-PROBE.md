@@ -18,10 +18,11 @@ The probe deliberately uses only synthetic `eval_*` tables created in the dispos
 
 The first 10-test native run passed on the previous probe revision. A follow-up test now strengthens the claim model by reserving a task-level active-operation slot, preventing two different steps at the same task revision from both claiming. This additional test is pending native rerun.
 
-- Initial candidate PR head: `d87b07d6eafae90705963e0cf0e2d6c735b73fc4`; initial run `51371947969`: **10/10 passed**.
-- Follow-up candidate PR head: `7b665a0706d7da5f5a03ff8ef87774f085ea7a51`; GitHub Actions run `51372352759`: **11/11 passed, 0 failed, 0 skipped** (TAP duration approximately 5.0 seconds).
+- Initial candidate PR head: `d87b07d6eafae90705963e0cf0e2d6c735b73fc4`; run `51371947969`: **10/10 passed**.
+- Task-fence follow-up head: `7b665a0706d7da5f5a03ff8ef87774f085ea7a51`; run `51372352759`: **11/11 passed**.
+- Latest candidate PR head: `698fbe0b2dfc6d1b023a356800647d7e4eda33ec`; run `51372725975`: **12/12 passed, 0 failed, 0 skipped** (TAP duration approximately 6.3 seconds).
 - Runner: Node `v22.23.5`, Wrangler `4.165.0`.
-- The follow-up adds proof that two different steps at the same task revision cannot both acquire the task-level active-operation fence.
+- The latest run additionally proves concurrent same-key/same-digest operation registration is idempotent.
 - Execution used a temporary local Workerd/D1 binding; Cloudflare account token, account ID, OpenAI key, remote database, deployment and provider calls were empty/disabled.
 
 This is reproducible local native D1 evidence for the synthetic protocol only. It does not establish hosted production D1 behavior or complete Core Dispatcher integration.
