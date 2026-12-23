@@ -27,7 +27,7 @@ function trustedRequest(requestId,operation,secret){
  return {requestId,operationKey:"op_"+createHmac("sha256",secret).update(canonical(operation)).digest("hex"),bindingDigest:digest};
 }
 const schema=[
- `CREATE TABLE eval_task_heads(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 512),PRIMARY KEY(owner_id,workspace_id,task_id))`,
+ `CREATE TABLE eval_task_heads(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 512),active_operation_key TEXT,PRIMARY KEY(owner_id,workspace_id,task_id))`,
  `CREATE TABLE eval_operations(operation_key TEXT PRIMARY KEY,binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,step_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('prepared','intent_persisted','claimed','uncertain')),intent_ref TEXT,attempt_token_digest TEXT,claim_ref TEXT,uncertainty_reason TEXT,UNIQUE(owner_id,workspace_id,task_id,step_id,expected_revision))`,
  `CREATE TABLE eval_dispatch_intents(operation_key TEXT PRIMARY KEY REFERENCES eval_operations(operation_key),binding_digest TEXT NOT NULL,intent_ref TEXT NOT NULL UNIQUE)`,
  `CREATE TABLE eval_dispatch_claims(operation_key TEXT PRIMARY KEY REFERENCES eval_operations(operation_key),binding_digest TEXT NOT NULL,claim_ref TEXT NOT NULL UNIQUE)`
@@ -79,17 +79,30 @@ class NativeD1Journal{
     JOIN eval_task_heads h ON h.owner_id=o.owner_id AND h.workspace_id=o.workspace_id AND h.task_id=o.task_id
     WHERE o.operation_key=? AND o.binding_digest=? AND o.state='intent_persisted'
     AND o.intent_ref=? AND o.attempt_token_digest=? AND h.revision=o.expected_revision
+    AND h.active_operation_key IS NULL
     ON CONFLICT(operation_key) DO NOTHING`).bind(claimRef,operationKey,bindingDigest,intentRef,tokenHash),
+   this.db.prepare(`UPDATE eval_task_heads SET active_operation_key=?
+    WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=?
+    AND active_operation_key IS NULL
+    AND EXISTS(SELECT 1 FROM eval_dispatch_claims c WHERE c.operation_key=? AND c.binding_digest=? AND c.claim_ref=?)`)
+    .bind(operationKey,(await this.inspect(operationKey)).owner_id,(await this.inspect(operationKey)).workspace_id,(await this.inspect(operationKey)).task_id,(await this.inspect(operationKey)).expected_revision,operationKey,bindingDigest,claimRef),
    this.db.prepare(`UPDATE eval_operations SET state='claimed',claim_ref=?
     WHERE operation_key=? AND binding_digest=? AND state='intent_persisted'
-    AND EXISTS(SELECT 1 FROM eval_dispatch_claims c WHERE c.operation_key=? AND c.binding_digest=? AND c.claim_ref=?)`)
-    .bind(claimRef,operationKey,bindingDigest,operationKey,bindingDigest,claimRef)
+    AND EXISTS(SELECT 1 FROM eval_task_heads h WHERE h.owner_id=eval_operations.owner_id
+     AND h.workspace_id=eval_operations.workspace_id AND h.task_id=eval_operations.task_id
+     AND h.active_operation_key=eval_operations.operation_key)`)
+    .bind(claimRef,operationKey,bindingDigest)
   ]));
   const row=await this.inspect(operationKey);
-  if(changes(result[1])===1&&row?.state==="claimed"&&row.claim_ref===claimRef)return {claimed:true,claimRef};
+  if(changes(result[2])===1&&row?.state==="claimed"&&row.claim_ref===claimRef)return {claimed:true,claimRef};
   if(row?.state==="uncertain")return {claimed:false,reason:"reconciliation_required"};
   if(row?.state==="claimed")return {claimed:false,reason:"already_claimed"};
-  if(row?.state==="intent_persisted")return {claimed:false,reason:"claim_fence_rejected"};
+  if(row?.state==="intent_persisted"){
+   const head=await this.db.prepare("SELECT active_operation_key FROM eval_task_heads WHERE owner_id=? AND workspace_id=? AND task_id=?")
+    .bind(row.owner_id,row.workspace_id,row.task_id).first();
+   if(head?.active_operation_key&&head.active_operation_key!==operationKey)return {claimed:false,reason:"task_already_claimed"};
+   return {claimed:false,reason:"claim_fence_rejected"};
+  }
   return {claimed:false,reason:"task_revision_or_intent_conflict"};
  }
  async markUncertain({operationKey,bindingDigest,reason}){
@@ -196,4 +209,20 @@ test("native D1 rejects an intent attempt token that differs from the persisted 
  await f.journal.persistIntent({operationKey:f.request.operationKey,bindingDigest:f.request.bindingDigest,intentRef:"intent-native",attemptToken:f.token});
  assert.equal((await f.journal.claim({operationKey:f.request.operationKey,bindingDigest:f.request.bindingDigest,
   intentRef:"intent-native",attemptToken:"different-attempt-token-secret-000000000001",claimRef:"claim-native"})).claimed,false);
+});
+
+test("native D1 allows only one active step claim per task revision",async t=>{
+ const f=await fresh(t);
+ const secondOp={...f.op,stepId:"s-native-other"};
+ const secondRequest=trustedRequest("second-client-correlation",secondOp,f.secret);
+ await f.journal.register(secondRequest.operationKey,secondOp,secondRequest.bindingDigest);
+ const firstIntent={operationKey:f.request.operationKey,bindingDigest:f.request.bindingDigest,intentRef:"intent-first",attemptToken:f.token};
+ const secondIntent={operationKey:secondRequest.operationKey,bindingDigest:secondRequest.bindingDigest,intentRef:"intent-second",attemptToken:"second-attempt-token-secret-00000000001"};
+ await f.journal.persistIntent(firstIntent);
+ await f.journal.persistIntent(secondIntent);
+ const first=await f.journal.claim({...firstIntent,claimRef:"claim-first"});
+ const second=await f.journal.claim({...secondIntent,claimRef:"claim-second"});
+ assert.equal(first.claimed,true);
+ assert.deepEqual(second,{claimed:false,reason:"task_already_claimed"});
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_dispatch_claims").first()).n,1);
 });
