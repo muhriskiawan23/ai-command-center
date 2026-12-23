@@ -322,3 +322,37 @@ test("workspace-scoped observation requires no fabricated task and never relaxes
  await assert.rejects(d.observeWorkspace({workspaceId:"w1",action:"studio.readResearchEvidence"}));
  assert.equal((await d.observeWorkspace({workspaceId:"w2",action:"memory.readWorkspaceContext"})).reason,"workspace_forbidden");
 });
+
+test("bounded bulk observation checks all workspace scopes twice without granting dispatch",async()=>{
+ const calls=[];let owner="u1",allow=true;
+ const d=createCoreDispatcher({mode:"observation",ports:{
+  authenticate:async()=>{calls.push("auth");return {kind:"user",subjectId:owner};},
+  authorizeWorkspace:async()=>false,
+  authorizeWorkspaces:async({principal,workspaceIds})=>{calls.push(["scope",...workspaceIds]);return allow&&principal.subjectId==="u1"&&workspaceIds.every(w=>["w1","w2"].includes(w));},
+  observations:{"automations.readScheduleReviews":{scope:"workspace",read:async({workspaceId,taskId})=>{calls.push(["read",workspaceId]);assert.equal(taskId,null);return workspaceId;}}}
+ }});
+ const req=workspaceId=>({workspaceId,action:"automations.readScheduleReviews"});
+ assert.deepEqual(await d.observeWorkspaces([req("w1"),req("w2")]),{status:"observed",values:["w1","w2"]});
+ assert.deepEqual(calls,["auth",["scope","w1","w2"],["read","w1"],["read","w2"],"auth",["scope","w1","w2"],"auth"]);
+ calls.length=0;
+ assert.deepEqual(await d.observeWorkspaces([req("w1"),req("foreign")]),{status:"blocked",reason:"workspace_forbidden"});
+ assert.deepEqual(calls,["auth",["scope","w1","foreign"]]);
+ await assert.rejects(d.observeWorkspaces(Array.from({length:9},()=>req("w1"))),/invalid_core_observation_batch/);
+ await assert.rejects(d.observeWorkspaces([{...req("w1"),taskId:"fabricated"}]),/invalid_core_observation_request/);
+ assert.equal(d.dispatch,undefined);
+});
+test("bulk observation discards every result if session or workspace changes mid-read",async()=>{
+ for(const reason of ["authentication_required","workspace_forbidden"]){
+  let active=true,authorized=true;
+  const d=createCoreDispatcher({mode:"observation",ports:{
+   authenticate:async()=>active?{kind:"user",subjectId:"u1"}:null,
+   authorizeWorkspace:async()=>authorized,
+   authorizeWorkspaces:async()=>authorized,
+   observations:{"automations.readScheduleReviews":{scope:"workspace",read:async()=>{
+    if(reason==="authentication_required")active=false;else authorized=false;
+    return {secret:"never returned"};
+   }}}
+  }});
+  assert.deepEqual(await d.observeWorkspaces([{workspaceId:"w1",action:"automations.readScheduleReviews"}]),{status:"blocked",reason});
+ }
+});

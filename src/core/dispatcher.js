@@ -74,6 +74,37 @@ function createWorkspaceObserver(ports) {
       if (!final || final.kind !== "user" || final.subjectId !== principal.subjectId)
         return blocked("authentication_required");
       return Object.freeze({status:"observed",value});
+    },
+    // Bounded account-list handoffs are still workspace-scoped. Authorize the
+    // entire set before and after reads, with one live bulk storage check at
+    // each boundary rather than multiplying session and D1 reads by list size.
+    async observeWorkspaces(requests) {
+      if (typeof ports.authorizeWorkspaces !== "function" || !Array.isArray(requests) ||
+          requests.length < 1 || requests.length > 8)
+        throw new TypeError("invalid_core_observation_batch");
+      const scopes = Object.freeze(requests.map(request => {
+        const handler = handlers.get(request?.action);
+        if (!request || !id(request.workspaceId) || !handler ||
+            (handler.taskScoped ? !id(request.taskId) : request.taskId != null))
+          throw new TypeError("invalid_core_observation_request");
+        return Object.freeze({workspaceId:request.workspaceId,taskId:request.taskId??null,action:request.action});
+      }));
+      const workspaceIds = Object.freeze([...new Set(scopes.map(scope=>scope.workspaceId))]);
+      const principal = await ports.authenticate();
+      if (!principal || principal.kind !== "user" || !id(principal.subjectId))
+        return blocked("authentication_required");
+      const authorize = p => ports.authorizeWorkspaces({principal:p,workspaceIds});
+      if (await authorize(principal) !== true) return blocked("workspace_forbidden");
+      const values = [];
+      for (const scope of scopes) values.push(await handlers.get(scope.action).read({principal,...scope}));
+      const current = await ports.authenticate();
+      if (!current || current.kind !== "user" || current.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      if (await authorize(current) !== true) return blocked("workspace_forbidden");
+      const final = await ports.authenticate();
+      if (!final || final.kind !== "user" || final.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      return Object.freeze({status:"observed",values:Object.freeze(values)});
     }
   });
 }

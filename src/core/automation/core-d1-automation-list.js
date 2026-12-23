@@ -1,14 +1,10 @@
 // Read-only owner-scoped list for the Tasks UI. No action grant or external calls.
+import {createCoreDispatcher} from '../dispatcher.js';
 import {automationScheduleListSnapshot,automationTaskKey,automationJournalStatus} from './core-d1-automation-enqueue.js';
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const time=x=>Number.isSafeInteger(x)&&x>=0&&x<=253402300799;
 const sessionRevoked=Symbol('automation_list_session_revoked');
-export async function readD1AutomationList(db,userId,now,checkpoint=async()=>{}){
- if(!id(userId)||!time(now)||typeof db?.prepare!=='function')throw Error('automation_list_unavailable');
- const result=await db.prepare(automationScheduleListSnapshot).bind(userId).all();
- if(result?.success!==true||!Array.isArray(result.results)||result.results.length>9)throw Error('automation_list_unavailable');
- const schedules=[];
- for(const row of result.results.slice(0,8)){
+async function decodeSchedule(row,userId,now){
   const {workspace_id:workspaceId,schedule_id:scheduleId,consent_version:consentVersion,workspace_title:workspaceTitle}=row;
   if(!id(workspaceId)||!id(scheduleId)||!Number.isSafeInteger(consentVersion)||consentVersion<1||typeof workspaceTitle!=='string'||workspaceTitle.length<1||workspaceTitle.length>180)throw Error('automation_list_unavailable');
   const scope={workspaceId,scheduleId,consentVersion,workspaceTitle};
@@ -28,7 +24,44 @@ export async function readD1AutomationList(db,userId,now,checkpoint=async()=>{})
    }
    safe={...scope,status:revoked?'revoked':now>=expiry?'expired':'active',intervalSeconds:interval,nextDue:due,expiresAt:expiry,latestReview};
   }catch{/* Show the scoped row, but do not claim consent or task state. */}
-  schedules.push(safe);
+  return safe;
+}
+
+export async function readD1AutomationList(db,userId,now,checkpoint=async()=>{}){
+ if(!id(userId)||!time(now)||typeof db?.prepare!=='function')throw Error('automation_list_unavailable');
+ const result=await db.prepare(automationScheduleListSnapshot).bind(userId).all();
+ if(result?.success!==true||!Array.isArray(result.results)||result.results.length>9)throw Error('automation_list_unavailable');
+ // The snapshot already joins workspaces by exact owner. Group only those
+ // server-read rows, then authorize all affected workspaces in live D1 at
+ // both Dispatcher boundaries. No caller-supplied owner/action or fake task.
+ const groups=new Map();
+ for(const row of result.results.slice(0,8)){
+  if(!id(row.workspace_id))throw Error('automation_list_unavailable');
+  if(!groups.has(row.workspace_id))groups.set(row.workspace_id,[]);
+  groups.get(row.workspace_id).push(row);
+ }
+ let schedules=[];
+ if(groups.size){
+  const authorize=async({principal,workspaceIds})=>{
+   if(principal.subjectId!==userId||!workspaceIds.every(w=>groups.has(w)))return false;
+   const scope=await db.prepare('SELECT id FROM core_workspaces WHERE user_id=? AND id IN ('+workspaceIds.map(()=>'?').join(',')+')').bind(userId,...workspaceIds).all();
+   if(scope?.success!==true||!Array.isArray(scope.results))throw Error('automation_list_unavailable');
+   const ids=new Set(scope.results.map(row=>row.id));
+   return scope.results.length===workspaceIds.length&&ids.size===workspaceIds.length&&workspaceIds.every(w=>ids.has(w));
+  };
+  const dispatcher=createCoreDispatcher({mode:'observation',ports:{
+   authenticate:async()=>{await checkpoint();return Object.freeze({kind:'user',subjectId:userId});},
+   authorizeWorkspace:({principal,workspaceId})=>authorize({principal,workspaceIds:[workspaceId]}),
+   authorizeWorkspaces:authorize,
+   observations:{'automations.readScheduleReviews':{scope:'workspace',async read({principal,workspaceId}){
+    const verified=[];
+    for(const row of groups.get(workspaceId))verified.push(await decodeSchedule(row,principal.subjectId,now));
+    return verified;
+   }}}
+  }});
+  const observed=await dispatcher.observeWorkspaces([...groups.keys()].map(workspaceId=>({workspaceId,action:'automations.readScheduleReviews'})));
+  if(observed.status!=='observed')throw Error('automation_list_unavailable');
+  schedules=observed.values.flat();
  }
  // The schedule lookup and journal verification may await remote storage.
  // Stop before fetching workspace metadata if the authenticated owner changed.
