@@ -46,20 +46,29 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         if (!approval || approval.verified !== true || !ref(approval.approvalRef))
           return blocked("approval_required");
       }
-      const reservation = await ports.reserveBudget({principal,workspaceId:request.workspaceId,task,step,admission});
+      // requestId is the stable idempotency key for every durable write in this attempt.
+      // Adapters must scope it by owner/workspace/task/step and return the prior result on replay.
+      const operationKey = request.requestId;
+      const reservation = await ports.reserveBudget({principal,workspaceId:request.workspaceId,task,step,admission,operationKey});
       if (!reservation || reservation.reserved !== true || !ref(reservation.reservationRef))
         return blocked("budget_reservation_denied");
+      let claimAttempted = false;
       let claimed = false;
       let settled = false;
       try {
-        const intent = await ports.persistDispatchIntent({principal,workspaceId:request.workspaceId,task,step,admission,reservation});
+        const intent = await ports.persistDispatchIntent({principal,workspaceId:request.workspaceId,task,step,admission,reservation,operationKey});
         if (!intent || intent.persisted !== true || !ref(intent.intentRef))
           throw new Error("dispatch_intent_not_persisted");
-        const claim = await ports.claimDispatch({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent});
-        if (!claim || claim.claimed !== true || !ref(claim.claimRef)) {
-          await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed"});
+        // From this point, a transport error can hide a committed claim. Do not release
+        // funds or issue another provider call unless the durable adapter proves no claim.
+        claimAttempted = true;
+        const claim = await ports.claimDispatch({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent,operationKey});
+        if (claim && claim.claimed === false) {
+          await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed",operationKey});
           return blocked("dispatch_already_claimed",{reservationRef:reservation.reservationRef});
         }
+        if (!claim || claim.claimed !== true || !ref(claim.claimRef))
+          throw new Error("dispatch_claim_unconfirmed");
         claimed = true;
         // This is the only provider/runner invocation in this request. Never retry here.
         const dispatched = await ports.dispatchOnce({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent,claim});
@@ -69,21 +78,22 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         if (!observed || observed.authoritative !== true || !ref(observed.receiptRef) ||
             !Number.isSafeInteger(observed.actualCostMicroUsd) || observed.actualCostMicroUsd < 0)
           throw new Error("authoritative_outcome_unavailable");
-        const settlement = await ports.settleBudget({principal,workspaceId:request.workspaceId,task,step,reservation,observed});
+        const settlement = await ports.settleBudget({principal,workspaceId:request.workspaceId,task,step,reservation,observed,operationKey});
         if (!settlement || settlement.settled !== true || !ref(settlement.settlementRef))
           throw new Error("budget_settlement_unconfirmed");
         settled = true;
-        const finished = await ports.finishTask({principal,workspaceId:request.workspaceId,task,step,observed,settlement});
+        const finished = await ports.finishTask({principal,workspaceId:request.workspaceId,task,step,observed,settlement,operationKey});
         if (!finished || finished.finished !== true || !ref(finished.receiptRef))
           throw new Error("task_finish_unconfirmed");
         return Object.freeze({status:"completed",executionRef:dispatched.executionRef,receiptRef:finished.receiptRef,settlementRef:settlement.settlementRef});
       } catch (error) {
-        if (claimed) {
-          // A post-claim failure is ambiguous. Record for reconciliation; never dispatch again.
-          await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"post_claim_outcome_ambiguous",settled});
+        if (claimAttempted || claimed) {
+          // A claim call may have committed even when its response was lost. Record
+          // reconciliation state; never release or dispatch again on an ambiguous claim.
+          await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"post_claim_outcome_ambiguous",settled,operationKey});
           return blocked("reconciliation_required",{reservationRef:reservation.reservationRef});
         }
-        await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed"});
+        await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed",operationKey});
         return blocked("dispatch_not_started");
       }
     }
