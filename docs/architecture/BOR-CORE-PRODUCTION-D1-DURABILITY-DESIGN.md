@@ -239,6 +239,48 @@ A separately reviewed implementation must provide all of the following:
 - `evaluation/core-task-journal.sql`, `evaluation/core-task-budget-reservation.sql`, and `evaluation/core-d1-agent-*.js` are offline evaluation/rehearsal assets only. They may inform test cases, but must not be copied into production migrations or treated as approved production adapters.
 - `docs/BOR-AI-PRODUCTION-D1-MIGRATION-GUARD.md` remains authoritative for the current migration safety restriction. Its guard must not be bypassed.
 
+
+## 7.1 Repository schema inventory and production migration gate (2026-12-23)
+
+A repository inventory was performed against `main` at `87a577d5a0aec9a34fdac2caf791e8d1b96ed654`. This is source-control evidence only; it does not inspect the live Cloudflare D1 database.
+
+Observed facts:
+
+- The production Wrangler binding `DB` targets `bor-ai-chat` and uses the root `migrations/` directory.
+- The highest numbered root migration is `0041_chat_journal_message_identity.sql`. The root migration inventory does not define `core_workspaces`, `core_tasks`, `core_artifacts`, `core_task_journals`, or `core_task_events`.
+- The corresponding workspace/task/journal definitions are currently in `evaluation/core-workspace-schema.sql` and `evaluation/core-task-journal.sql`; both explicitly identify themselves as offline candidates/prototypes, not deployable migrations.
+- `src/core/task-journal-read.js` is a bounded, read-only D1-shaped reader. `src/core/task-journal-route.js` is a GET-only route gated by `BOR_CORE_TASKS_READ_ENABLED` and `BOR_CORE_JOURNAL_READ_ENABLED`; neither file creates the required tables.
+- The repository's production migration guard blocks synthetic/payment billing SQL in the root migration directory. It must remain intact. A source-tree inventory is not the same as a remote pending-migration inventory, and no remote D1 schema or migration state was queried.
+
+Consequences:
+
+1. Do not implement a production writer against assumed table availability.
+2. Do not copy the evaluation SQL into `migrations/` unchanged.
+3. Do not enable either task-read flag merely because a local fixture passes.
+4. Before proposing any migration, an authorized operator must obtain the exact remote pending migration list and a read-only schema inventory, then reconcile them with the production database's migration history. No remote apply is authorized by this design.
+
+### Required schema review decisions
+
+| Area | Required decision before DDL |
+|---|---|
+| Workspace/task foundation | Confirm whether personal workspaces and task rows already exist in the live database, their owner keys, uniqueness, and deletion behavior. |
+| Journal/event chain | Finalize revision-zero creation, event payload schema/version, lifecycle state projection, append-only enforcement, event-size limits, and bounded read strategy. |
+| Operation registry | Choose durable operation and claim tables, unique scopes, key-version retention, and task-wide active-operation fence. |
+| Budget ledger | Define technical metering ownership and account scope separately from commercial billing; pin currency units, admission ceiling, pricing version, provider receipt evidence, and quarantine states. |
+| Recovery evidence | Define durable intent, claim, outbox, receipt, settlement, uncertainty and reconciliation records without persisting secrets or raw provider payloads. |
+| Retention/deletion | Set retention classes and legal exceptions; prove unresolved operations cannot be deleted or replayed through restore. |
+| Migration mechanics | Establish migration numbering after the verified live history, additive/rollback strategy, backup bookmark and restore proof, and a separate reviewed release approval. |
+
+### Safe implementation sequence
+
+- **Gate A — inventory only:** read the live D1 migration list and schema metadata using an explicitly authorized read-only procedure. Record database identity and timestamp; do not expose secrets or customer rows.
+- **Gate B — schema design:** review exact DDL, composite foreign keys, uniqueness, indexes, triggers, migration ordering, deletion semantics, and compatibility with every existing query.
+- **Gate C — isolated migration rehearsal:** apply the candidate chain only to a disposable local/isolated D1 database seeded from synthetic fixtures; test upgrade, rollback/recovery, foreign-key integrity and the existing migration-isolation scanner.
+- **Gate D — adapter proof:** implement trusted session/workspace authorization, operation-key derivation, reservation pinning, journal CAS, claim fence, receipt verification, settlement and reconciliation in isolated code; run native Workerd/D1 concurrency and failure-injection suites.
+- **Gate E — independent approval:** obtain database-owner, security and operations review before any production migration, route integration, feature flag, cron or deployment is separately proposed.
+
+PR #834 contributes evaluation evidence only: its 30-test local Workerd/D1 proof is not a substitute for Gates A–E. The actual live D1 schema and pending migration list remain **unverified**.
+
 ## 8. Exit criteria for the design
 
 This design is ready to inform an implementation proposal only after owners agree on:
