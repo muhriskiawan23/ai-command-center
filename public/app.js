@@ -2049,7 +2049,8 @@ function attachmentFileType(name){
   return ["PDF","DOCX","XLSX","CSV","PPTX","JPG","JPEG","PNG","WEBP"].includes(extension)?(extension==="JPEG"?"JPG":extension):"FILE";
 }
 function packAttachmentMessage(text,attachments){
-  const names=attachments.map(file=>safeAttachmentName(file.name));
+  const files=Array.isArray(attachments)?attachments:attachments?[attachments]:[];
+  const names=files.map(file=>safeAttachmentName(file.name));
   return names.length?text+"\n\n[BORAI_FILES:"+encodeURIComponent(JSON.stringify(names))+"]":text;
 }
 function unpackAttachmentMessage(content){
