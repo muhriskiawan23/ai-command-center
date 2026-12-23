@@ -4,8 +4,8 @@
 
 ## What it checks
 
-- A trusted helper derives a stable opaque operation key using HMAC-SHA-256 with server-only secret material over the canonical operation binding; client `requestId` remains correlation metadata. Retries of the same immutable binding derive the same key even if the correlation ID changes.
-- The key is bound to a canonical SHA-256 digest covering owner/workspace/task/step/action/revision/admission/approval/reservation.
+- A trusted helper derives a versioned HMAC-SHA-256 operation key from the pre-reservation identity (owner/workspace/task/step/action/revision/admission/approval); client `requestId` remains correlation metadata. The full immutable binding digest is calculated after reservation and includes reservation reference/amount. Retries of the same operation identity derive the same key even if the correlation ID changes.
+- The versioned key derives from pre-reservation identity; the full SHA-256 binding digest then pins owner/workspace/task/step/action/revision/admission/approval plus reservation reference and amount. Key version material must remain resolvable throughout the retry/reconciliation retention window.
 - Same key + same digest is idempotent; same key + different digest fails closed.
 - Intent is bound to the operation digest and an ephemeral per-attempt token.
 - Claim requires the exact intent, digest, token, and current task revision.
