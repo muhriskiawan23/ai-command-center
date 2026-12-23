@@ -26,9 +26,9 @@ function markdown(input) {
     const row=document.createElement("article");row.className="message "+role;
     const avatar=document.createElement("div");avatar.className="avatar";avatar.textContent=role==="assistant"?"✳":"";
     const body=document.createElement("div");body.className="message-body";
-    const fileMessage=role==="user"?unpackAttachmentMessage(content):{text:content,attachment:null};
+    const fileMessage=role==="user"?unpackAttachmentMessage(content):{text:content,attachments:[]};
     const visibleContent=fileMessage.text;
-    if(fileMessage.attachment){row.classList.add("message-with-file");body.append(buildSentFileCard(fileMessage.attachment,controls.previewUrl));}
+    if(fileMessage.attachments.length){row.classList.add("message-with-file");fileMessage.attachments.forEach((file,index)=>body.append(buildSentFileCard(file,controls.previewUrls?.[index]||controls.previewUrl)));}
     const rendered=document.createElement("div");rendered.className="message-text";rendered.innerHTML=markdown(visibleContent);body.append(rendered);
     const actions=document.createElement("div");actions.className="message-actions";
     const copyBtn=document.createElement("button");copyBtn.type="button";copyBtn.className="message-action";copyBtn.textContent="Salin";copyBtn.addEventListener("click",()=>copyText(visibleContent));
@@ -40,7 +40,7 @@ function markdown(input) {
       const checklistBtn=document.createElement("button");checklistBtn.type="button";checklistBtn.className="message-action checklist-action";checklistBtn.textContent="Checklist";
       checklistBtn.addEventListener("click",()=>showChecklistExport(content,actions));actions.append(checklistBtn);
     }
-    if(controls.edit&&!fileMessage.attachment){const editBtn=document.createElement("button");editBtn.type="button";editBtn.className="message-action edit-message";editBtn.textContent="Edit & kirim";editBtn.addEventListener("click",()=>replaceLastTurn("edit",visibleContent));actions.append(editBtn)}
+    if(controls.edit&&!fileMessage.attachments.length){const editBtn=document.createElement("button");editBtn.type="button";editBtn.className="message-action edit-message";editBtn.textContent="Edit & kirim";editBtn.addEventListener("click",()=>replaceLastTurn("edit",visibleContent));actions.append(editBtn)}
     if(controls.regenerate){const regenBtn=document.createElement("button");regenBtn.type="button";regenBtn.className="message-action regenerate-message";regenBtn.textContent="Buat ulang";regenBtn.addEventListener("click",()=>replaceLastTurn("regenerate",content));actions.append(regenBtn)}
     if(role==="assistant"&&state===AppState.AUTH&&controls.researchEvidenceAvailable===true&&controls.responseId&&controls.conversationId){
       const studio=document.createElement("button");
@@ -340,7 +340,7 @@ conversation.addEventListener("touchmove",e=>{const y=e.touches[0]?.clientY;if(c
 $("jumpToLatest")?.addEventListener("click",()=>{draftFollow=true;jumpChatBottom();});
 if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(()=>updateJumpButton());scrollObserver.observe(conversation);scrollObserver.observe(messagesEl);}
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
-let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
+let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,activeAttachments=[],attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
@@ -2048,17 +2048,18 @@ function attachmentFileType(name){
   const extension=(String(name||"").match(/\.([a-z0-9]{2,5})$/i)?.[1]||"file").toUpperCase();
   return ["PDF","DOCX","XLSX","CSV","PPTX","JPG","JPEG","PNG","WEBP"].includes(extension)?(extension==="JPEG"?"JPG":extension):"FILE";
 }
-function packAttachmentMessage(text,attached){
-  return attached?text+"\n\n[BORAI_FILE:"+encodeURIComponent(safeAttachmentName(attached.name))+"]":text;
+function packAttachmentMessage(text,attachments){
+  const names=attachments.map(file=>safeAttachmentName(file.name));
+  return names.length?text+"\\n\\n[BORAI_FILES:"+encodeURIComponent(JSON.stringify(names))+"]":text;
 }
 function unpackAttachmentMessage(content){
   const text=String(content||"");
-  const marker=text.match(/\n\n\[BORAI_FILE:([A-Za-z0-9_.!~*'()%+-]{1,450})\]$/);
-  if(!marker)return {text,attachment:null};
-  try{
-    const name=safeAttachmentName(decodeURIComponent(marker[1]));
-    return {text:text.slice(0,-marker[0].length),attachment:{name,type:attachmentFileType(name)}};
-  }catch{return {text,attachment:null};}
+  const many=text.match(/\\n\\n\\[BORAI_FILES:([A-Za-z0-9_.!~*'()%+-]{1,12000})\\]$/);
+  if(many){try{return {text:text.slice(0,-many[0].length),attachments:JSON.parse(decodeURIComponent(many[1])).filter(name=>typeof name==="string").slice(0,20).map(name=>({name:safeAttachmentName(name),type:attachmentFileType(name)}))};}catch{return {text,attachments:[]};}}
+  const one=text.match(/\\n\\n\\[BORAI_FILE:([A-Za-z0-9_.!~*'()%+-]{1,450})\\]$/);
+  if(!one)return {text,attachments:[]};
+  try{const name=safeAttachmentName(decodeURIComponent(one[1]));return {text:text.slice(0,-one[0].length),attachments:[{name,type:attachmentFileType(name)}]};}
+  catch{return {text,attachments:[]};}
 }
 function buildSentFileCard(attached,previewUrl=null){
   const tile=document.createElement("div");tile.className="sent-file-card";
