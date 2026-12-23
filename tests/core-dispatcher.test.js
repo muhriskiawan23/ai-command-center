@@ -1,0 +1,70 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createCoreDispatcher} from "../src/core/dispatcher.js";
+function fixture(overrides={}) {
+ const calls=[];
+ const ports={
+  authenticate:async()=>({kind:"user",subjectId:"u1"}),
+  authorizeWorkspace:async()=>true,
+  loadTask:async()=>({taskId:"t1",revision:2,steps:[{id:"s1",action:"research.collect",status:"pending",dependsOn:[]}]}),
+  authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:false}),
+  verifyApproval:async()=>({verified:true,approvalRef:"approval1"}),
+  reserveBudget:async()=>({reserved:true,reservationRef:"reserve1"}),
+  persistDispatchIntent:async()=>({persisted:true,intentRef:"intent1"}),
+  claimDispatch:async()=>({claimed:true,claimRef:"claim1"}),
+  dispatchOnce:async()=>{calls.push("dispatch");return {accepted:true,executionRef:"exec1"};},
+  observeOutcome:async()=>({authoritative:true,receiptRef:"provider-receipt1",actualCostMicroUsd:42}),
+  settleBudget:async()=>({settled:true,settlementRef:"settlement1"}),
+  finishTask:async()=>({finished:true,receiptRef:"finish1"}),
+  releaseReservation:async()=>{calls.push("release");},
+  markUncertain:async()=>{calls.push("uncertain");},
+  ...overrides
+ };
+ for(const name of Object.keys(ports)){const fn=ports[name];ports[name]=async(...args)=>{calls.push(name);return fn(...args);};}
+ return {ports,calls,dispatcher:createCoreDispatcher({ports,now:()=>100})};
+}
+const request={requestId:"req1",workspaceId:"w1",taskId:"t1",stepId:"s1",action:"research.collect",expectedRevision:2};
+test("dispatcher executes one admitted step in strict reserve-claim-observe-settle-finish order",async()=>{
+ const f=fixture(),result=await f.dispatcher.dispatch(request);
+ assert.equal(result.status,"completed");
+ assert.equal(f.calls.filter(x=>x==="dispatchOnce").length,1);
+ assert.deepEqual(f.calls.slice(-7),["persistDispatchIntent","claimDispatch","dispatchOnce","observeOutcome","settleBudget","finishTask"]);
+});
+test("authentication and workspace scope fail closed before budget reservation",async()=>{
+ const unauth=fixture({authenticate:async()=>null});
+ assert.equal((await unauth.dispatcher.dispatch(request)).reason,"authentication_required");
+ assert.equal(unauth.calls.includes("reserveBudget"),false);
+ const foreign=fixture({authorizeWorkspace:async()=>false});
+ assert.equal((await foreign.dispatcher.dispatch(request)).reason,"workspace_forbidden");
+ assert.equal(foreign.calls.includes("reserveBudget"),false);
+});
+test("approval and budget are mandatory before dispatch claim",async()=>{
+ const approval=fixture({authorizeStep:async()=>({allowed:true,admissionRef:"a1",maxCostMicroUsd:5,requiresApproval:true}),verifyApproval:async()=>null});
+ assert.equal((await approval.dispatcher.dispatch(request)).reason,"approval_required");
+ assert.equal(approval.calls.includes("reserveBudget"),false);
+ const budget=fixture({reserveBudget:async()=>({reserved:false})});
+ assert.equal((await budget.dispatcher.dispatch(request)).reason,"budget_reservation_denied");
+ assert.equal(budget.calls.includes("claimDispatch"),false);
+});
+test("duplicate claim does not invoke provider and releases unused reservation",async()=>{
+ const f=fixture({claimDispatch:async()=>({claimed:false})});
+ assert.equal((await f.dispatcher.dispatch(request)).reason,"dispatch_already_claimed");
+ assert.equal(f.calls.includes("dispatchOnce"),false);
+ assert.equal(f.calls.includes("releaseReservation"),false);
+});
+test("ambiguous post-claim failure is marked uncertain and never retried",async()=>{
+ const f=fixture({dispatchOnce:async()=>{throw Error("network lost");}});
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"reconciliation_required");
+ assert.equal(f.calls.filter(x=>x==="dispatchOnce").length,1);
+ assert.equal(f.calls.includes("markUncertain"),true);
+ assert.equal(f.calls.includes("releaseReservation"),false);
+});
+test("stale task revision, wrong step and unsatisfied dependency are rejected",async()=>{
+ const stale=fixture({loadTask:async()=>({taskId:"t1",revision:1,steps:[]})});
+ assert.equal((await stale.dispatcher.dispatch(request)).reason,"task_revision_conflict");
+ const missing=fixture({loadTask:async()=>({taskId:"t1",revision:2,steps:[]})});
+ assert.equal((await missing.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
+ const dependency=fixture({loadTask:async()=>({taskId:"t1",revision:2,steps:[{id:"s1",action:"research.collect",status:"pending",dependsOn:["s0"]}]})});
+ assert.equal((await dependency.dispatcher.dispatch(request)).reason,"dependency_not_satisfied");
+});
