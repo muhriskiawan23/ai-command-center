@@ -246,7 +246,7 @@ async function readChatProgress(body,onSearch){
   }catch(error){throw Object.assign(new Error("Chat stream interrupted"),{streamInterrupted:true});}
   finally{reader.cancel().catch(()=>{});reader.releaseLock();}
 }
-const postJson=(path,body,timeoutMs,signal,vision=false,onSearch)=>api(path,{method:"POST",headers:{"Content-Type":"application/json",...(vision?{"X-BOR-Vision":"1"}:{}),...(onSearch?{"X-BOR-Chat-Progress":"1","X-BOR-Activity-Progress":"1"}:{})},body:JSON.stringify(body),timeoutMs,signal,onSearch});
+const postJson=(path,body,timeoutMs,signal,vision=false,onSearch)=>api(path,{method:"POST",headers:{"Content-Type":"application/json",...(vision?{"X-BOR-Vision":"1"}:{}),...(body?.attachments?.length?{"X-BOR-Attachments":"1"}:{}),...(onSearch?{"X-BOR-Chat-Progress":"1","X-BOR-Activity-Progress":"1"}:{})},body:JSON.stringify(body),timeoutMs,signal,onSearch});
 function copyText(value){
   const text=String(value||"").trim();
   if(!text){toast("Tidak ada konten untuk disalin.");return;}
