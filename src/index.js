@@ -2152,7 +2152,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           || item.kind === "spreadsheet" && item.spreadsheet && typeof item.spreadsheet.name === "string" && typeof item.spreadsheet.content === "string" && item.spreadsheet.content.trim() && item.spreadsheet.content.length <= SPREADSHEET_CONTEXT_MAX_CHARS
           || item.kind === "presentation" && item.presentation && typeof item.presentation.name === "string" && typeof item.presentation.content === "string" && item.presentation.content.trim() && item.presentation.content.length <= PRESENTATION_CONTEXT_MAX_CHARS
           || item.kind === "word-document" && item.wordDocument && typeof item.wordDocument.name === "string" && typeof item.wordDocument.content === "string" && item.wordDocument.content.trim() && item.wordDocument.content.length <= WORD_CONTEXT_MAX_CHARS
-          || item.kind === "image-ocr" && item.imageOcr && typeof item.imageOcr.name === "string" && /\\.(jpg|jpeg|png|webp)$/i.test(item.imageOcr.name) && typeof item.imageOcr.content === "string" && item.imageOcr.content.trim() && item.imageOcr.content.length <= IMAGE_OCR_CONTEXT_MAX_CHARS
+          || item.kind === "image-ocr" && item.imageOcr && typeof item.imageOcr.name === "string" && /\.(jpg|jpeg|png|webp)$/i.test(item.imageOcr.name) && typeof item.imageOcr.content === "string" && item.imageOcr.content.trim() && item.imageOcr.content.length <= IMAGE_OCR_CONTEXT_MAX_CHARS
           || item.kind === "image-vision" && validateImageVision(item.imageVision);
         if (!valid) return json({ error: "Salah satu lampiran tidak valid atau terlalu besar." }, 400);
         if (item.kind === "pdf") attachmentBundle.documents.push(item.document);
@@ -2172,7 +2172,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const allWordDocuments = [...(wordDocument ? [wordDocument] : []), ...attachmentBundle.wordDocuments];
       const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
       const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
-      if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest !== hasAttachments) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
+      if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest && !hasAttachments) || (attachments.length > 0 && !attachmentRequest) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
       if (body?.agent !== undefined && (typeof body.agent !== "string" || !Object.prototype.hasOwnProperty.call(AGENTS, body.agent))) return json({ error: "Agent tidak dikenal." }, 400);
       const agentId = body?.agent || "coordinator";
       if (!message) return json({ error: "Pesan tidak boleh kosong." }, 400);
@@ -2579,14 +2579,14 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             modelTrace.push({ agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
               modelId: selectVisionModel(message), adapter: "workers-ai", policyVersion: "vision-v1",
               calls: 1, durationMs: Date.now() - visionStarted, retryCount: 0, outcome: "success" });
-            return "IMAGE ATTACHMENT " + (index + 1) + " (" + image.name + "):\\n" + buildImageVisionContext(observed);
+            return "IMAGE ATTACHMENT " + (index + 1) + " (" + image.name + "):\n" + buildImageVisionContext(observed);
           }));
           visionObservation = observations.join("\n\n");
           onActivity?.("image_vision", "completed");
           pages = [pages, visionObservation].filter(Boolean).join("\n\n");
           toolActivity.push({ tool: "image_vision", status: "completed", count: imageVisions.length });
           if (agentId === "coordinator" && equivalentUnitsIntent(message)) {
-            const checked = calculateEquivalentUnits(extractEquivalentUnitFacts(observed));
+            const checked = calculateEquivalentUnits(extractEquivalentUnitFacts(visionObservation));
             const report = renderEquivalentUnits(checked, language);
             if (report && equivalentUnitsOnly(message)) equivalentReport = { report, status: checked.status };
             else if (report) pages += "\n\n" + "DETERMINISTIC ACCOUNTING CALCULATION FROM OBSERVED FIELDS (not independent pixel verification):\n" + report;
