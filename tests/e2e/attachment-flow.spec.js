@@ -20,7 +20,8 @@ function createMinimalPdf(text) {
   parts.push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
   return Buffer.from(parts.join(""), "binary");
 }
-\nconst account={id:"attachment-style-tester",email:"attachments@example.test",name:"Attachment Tester"};
+
+const account={id:"attachment-style-tester",email:"attachments@example.test",name:"Attachment Tester"};
 async function guest(page,app){await page.goto(app.url);await page.locator("#continueGuest").click();await expect(page.locator("#prompt")).toBeVisible();}
 async function setTextImage(page,name="invoice.jpg"){
   // The actual input is disabled while chat/session history is loading.
