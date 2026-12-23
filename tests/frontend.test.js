@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const appJs = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
 const appCss = readFileSync(new URL("../public/app.css", import.meta.url), "utf8");
+const workerJs = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
 const workspaceCss = readFileSync(new URL("../public/workspace.css", import.meta.url), "utf8");
 const html = page + "\n" + appJs + "\n" + appCss;
 
@@ -158,7 +159,7 @@ test("GitHub repository browser stays available inside its plugin after account 
 test("Word DOCX upload is locally extracted and sent as an untrusted word document context", () => {
   assert.match(page, /\.docx,application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/);
   assert.match(appJs, /parseDocxLocally/);
-  assert.match(appJs, /payload\.wordDocument=/);
+  assert.match(appJs, /file\.kind==="word-document"\?\{wordDocument:/);
   assert.match(appJs, /kind:"word-document"/);
   assert.match(page, /Word Reader/);
   assert.match(page, /gambar, header\/footer, komentar, dan objek tertanam tidak dibaca/);
@@ -169,15 +170,18 @@ test("Word DOCX upload is locally extracted and sent as an untrusted word docume
 test("file card is moved from composer to the sent user message with no raw binary storage", () => {
   assert.match(page, /id="attachmentPreview"/);
   assert.match(page, /id="attachmentProgress"/);
+  assert.match(page, /id="pdfFile"[^>]*multiple/);
+  assert.match(appJs, /activeAttachments\.length\+selected\.length>20/);
+  assert.match(appJs, /attachments:selectedAttachments\.map/);
   assert.match(appJs, /function packAttachmentMessage/);
   assert.match(appJs, /function unpackAttachmentMessage/);
-  assert.match(appJs, /appendMessage\("user",savedText,true,\{previewUrl:sentPreviewUrl\}\)/);
-  assert.match(appJs, /clearSelectedAttachment\(\);showTyping\(\)/);
-  assert.match(appJs, /const selectedCsv=options\.attachmentData\?\.csv\|\|activeCsv/);
-  assert.match(appJs, /if\(request!==attachmentSequence\)return/);
+  assert.match(appJs, /appendMessage\("user",savedText,true,\{previewUrls:sentPreviewUrls\}\)/);
+  assert.match(appJs, /clearSelectedAttachment\(sentPreviewUrls\.filter\(Boolean\)\);showTyping\(\)/);
+  assert.match(appJs, /const selectedAttachments=options\.attachmentData\?\.attachments\|\|activeAttachments/);
+  assert.match(appJs, /if\(request!==attachmentSequence\)throw Error/);
   assert.match(appJs, /URL\.createObjectURL\(file\)/);
   assert.match(appJs, /function keepSentThumbnail/);
-  assert.match(appJs, /buildSentFileCard\(fileMessage\.attachment,controls\.previewUrl\)/);
+  assert.match(appJs, /fileMessage\.attachments\.forEach\(\(file,index\)=>body\.append\(buildSentFileCard\(file,controls\.previewUrls\?\.\[index\]\|\|controls\.previewUrl\)\)\)/);
 });
 
 test("appendWordDocumentSource does not shadow the browser document", () => {
@@ -202,4 +206,23 @@ test("unified navigation keeps unfinished modules disabled and existing actions 
   assert.match(appJs,/history\.replaceState\(\{borai:1,overlay:"memory",route:currentRoute\(\)\}/);
   assert.match(page,/id="openPlugins"/);
   assert.match(page,/id="modelPicker"/);
+});
+
+
+test("image intents cannot silently consume a multi-attachment chat batch", () => {
+  assert.match(appJs, /mode==="generate"&&selectedAttachments\.length>0/);
+  assert.match(appJs, /mode==="edit"&&selectedAttachments\.length>0/);
+  assert.match(appJs, /Edit hanya mendukung satu foto sumber/);
+});
+
+test("large attachment request admission checks session and rate limit before body read", () => {
+  assert.ok(workerJs.indexOf("preflightUser = await getSession(request, env)") < workerJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
+  assert.ok(workerJs.indexOf("await env.CHAT_LIMITER.limit({ key: clientKey })") < workerJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
+  assert.match(workerJs, /if \(!env\.CHAT_LIMITER\?\.limit\) return json\(\{ error: "Pembatasan permintaan belum tersedia untuk unggahan besar\." \}, 503\)/);
+});
+
+test("spreadsheet batch metadata preserves the legacy single-source field", () => {
+  assert.match(workerJs, /if \(allSpreadsheets\.length\)/);
+  assert.match(workerJs, /result\.spreadsheet = spreadsheetMetadata\[0\]/);
+  assert.match(workerJs, /result\.spreadsheets = spreadsheetMetadata/);
 });

@@ -14,8 +14,10 @@ export function pdfTextCoverage(input,maxChars=32000){
  return Object.freeze({...coverage,pages,pageCount:pages.length?pages.at(-1):null});
 }
 export function validateExtractPageCitations(response,document,maxChars=32000){
- if(typeof response!=='string'||typeof document?.content!=='string'||!document.content)return response;
- const pages=new Set(pdfTextCoverage(document,maxChars).pages);
+ const documents=Array.isArray(document)?document:[document];
+ const sources=documents.filter(item=>typeof item?.content==='string'&&item.content);
+ if(typeof response!=='string'||!sources.length)return response;
+ const pages=new Set(sources.flatMap(item=>pdfTextCoverage(item,maxChars).pages));
  let removed=false;
  const validated=response.replace(/\[PDF\s+p\.?\s*(\d+)\]/gi,(citation,page)=>{
   if(pages.has(Number(page)))return citation;

@@ -26,9 +26,9 @@ function markdown(input) {
     const row=document.createElement("article");row.className="message "+role;
     const avatar=document.createElement("div");avatar.className="avatar";avatar.textContent=role==="assistant"?"✳":"";
     const body=document.createElement("div");body.className="message-body";
-    const fileMessage=role==="user"?unpackAttachmentMessage(content):{text:content,attachment:null};
+    const fileMessage=role==="user"?unpackAttachmentMessage(content):{text:content,attachments:[]};
     const visibleContent=fileMessage.text;
-    if(fileMessage.attachment){row.classList.add("message-with-file");body.append(buildSentFileCard(fileMessage.attachment,controls.previewUrl));}
+    if(fileMessage.attachments.length){row.classList.add("message-with-file");fileMessage.attachments.forEach((file,index)=>body.append(buildSentFileCard(file,controls.previewUrls?.[index]||controls.previewUrl)));}
     const rendered=document.createElement("div");rendered.className="message-text";rendered.innerHTML=markdown(visibleContent);body.append(rendered);
     const actions=document.createElement("div");actions.className="message-actions";
     const copyBtn=document.createElement("button");copyBtn.type="button";copyBtn.className="message-action";copyBtn.textContent="Salin";copyBtn.addEventListener("click",()=>copyText(visibleContent));
@@ -40,7 +40,7 @@ function markdown(input) {
       const checklistBtn=document.createElement("button");checklistBtn.type="button";checklistBtn.className="message-action checklist-action";checklistBtn.textContent="Checklist";
       checklistBtn.addEventListener("click",()=>showChecklistExport(content,actions));actions.append(checklistBtn);
     }
-    if(controls.edit&&!fileMessage.attachment){const editBtn=document.createElement("button");editBtn.type="button";editBtn.className="message-action edit-message";editBtn.textContent="Edit & kirim";editBtn.addEventListener("click",()=>replaceLastTurn("edit",visibleContent));actions.append(editBtn)}
+    if(controls.edit&&!fileMessage.attachments.length){const editBtn=document.createElement("button");editBtn.type="button";editBtn.className="message-action edit-message";editBtn.textContent="Edit & kirim";editBtn.addEventListener("click",()=>replaceLastTurn("edit",visibleContent));actions.append(editBtn)}
     if(controls.regenerate){const regenBtn=document.createElement("button");regenBtn.type="button";regenBtn.className="message-action regenerate-message";regenBtn.textContent="Buat ulang";regenBtn.addEventListener("click",()=>replaceLastTurn("regenerate",content));actions.append(regenBtn)}
     if(role==="assistant"&&state===AppState.AUTH&&controls.researchEvidenceAvailable===true&&controls.responseId&&controls.conversationId){
       const studio=document.createElement("button");
@@ -246,7 +246,7 @@ async function readChatProgress(body,onSearch){
   }catch(error){throw Object.assign(new Error("Chat stream interrupted"),{streamInterrupted:true});}
   finally{reader.cancel().catch(()=>{});reader.releaseLock();}
 }
-const postJson=(path,body,timeoutMs,signal,vision=false,onSearch)=>api(path,{method:"POST",headers:{"Content-Type":"application/json",...(vision?{"X-BOR-Vision":"1"}:{}),...(onSearch?{"X-BOR-Chat-Progress":"1","X-BOR-Activity-Progress":"1"}:{})},body:JSON.stringify(body),timeoutMs,signal,onSearch});
+const postJson=(path,body,timeoutMs,signal,vision=false,onSearch)=>api(path,{method:"POST",headers:{"Content-Type":"application/json",...(vision?{"X-BOR-Vision":"1"}:{}),...(body?.attachments?.length?{"X-BOR-Attachments":"1"}:{}),...(onSearch?{"X-BOR-Chat-Progress":"1","X-BOR-Activity-Progress":"1"}:{})},body:JSON.stringify(body),timeoutMs,signal,onSearch});
 function copyText(value){
   const text=String(value||"").trim();
   if(!text){toast("Tidak ada konten untuk disalin.");return;}
@@ -340,7 +340,7 @@ conversation.addEventListener("touchmove",e=>{const y=e.touches[0]?.clientY;if(c
 $("jumpToLatest")?.addEventListener("click",()=>{draftFollow=true;jumpChatBottom();});
 if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(()=>updateJumpButton());scrollObserver.observe(conversation);scrollObserver.observe(messagesEl);}
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
-let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
+let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,activeAttachments=[],attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
@@ -790,7 +790,7 @@ function resetChatView(){
   closeStudioEvidence();
   clearDraftQueue();
   resetComposerIntent();
-  navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();lockComposer();
+  navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;activeAttachments=[];renderPdfAttachment();renderCsvAttachment();lockComposer();
   resetWorkspaceMemory();activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
   $("workflow").hidden=true;promptEl.value="";resizePrompt();
 }
@@ -1655,7 +1655,7 @@ async function showChat(cid){
   }
   if(seq!==navSeq)return null;
   clearDraftQueue();resetComposerIntent();
-  attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
+  attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;activeAttachments=[];renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
   for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,researchEvidenceAvailable:m.researchEvidenceAvailable,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
   $("workflow").hidden=true;renderHistory();draftFollow=true;jumpChatBottom();
   return true;
@@ -2004,11 +2004,10 @@ function appendPdfSource(pdf){
 // Only bounded, display-only file metadata is persisted in the user's text.
 // Raw file bytes never enter chat storage. Extracted text is sent separately
 // as the pre-existing bounded document context.
-function releaseUnsentThumbnail(){
-  if(attachmentThumbnailUrl){
-    URL.revokeObjectURL(attachmentThumbnailUrl);
-    attachmentThumbnailUrl=null;
-  }
+function releaseUnsentThumbnail(preserve=[]){
+  for(const file of activeAttachments){const url=file.previewUrl;if(url&&!preserve.includes(url))URL.revokeObjectURL(url);}
+  if(attachmentThumbnailUrl&&!preserve.includes(attachmentThumbnailUrl)&&!activeAttachments.some(file=>file.previewUrl===attachmentThumbnailUrl))URL.revokeObjectURL(attachmentThumbnailUrl);
+  attachmentThumbnailUrl=null;
 }
 function keepSentThumbnail(url){
   if(!url||sentImageUrls.includes(url))return;
@@ -2020,6 +2019,7 @@ function keepSentThumbnail(url){
     URL.revokeObjectURL(removed);
     for(const chat of conversations)for(const m of chat.messages||[]){
       if(m.previewUrl===removed)m.previewUrl=null;
+      if(Array.isArray(m.previewUrls))for(let i=0;i<m.previewUrls.length;i++)if(m.previewUrls[i]===removed)m.previewUrls[i]=null;
     }
   }
 }
@@ -2048,17 +2048,19 @@ function attachmentFileType(name){
   const extension=(String(name||"").match(/\.([a-z0-9]{2,5})$/i)?.[1]||"file").toUpperCase();
   return ["PDF","DOCX","XLSX","CSV","PPTX","JPG","JPEG","PNG","WEBP"].includes(extension)?(extension==="JPEG"?"JPG":extension):"FILE";
 }
-function packAttachmentMessage(text,attached){
-  return attached?text+"\n\n[BORAI_FILE:"+encodeURIComponent(safeAttachmentName(attached.name))+"]":text;
+function packAttachmentMessage(text,attachments){
+  const files=Array.isArray(attachments)?attachments:attachments?[attachments]:[];
+  const names=files.map(file=>safeAttachmentName(file.name));
+  return names.length?text+"\n\n[BORAI_FILES:"+encodeURIComponent(JSON.stringify(names))+"]":text;
 }
 function unpackAttachmentMessage(content){
   const text=String(content||"");
-  const marker=text.match(/\n\n\[BORAI_FILE:([A-Za-z0-9_.!~*'()%+-]{1,450})\]$/);
-  if(!marker)return {text,attachment:null};
-  try{
-    const name=safeAttachmentName(decodeURIComponent(marker[1]));
-    return {text:text.slice(0,-marker[0].length),attachment:{name,type:attachmentFileType(name)}};
-  }catch{return {text,attachment:null};}
+  const many=text.match(/\n\n\[BORAI_FILES:([A-Za-z0-9_.!~*'()%+-]{1,12000})\]$/);
+  if(many){try{return {text:text.slice(0,-many[0].length),attachments:JSON.parse(decodeURIComponent(many[1])).filter(name=>typeof name==="string").slice(0,20).map(name=>({name:safeAttachmentName(name),type:attachmentFileType(name)}))};}catch{return {text,attachments:[]};}}
+  const one=text.match(/\n\n\[BORAI_FILE:([A-Za-z0-9_.!~*'()%+-]{1,450})\]$/);
+  if(!one)return {text,attachments:[]};
+  try{const name=safeAttachmentName(decodeURIComponent(one[1]));return {text:text.slice(0,-one[0].length),attachments:[{name,type:attachmentFileType(name)}]};}
+  catch{return {text,attachments:[]};}
 }
 function buildSentFileCard(attached,previewUrl=null){
   const tile=document.createElement("div");tile.className="sent-file-card";
@@ -2076,25 +2078,20 @@ function buildSentFileCard(attached,previewUrl=null){
   summary.append(title,note);tile.append(badge,summary);return tile;
 }
 function renderAttachmentPreview(){
-  const preview=$("attachmentPreview"),progress=$("attachmentProgress");
-  const pending=attachmentPending;
-  const pdf=pending||activePdf,csv=pending?null:activeCsv;
-  const pWrap=$("pdfAttachment"),cWrap=$("csvAttachment");
-  preview.hidden=!pdf&&!csv;
-  pWrap.hidden=!pdf;cWrap.hidden=!csv;
-  if(pdf){pWrap.dataset.filetype=attachmentFileType(pdf.name);$("pdfName").textContent=safeAttachmentName(pdf.name);}
-  if(csv){cWrap.dataset.filetype=attachmentFileType(csv.name);$("csvName").textContent=safeAttachmentName(csv.name);}
-  progress.hidden=!pending;
-  progress.textContent=pending?(pending.error?"Gagal membaca: ":"")+(pending.stage||"Membaca file di perangkat…"):"";
-  progress.dataset.error=pending?.error?"true":"false";
-  preview.dataset.status=pending?(pending.error?"error":"processing"):(pdf||csv?"ready":"empty");
-  $("clearPdf").setAttribute("aria-label","Lepas lampiran");
-  $("clearCsv").setAttribute("aria-label","Lepas lampiran");
-
-  const isImage=name=>/\.(?:jpe?g|png|webp)$/i.test(String(name||""));
-  showImageThumbnail($("pdfThumbnail"),attachmentThumbnailUrl,Boolean(pdf&&isImage(pdf.name)));
-  showImageThumbnail($("csvThumbnail"),attachmentThumbnailUrl,Boolean(csv&&isImage(csv.name)));
-  $("attachPdf").querySelector("span").textContent=pdf||csv?"Ganti lampiran":"Unggah file atau foto";
+  const preview=$("attachmentPreview"),progress=$("attachmentProgress"),chips=$("attachmentChips");
+  preview.hidden=!activeAttachments.length&&!attachmentPending;
+  chips.replaceChildren();
+  activeAttachments.forEach((file,index)=>{
+    const chip=document.createElement("span");chip.className="pdf-attachment";chip.dataset.filetype=attachmentFileType(file.name);
+    if(file.previewUrl){const img=document.createElement("img");img.className="attachment-thumbnail";img.alt="";img.src=file.previewUrl;chip.append(img);}
+    const name=document.createElement("span");name.textContent=safeAttachmentName(file.name);chip.append(name);
+    const remove=document.createElement("button");remove.type="button";remove.dataset.removeAttachment=String(index);remove.setAttribute("aria-label","Lepas "+safeAttachmentName(file.name));remove.textContent="×";chip.append(remove);chips.append(chip);
+  });
+  progress.hidden=!attachmentPending;
+  progress.textContent=attachmentPending?(attachmentPending.error?"Gagal membaca: ":"")+(attachmentPending.stage||"Membaca file di perangkat…"):"";
+  progress.dataset.error=attachmentPending?.error?"true":"false";
+  preview.dataset.status=attachmentPending?(attachmentPending.error?"error":"processing"):(activeAttachments.length?"ready":"empty");
+  $("attachPdf").querySelector("span").textContent=activeAttachments.length?"Tambah lampiran ("+activeAttachments.length+"/20)":"Unggah file atau foto";
 }
 function renderPdfAttachment(){renderAttachmentPreview();}
 function appendSpreadsheetSource(spreadsheet){
@@ -2166,10 +2163,10 @@ async function readStructuredFile(file){
   if(isExcel){
     const xlsx=await ensureXlsxLibrary();
     const {parseXlsxLocally}=await import("/xlsx-reader.js");
-    return parseXlsxLocally(file,{xlsx});
+    return {...await parseXlsxLocally(file,{xlsx}),kind:"spreadsheet"};
   }
   const {parseCsvLocally}=await import("/csv-reader.js");
-  return parseCsvLocally(file);
+  return {...await parseCsvLocally(file),kind:"spreadsheet"};
 }
 async function readImageFile(file,onProgress){
   const {prepareImageForVision}=await import("/image-vision.js");
@@ -2178,43 +2175,53 @@ async function readImageFile(file,onProgress){
   prepared.originalFile=file;
   return prepared;
 }
-async function uploadAnyFile(file){
-  if(!file||busy||loadingChat)return;
-  const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
-  const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower);
-  const structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
-  if(!pdf&&!image&&!structured){toast("Format belum didukung. Pilih PDF, Word, Excel, PowerPoint, CSV, JPG, PNG, atau WEBP.");return;}
-  const limit=pdf?8*1024*1024:5*1024*1024;
-  if(file.size<1||file.size>limit){toast("Ukuran file harus 1 byte–"+(pdf?"8":"5")+" MB.");return;}
-  const request=++attachmentSequence;
-  releaseUnsentThumbnail();
-  if(image&&URL.createObjectURL)attachmentThumbnailUrl=URL.createObjectURL(file);
-  activePdf=null;activeCsv=null;
-  attachmentPending={name,stage:image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca halaman PDF…":"Membaca dokumen di perangkat…",error:false};
-  $("attachmentMenu").open=false;
-  renderAttachmentPreview();lockComposer();
-  const onProgress=message=>{
-    if(request!==attachmentSequence||!attachmentPending)return;
-    attachmentPending.stage=String(message||"Membaca file…").slice(0,100);
-    renderAttachmentPreview();
-  };
+async function uploadAnyFile(files){
+  if(busy||loadingChat||attachmentPending)return;
+  const selected=Array.from(files||[]);
+  if(!selected.length)return;
+  if(activeAttachments.length+selected.length>20){toast("Maksimal 20 lampiran dalam satu pesan.");return;}
+  // Validate the complete selection before reading any file. A rejected batch
+  // must never leave a partially accepted set in the composer.
+  let prepared;
   try{
-    const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
-    // Changing chats, removing, or replacing files invalidates an in-flight OCR result.
-    if(request!==attachmentSequence)return;
-    if(pdf)activePdf=parsed;else activeCsv=parsed;
-    attachmentPending=null;
-    toast(image?"Foto siap. AI akan melihat dan menganalisisnya saat dikirim.":"File siap dikirim bersama pesan.");
+    prepared=selected.map(file=>{
+      const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
+      const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower),structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
+      if(!pdf&&!image&&!structured)throw Error("Format belum didukung: "+name);
+      const limit=pdf?8*1024*1024:5*1024*1024;
+      if(file.size<1||file.size>limit)throw Error(name+" harus berukuran 1 byte–"+(pdf?"8":"5")+" MB.");
+      return {file,name,pdf,image};
+    });
+  }catch(error){toast(error.message||"Lampiran tidak valid.");return;}
+  const request=++attachmentSequence,staged=[],createdUrls=[];
+  $("attachmentMenu").open=false;
+  try{
+    for(const item of prepared){
+      if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+      const {file,name,pdf,image}=item;
+      const previewUrl=image&&URL.createObjectURL?URL.createObjectURL(file):null;
+      if(previewUrl)createdUrls.push(previewUrl);
+      attachmentPending={name,stage:image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca halaman PDF…":"Membaca dokumen di perangkat…",error:false};
+      renderAttachmentPreview();lockComposer();
+      const onProgress=message=>{if(request===attachmentSequence&&attachmentPending){attachmentPending.stage=String(message||"Membaca file…").slice(0,100);renderAttachmentPreview();}};
+      const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
+      if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+      staged.push({...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl});
+    }
+    if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+    activeAttachments.push(...staged);
+    activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;
+    activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;
+    if(!attachmentThumbnailUrl)attachmentThumbnailUrl=staged.find(item=>item.previewUrl)?.previewUrl||null;
+    attachmentPending=null;renderAttachmentPreview();
+    toast(selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
   }catch(error){
-    if(request!==attachmentSequence)return;
-    attachmentPending={name,stage:String(error?.message||"File tidak dapat diproses.").slice(0,160),error:true};
-    toast("Lampiran gagal diproses. Lepas atau ganti file.");
-  }finally{
-    if(request===attachmentSequence){renderAttachmentPreview();lockComposer();}
-  }
+    for(const url of createdUrls)URL.revokeObjectURL(url);
+    if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}
+  }finally{if(request===attachmentSequence){renderAttachmentPreview();lockComposer();}}
 }
-function clearSelectedAttachment(){
-  attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;
+function clearSelectedAttachment(preserveUrls=[]){
+  attachmentSequence++;releaseUnsentThumbnail(preserveUrls);attachmentPending=null;activeAttachments=[];activePdf=null;activeCsv=null;
   renderAttachmentPreview();lockComposer();
 }
 // A status check is a local read, never a resend or a provider recovery permit.
@@ -2247,30 +2254,41 @@ function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentDa
   btn.addEventListener("click",()=>{
     if(busy||loadingChat)return;
     const prev=row.previousElementSibling;row.remove();if(prev&&prev.classList.contains("user"))prev.remove();
-    promptEl.value=text;resizePrompt();submit({requestId,attachmentData,previewUrl,agent});
+    promptEl.value=text;resizePrompt();submit({requestId,attachmentData,previewUrls:Array.isArray(previewUrl)?previewUrl:previewUrl?[previewUrl]:[],agent});
   });
   body.append(btn);
 }
 async function submit(options={}){
   if(busy||routingImageRequest||loadingChat||!inChatView()||attachmentPending)return;
-  const selectedPdf=options.attachmentData?.pdf||activePdf;
-  const selectedCsv=options.attachmentData?.csv||activeCsv;
-  const text=promptEl.value.trim()||(composeImageMode==="auto"&&(selectedPdf||selectedCsv)?"Tolong analisis isi file terlampir.":"");
+  const selectedAttachments=options.attachmentData?.attachments||activeAttachments;
+  const selectedPdf=selectedAttachments.find(file=>file.kind==="pdf")||null;
+  const selectedCsv=selectedAttachments.find(file=>file.originalFile)||selectedAttachments.find(file=>file.kind!=="pdf")||null;
+  const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?"Tolong analisis seluruh file terlampir.":"");
   if(!text)return;
   if(!options.imageApproved){
     routingImageRequest=true;
     try{
       const {imageIntent,referencesEarlierImage}=await import("/image-intent.js");
-      const selectedSource=Boolean(selectedCsv?.originalFile);
+      const selectedSource=selectedAttachments.some(file=>file.originalFile);
       const chosenJob=imageFollowupChatId===activeId?imageFollowupSource:null;
       const priorJob=mostRecentCompletedChatImageId();
       const implicitPrior=priorJob&&(referencesEarlierImage(text)||imageIntent(text,false,composeImageMode)==="edit")?priorJob:null;
       const sourceJobId=selectedSource?null:(chosenJob||implicitPrior);
       const mode=imageIntent(text,Boolean(selectedSource||sourceJobId),composeImageMode);
-      if(mode){await prepareImageRequest(text,mode,selectedCsv,mode==="edit"?sourceJobId:null);return;}
+      // Image generation/editing is a separate workflow. Reject unsupported
+      // attachment combinations before the chat API can silently ignore the files.
+      if((mode==="generate"&&selectedAttachments.length>0)||
+         (mode==="edit"&&selectedAttachments.length>0&&!(selectedAttachments.length===1&&selectedAttachments[0].originalFile))){
+        toast("Untuk buat/edit gambar, gunakan alur gambar khusus. Edit hanya mendukung satu foto sumber; lampiran lain tetap terpasang.");
+        return;
+      }
+      if(mode&&selectedAttachments.length===0){await prepareImageRequest(text,mode,null,mode==="edit"?sourceJobId:null);return;}
+      if(mode==="edit"&&selectedAttachments.length===1&&selectedAttachments[0].originalFile){
+        await prepareImageRequest(text,mode,selectedAttachments[0],null);return;
+      }
     }finally{routingImageRequest=false;}
   }
-  const savedText=packAttachmentMessage(text,selectedPdf||selectedCsv);
+  const savedText=packAttachmentMessage(text,selectedAttachments);
   if(savedText.length>12000){toast("Pesan terlalu panjang. Pendekkan teks sebelum mengirim lampiran.");return;}
   const replacing=options.replaceLastTurn===true;const previousTurn=options.previousTurn||null;
   const requestId=options.requestId||(pendingRetryRequest?.text===text&&pendingRetryRequest.conversationId===activeId?pendingRetryRequest.requestId:crypto.randomUUID());
@@ -2278,23 +2296,21 @@ async function submit(options={}){
   let createdNew=false;
   if(!activeId){activeId=id();createdNew=true;conversations.push({id:activeId,serverId:null,title:text.replace(/\s+/g," ").slice(0,72),messages:[],updated:Date.now(),loaded:true})}
   const chat=conversations.find(c=>c.id===activeId);$("exportConversation").hidden=false;$("printConversation").hidden=false;const startId=chat.id;
-  const history=buildHistory(chat);const sentPreviewUrl=options.previewUrl||attachmentThumbnailUrl;
-  if(attachmentThumbnailUrl===sentPreviewUrl)attachmentThumbnailUrl=null;
-  keepSentThumbnail(sentPreviewUrl);
-  const userEntry={role:"user",content:savedText,previewUrl:sentPreviewUrl||null};chat.messages.push(userEntry);chat.updated=Date.now();
-  welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrl:sentPreviewUrl});promptEl.value="";resizePrompt();clearSelectedAttachment();showTyping();renderHistory();
+  const history=buildHistory(chat);const sentPreviewUrls=options.previewUrls||selectedAttachments.map(file=>file.previewUrl||null);
+  const userEntry={role:"user",content:savedText,previewUrls:sentPreviewUrls};chat.messages.push(userEntry);sentPreviewUrls.filter(Boolean).forEach(keepSentThumbnail);chat.updated=Date.now();
+  welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrls:sentPreviewUrls});promptEl.value="";resizePrompt();clearSelectedAttachment(sentPreviewUrls.filter(Boolean));showTyping();renderHistory();
   if(createdNew)replaceRoute({name:"chat",id:chat.id});
   const requestOwner=state===AppState.AUTH?currentUser?.id:null;
   const stillActive=()=>activeId===startId;const start=Date.now();let clientDraftChunks=0,clientFirstDraftMs=null;
   try{
-    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en"};const customization=readCustomization();if(customization)payload.customization=customization;if(selectedPdf)payload.document={name:selectedPdf.name,content:selectedPdf.content,truncated:selectedPdf.truncated};if(selectedCsv?.kind==="image-vision")payload.imageVision={name:selectedCsv.name,dataUrl:selectedCsv.dataUrl};else if(selectedCsv?.kind==="image-ocr")payload.imageOcr={name:selectedCsv.name,content:selectedCsv.content,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="word-document")payload.wordDocument={name:selectedCsv.name,content:selectedCsv.content,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated};else if(selectedCsv?.kind==="presentation")payload.presentation={name:selectedCsv.name,content:selectedCsv.content,slideCount:selectedCsv.slideCount,truncated:selectedCsv.truncated};else if(selectedCsv)payload.spreadsheet={name:selectedCsv.name,content:selectedCsv.content,rowCount:selectedCsv.rowCount,columnCount:selectedCsv.columnCount,truncated:selectedCsv.truncated};if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
+    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name,dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}})}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
     if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000,signal:activeChatController.signal});
-    const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedCsv?.kind==="image-vision",event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
+    const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedAttachments.some(file=>file.kind==="image-vision"),event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,researchEvidenceAvailable:data.researchEvidenceAvailable===true,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
     if(stillActive())await finishDraftAnimation(data.response,stillActive);
-    if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null,researchEvidenceAvailable:data.researchEvidenceAvailable});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);if(data.pdf)appendPdfSource(data.pdf);if(data.spreadsheet)appendSpreadsheetSource(data.spreadsheet);if(data.presentation)appendPresentationSource(data.presentation);if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
+    if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null,researchEvidenceAvailable:data.researchEvidenceAvailable});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);const pdfFiles=selectedAttachments.filter(file=>file.kind==="pdf"),spreadsheets=selectedAttachments.filter(file=>file.kind==="spreadsheet"),presentations=selectedAttachments.filter(file=>file.kind==="presentation"),wordDocuments=selectedAttachments.filter(file=>file.kind==="word-document"),imageOcrFiles=selectedAttachments.filter(file=>file.kind==="image-ocr");if(pdfFiles.length)pdfFiles.forEach(appendPdfSource);else if(data.pdf)appendPdfSource(data.pdf);const spreadsheetMetadata=Array.isArray(data.spreadsheets)?data.spreadsheets:(data.spreadsheet?[data.spreadsheet]:[]);if(spreadsheets.length)spreadsheets.forEach((file,index)=>appendSpreadsheetSource(spreadsheetMetadata[index]||file));else spreadsheetMetadata.forEach(appendSpreadsheetSource);if(presentations.length)presentations.forEach(appendPresentationSource);else if(data.presentation)appendPresentationSource(data.presentation);if(wordDocuments.length)wordDocuments.forEach(appendWordDocumentSource);else if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(imageOcrFiles.length)imageOcrFiles.forEach(appendImageOcrSource);else if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
@@ -2317,7 +2333,7 @@ async function submit(options={}){
       const at=chat.messages.indexOf(userEntry);if(at>=0)chat.messages.splice(at,1);
       if(replacing&&previousTurn){chat.messages.push(previousTurn.user,previousTurn.assistant);if(stillActive()){$("typing")?.remove();messagesEl.lastElementChild?.remove();appendMessage("user",previousTurn.user.content,true,{edit:true});appendMessage("assistant",previousTurn.assistant.content,true,{regenerate:true})}}
       else if(stillActive()){$("typing")?.remove();messagesEl.lastElementChild?.remove()}
-      if(stillActive()){promptEl.value=text;resizePrompt();if(!activePdf&&!activeCsv){activePdf=selectedPdf;activeCsv=selectedCsv;if(sentPreviewUrl){attachmentThumbnailUrl=sentPreviewUrl;sentImageUrls=sentImageUrls.filter(url=>url!==sentPreviewUrl);}renderAttachmentPreview();}}
+      if(stillActive()){promptEl.value=text;resizePrompt();if(!activeAttachments.length){activeAttachments=selectedAttachments;activePdf=selectedPdf;activeCsv=selectedCsv;attachmentThumbnailUrl=activeAttachments.find(file=>file.previewUrl)?.previewUrl||null;sentImageUrls=sentImageUrls.filter(url=>!sentPreviewUrls.includes(url));renderAttachmentPreview();}}
       toast("Generasi dihentikan.");
       return;
     }
@@ -2340,7 +2356,7 @@ async function submit(options={}){
       }
       if(stillActive()&&!noRetry){promptEl.value=text;resizePrompt();}toast(message);
     }else{
-      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{pdf:selectedPdf,csv:selectedCsv},sentPreviewUrl,agent,partial,reconciliation?requestOwner:null);if(e.data?.links?.length)appendSources(e.data.links)}
+      if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{attachments:selectedAttachments},sentPreviewUrls,agent,partial,reconciliation?requestOwner:null);if(e.data?.links?.length)appendSources(e.data.links)}
       toast("Permintaan gagal");
     }
   }finally{clearDraftQueue();busy=false;activeChatController=null;lockComposer();renderHistory();updateJumpButton();if(!isDrawerMode())promptEl.focus({preventScroll:true})}
@@ -2358,7 +2374,7 @@ function replaceLastTurn(action,content){
   const chat=conversations.find(c=>c.id===activeId);if(!chat||chat.messages.length<2)return;
   const assistant=chat.messages.at(-1),user=chat.messages.at(-2);
   if(user.role!=="user"||assistant.role!=="assistant")return;
-  if(unpackAttachmentMessage(user.content).attachment){toast("Unggah ulang file untuk membuat ulang jawaban. Berkas asli tidak disimpan BOR AI.");return;}
+  if(unpackAttachmentMessage(user.content).attachments.length){toast("Unggah ulang file untuk membuat ulang jawaban. Berkas asli tidak disimpan BOR AI.");return;}
   let nextText=user.content;
   if(action==="edit"){
     const edited=window.prompt("Edit pesan terakhir:",user.content);
@@ -2473,11 +2489,8 @@ $("attachPdf").addEventListener("keydown",event=>{
   event.preventDefault();
   if(!busy&&!loadingChat&&!attachmentPending)$("pdfFile").click();
 });
-$("pdfFile").addEventListener("change",event=>{const file=event.target.files?.[0];event.target.value="";uploadAnyFile(file)});
-$("clearPdf").addEventListener("click",()=>{clearSelectedAttachment();toast("Lampiran dilepas dari pesan.")});
-$("attachCsv").addEventListener("click",()=>{if(!busy&&!loadingChat)$("csvFile").click()});
-$("csvFile").addEventListener("change",event=>{const file=event.target.files?.[0];event.target.value="";uploadAnyFile(file)});
-$("clearCsv").addEventListener("click",()=>{clearSelectedAttachment();toast("Lampiran dilepas dari pesan.")});
+$("pdfFile").addEventListener("change",event=>{const files=Array.from(event.target.files||[]);event.target.value="";uploadAnyFile(files)});
+$("attachmentChips").addEventListener("click",event=>{const button=event.target.closest("[data-remove-attachment]");if(!button)return;const index=Number(button.dataset.removeAttachment),file=activeAttachments[index];if(!file)return;if(file.previewUrl){URL.revokeObjectURL(file.previewUrl);sentImageUrls=sentImageUrls.filter(url=>url!==file.previewUrl);}activeAttachments.splice(index,1);activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;attachmentThumbnailUrl=activeAttachments.find(item=>item.previewUrl)?.previewUrl||null;renderAttachmentPreview();lockComposer();});
 $("stopGeneration").addEventListener("click",()=>{if(busy)activeChatController?.abort()});
 promptEl.addEventListener("input",resizePrompt);
 /* Enter sengaja TIDAK mengirim: Enter = baris baru di semua perangkat. Satu-satunya cara kirim lewat UI adalah tombol panah. */
@@ -2782,7 +2795,7 @@ $('imageConfirm').addEventListener('click',async()=>{
     }else{
       toast('Pekerjaan gambar diterima. Buka Gambar saya untuk memantau hasil.');
     }
-    promptEl.value='';resizePrompt();clearSelectedAttachment();resetComposerIntent();
+    promptEl.value='';resizePrompt();clearSelectedAttachment(previewUrl?[previewUrl]:[]);resetComposerIntent();
   }catch(error){$('imageQuote').textContent=error.message+' Jika mengulang, gunakan tombol ini agar job tidak ditagih dua kali.';$('imageConfirm').disabled=false;}
 });
 async function openImageGallery(){

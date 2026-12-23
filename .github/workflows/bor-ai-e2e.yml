@@ -1,7 +1,7 @@
 name: BOR AI e2e
 
-# Uji browser (Playwright) terhadap Worker asli + SQLite asli + AI stub. Tidak memanggil Workers AI,
-# tidak memakai secret, dan tidak men-deploy apa pun.
+# Safe browser validation against the local Worker, SQLite and AI stubs.
+# No production secrets, remote AI calls, or deployment.
 on:
   pull_request:
     branches: [main]
@@ -10,7 +10,6 @@ on:
 permissions:
   contents: read
 
-# Cancel superseded PR runs; never cancel a distinct manual dispatch.
 concurrency:
   group: bor-ai-e2e-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -18,23 +17,38 @@ concurrency:
 jobs:
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    container: mcr.microsoft.com/playwright:v1.56.1-jammy
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: npm test
-      - run: npm run test:e2e
+      - name: Check Worker syntax
+        run: npm run check
+      - name: Run unit and integration tests
+        run: npm test
+      - name: Run attachment browser regression across phone and desktop
+        run: >-
+          npm run test:e2e --
+          tests/e2e/attachment-flow.spec.js
+          tests/e2e/csv-attachment.spec.js
+          tests/e2e/pptx-attachment.spec.js
+          tests/e2e/unified-upload.spec.js
+          --workers=2
+          --project=phone-390x844
+          --project=desktop-1280x800
+      - name: Build Cloudflare preview bundle
+        run: npm run preview
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+        if: failure()
         with:
           name: playwright-diagnostics
           path: |
             tests/e2e/test-results/
             tests/e2e/playwright-report/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 1

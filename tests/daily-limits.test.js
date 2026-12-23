@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
+import { enforceDailyLimits } from "../src/daily-limits.js";
 import { startHarness, seedSession } from "./e2e/harness.js";
 
 const ALICE = { id: "sub-alice", email: "alice@example.com" };
@@ -296,6 +297,22 @@ test("separate file allowance does not drain standard chat and another account",
   assert.equal(data.used,1);
 });
 
+
+test("mixed file and vision batches reserve the independent file allowance",async t=>{
+  const {app,usage}=await setup({BOR_SEPARATE_ATTACHMENT_QUOTA:"true",BOR_FILE_DAILY_LIMIT_USER:"1",DAILY_LIMIT_USER:"1",DAILY_LIMIT_GLOBAL:"10"});
+  t.after(()=>app.close());
+  const request=new Request(app.url+"/api/chat",{headers:{"CF-Connecting-IP":"10.0.0.1"}});
+  const first=await enforceDailyLimits(app.env,request,ALICE,5,null,"files+vision");
+  assert.equal(first.ok,true);
+  assert.equal(usage()["feature:files:user:sub-alice"],1);
+  assert.equal(usage()["user:sub-alice"]??0,0);
+  assert.equal(usage().global,5);
+  const second=await enforceDailyLimits(app.env,request,ALICE,5,null,"files+vision");
+  assert.equal(second.ok,false);
+  assert.equal(second.response.status,429);
+  assert.equal(usage()["feature:files:user:sub-alice"],1);
+  assert.equal(usage().global,5);
+});
 
 test("signed guest multi-agent respects weighted network cap and refunds provisional charges",async t=>{
   for(const scenario of [

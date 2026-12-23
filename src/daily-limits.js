@@ -123,7 +123,7 @@ export async function enforceDailyLimits(env, request, user, units, guestSession
       if (await consumeUsage(env,day,feature,1,limit)===null)
         return {ok:false,reasoningLimit:true,response:json({error:"Batas reasoning harian tercapai.",code:"reasoning_daily_limit"},429,{"Retry-After":String(secondsUntilNextUtcDay())})};
       charges.push({subject:feature,units:1});
-    } else if (attachmentFeature === "files") {
+    } else if (attachmentFeature === "files" || attachmentFeature === "files+vision") {
       const feature = fileQuotaSubject(subject);
       const limit = fileDailyLimit(env, scope);
       if (await consumeUsage(env, day, feature, 1, limit) === null)

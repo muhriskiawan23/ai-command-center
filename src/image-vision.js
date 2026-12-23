@@ -10,7 +10,7 @@ export function selectVisionModel(question) {
   return equivalentUnitsOnly(question) ? NUMERIC_VISION_MODEL : VISION_MODEL;
 }
 export const VISION_MAX_DATA_URL_CHARS = 760_000; // ~557 KiB compressed JPEG
-export const VISION_MAX_REQUEST_BYTES = 900 * 1024;
+export const VISION_MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 
 export function validateImageVision(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;

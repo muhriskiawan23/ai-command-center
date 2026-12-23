@@ -15,7 +15,7 @@ const browserFile={name:"invoice.png",type:"image/png",size:900};
 
 test("vision attachment validates bounded JPEG pixels and safely returns metadata",()=>{
   assert.deepEqual(validateImageVision(photo),photo);
-  assert.equal(VISION_MAX_REQUEST_BYTES,900*1024);
+  assert.equal(VISION_MAX_REQUEST_BYTES,16*1024*1024);
   assert.equal(validateImageVision({...photo,name:"bad.svg"}),null);
   assert.equal(validateImageVision({...photo,dataUrl:imageData.replace("/9j/","AAAA")}),null);
   assert.equal(validateImageVision({...photo,dataUrl:"data:image/png;base64,"+imageData.split(",")[1]}),null);
@@ -41,6 +41,102 @@ test("vision inference passes real JPEG data URI and user's question to Cloudfla
  assert.match(captured.payload.question,/row and column labels/);
  assert.match(captured.payload.question,/\[unclear\]/);
  assert.equal(observed,"Foto ini menunjukkan sebuah kwitansi berwarna biru.");
+});
+
+test("one chat turn analyzes multiple attached photos together",async()=>{
+ const app=await startHarness();
+ try{
+   const second={...photo,name:"second.jpg"};
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Vision":"1","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Bandingkan isi kedua foto ini.",agent:"coordinator",language:"id",attachments:[
+       {kind:"image-vision",imageVision:photo},
+       {kind:"image-vision",imageVision:second}
+     ]})
+   });
+   if(response.status!==200)throw Error("Multi-image chat failed: "+await response.text());
+   const body=await response.json();
+   assert.equal(typeof body.response,"string");
+   assert.equal(app.aiModelCalls.filter(model=>model===VISION_MODEL).length,2);
+ }finally{await app.close()}
+});
+
+test("chat API accepts exactly twenty document attachments in one turn",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Bandingkan seluruh dokumen.",agent:"coordinator",language:"id",attachments:Array.from({length:20},(_,index)=>({kind:"pdf",document:{name:"file-"+index+".pdf",content:"Dokumen "+index+" berisi data ringkas."}}))})
+   });
+   if(response.status!==200)throw Error("Twenty-file chat failed: "+await response.text());
+   const body=await response.json();
+   assert.equal(typeof body.response,"string");
+ }finally{await app.close()}
+});
+
+test("chat API rejects image generation intents mixed with chat attachments",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Generate an image of a cat.",agent:"coordinator",language:"id",attachments:[
+       {kind:"pdf",document:{name:"brief.pdf",content:"A short brief."}}
+     ]})
+   });
+   assert.equal(response.status,400);
+   assert.match((await response.json()).error,/buat\/edit gambar/i);
+ }finally{await app.close()}
+});
+
+test("large attachment headers are rate-limited before the 16 MiB body allowance",async()=>{
+ const app=await startHarness({chatLimit:1});
+ try{
+   const send=()=>fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"not an attachment request",agent:"coordinator",language:"id"})
+   });
+   const first=await send();
+   assert.equal(first.status,400); // Header/body mismatch is rejected after bounded admission.
+   const second=await send();
+   assert.equal(second.status,429); // The IP budget blocks the next oversized-body admission.
+   assert.equal(app.limiterHits.get("unknown-client"),2);
+ }finally{await app.close()}
+});
+
+test("batch spreadsheet metadata is returned while preserving legacy singular metadata",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Analisis spreadsheet ini.",agent:"coordinator",language:"id",attachments:[
+       {kind:"spreadsheet",spreadsheet:{name:"sales.csv",content:"Month,Revenue\\nJan,120",rowCount:1,columnCount:2,truncated:false}},
+       {kind:"spreadsheet",spreadsheet:{name:"costs.csv",content:"Month,Cost\\nJan,40",rowCount:1,columnCount:2,truncated:false}}
+     ]})
+   });
+   assert.equal(response.status,200);
+   const body=await response.json();
+   assert.equal(body.spreadsheet.name,"sales.csv");
+   assert.equal(body.spreadsheets.length,2);
+   assert.equal(body.spreadsheets[1].name,"costs.csv");
+ }finally{await app.close()}
+});
+
+test("chat API rejects attachment batches larger than twenty",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Analisis lampiran.",agent:"coordinator",language:"id",attachments:Array.from({length:21},(_,index)=>({kind:"pdf",document:{name:"file-"+index+".pdf",content:"text"}}))})
+   });
+   assert.equal(response.status,400);
+   assert.match((await response.json()).error,/20/);
+ }finally{await app.close()}
 });
 
 test("vision model errors never produce hallucinated fallback observations",async()=>{

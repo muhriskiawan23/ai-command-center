@@ -2117,7 +2117,27 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     if (request.method === "POST" && url.pathname === "/api/chat") {
       if (!/^\s*application\/json(?:\s*;|\s*$)/i.test(request.headers.get("Content-Type") || "")) return json({ error: "Content-Type harus application/json." }, 415);
       const visionRequest = request.headers.get("X-BOR-Vision") === "1";
-      const requestLimit = visionRequest ? VISION_MAX_REQUEST_BYTES : MAX_REQUEST_BYTES;
+      const attachmentRequest = request.headers.get("X-BOR-Attachments") === "1";
+      const requestLimit = visionRequest || attachmentRequest ? VISION_MAX_REQUEST_BYTES : MAX_REQUEST_BYTES;
+      // Large JSON bodies are admitted only after session/origin and network/account
+      // rate-limit checks. The header is caller-controlled, so never let it alone
+      // expand an unauthenticated, unmetered request to the 16 MiB attachment cap.
+      let preflightUser = null, preflightRateLimited = false;
+      if (requestLimit > MAX_REQUEST_BYTES) {
+        try { preflightUser = await getSession(request, env); }
+        catch (error) { console.error("Chat preflight session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa. Coba muat ulang halaman." }, 503); }
+        if (preflightUser && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+        if (!env.CHAT_LIMITER?.limit) return json({ error: "Pembatasan permintaan belum tersedia untuk unggahan besar." }, 503);
+        try {
+          const clientKey = !preflightUser && env.BOR_SIGNED_GUEST_ENABLED === "true"
+            ? guestNetworkKey(request.headers.get("CF-Connecting-IP"))
+            : request.headers.get("CF-Connecting-IP") || "unknown-client";
+          let rateLimit = await env.CHAT_LIMITER.limit({ key: clientKey });
+          if (rateLimit?.success && preflightUser) rateLimit = await env.CHAT_LIMITER.limit({ key: "user:" + preflightUser.id });
+          if (!rateLimit?.success) return json({ error: "Terlalu banyak permintaan. Coba lagi dalam satu menit." }, 429, { "Retry-After": "60" });
+          preflightRateLimited = true;
+        } catch (error) { console.error("Chat preflight rate limiter failed:", safeError(error)); return json({ error: "Layanan pembatasan permintaan sedang bermasalah." }, 503); }
+      }
       const contentLength = Number(request.headers.get("Content-Length") || 0);
       if (Number.isFinite(contentLength) && contentLength > requestLimit) return json({ error: "Ukuran request terlalu besar." }, 413);
       let bodyResult;
@@ -2140,10 +2160,41 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const imageOcr = body?.imageOcr;
       if (imageOcr !== undefined && (!imageOcr || typeof imageOcr !== "object" || typeof imageOcr.name !== "string" || !/\.(jpg|jpeg|png|webp)$/i.test(imageOcr.name) || typeof imageOcr.content !== "string" || !imageOcr.content.trim() || imageOcr.content.length > IMAGE_OCR_CONTEXT_MAX_CHARS || (imageOcr.truncated !== undefined && typeof imageOcr.truncated !== "boolean"))) return json({ error: "Konteks OCR gambar tidak valid." }, 400);
       const imageVision = body?.imageVision === undefined ? null : validateImageVision(body.imageVision);
-      if ((body?.imageVision !== undefined && !imageVision) || (visionRequest && !imageVision) || (imageVision && !visionRequest) || (imageVision && imageOcr)) return json({ error: "Lampiran gambar AI vision tidak valid atau terlalu besar." }, 400);
-      if (imageVision && env.BOR_VISION_ENABLED !== "true") return json({ error: "Analisis foto belum diaktifkan pada layanan ini." }, 503);
+      if (body?.imageVision !== undefined && !imageVision) return json({ error: "Lampiran gambar AI vision tidak valid atau terlalu besar." }, 400);
       const wordDocument = body?.wordDocument;
       if (wordDocument !== undefined && (!wordDocument || typeof wordDocument !== "object" || typeof wordDocument.name !== "string" || typeof wordDocument.content !== "string" || !wordDocument.content.trim() || wordDocument.content.length > WORD_CONTEXT_MAX_CHARS)) return json({ error: "Konteks Word tidak valid atau terlalu besar. Unggah ulang file." }, 400);
+      const attachments = body?.attachments === undefined ? [] : body.attachments;
+      if (!Array.isArray(attachments) || attachments.length > 20 || attachments.some(item => !item || typeof item !== "object" || Array.isArray(item))) return json({ error: "Maksimal 20 lampiran per pesan." }, 400);
+      const attachmentBundle = { documents: [], spreadsheets: [], presentations: [], wordDocuments: [], imageOcrs: [], imageVisions: [] };
+      for (const item of attachments) {
+        const valid = item.kind === "pdf" && item.document && typeof item.document.name === "string" && typeof item.document.content === "string" && item.document.content.trim() && item.document.content.length <= PDF_CONTEXT_MAX_CHARS
+          || item.kind === "spreadsheet" && item.spreadsheet && typeof item.spreadsheet.name === "string" && typeof item.spreadsheet.content === "string" && item.spreadsheet.content.trim() && item.spreadsheet.content.length <= SPREADSHEET_CONTEXT_MAX_CHARS
+          || item.kind === "presentation" && item.presentation && typeof item.presentation.name === "string" && typeof item.presentation.content === "string" && item.presentation.content.trim() && item.presentation.content.length <= PRESENTATION_CONTEXT_MAX_CHARS
+          || item.kind === "word-document" && item.wordDocument && typeof item.wordDocument.name === "string" && typeof item.wordDocument.content === "string" && item.wordDocument.content.trim() && item.wordDocument.content.length <= WORD_CONTEXT_MAX_CHARS
+          || item.kind === "image-ocr" && item.imageOcr && typeof item.imageOcr.name === "string" && /\.(jpg|jpeg|png|webp)$/i.test(item.imageOcr.name) && typeof item.imageOcr.content === "string" && item.imageOcr.content.trim() && item.imageOcr.content.length <= IMAGE_OCR_CONTEXT_MAX_CHARS
+          || item.kind === "image-vision" && validateImageVision(item.imageVision);
+        if (!valid) return json({ error: "Salah satu lampiran tidak valid atau terlalu besar." }, 400);
+        if (item.kind === "pdf") attachmentBundle.documents.push(item.document);
+        else if (item.kind === "spreadsheet") attachmentBundle.spreadsheets.push(item.spreadsheet);
+        else if (item.kind === "presentation") attachmentBundle.presentations.push(item.presentation);
+        else if (item.kind === "word-document") attachmentBundle.wordDocuments.push(item.wordDocument);
+        else if (item.kind === "image-ocr") attachmentBundle.imageOcrs.push(item.imageOcr);
+        else if (item.kind === "image-vision") attachmentBundle.imageVisions.push(validateImageVision(item.imageVision));
+        else return json({ error: "Jenis lampiran tidak didukung." }, 400);
+      }
+      const legacyAttachmentCount = [document, spreadsheet, presentation, wordDocument, imageOcr, imageVision].filter(Boolean).length;
+      if (attachments.length + legacyAttachmentCount > 20) return json({ error: "Maksimal 20 lampiran per pesan." }, 400);
+      const imageVisions = [...(imageVision ? [imageVision] : []), ...attachmentBundle.imageVisions];
+      const allDocuments = [...(document ? [document] : []), ...attachmentBundle.documents];
+      const allSpreadsheets = [...(spreadsheet ? [spreadsheet] : []), ...attachmentBundle.spreadsheets];
+      const allPresentations = [...(presentation ? [presentation] : []), ...attachmentBundle.presentations];
+      const allWordDocuments = [...(wordDocument ? [wordDocument] : []), ...attachmentBundle.wordDocuments];
+      const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
+      const hasFileAttachments = allDocuments.length > 0 || allSpreadsheets.length > 0 || allPresentations.length > 0 || allWordDocuments.length > 0 || allImageOcrs.length > 0;
+      const attachmentTextChars = [...allDocuments, ...allSpreadsheets, ...allPresentations, ...allWordDocuments, ...allImageOcrs].reduce((total, item) => total + item.content.length, 0);
+      if (attachmentTextChars > 160_000) return json({ error: "Gabungan teks lampiran terlalu besar. Kurangi jumlah atau ukuran dokumen." }, 413);
+      const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
+      if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest && !hasAttachments) || (attachments.length > 0 && !attachmentRequest) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
       if (body?.agent !== undefined && (typeof body.agent !== "string" || !Object.prototype.hasOwnProperty.call(AGENTS, body.agent))) return json({ error: "Agent tidak dikenal." }, 400);
       const agentId = body?.agent || "coordinator";
       if (!message) return json({ error: "Pesan tidak boleh kosong." }, 400);
@@ -2154,16 +2205,18 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (body?.requestId !== undefined && (typeof body.requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId))) return json({ error: "ID permintaan tidak valid." }, 400);
       const clientHistory = parseClientHistory(body?.history);
       if (clientHistory.error) return json({ error: clientHistory.error }, 400);
-      let user = null;
-      try { user = await getSession(request, env); }
-      catch (error) { console.error("Chat session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa. Coba muat ulang halaman." }, 503); }
-      if (user && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+      let user = preflightRateLimited ? preflightUser : null;
+      if (!preflightRateLimited) {
+        try { user = await getSession(request, env); }
+        catch (error) { console.error("Chat session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa. Coba muat ulang halaman." }, 503); }
+        if (user && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+      }
       if (user && body.conversationId) {
         const owned = await env.DB.prepare("SELECT id FROM conversations WHERE id = ? AND user_id = ?").bind(body.conversationId, user.id).first();
         if (!owned) return json({ error: "Chat tidak ditemukan." }, 404);
       }
       if (body.replaceLastTurn && !user) return json({ error: "Penggantian giliran memerlukan akun yang masuk." }, 401);
-      if (env.CHAT_LIMITER?.limit) {
+      if (!preflightRateLimited && env.CHAT_LIMITER?.limit) {
         let rateLimit;
         try {
           const clientKey = !user && env.BOR_SIGNED_GUEST_ENABLED === "true"
@@ -2196,8 +2249,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           return json({ error: "Status permintaan sebelumnya tidak dapat diperiksa. Coba muat ulang riwayat chat." }, 503);
         }
       }
-      const requestedImageMode = imageIntent(message, Boolean(imageVision),
+      const requestedImageMode = imageIntent(message, Boolean(imageVisions.length),
         ["chat","analyze","generate","edit"].includes(body.imageMode) ? body.imageMode : "auto");
+      if (requestedImageMode && ["generate","edit"].includes(requestedImageMode) && hasAttachments) {
+        return json({ error: "Permintaan buat/edit gambar tidak dapat digabung dengan lampiran chat. Untuk edit, pilih satu foto sebagai sumber." }, 400);
+      }
       if (requestedImageMode) {
         // Structured routing hint for non-browser clients. Never submit a paid
         // job via /api/chat without an explicit tariff-version quote/acceptance.
@@ -2209,13 +2265,12 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             : "Fitur buat/edit gambar belum aktif di BOR AI saat ini.",
           saved:false,imageFeatureEnabled:enabled});
       }
-      const arithmeticRequest = !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision && agentId === "coordinator" ? routeArithmetic(message) : null;
+      const arithmeticRequest = !hasAttachments && agentId === "coordinator" ? routeArithmetic(message) : null;
       const githubToolRequest = !arithmeticRequest && shouldOfferGitHubTools(message, user, env.BOR_GITHUB_CHAT_TOOLS_ENABLED === "true");
       const toolSessionActive = githubToolRequest ? async () => Boolean(await activeChatSessionHash(request, env, user.id)) : undefined;
-      let useMultiAgent = !arithmeticRequest && !imageVision && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
+      let useMultiAgent = !arithmeticRequest && !imageVisions.length && !hasAttachments && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
       const found = extractUrls(message);
-      const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
-        !wordDocument && !imageOcr && !imageVision && chatCapabilityOverview(message, env, Boolean(user));
+      const capabilityOverview = agentId === "coordinator" && !hasAttachments && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
       let commercialMeter = null;
       if (user && danaCommercialMeteringEnabled(rawTextEnv)) {
@@ -2225,8 +2280,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Every inference in metered text, including specialist and multi-agent
       // calls, shares the same commercial meter. Unpriced provider operations
       // are excluded from this path before the quota or any provider dispatch.
-      if (commercialMeter && !arithmeticRequest && (githubToolRequest || imageVision || document || spreadsheet ||
-          presentation || wordDocument || imageOcr || found.urls.length || detectResearchMode(message))) {
+      if (commercialMeter && !arithmeticRequest && (githubToolRequest || imageVisions.length || hasAttachments || found.urls.length || detectResearchMode(message))) {
         return json({error:"Jalur ini belum tersedia untuk penggunaan kredit berbayar.",code:"paid_route_not_enabled"},503);
       }
       const useSearchV2 = !commercialMeter && !arithmeticRequest && !capabilityOverview && configuredSearchMode === "v2" &&
@@ -2244,13 +2298,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia. Muat ulang halaman atau coba lagi.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
       if (guest && !sameOrigin(request)) return json({error:"Origin tidak valid."},403);
       const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true" && (!freeIsolation || Boolean(user))
-        ? imageVision ? "vision" : (document || spreadsheet || presentation || wordDocument || imageOcr) ? "files" : null
+        ? imageVisions.length ? hasFileAttachments ? "files+vision" : "vision" : hasFileAttachments ? "files" : null
         : null;
       // A standalone Free reasoning turn reserves its own allowance before the
       // standard chat quota. Attachments keep their separate admission and any
       // additional multi-agent cost remains covered by the existing reservation.
       const isolatedReasoning = freeIsolation && independentReasoning && useMultiAgent && !attachmentFeature;
-      const extras = (imageVision ? 2 : 0) + linkCharge + researchCharge;
+      const extras = imageVisions.length * 2 + linkCharge + researchCharge;
       let usage = await enforceDailyLimits(env, request, user, (isolatedReasoning || (useMultiAgent && !independentReasoning) ? MULTI_AGENT_UNITS : 1) + extras, guest, isolatedReasoning ? "reasoning" : attachmentFeature, researchCharge);
       let multiAgentFallback = false;
       if (isolatedReasoning && !usage.ok && usage.reasoningLimit === true) {
@@ -2265,7 +2319,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         useMultiAgent = false;
         multiAgentFallback = true;
       }
-      if (imageVision) {
+      for (const photo of imageVisions) {
         const photoQuota = await reserveVisionDailyUsage(env, request, user, usage);
         if (!photoQuota.ok) { await refundUsage(env, usage.day, usage.charges); return photoQuota.response; }
       }
@@ -2325,7 +2379,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
       }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
-      const streamPilot = !commercialMeter&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVision&&!document&&!spreadsheet&&!presentation&&!wordDocument&&!imageOcr&&!researchMode&&!found.urls.length;
+      const streamPilot = !commercialMeter&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVisions.length&&!hasAttachments&&!researchMode&&!found.urls.length;
       // Report fixed operational categories to the authenticated owner only.
       // This does not grant preview access, change budgets or log message contents.
       const streamDiagnostics = env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&Boolean(env.BOR_FEEDBACK_REPORT_OWNER_ID)&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&sameOrigin(request)
@@ -2338,7 +2392,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         onDraft(event);
       }:onDraft;
       const perCallMs = streamPilot ? 105_000 : positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
-      const budgetMs = streamPilot ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVision ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
+      const budgetMs = streamPilot ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVisions.length ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
       const deadline = Date.now() + budgetMs;
       // Opt-in memory: only for signed-in users who switched it on. A failure here never blocks the chat.
       let memoryNote = "";
@@ -2397,7 +2451,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Classification is derived from validated server-side route state, not
       // a request-supplied plan or tier. Special workloads use the other pool.
       const ordinaryText = agentId === "coordinator" && !useMultiAgent && !githubToolRequest &&
-        !imageVision && !document && !spreadsheet && !presentation && !wordDocument && !imageOcr &&
+        !imageVisions.length && !hasAttachments &&
         !researchMode && !found.urls.length;
       const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
       const pooledEnv = commercialMeter
@@ -2420,11 +2474,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // The original signed-in session must still authorize this request after
       // asynchronous history, quota and memory reads, before downstream work.
       if(user && !(await activeChatSessionHash(request,env,user.id)))throw new GitHubChatSessionChanged();
-      const pdfContext = document ? buildPdfContext(document) : "";
-      const spreadsheetContext = spreadsheet ? buildSpreadsheetContext(spreadsheet) : "";
-      const presentationContext = presentation ? buildPresentationContext(presentation) : "";
-      const wordDocumentContext = wordDocument ? buildWordDocumentContext(wordDocument) : "";
-      const imageOcrContext = imageOcr ? buildImageOcrContext(imageOcr) : "";
+      const pdfContexts = allDocuments.map(buildPdfContext);
+      const spreadsheetContexts = allSpreadsheets.map(buildSpreadsheetContext);
+      const presentationContexts = allPresentations.map(buildPresentationContext);
+      const wordDocumentContexts = allWordDocuments.map(buildWordDocumentContext);
+      const imageOcrContexts = allImageOcrs.map(buildImageOcrContext);
       if (found.urls.length) {
         onActivity?.("read_links", "running");
         const results = await readChatLinks(found.urls, env, url.hostname);
@@ -2487,7 +2541,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         pages = [pages, research.context].filter(Boolean).join("\n\n");
         links.push(...research.sources);
       }
-      if (pdfContext || spreadsheetContext || presentationContext || wordDocumentContext || imageOcrContext) pages = [pages, pdfContext, spreadsheetContext, presentationContext, wordDocumentContext, imageOcrContext].filter(Boolean).join("\n\n");
+      const attachmentContexts = [...pdfContexts, ...spreadsheetContexts, ...presentationContexts, ...wordDocumentContexts, ...imageOcrContexts];
+      if (attachmentContexts.some(Boolean)) pages = [pages, ...attachmentContexts].filter(Boolean).join("\n\n");
         let grounded;
         let searchRequired = false;
         let tieredEvidence = false;
@@ -2495,7 +2550,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         let searchOutcome;
         const allowGoogle = Boolean(onSearch && sameOrigin(request) && googleGroundingAllowed(env, user));
         if (agentId === "coordinator" && !githubToolRequest && !found.urls.length &&
-            !document && !spreadsheet && !presentation && !wordDocument && !imageOcr && !imageVision &&
+            !hasAttachments &&
             rememberText === null && (useSearchV2 || useTieredSearch)) {
           const noEvidence = "Web search has not supplied evidence to this model. If the request depends on live facts, explain that those facts could not be checked. Do not invent recent names, prices, events, citations or availability.";
           if (!useTieredSearch) pages = [pages, noEvidence].filter(Boolean).join("\n\n");
@@ -2543,23 +2598,22 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
         let visionObservation = "";
         let equivalentReport = null;
-        if (imageVision) {
-          // Vision uses the bounded AI binding directly, not the text-only message wrappers.
-          // Only model-produced observations enter the text-agent context, never raw pixels.
+        if (imageVisions.length) {
           onActivity?.("image_vision", "running");
           const visionStarted = Date.now();
-          const observed = await analyzeImageWithVision(withAiDeadline(requestEnv, deadline, request.signal).AI, imageVision, message, language);
-          visionObservation = observed;
+          const observations = await Promise.all(imageVisions.map(async (image, index) => {
+            const observed = await analyzeImageWithVision(withAiDeadline(requestEnv, deadline, request.signal).AI, image, message, language);
+            modelTrace.push({ agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
+              modelId: selectVisionModel(message), adapter: "workers-ai", policyVersion: "vision-v1",
+              calls: 1, durationMs: Date.now() - visionStarted, retryCount: 0, outcome: "success" });
+            return "IMAGE ATTACHMENT " + (index + 1) + " (" + image.name + "):\n" + buildImageVisionContext(observed);
+          }));
+          visionObservation = observations.join("\n\n");
           onActivity?.("image_vision", "completed");
-          modelTrace.push({
-            agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
-            modelId: selectVisionModel(message), adapter: "workers-ai", policyVersion: "vision-v1",
-            calls: 1, durationMs: Date.now() - visionStarted, retryCount: 0, outcome: "success"
-          });
-          pages = [pages, buildImageVisionContext(observed)].filter(Boolean).join("\n\n");
-          toolActivity.push({ tool: "image_vision", status: "completed" });
+          pages = [pages, visionObservation].filter(Boolean).join("\n\n");
+          toolActivity.push({ tool: "image_vision", status: "completed", count: imageVisions.length });
           if (agentId === "coordinator" && equivalentUnitsIntent(message)) {
-            const checked = calculateEquivalentUnits(extractEquivalentUnitFacts(observed));
+            const checked = calculateEquivalentUnits(extractEquivalentUnitFacts(visionObservation));
             const report = renderEquivalentUnits(checked, language);
             if (report && equivalentUnitsOnly(message)) equivalentReport = { report, status: checked.status };
             else if (report) pages += "\n\n" + "DETERMINISTIC ACCOUNTING CALCULATION FROM OBSERVED FIELDS (not independent pixel verification):\n" + report;
@@ -2693,13 +2747,22 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             }));
           }
         }
-        if (document && typeof result.response === "string") result.response = validatePdfPageCitations(result.response, document);
-        if (document && Array.isArray(result.steps)) result.steps = result.steps.map((step) => ({ ...step, ...(typeof step.output === "string" ? { output: validatePdfPageCitations(step.output, document) } : {}) }));
-        if (document) {
-          const {chars,pageCount,truncated}=pdfTextCoverage(document,PDF_CONTEXT_MAX_CHARS);
-          result.pdf = { name: safePdfName(document.name), chars, pageCount, truncated };
+        if (allDocuments.length && typeof result.response === "string") result.response = validatePdfPageCitations(result.response, allDocuments);
+        if (allDocuments.length && Array.isArray(result.steps)) result.steps = result.steps.map((step) => ({ ...step, ...(typeof step.output === "string" ? { output: validatePdfPageCitations(step.output, allDocuments) } : {}) }));
+        if (allDocuments.length === 1) {
+          const {chars,pageCount,truncated}=pdfTextCoverage(allDocuments[0],PDF_CONTEXT_MAX_CHARS);
+          result.pdf = { name: safePdfName(allDocuments[0].name), chars, pageCount, truncated };
         }
-        if (spreadsheet) result.spreadsheet = { name: safeSpreadsheetName(spreadsheet.name), chars: spreadsheet.content.length, rowCount: Number.isSafeInteger(spreadsheet.rowCount) ? spreadsheet.rowCount : null, columnCount: Number.isSafeInteger(spreadsheet.columnCount) ? spreadsheet.columnCount : null, truncated: Boolean(spreadsheet.truncated) };
+        if (allSpreadsheets.length) {
+          const spreadsheetMetadata = allSpreadsheets.map(item => ({
+            name: safeSpreadsheetName(item.name), chars: item.content.length,
+            rowCount: Number.isSafeInteger(item.rowCount) ? item.rowCount : null,
+            columnCount: Number.isSafeInteger(item.columnCount) ? item.columnCount : null,
+            truncated: Boolean(item.truncated)
+          }));
+          result.spreadsheet = spreadsheetMetadata[0]; // Preserve the legacy single-source field.
+          if (spreadsheetMetadata.length > 1) result.spreadsheets = spreadsheetMetadata;
+        }
         if (presentation) result.presentation = { name: safePresentationName(presentation.name), chars: presentation.content.length, slideCount: Number.isSafeInteger(presentation.slideCount) ? presentation.slideCount : null, truncated: Boolean(presentation.truncated) };
         // Save explicit memory only after successful model generation, so a failed turn
         // cannot silently mutate memory while the UI reports that the request failed.

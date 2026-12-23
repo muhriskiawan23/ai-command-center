@@ -19,8 +19,8 @@ test("single upload picker accepts real JPG and answers with visual understandin
  await page.locator("#attachPdf").click();
  const fileChooser=await chooser;
  await fileChooser.setFiles({name:"invoice.jpg",mimeType:"image/jpeg",buffer:Buffer.from(jpegBase64,"base64")});
- await expect(page.locator("#csvAttachment")).toBeVisible();
- await expect(page.locator("#csvName")).toContainText("invoice.jpg");
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
+ await expect(page.locator("#attachmentChips .pdf-attachment").first()).toContainText("invoice.jpg");
  await expect(page.locator("#attachmentProgress")).toBeHidden();
  await page.locator("#prompt").fill("Apa yang ada di foto ini?");
  await page.locator("#send").click();
@@ -35,4 +35,24 @@ test("single upload picker accepts real JPG and answers with visual understandin
  expect(sent).not.toContain(vision.image);
  await expect(page.locator(".image-ocr-source")).toHaveCount(0);
  await expect(page.locator(".message.user .sent-file-card")).toContainText("invoice.jpg");
+});
+
+test("mixed selection is rejected as one batch when any file is unsupported",async({page,app})=>{
+ await page.goto(app.url);
+ await page.locator("#continueGuest").click();
+ await expect(page.locator("#prompt")).toBeVisible();
+ await page.evaluate(()=>{
+   const transfer=new DataTransfer();
+   transfer.items.add(new File(["Name,Value\\nA,1"],"valid.csv",{type:"text/csv"}));
+   transfer.items.add(new File(["not supported"],"invalid.txt",{type:"text/plain"}));
+   const input=document.getElementById("pdfFile");
+   input.files=transfer.files;
+   input.dispatchEvent(new Event("change",{bubbles:true}));
+ });
+ await expect(page.locator("#toast")).toContainText("Format belum didukung");
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toHaveCount(0);
+ await expect(page.locator("#attachmentPreview")).toBeHidden();
+ await page.locator("#prompt").fill("Chat tetap dapat digunakan.");
+ await expect(page.locator("#send")).toBeEnabled();
+ expect(app.aiCalls).toHaveLength(0);
 });
