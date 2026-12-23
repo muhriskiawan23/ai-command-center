@@ -142,7 +142,7 @@ test("owner, workspace, and exact session fences reject cross-account access", a
   const f = fixture(t);
   const ownerRequest = makeRequest(tokenA);
   const owner = await f.resolver(ownerRequest);
-  const ownerStore = createD1SocialDraftStore(f.db, { expectedPrincipal: owner });
+  const ownerStore = createD1SocialDraftStore(f.db, { expectedPrincipal: owner, ownerUserId: "owner" });
   await ownerStore.confirmConsent(ownerRequest, { workspaceId: "workspace", consentId: "social", confirmed: true });
   await ownerStore.saveDraft(ownerRequest, {
     workspaceId: "workspace", consentId: "social", idempotencyKey: "write-1",
