@@ -426,7 +426,7 @@ test("production daily quota fails closed without D1; local fixtures retain inte
 });
 
 test("production chat refuses inference when mandatory CHAT_LIMITER binding is absent", async t => {
-  const app = await startHarness({ extraEnv: { BOR_REQUIRE_USAGE_BINDINGS: "true", CHAT_LIMITER: null } });
+  const app = await startHarness({ chatLimit: 0, extraEnv: { BOR_REQUIRE_USAGE_BINDINGS: "true" } });
   t.after(() => app.close());
   const response = await fetch(app.url + "/api/chat", {
     method: "POST",
