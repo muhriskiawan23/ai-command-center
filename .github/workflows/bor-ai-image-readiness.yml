@@ -53,4 +53,4 @@ jobs:
           # Listing is read-only, but never use 'migrations apply' in this audit.
           # Source-only billing fixtures 0013-0015 must remain outside the production migrations directory.
           # The production deploy workflow's migration isolation gate must stay on.
-          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc
+          npx --yes wrangler@4.172.1 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc
