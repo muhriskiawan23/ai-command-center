@@ -4,8 +4,9 @@ import {readFileSync} from "node:fs";
 // Actual browser / Worker / SQLite integration, with one deterministic
 // Responses provider stub; no remote D1, secrets, or provider traffic.
 test.use({harnessOptions:{extraEnv:{
- BOR_CORE_DURABLE_CHAT_ADMISSION:"true",BOR_WEB_SEARCH_MODE:"off",URL_READER_ENABLED:"false",
- BOR_CORE_DISPATCH_CHAT_ENABLED:"true",BOR_FEEDBACK_REPORT_OWNER_ID:"dispatcher-ui-owner",
+ BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:4,enabled:["BOR_CORE_DISPATCH_CHAT_ENABLED"]}),
+ BOR_CORE_CLEANUP_SCHEMA_READY:"memory-studio-v1",BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:"dispatcher-chat-v1",
+ BOR_WEB_SEARCH_MODE:"off",URL_READER_ENABLED:"false",BOR_FEEDBACK_REPORT_OWNER_ID:"dispatcher-ui-owner",
  BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID:"dispatcher-ui-workspace",BOR_CORE_DISPATCH_CHAT_HMAC_KEY:"ab".repeat(32),
  BOR_CORE_DISPATCH_CHAT_MODEL:"model-1",BOR_CORE_DISPATCH_CHAT_API_KEY:"test-key",BOR_CORE_DISPATCH_CHAT_PROJECT:"proj_test",
  BOR_CORE_DISPATCH_CHAT_INPUT_MICRO_USD_PER_MILLION:"1000000",BOR_CORE_DISPATCH_CHAT_OUTPUT_MICRO_USD_PER_MILLION:"2000000"

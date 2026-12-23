@@ -1,5 +1,5 @@
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
-import { resolveCompactReleaseEnv } from './core/compact-release-config.js';
+import { resolveCompactReleaseEnv, scopeDispatcherChatAdmission, DISPATCH_CHAT_OWNER_DURABLE } from './core/compact-release-config.js';
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
 import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
 import {handleDanaCommercialPages} from './dana-commercial-pages.js';
@@ -1964,7 +1964,7 @@ export default {
 
 async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) {
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && isCompanyFinanceRoute(new URL(request.url).pathname)) return dispatchCompanyFinance(request,env,{getSession});
-    const rawTextEnv = env;
+    let rawTextEnv = env;
     const searchClassifierAI = env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
       ? withTextInferenceBudget(env,"other").AI : env.AI;
     env = withTextProviderFailover(withTextInferenceBudget(env));
@@ -1989,7 +1989,13 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"
       } });
     }
-    if (url.pathname === "/api/core/chat/attempt-status") return handleCoreChatAttemptStatus(request, env, { getSession });
+    if (url.pathname === "/api/core/chat/attempt-status") {
+      if (env[DISPATCH_CHAT_OWNER_DURABLE] === "true") {
+        try { env = scopeDispatcherChatAdmission(env, await getSession(request,env)); }
+        catch { return json({error:"Status login tidak dapat diperiksa."},503); }
+      }
+      return handleCoreChatAttemptStatus(request, env, { getSession });
+    }
     if (url.pathname === "/api/core/workspace/memory") return handleChatWorkspaceMemory(request, env, {getSession,readJsonRequest,sameOrigin});
     if (url.pathname === "/api/core/tasks") return handleCoreTasksRequest(request, env, { getSession });
     if (url.pathname === "/api/core/tasks/detail") return handleCoreTaskDetail(request, env, { getSession });
@@ -2216,6 +2222,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         catch (error) { console.error("Chat session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa. Coba muat ulang halaman." }, 503); }
         if (user && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
       }
+      // Scope durable admission only after the existing authenticated session
+      // check; production's global deferred flag remains off for everyone else.
+      env = scopeDispatcherChatAdmission(env,user);
+      rawTextEnv = scopeDispatcherChatAdmission(rawTextEnv,user);
       if (user && body.conversationId) {
         const owned = await env.DB.prepare("SELECT id FROM conversations WHERE id = ? AND user_id = ?").bind(body.conversationId, user.id).first();
         if (!owned) return json({ error: "Chat tidak ditemukan." }, 404);

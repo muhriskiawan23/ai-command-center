@@ -67,3 +67,31 @@ test('compact v3 derives single-attempt budget only from explicit valid review p
  }
  const wrong=resolve({...env,[S]:'wrong',[C]:v(3,[auto,tick])});check(wrong);assert.equal(wrong[SINGLE_ATTEMPT_FLAG],'false');
 });
+
+test('compact owner Dispatcher pilot requires explicit v4 + schema latch, never global durable admission',()=>{
+ const owner='owner-1', pilot='BOR_CORE_DISPATCH_CHAT_ENABLED', latch='BOR_CORE_DISPATCH_CHAT_SCHEMA_READY';
+ const v=flags=>JSON.stringify({version:4,enabled:flags});
+ const env={[C]:v([...enabled,pilot]),[S]:V,BOR_FEEDBACK_REPORT_OWNER_ID:owner};
+ const disabled=resolve(env);
+ assert.equal(disabled[pilot],'false');assert.equal(disabled.BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
+ const ready=resolve({...env,[latch]:'dispatcher-chat-v1'});
+ assert.equal(ready[pilot],'true');assert.equal(ready.BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
+ assert.equal(ready.BOR_CORE_DISPATCH_CHAT_OWNER_DURABLE,'true');
+ assert.equal(ready.DANA_COMMERCIAL_MODE,'disabled');
+ for(const k of enabled)assert.equal(ready[k],'true');
+ for(const invalid of ['true','wrong',''])assert.equal(resolve({...env,[latch]:invalid})[pilot],'false');
+ assert.equal(resolve({...env,[latch]:'dispatcher-chat-v1',BOR_FEEDBACK_REPORT_OWNER_ID:''})[pilot],'false');
+ assert.equal(resolve({...env,[latch]:'dispatcher-chat-v1',[pilot]:'true'})[pilot],'false');
+ assert.equal(resolve({...env,[latch]:'dispatcher-chat-v1',[C]:v([pilot,'BOR_CORE_DURABLE_CHAT_ADMISSION'])})[pilot],'false');
+});
+test('owner-scoped admission survives pilot rollback and excludes guest/non-owner',async()=>{
+ const {scopeDispatcherChatAdmission:scope}=await import('../src/core/compact-release-config.js');
+ const env={ [C]:packed(enabled),[S]:V,BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'dispatcher-chat-v1',BOR_FEEDBACK_REPORT_OWNER_ID:'owner-1'};
+ const rollback=resolve(env);
+ assert.equal(rollback.BOR_CORE_DISPATCH_CHAT_ENABLED,'false');
+ assert.equal(scope(rollback,{id:'owner-1'}).BOR_CORE_DURABLE_CHAT_ADMISSION,'true');
+ assert.equal(scope(rollback,{id:'other'}).BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
+ assert.equal(scope(rollback,null).BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
+ assert.equal(rollback.BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
+ assert.equal(scope(resolve({...env,BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'wrong'}),{id:'owner-1'}).BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
+});
