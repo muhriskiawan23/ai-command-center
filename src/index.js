@@ -2171,6 +2171,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const allPresentations = [...(presentation ? [presentation] : []), ...attachmentBundle.presentations];
       const allWordDocuments = [...(wordDocument ? [wordDocument] : []), ...attachmentBundle.wordDocuments];
       const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
+      const hasFileAttachments = allDocuments.length > 0 || allSpreadsheets.length > 0 || allPresentations.length > 0 || allWordDocuments.length > 0 || allImageOcrs.length > 0;
       const attachmentTextChars = [...allDocuments, ...allSpreadsheets, ...allPresentations, ...allWordDocuments, ...allImageOcrs].reduce((total, item) => total + item.content.length, 0);
       if (attachmentTextChars > 160_000) return json({ error: "Gabungan teks lampiran terlalu besar. Kurangi jumlah atau ukuran dokumen." }, 413);
       const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
@@ -2273,7 +2274,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (guest && !guest.subject) return json({error:"Sesi tamu belum tersedia. Muat ulang halaman atau coba lagi.",code:guest.missing?"guest_session_required":"guest_session_unavailable"},guest.missing?409:503);
       if (guest && !sameOrigin(request)) return json({error:"Origin tidak valid."},403);
       const attachmentFeature = env.BOR_SEPARATE_ATTACHMENT_QUOTA === "true" && (!freeIsolation || Boolean(user))
-        ? imageVisions.length ? "vision" : hasAttachments ? "files" : null
+        ? imageVisions.length ? hasFileAttachments ? "files+vision" : "vision" : hasFileAttachments ? "files" : null
         : null;
       // A standalone Free reasoning turn reserves its own allowance before the
       // standard chat quota. Attachments keep their separate admission and any
@@ -2722,11 +2723,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             }));
           }
         }
-        if (document && typeof result.response === "string") result.response = validatePdfPageCitations(result.response, document);
-        if (document && Array.isArray(result.steps)) result.steps = result.steps.map((step) => ({ ...step, ...(typeof step.output === "string" ? { output: validatePdfPageCitations(step.output, document) } : {}) }));
-        if (document) {
-          const {chars,pageCount,truncated}=pdfTextCoverage(document,PDF_CONTEXT_MAX_CHARS);
-          result.pdf = { name: safePdfName(document.name), chars, pageCount, truncated };
+        if (allDocuments.length && typeof result.response === "string") result.response = validatePdfPageCitations(result.response, allDocuments);
+        if (allDocuments.length && Array.isArray(result.steps)) result.steps = result.steps.map((step) => ({ ...step, ...(typeof step.output === "string" ? { output: validatePdfPageCitations(step.output, allDocuments) } : {}) }));
+        if (allDocuments.length === 1) {
+          const {chars,pageCount,truncated}=pdfTextCoverage(allDocuments[0],PDF_CONTEXT_MAX_CHARS);
+          result.pdf = { name: safePdfName(allDocuments[0].name), chars, pageCount, truncated };
         }
         if (spreadsheet) result.spreadsheet = { name: safeSpreadsheetName(spreadsheet.name), chars: spreadsheet.content.length, rowCount: Number.isSafeInteger(spreadsheet.rowCount) ? spreadsheet.rowCount : null, columnCount: Number.isSafeInteger(spreadsheet.columnCount) ? spreadsheet.columnCount : null, truncated: Boolean(spreadsheet.truncated) };
         if (presentation) result.presentation = { name: safePresentationName(presentation.name), chars: presentation.content.length, slideCount: Number.isSafeInteger(presentation.slideCount) ? presentation.slideCount : null, truncated: Boolean(presentation.truncated) };
