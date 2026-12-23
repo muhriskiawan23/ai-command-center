@@ -115,3 +115,23 @@ test("actual provider cost above the immutable reservation is quarantined",async
  assert.equal(f.calls.includes("settleBudget"),false);
  assert.equal(f.calls.includes("finishTask"),false);
 });
+
+test("Forge always requires approval even if an adapter mislabels admission as read",async()=>{
+ const forgeRequest={...request,action:"forge.merge"};
+ const f=fixture({
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"forge",action:"forge.merge",status:"pending",approvalRef:null,dependsOn:[]}]}),
+  authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:false}),
+  verifyApproval:async()=>null
+ });
+ assert.equal((await f.dispatcher.dispatch(forgeRequest)).reason,"approval_required");
+ assert.equal(f.calls.includes("reserveBudget"),false);
+});
+test("an existing step approval reference must match the verified immutable approval",async()=>{
+ const f=fixture({
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:"approval-expected",dependsOn:[]}]}),
+  authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:false}),
+  verifyApproval:async()=>({verified:true,approvalRef:"approval-other"})
+ });
+ assert.equal((await f.dispatcher.dispatch(request)).reason,"approval_required");
+ assert.equal(f.calls.includes("reserveBudget"),false);
+});
