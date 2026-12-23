@@ -2,7 +2,7 @@
 // No production schema, Worker route, provider adapter, payment gateway, or live database.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createHash,randomUUID} from "node:crypto";
+import {createHash,createHmac,randomUUID} from "node:crypto";
 import {mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
@@ -22,7 +22,7 @@ const schema=[
 "CREATE TRIGGER eval_task_events_no_update BEFORE UPDATE ON eval_task_events BEGIN SELECT RAISE(ABORT,'append_only'); END",
 "CREATE TRIGGER eval_task_events_no_delete BEFORE DELETE ON eval_task_events BEGIN SELECT RAISE(ABORT,'append_only'); END",
 "CREATE TABLE eval_budget_accounts(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,available_micro_usd INTEGER NOT NULL CHECK(available_micro_usd>=0),held_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK(held_micro_usd>=0),spent_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK(spent_micro_usd>=0),PRIMARY KEY(owner_id,workspace_id))",
-"CREATE TABLE eval_budget_reservations(reservation_ref TEXT PRIMARY KEY,operation_key TEXT NOT NULL UNIQUE,identity_digest TEXT NOT NULL CHECK(length(identity_digest)=64),binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,step_id TEXT NOT NULL,admission_digest TEXT NOT NULL CHECK(length(admission_digest)=64),approval_digest TEXT,provider TEXT NOT NULL,model TEXT NOT NULL,pricing_version TEXT NOT NULL,reserved_micro_usd INTEGER NOT NULL CHECK(reserved_micro_usd>=0),max_cost_micro_usd INTEGER NOT NULL CHECK(max_cost_micro_usd>=0),state TEXT NOT NULL CHECK(state IN ('held','released','settled','uncertain')),created_at INTEGER NOT NULL)",
+"CREATE TABLE eval_budget_reservations(reservation_ref TEXT PRIMARY KEY,operation_key TEXT NOT NULL UNIQUE,identity_digest TEXT NOT NULL CHECK(length(identity_digest)=64),binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,step_id TEXT NOT NULL,action TEXT NOT NULL,expected_revision INTEGER NOT NULL,admission_digest TEXT NOT NULL CHECK(length(admission_digest)=64),approval_digest TEXT,provider TEXT NOT NULL,model TEXT NOT NULL,pricing_version TEXT NOT NULL,reserved_micro_usd INTEGER NOT NULL CHECK(reserved_micro_usd>=0),max_cost_micro_usd INTEGER NOT NULL CHECK(max_cost_micro_usd>=0),state TEXT NOT NULL CHECK(state IN ('held','released','settled','uncertain')),created_at INTEGER NOT NULL)",
 "CREATE TABLE eval_budget_events(operation_key TEXT NOT NULL,event_type TEXT NOT NULL,amount_micro_usd INTEGER NOT NULL,applied INTEGER NOT NULL DEFAULT 0 CHECK(applied IN (0,1)),PRIMARY KEY(operation_key,event_type))",
 "CREATE TABLE eval_budget_claims(operation_key TEXT PRIMARY KEY,reservation_ref TEXT NOT NULL UNIQUE,claimed_at INTEGER NOT NULL)",
 "CREATE TABLE eval_observed_receipts(receipt_ref TEXT PRIMARY KEY,operation_key TEXT NOT NULL UNIQUE,provider TEXT NOT NULL,model TEXT NOT NULL,pricing_version TEXT NOT NULL,usage_digest TEXT NOT NULL CHECK(length(usage_digest)=64),actual_cost_micro_usd INTEGER NOT NULL CHECK(actual_cost_micro_usd>=0),observed_at INTEGER NOT NULL)",
@@ -70,13 +70,18 @@ class D1TaskJournal{
  }
 }
 class D1BudgetLedger{
- constructor(db){this.db=db}
- async seedAccount(owner,workspace,available){if(!id(owner)||!id(workspace)||!Number.isSafeInteger(available)||available<0)throw Error("invalid_budget_account");await this.db.prepare("INSERT INTO eval_budget_accounts(owner_id,workspace_id,available_micro_usd) VALUES(?,?,?)").bind(owner,workspace,available).run()}
+ constructor(db,secret){this.db=db;this.secret=secret}(owner,workspace,available){if(!id(owner)||!id(workspace)||!Number.isSafeInteger(available)||available<0)throw Error("invalid_budget_account");await this.db.prepare("INSERT INTO eval_budget_accounts(owner_id,workspace_id,available_micro_usd) VALUES(?,?,?)").bind(owner,workspace,available).run()}
  async reserve(x){
-  const {operationKey,identityDigest,bindingDigest,reservationRef,ownerId,workspaceId,taskId,stepId,admissionDigest,approvalDigest=null,provider,model,pricingVersion,amount,maxCost,now=10}=x;
-  if(!/^op_v[1-9][0-9]{0,2}_[a-f0-9]{64}$/.test(operationKey)||![reservationRef,ownerId,workspaceId,taskId,stepId,provider,model,pricingVersion].every(id)||!/^[a-f0-9]{64}$/.test(identityDigest)||!/^[a-f0-9]{64}$/.test(bindingDigest)||!/^[a-f0-9]{64}$/.test(admissionDigest)||!(approvalDigest===null||/^[a-f0-9]{64}$/.test(approvalDigest))||!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(maxCost)||maxCost<=0||amount>maxCost)throw Error("invalid_reservation_binding");
+  const {operationKey,identityDigest,bindingDigest,reservationRef,ownerId,workspaceId,taskId,stepId,action,expectedRevision,admissionDigest,approvalDigest=null,provider,model,pricingVersion,amount,maxCost,now=10}=x;
+  if(!/^op_v[1-9][0-9]{0,2}_[a-f0-9]{64}$/.test(operationKey)||![reservationRef,ownerId,workspaceId,taskId,stepId,action,provider,model,pricingVersion].every(id)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||!/^[a-f0-9]{64}$/.test(admissionDigest)||!(approvalDigest===null||/^[a-f0-9]{64}$/.test(approvalDigest))||!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(maxCost)||maxCost<=0||amount>maxCost)throw Error("invalid_reservation_binding");
+  const identity={ownerId,workspaceId,taskId,stepId,action,expectedRevision,admissionDigest,approvalDigest};
+  const computedIdentityDigest=sha(canonical(identity));
+  const keyVersion=operationKey.match(/^op_(v[1-9][0-9]{0,2})_/)?.[1];
+  const expectedKey="op_"+keyVersion+"_"+createHmac("sha256",this.secret).update(canonical(identity)).digest("hex");
+  const computedBindingDigest=sha(canonical({identityDigest:computedIdentityDigest,reservationRef,reservedMicroUsd:amount,maxCostMicroUsd:maxCost,provider,model,pricingVersion}));
+  if(operationKey!==expectedKey||identityDigest!==computedIdentityDigest||bindingDigest!==computedBindingDigest)throw Error("reservation_identity_or_binding_digest_mismatch");
   const results=ok(await this.db.batch([
-   this.db.prepare("INSERT INTO eval_budget_reservations(reservation_ref,operation_key,identity_digest,binding_digest,owner_id,workspace_id,task_id,step_id,admission_digest,approval_digest,provider,model,pricing_version,reserved_micro_usd,max_cost_micro_usd,state,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'held',? FROM eval_budget_accounts a WHERE a.owner_id=? AND a.workspace_id=? AND a.available_micro_usd>=? ON CONFLICT(operation_key) DO NOTHING").bind(reservationRef,operationKey,identityDigest,bindingDigest,ownerId,workspaceId,taskId,stepId,admissionDigest,approvalDigest,provider,model,pricingVersion,amount,maxCost,now,ownerId,workspaceId,amount),
+   this.db.prepare("INSERT INTO eval_budget_reservations(reservation_ref,operation_key,identity_digest,binding_digest,owner_id,workspace_id,task_id,step_id,action,expected_revision,admission_digest,approval_digest,provider,model,pricing_version,reserved_micro_usd,max_cost_micro_usd,state,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'held',? FROM eval_budget_accounts a WHERE a.owner_id=? AND a.workspace_id=? AND a.available_micro_usd>=? ON CONFLICT(operation_key) DO NOTHING").bind(reservationRef,operationKey,computedIdentityDigest,computedBindingDigest,ownerId,workspaceId,taskId,stepId,action,expectedRevision,admissionDigest,approvalDigest,provider,model,pricingVersion,amount,maxCost,now,ownerId,workspaceId,amount),
    this.db.prepare("INSERT INTO eval_budget_events(operation_key,event_type,amount_micro_usd,applied) SELECT operation_key,'reserve',reserved_micro_usd,0 FROM eval_budget_reservations WHERE operation_key=? AND binding_digest=? AND state='held' ON CONFLICT(operation_key,event_type) DO NOTHING").bind(operationKey,bindingDigest),
    this.db.prepare("UPDATE eval_budget_accounts SET available_micro_usd=available_micro_usd-?,held_micro_usd=held_micro_usd+? WHERE owner_id=? AND workspace_id=? AND EXISTS(SELECT 1 FROM eval_budget_events e WHERE e.operation_key=? AND e.event_type='reserve' AND e.applied=0) AND EXISTS(SELECT 1 FROM eval_budget_reservations r WHERE r.operation_key=? AND r.binding_digest=? AND r.reserved_micro_usd=?)").bind(amount,amount,ownerId,workspaceId,operationKey,operationKey,bindingDigest,amount),
    this.db.prepare("UPDATE eval_budget_events SET applied=1 WHERE operation_key=? AND event_type='reserve' AND applied=0").bind(operationKey)
@@ -146,10 +151,18 @@ async function fixture(t){
  await writeFile(configPath,JSON.stringify({name:"bor-core-d1-eval",compatibility_date:"2026-10-28",d1_databases:[{binding:"DB",database_name:"bor-core-d1-eval",database_id:randomUUID(),remote:false}]}));
  proxy=await getPlatformProxy({configPath,persist:false,remoteBindings:false,envFiles:[]});
  const db=proxy.env.DB;assert.ok(db?.prepare&&db?.batch);ok(await db.batch(schema.map(s=>db.prepare(s))));
- return {db,journal:new D1TaskJournal(db),budget:new D1BudgetLedger(db)};
+ return {db,journal:new D1TaskJournal(db),budget:new D1BudgetLedger(db,"native-budget-test-secret-material-32bytes")};
 }
 const scope={ownerId:"owner-a",workspaceId:"workspace-a",taskId:"task-a"};
-const reserveInput=(overrides={})=>({operationKey:"op_v1_"+"a".repeat(64),identityDigest:"b".repeat(64),bindingDigest:"c".repeat(64),reservationRef:"resv-a",...scope,stepId:"step-a",admissionDigest:"d".repeat(64),approvalDigest:null,provider:"provider-a",model:"model-a",pricingVersion:"price-v1",amount:400,maxCost:500,...overrides});
+const testBudgetSecret="native-budget-test-secret-material-32bytes";
+const reserveInput=(overrides={})=>{
+ const x={operationKey:"",identityDigest:"",bindingDigest:"",reservationRef:"resv-a",...scope,stepId:"step-a",action:"research.collect",expectedRevision:7,admissionDigest:"d".repeat(64),approvalDigest:null,provider:"provider-a",model:"model-a",pricingVersion:"price-v1",amount:400,maxCost:500,...overrides};
+ const identity={ownerId:x.ownerId,workspaceId:x.workspaceId,taskId:x.taskId,stepId:x.stepId,action:x.action,expectedRevision:x.expectedRevision,admissionDigest:x.admissionDigest,approvalDigest:x.approvalDigest};
+ x.identityDigest=sha(canonical(identity));
+ x.operationKey="op_v1_"+createHmac("sha256",testBudgetSecret).update(canonical(identity)).digest("hex");
+ x.bindingDigest=sha(canonical({identityDigest:x.identityDigest,reservationRef:x.reservationRef,reservedMicroUsd:x.amount,maxCostMicroUsd:x.maxCost,provider:x.provider,model:x.model,pricingVersion:x.pricingVersion}));
+ return x;
+};
 
 test("D1 journal creates task head and revision-zero event atomically",async t=>{const f=await fixture(t),r=await f.journal.create({...scope,plan:{steps:[{id:"s1"}]}});assert.deepEqual(r,{created:true,replayed:false,revision:0});const s=await f.journal.read(scope.ownerId,scope.workspaceId,scope.taskId);assert.equal(s.revision,0);assert.equal(s.events.length,1);});
 test("D1 journal replays same plan but rejects a changed plan",async t=>{const f=await fixture(t),plan={steps:[{id:"s1"}]};await f.journal.create({...scope,plan});assert.deepEqual(await f.journal.create({...scope,plan}),{created:true,replayed:true,revision:0});assert.deepEqual(await f.journal.create({...scope,plan:{steps:[{id:"s2"}]}}),{created:false,reason:"task_conflict"});});
@@ -195,7 +208,7 @@ test("D1 budget refuses settlement without a committed dispatch claim",async t=>
 test("D1 budget competing operations cannot over-reserve a workspace balance",async t=>{
  const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,500);
  const a=reserveInput({amount:400,maxCost:500});
- const b=reserveInput({operationKey:"op_v1_"+"9".repeat(64),identityDigest:"8".repeat(64),bindingDigest:"7".repeat(64),reservationRef:"resv-b",stepId:"step-b",amount:400,maxCost:500});
+ const b=reserveInput({reservationRef:"resv-b",stepId:"step-b",amount:400,maxCost:500});
  const rs=await Promise.all([f.budget.reserve(a),f.budget.reserve(b)]);
  assert.equal(rs.filter(x=>x.reserved).length,1);
  const account=await f.budget.account(scope.ownerId,scope.workspaceId);
