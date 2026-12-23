@@ -25,8 +25,8 @@ async function cli(args, input = "") {
   await new Promise((resolve, reject) => {
     let output = "";
     const wranglerBin = process.env.BOR_WRANGLER_BIN;
-requireCheck(typeof wranglerBin === "string" && wranglerBin.length > 0, "wrangler_binary_required");
-const child = spawn(wranglerBin, args, {
+    requireCheck(typeof wranglerBin === "string" && wranglerBin.length > 0, "wrangler_binary_required");
+    const child = spawn(wranglerBin, args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, WRANGLER_SEND_METRICS: "false" }
     });
