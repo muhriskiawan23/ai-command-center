@@ -82,7 +82,7 @@ try {
   const ownerRequest = request(tokenOwner);
   const ownerPrincipal = await resolver(ownerRequest);
   assert.ok(ownerPrincipal?.sessionRef?.startsWith("automation-session:"));
-  const store = createD1SocialDraftStore(db, { now: clock, expectedPrincipal: ownerPrincipal });
+  const store = createD1SocialDraftStore(db, { now: clock, expectedPrincipal: ownerPrincipal, ownerUserId: "owner" });
 
   await assert.rejects(
     store.confirmConsent(ownerRequest, {
@@ -127,7 +127,7 @@ try {
   assert.equal(history.revisions[1].draft.caption, "Native D1 first revision");
 
   const otherPrincipal = await resolver(request(tokenOther));
-  const otherStore = createD1SocialDraftStore(db, { now: clock, expectedPrincipal: otherPrincipal });
+  const otherStore = createD1SocialDraftStore(db, { now: clock, expectedPrincipal: otherPrincipal, ownerUserId: "owner" });
   assert.equal(await otherStore.getDraft(request(tokenOther), {
     workspaceId: "workspace-owner", draftId: "draft-native"
   }), null);
