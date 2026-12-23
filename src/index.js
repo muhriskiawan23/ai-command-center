@@ -1224,6 +1224,9 @@ async function handlePdfConversionRoute(request, env) {
   try { user = await getSession(request, env); }
   catch (error) { console.error("PDF session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa." }, 503); }
 
+  if (env.BOR_REQUIRE_USAGE_BINDINGS === "true" && typeof env.CHAT_LIMITER?.limit !== "function") {
+    return json({ error: "Layanan pembatasan permintaan belum siap. Silakan coba lagi nanti." }, 503);
+  }
   if (env.CHAT_LIMITER?.limit) {
     try {
       const clientKey = request.headers.get("CF-Connecting-IP") || "unknown-client";
@@ -2216,6 +2219,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         if (!owned) return json({ error: "Chat tidak ditemukan." }, 404);
       }
       if (body.replaceLastTurn && !user) return json({ error: "Penggantian giliran memerlukan akun yang masuk." }, 401);
+      if (!preflightRateLimited && env.BOR_REQUIRE_USAGE_BINDINGS === "true" && typeof env.CHAT_LIMITER?.limit !== "function") {
+        return json({ error: "Layanan pembatasan permintaan belum siap. Silakan coba lagi nanti." }, 503);
+      }
       if (!preflightRateLimited && env.CHAT_LIMITER?.limit) {
         let rateLimit;
         try {
