@@ -35,7 +35,7 @@ class D1TaskJournal{
   if(![ownerId,workspaceId,taskId,eventId].every(id))throw Error("invalid_scope");
   const planJson=safeJson(plan),planDigest=sha(planJson);
   const eventPayload=canonical({planDigest}),eventDigest=sha(canonical({ownerId,workspaceId,taskId,revision:0,eventId,eventType:"task.created",payload:{planDigest}}));
-  ok(await this.db.batch([
+  const batch=ok(await this.db.batch([
    this.db.prepare("INSERT INTO eval_task_journals(owner_id,workspace_id,task_id,revision,plan_json,plan_digest,status,stop_requested,updated_at) VALUES(?,?,?,0,?,?,'pending',0,?) ON CONFLICT(owner_id,workspace_id,task_id) DO NOTHING").bind(ownerId,workspaceId,taskId,planJson,planDigest,now),
    this.db.prepare("INSERT INTO eval_task_events(owner_id,workspace_id,task_id,revision,event_id,event_type,payload_json,event_digest,created_at) SELECT owner_id,workspace_id,task_id,0,?,'task.created',?,?,? FROM eval_task_journals WHERE owner_id=? AND workspace_id=? AND task_id=? AND revision=0 AND plan_digest=? ON CONFLICT(owner_id,workspace_id,task_id,revision) DO NOTHING").bind(eventId,eventPayload,eventDigest,now,ownerId,workspaceId,taskId,planDigest)
   ]));
@@ -43,7 +43,7 @@ class D1TaskJournal{
   if(!head||sha(canonical(head.plan))!==planDigest)return {created:false,reason:"task_conflict"};
   const initial=head.events[0];
   if(head.revision!==0||initial?.event_id!==eventId||initial?.event_digest!==eventDigest)return {created:false,reason:"task_creation_conflict"};
-  return {created:true,replayed:true,revision:head.revision};
+  return {created:true,replayed:changes(batch[0])===0,revision:head.revision};
  }
  async append({ownerId,workspaceId,taskId,expectedRevision,eventId,eventType,payload,nextStatus,now=2}){
   if(![ownerId,workspaceId,taskId,eventId,eventType].every(id)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||expectedRevision>=512)throw Error("invalid_event_binding");
