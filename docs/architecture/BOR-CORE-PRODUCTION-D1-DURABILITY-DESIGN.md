@@ -415,3 +415,36 @@ This means the current live database has useful Core domain persistence but does
 This inventory did not select rows from user-owned Core/business tables, did not read customer content, and did not call any D1 write, migration, import, export, restore, or deployment endpoint. It does not prove backup recoverability, historical provenance, data correctness, or the full runtime query compatibility of every module.
 
 **Updated Gate A result:** read-only live inventory is complete for database identity, table names, migration history, selected live DDL, triggers, indexes and FK check. Gate A remains partially open until the live objects are reconciled with their authoritative source/provisioning history and the full route/feature-flag consumer matrix is completed. Gate B schema approval, isolated migration rehearsal, adapter proof, and independent release approval remain not started/not passed.
+
+
+### 7.4 Trigger/index hardening observations and recovery implications
+
+The live trigger inventory contained:
+- `core_task_event_outbox` (AFTER INSERT on `core_task_events`);
+- `core_chat_research_cleanup` and `core_chat_workspace_cleanup`;
+- `core_studio_report_cleanup`;
+- `bor_g10_v750_cleanup_enqueue` and `bor_g10_v750_cleanup_release`.
+
+No live trigger was found that rejects UPDATE or DELETE of `core_task_events`. The table primary key and unique event ID prevent duplicate keys, but do not by themselves make history append-only. Existing application code and evaluation tests include direct event mutation for synthetic integrity/failure tests; production event immutability must be established through a reviewed DDL/permission strategy before it is claimed.
+
+The outbox trigger creates one `core_task_outbox` row per inserted event revision. This is a journal projection/queue primitive, not a one-shot provider dispatch claim: it has no operation-key binding, provider dispatch state, task-wide active-operation slot, reservation reference or settlement evidence in the live DDL inspected.
+
+The live workspace deletion graph is nontrivial. `core_chat_research_cleanup` deletes associated task rows and conditionally reclaims a workspace only when no queued cleanup, tasks, artifacts, memory settings, automation schedules, consent receipts or consent proposals remain. Separate triggers enqueue Studio cleanup work and maintain G10 witness rows. Any new FK, cascade, event immutability trigger or cleanup change must be rehearsed against this complete trigger graph; a blanket CASCADE could break lifecycle/retention semantics.
+
+### 7.5 Exact source/repository vs live-history mismatch
+
+The live `d1_migrations` records 18 applied names and does not contain `0041_chat_journal_message_identity.sql`, although that file is present on repository `main`. The applied migration order is nonnumeric and includes `0030_exa_search_provider_usage.sql` before `0012_image_jobs.sql`, `0016_image_chat_history.sql`, and `0040_image_commercial_jobs.sql`.
+
+This cannot be treated as a normal Wrangler pending list by comparing names alone. A designated owner must run the repository's reviewed read-only migration-list procedure using the pinned configuration and the exact commit being reviewed, then compare its exact pending set with this metadata snapshot. Do not apply `0041` or any other migration as a side effect of this documentation update.
+
+### 7.6 Updated audit exit gates
+
+- **Gate A1 — identity and inventory:** passed for database identity, tables, selected DDL, triggers, indexes, migration records and FK check at the time of read-only inspection.
+- **Gate A2 — migration reconciliation:** not passed. Remote Wrangler pending-list output and historical provisioning evidence for live Core objects remain outstanding.
+- **Gate A3 — consumer/reachability matrix:** in progress. Source search is bounded; each query consumer must be mapped to the actual production route, auth fence and flags.
+- **Gate B — schema review:** not passed. Event immutability, budget/operation/claim schema, FK/trigger interactions, retention and deletion need decisions.
+- **Gate C — isolated rehearsal:** not started for a production candidate. Existing PR #834 remains evaluation-only.
+- **Gate D — trusted adapter proof:** not passed. PR #829 is an orchestration kernel with no production durable adapters or trusted route integration.
+- **Gate E — independent release approval:** not requested or granted.
+
+No production route, flag, cron, migration or deployment is authorized by this inventory.
