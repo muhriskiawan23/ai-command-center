@@ -105,7 +105,12 @@ test("Social Agent registry and planning proposal reuse BOR Core contracts witho
   assert.deepEqual(proposal.plan.dependencyLayers.map(layer => layer.length), [1, 1, 1, 1, 1, 1]);
 });
 
-test("Social Agent draft store requires explicit owner configuration", async t => {\n  const f = fixture(t);\n  assert.throws(() => createD1SocialDraftStore(f.db), /social_owner_configuration_required/);\n});\n\ntest("explicit consent, durable revisions, integrity, and idempotent retry work within owner scope", async t => {
+test("Social Agent draft store requires explicit owner configuration", async t => {
+  const f = fixture(t);
+  assert.throws(() => createD1SocialDraftStore(f.db), /social_owner_configuration_required/);
+});
+
+test("explicit consent, durable revisions, integrity, and idempotent retry work within owner scope", async t => {
   const f = fixture(t);
   const request = makeRequest(tokenA);
   const principal = await f.resolver(request);
