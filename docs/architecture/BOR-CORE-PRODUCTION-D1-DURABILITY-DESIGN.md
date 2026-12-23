@@ -108,7 +108,14 @@ The persisted approval reference and digest must be revalidated at each mutation
 
 Before any provider/runner call, persist a dispatch intent bound to the complete operation digest.
 
-The dispatch claim must be unique for the approved step/revision/operation. Acquisition is an atomic CAS/uniqueness operation. Exactly one caller may win.
+The dispatch claim must be unique for the approved step/revision/operation **and** mutually exclusive across every step in the same task revision. A per-operation unique key alone is insufficient: two different steps could otherwise both claim from the same stale task snapshot. The task head therefore needs a task-scoped active-operation fence (or an equivalent uniqueness constraint) acquired atomically with the claim. The same D1 transaction/batch must:
+1. insert the operation claim only if the operation binding, intent, attempt fence and expected task revision match;
+2. acquire the task-level active-operation slot only when it is empty and the task revision is unchanged;
+3. transition the operation to claimed only if both claim and task-level fence were acquired.
+
+Exactly one caller may win across all steps for a task revision. A confirmed loser must distinguish an already-active task claim from an invalid/stale operation.
+
+The active-operation fence is cleared only by an explicit durable terminal/reconciliation transition that also advances or verifies the task revision. Lease expiry, process death, or a timeout must not clear it.
 
 Required behavior:
 - confirmed claim winner may invoke the adapter once;
@@ -178,7 +185,7 @@ The production adapter must document which writes share a D1 transaction/batch a
 
 At minimum:
 - journal revision CAS + append-only event + operation state transition are atomic;
-- one-shot claim is protected by a unique constraint and revision/binding fences;
+- one-shot claim is protected by a unique constraint and revision/binding fences, plus an atomic task-level active-operation fence preventing two different steps from running concurrently;
 - reservation creation is atomic with its operation binding and budget counter reservation;
 - settlement is atomic with the settlement receipt pin and idempotency record;
 - task finish references the same observed receipt and settlement;
