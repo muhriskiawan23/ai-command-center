@@ -110,16 +110,19 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation:reservation?.reservationRef?reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
         return blocked("reconciliation_required");
       }
-      let claimAttempted = false;
+      let dispatchBoundaryAttempted = false;
       let claimed = false;
       let settled = false;
       try {
+        // Intent persistence is itself a durable boundary. A lost acknowledgement
+        // may hide a committed intent that another worker could later claim.
+        // Fence and reconcile; do not release the hold on an ambiguous write.
+        dispatchBoundaryAttempted = true;
         const intent = await ports.persistDispatchIntent({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,operationKey});
         if (!intent || intent.persisted !== true || !ref(intent.intentRef))
           throw new Error("dispatch_intent_not_persisted");
         // From this point, a transport error can hide a committed claim. Do not release
         // funds or issue another provider call unless the durable adapter proves no claim.
-        claimAttempted = true;
         const claim = await ports.claimDispatch({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,intent,operationKey});
         if (claim && claim.claimed === false) {
           await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"dispatch_not_claimed",operationKey});
@@ -152,10 +155,10 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           throw new Error("task_finish_unconfirmed");
         return Object.freeze({status:"completed",executionRef:dispatched.executionRef,receiptRef:finished.receiptRef,settlementRef:settlement.settlementRef});
       } catch (error) {
-        if (claimAttempted || claimed) {
-          // A claim call may have committed even when its response was lost. Record
-          // reconciliation state; never release or dispatch again on an ambiguous claim.
-          await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"post_claim_outcome_ambiguous",settled,operationKey});
+        if (dispatchBoundaryAttempted || claimed) {
+          // Intent or claim may have committed even when its acknowledgement was lost.
+          // Preserve the hold and reconcile; never release or dispatch on ambiguity.
+          await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"dispatch_boundary_outcome_ambiguous",settled,operationKey});
           return blocked("reconciliation_required",{reservationRef:reservation.reservationRef});
         }
         await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"dispatch_not_claimed",operationKey});
