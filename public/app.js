@@ -2311,7 +2311,7 @@ async function submit(options={}){
       const at=chat.messages.indexOf(userEntry);if(at>=0)chat.messages.splice(at,1);
       if(replacing&&previousTurn){chat.messages.push(previousTurn.user,previousTurn.assistant);if(stillActive()){$("typing")?.remove();messagesEl.lastElementChild?.remove();appendMessage("user",previousTurn.user.content,true,{edit:true});appendMessage("assistant",previousTurn.assistant.content,true,{regenerate:true})}}
       else if(stillActive()){$("typing")?.remove();messagesEl.lastElementChild?.remove()}
-      if(stillActive()){promptEl.value=text;resizePrompt();if(!activePdf&&!activeCsv){activePdf=selectedPdf;activeCsv=selectedCsv;if(sentPreviewUrl){attachmentThumbnailUrl=sentPreviewUrl;sentImageUrls=sentImageUrls.filter(url=>url!==sentPreviewUrl);}renderAttachmentPreview();}}
+      if(stillActive()){promptEl.value=text;resizePrompt();if(!activeAttachments.length){activeAttachments=selectedAttachments;activePdf=selectedPdf;activeCsv=selectedCsv;attachmentThumbnailUrl=activeAttachments.find(file=>file.previewUrl)?.previewUrl||null;sentImageUrls=sentImageUrls.filter(url=>!sentPreviewUrls.includes(url));renderAttachmentPreview();}}
       toast("Generasi dihentikan.");
       return;
     }
