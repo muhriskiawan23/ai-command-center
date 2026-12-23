@@ -2119,6 +2119,25 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const visionRequest = request.headers.get("X-BOR-Vision") === "1";
       const attachmentRequest = request.headers.get("X-BOR-Attachments") === "1";
       const requestLimit = visionRequest || attachmentRequest ? VISION_MAX_REQUEST_BYTES : MAX_REQUEST_BYTES;
+      // Large JSON bodies are admitted only after session/origin and network/account
+      // rate-limit checks. The header is caller-controlled, so never let it alone
+      // expand an unauthenticated, unmetered request to the 16 MiB attachment cap.
+      let preflightUser = null, preflightRateLimited = false;
+      if (requestLimit > MAX_REQUEST_BYTES) {
+        try { preflightUser = await getSession(request, env); }
+        catch (error) { console.error("Chat preflight session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa. Coba muat ulang halaman." }, 503); }
+        if (preflightUser && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+        if (!env.CHAT_LIMITER?.limit) return json({ error: "Pembatasan permintaan belum tersedia untuk unggahan besar." }, 503);
+        try {
+          const clientKey = !preflightUser && env.BOR_SIGNED_GUEST_ENABLED === "true"
+            ? guestNetworkKey(request.headers.get("CF-Connecting-IP"))
+            : request.headers.get("CF-Connecting-IP") || "unknown-client";
+          let rateLimit = await env.CHAT_LIMITER.limit({ key: clientKey });
+          if (rateLimit?.success && preflightUser) rateLimit = await env.CHAT_LIMITER.limit({ key: "user:" + preflightUser.id });
+          if (!rateLimit?.success) return json({ error: "Terlalu banyak permintaan. Coba lagi dalam satu menit." }, 429, { "Retry-After": "60" });
+          preflightRateLimited = true;
+        } catch (error) { console.error("Chat preflight rate limiter failed:", safeError(error)); return json({ error: "Layanan pembatasan permintaan sedang bermasalah." }, 503); }
+      }
       const contentLength = Number(request.headers.get("Content-Length") || 0);
       if (Number.isFinite(contentLength) && contentLength > requestLimit) return json({ error: "Ukuran request terlalu besar." }, 413);
       let bodyResult;
@@ -2186,16 +2205,18 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (body?.requestId !== undefined && (typeof body.requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId))) return json({ error: "ID permintaan tidak valid." }, 400);
       const clientHistory = parseClientHistory(body?.history);
       if (clientHistory.error) return json({ error: clientHistory.error }, 400);
-      let user = null;
-      try { user = await getSession(request, env); }
-      catch (error) { console.error("Chat session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa. Coba muat ulang halaman." }, 503); }
-      if (user && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+      let user = preflightRateLimited ? preflightUser : null;
+      if (!preflightRateLimited) {
+        try { user = await getSession(request, env); }
+        catch (error) { console.error("Chat session lookup failed:", safeError(error)); return json({ error: "Status login tidak dapat diperiksa. Coba muat ulang halaman." }, 503); }
+        if (user && !sameOrigin(request)) return json({ error: "Origin tidak valid." }, 403);
+      }
       if (user && body.conversationId) {
         const owned = await env.DB.prepare("SELECT id FROM conversations WHERE id = ? AND user_id = ?").bind(body.conversationId, user.id).first();
         if (!owned) return json({ error: "Chat tidak ditemukan." }, 404);
       }
       if (body.replaceLastTurn && !user) return json({ error: "Penggantian giliran memerlukan akun yang masuk." }, 401);
-      if (env.CHAT_LIMITER?.limit) {
+      if (!preflightRateLimited && env.CHAT_LIMITER?.limit) {
         let rateLimit;
         try {
           const clientKey = !user && env.BOR_SIGNED_GUEST_ENABLED === "true"
@@ -2230,6 +2251,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       }
       const requestedImageMode = imageIntent(message, Boolean(imageVisions.length),
         ["chat","analyze","generate","edit"].includes(body.imageMode) ? body.imageMode : "auto");
+      if (requestedImageMode && ["generate","edit"].includes(requestedImageMode) && hasAttachments) {
+        return json({ error: "Permintaan buat/edit gambar tidak dapat digabung dengan lampiran chat. Untuk edit, pilih satu foto sebagai sumber." }, 400);
+      }
       if (requestedImageMode) {
         // Structured routing hint for non-browser clients. Never submit a paid
         // job via /api/chat without an explicit tariff-version quote/acceptance.
@@ -2729,7 +2753,16 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           const {chars,pageCount,truncated}=pdfTextCoverage(allDocuments[0],PDF_CONTEXT_MAX_CHARS);
           result.pdf = { name: safePdfName(allDocuments[0].name), chars, pageCount, truncated };
         }
-        if (spreadsheet) result.spreadsheet = { name: safeSpreadsheetName(spreadsheet.name), chars: spreadsheet.content.length, rowCount: Number.isSafeInteger(spreadsheet.rowCount) ? spreadsheet.rowCount : null, columnCount: Number.isSafeInteger(spreadsheet.columnCount) ? spreadsheet.columnCount : null, truncated: Boolean(spreadsheet.truncated) };
+        if (allSpreadsheets.length) {
+          const spreadsheetMetadata = allSpreadsheets.map(item => ({
+            name: safeSpreadsheetName(item.name), chars: item.content.length,
+            rowCount: Number.isSafeInteger(item.rowCount) ? item.rowCount : null,
+            columnCount: Number.isSafeInteger(item.columnCount) ? item.columnCount : null,
+            truncated: Boolean(item.truncated)
+          }));
+          result.spreadsheet = spreadsheetMetadata[0]; // Preserve the legacy single-source field.
+          if (spreadsheetMetadata.length > 1) result.spreadsheets = spreadsheetMetadata;
+        }
         if (presentation) result.presentation = { name: safePresentationName(presentation.name), chars: presentation.content.length, slideCount: Number.isSafeInteger(presentation.slideCount) ? presentation.slideCount : null, truncated: Boolean(presentation.truncated) };
         // Save explicit memory only after successful model generation, so a failed turn
         // cannot silently mutate memory while the UI reports that the request failed.
