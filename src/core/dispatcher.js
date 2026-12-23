@@ -54,8 +54,10 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         if (!intent || intent.persisted !== true || !ref(intent.intentRef))
           throw new Error("dispatch_intent_not_persisted");
         const claim = await ports.claimDispatch({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent});
-        if (!claim || claim.claimed !== true || !ref(claim.claimRef))
+        if (!claim || claim.claimed !== true || !ref(claim.claimRef)) {
+          await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed"});
           return blocked("dispatch_already_claimed",{reservationRef:reservation.reservationRef});
+        }
         claimed = true;
         // This is the only provider/runner invocation in this request. Never retry here.
         const dispatched = await ports.dispatchOnce({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent,claim});
