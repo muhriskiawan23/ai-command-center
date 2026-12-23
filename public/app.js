@@ -2049,13 +2049,13 @@ function attachmentFileType(name){
 }
 function packAttachmentMessage(text,attachments){
   const names=attachments.map(file=>safeAttachmentName(file.name));
-  return names.length?text+"\\n\\n[BORAI_FILES:"+encodeURIComponent(JSON.stringify(names))+"]":text;
+  return names.length?text+"\n\n[BORAI_FILES:"+encodeURIComponent(JSON.stringify(names))+"]":text;
 }
 function unpackAttachmentMessage(content){
   const text=String(content||"");
-  const many=text.match(/\\n\\n\\[BORAI_FILES:([A-Za-z0-9_.!~*'()%+-]{1,12000})\\]$/);
+  const many=text.match(/\n\n\[BORAI_FILES:([A-Za-z0-9_.!~*'()%+-]{1,12000})\]$/);
   if(many){try{return {text:text.slice(0,-many[0].length),attachments:JSON.parse(decodeURIComponent(many[1])).filter(name=>typeof name==="string").slice(0,20).map(name=>({name:safeAttachmentName(name),type:attachmentFileType(name)}))};}catch{return {text,attachments:[]};}}
-  const one=text.match(/\\n\\n\\[BORAI_FILE:([A-Za-z0-9_.!~*'()%+-]{1,450})\\]$/);
+  const one=text.match(/\n\n\[BORAI_FILE:([A-Za-z0-9_.!~*'()%+-]{1,450})\]$/);
   if(!one)return {text,attachments:[]};
   try{const name=safeAttachmentName(decodeURIComponent(one[1]));return {text:text.slice(0,-one[0].length),attachments:[{name,type:attachmentFileType(name)}]};}
   catch{return {text,attachments:[]};}
