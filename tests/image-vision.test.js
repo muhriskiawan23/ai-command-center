@@ -55,7 +55,7 @@ test("one chat turn analyzes multiple attached photos together",async()=>{
        {kind:"image-vision",imageVision:second}
      ]})
    });
-   assert.equal(response.status,200,await response.text().catch(()=> ""));
+   if(response.status!==200)throw Error("Multi-image chat failed: "+await response.text());
    const body=await response.json();
    assert.equal(typeof body.response,"string");
    assert.equal(app.aiModelCalls.filter(model=>model===VISION_MODEL).length,2);
