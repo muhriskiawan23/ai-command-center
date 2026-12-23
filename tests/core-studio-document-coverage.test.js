@@ -23,10 +23,10 @@ test('citations outside the supplied context are removed with explicit disclosur
  const noPages=validateExtractPageCitations('A [PDF p. 1].',{content:'No page boundaries'});assert.doesNotMatch(noPages,/\[PDF p\. 1\]/);assert.match(noPages,/rujukan halaman/);
 });
 test('citations are validated against the union of pages in multiple attached PDFs',()=>{
- const documents=[{content:'### Page 1\\nFirst file'},{content:'### Page 4\\nSecond file'}];
+ const documents=[{content:'### Page 1\nFirst file'},{content:'### Page 4\nSecond file'}];
  const answer=validateExtractPageCitations('Valid [PDF p. 1] and [PDF p. 4], invalid [PDF p. 8].',documents);
- assert.match(answer,/\\[PDF p\\. 1\\]/);assert.match(answer,/\\[PDF p\\. 4\\]/);
- assert.doesNotMatch(answer,/\\[PDF p\\. 8\\]/);assert.match(answer,/rujukan halaman/);
+ assert.match(answer,/\[PDF p\. 1\]/);assert.match(answer,/\[PDF p\. 4\]/);
+ assert.doesNotMatch(answer,/\[PDF p\. 8\]/);assert.match(answer,/rujukan halaman/);
 });
 
 test('no document or valid citation preserves the existing answer',()=>{
