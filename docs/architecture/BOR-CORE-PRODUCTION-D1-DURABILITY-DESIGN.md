@@ -259,6 +259,23 @@ Consequences:
 3. Do not enable either task-read flag merely because a local fixture passes.
 4. Before proposing any migration, an authorized operator must obtain the exact remote pending migration list and a read-only schema inventory, then reconcile them with the production database's migration history. No remote apply is authorized by this design.
 
+### Source compatibility inventory
+
+The source-tree review also traced current production modules that issue SQL against these logical tables. This is a compatibility inventory, not proof that the corresponding tables exist in the live database:
+
+| Existing source consumer | Logical tables referenced | Current DDL source found |
+|---|---|---|
+| `src/core/chat-research.js` | `core_workspaces`, `core_tasks`, `core_task_journals`, `core_task_events` | `evaluation/core-workspace-schema.sql`, `evaluation/core-task-journal.sql` |
+| `src/core/task-view.js`, `src/core/task-journal-read.js`, `src/core/task-journal-route.js` | workspace/task/journal/event read model | Evaluation DDL above; reader and GET route do not create tables |
+| `src/core/research-artifact.js` | `core_artifacts`, `core_artifact_versions`, `core_task_journals`, `core_task_events` | `evaluation/core-workspace-schema.sql`, `evaluation/core-artifact-handoff.sql` |
+| `src/core/forge-d1-approval.js`, `src/core/forge-staging-http.js` | journal/events, artifact/version, `core_forge_draft_admissions` | `evaluation/core-task-journal.sql`, `evaluation/core-artifact-handoff.sql` |
+| `src/core/task-recovery-snapshot.js` | workspace/task/journal/events, budget reservations, account pins, completions, settlements, cancellation releases | Evaluation workspace/journal/budget schema files |
+| `src/core/usage-cleanup.js`, `src/daily-limits.js` | budget reservations and account pins | `evaluation/core-task-budget-reservation.sql` |
+
+Additional evaluation-only domain tables include `core_chat_research`, `core_research_evidence`, and `core_task_outbox`, defined in `evaluation/core-chat-research.sql`, `evaluation/core-research-evidence.sql`, and `evaluation/core-task-outbox.sql`. These must be included in the dependency/compatibility review wherever the corresponding source paths are proposed for enablement.
+
+**Important:** the first production schema proposal cannot be limited to two journal tables. It must inventory every source query, foreign-key dependency, trigger, cleanup path, and feature flag that may touch the workspace/task/research/Forge/recovery/budget family. Otherwise a partial migration could create a schema that passes isolated journal tests but breaks an existing capability or retention query.
+
 ### Required schema review decisions
 
 | Area | Required decision before DDL |
