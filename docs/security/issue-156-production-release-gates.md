@@ -64,6 +64,18 @@ Configure the protected GitHub environment `egress-proof-sandbox` before dispatc
 
 The workflow installs pinned Wrangler `4.172.1`, dispatches only from `main`, uses a run-specific temporary Worker, redacts CLI/API diagnostics, and attempts cleanup even when the probe fails. A passing run proves only the fixed synthetic cases it executes; it does not prove the live Tavily Extract path, account-wide egress policy, production origin peer-IP/TLS, vendor SSRF behavior, or privacy/retention obligations. Gate B remains OPEN until the exact run evidence is reviewed.
 
+### Current application-side minimization controls
+
+The checked-in `src/tavily-extract.js` currently:
+
+- Rejects non-public URLs, embedded username/password, sensitive query keys, **all query strings** (including innocuous key names), private-action path patterns and JWT-like path segments; strips fragments before provider submission.
+- Sends only eligible URL strings to `https://api.tavily.com/extract`; this direct vendor API call does not traverse the application Worker's VPC egress binding.
+- Caps one request at three URLs, uses an 8-second deadline, limits provider response bytes to 1 MB and returned page text to 16,000 characters, and requires the independent D1 daily extraction budget.
+- Treats returned page text as untrusted input and avoids returning provider secrets or raw provider errors to the user.
+
+These controls reduce data exposure from URL parameters and bound the application-side request. They do **not** prove that an arbitrary path contains no personal data, do not control Tavily's internal DNS/redirect/TLS behavior, and do not replace account-specific privacy/retention commitments.
+
+
 ## Gate C — evidence-based privacy and retention review (OPEN)
 
 Record responsible reviewer, date, evidence, findings, mitigations, and explicit pass/fail for:
@@ -80,7 +92,7 @@ Do not claim independent attestation. Gate remains open until technical evidence
 
 The owner has already authorized activation conditional on all required security checks passing. That condition is not met by the bounded run alone. After A–C pass, record the evidence and controlled rollout under that authorization. Require narrow allowlisted smoke tests, documented rollback/kill switch, alerting and rate limits, and immediate fail-closed behavior on proxy or policy failure. No automatic activation from a passing CI run.
 
-## Current live Reader call-path reconciliation — 2026-12-19
+## Historical live Reader call-path reconciliation — 2026-12-19
 
 The exact deployed Worker version comparison confirms that active version **762** and uploaded inactive version **763** each have 62 bindings and identical binding metadata; 763 has no traffic. Neither version has an `EGRESS_PROXY` service binding. This is binding parity only, not proof that the two versions contain identical application code.
 
@@ -93,3 +105,44 @@ Public vendor documentation does not close this gap. Tavily's own technical FAQ 
 No Tavily Extract request, credential access, paid call, production change, D1 write, or deployment was performed during this reconciliation.
 
 **Current decision: NO-GO for expanding or changing the Reader's security posture.** Keep Issue #156 open. In accordance with the owner's explicit compatibility direction, preserve the already-running Tavily Reader at its existing maximum of 8 URLs/day; do not shut it down and do not claim it is independently security-verified. Do not deploy an ordinary checked-in OFF baseline. Any future release must use the reviewed exact-active-snapshot preservation path, pass candidate binding parity and runtime checks, and avoid feature, quota, billing, migration or paid-smoke changes.
+
+
+## Current live Reader and vendor privacy reconciliation — 2026-12-23
+
+A fresh read-only Cloudflare inspection supersedes the version numbers in the historical section above:
+
+- Active application Worker: version **769**, **100%** traffic; deployment ID `eddac27b-7384-403b-9079-7607f6047fb0`; deployment source commit `73892b58f7593345f0068d36f48ecd717a478129`; 63 binding entries. The deployed source is older than current `main`.
+- Active binding state: `URL_READER_ENABLED=true`, `URL_READER_PROVIDER=tavily`, `TAVILY_EXTRACT_DAILY_URL_LIMIT=8`; `EGRESS_PROXY_TOKEN` exists but the application Worker has no `EGRESS_PROXY` service binding. Vision is true; Images and Voice are false.
+- The checked-in `wrangler.jsonc` remains a fail-closed candidate baseline (`URL_READER_ENABLED=false`, Extract limit `0`). Do not deploy it as a normal configuration replacement; preserve the active production snapshot under the existing release gate.
+
+### Tavily public vendor evidence reviewed
+
+Sources reviewed on 2026-12-23:
+
+- [Tavily Privacy Policy](https://www.tavily.com/privacy), last updated 2025-11-24: for Platform use, Tavily collects query data and uploaded documents to retrieve web content. Unless otherwise specified in the contract, it may use certain portions of query data to improve future responses. The policy describes retention criteria for personal information and states that limited cases may share query data with third-party search index providers. This is not an API-specific zero-retention commitment for BOR AI's current account.
+- [Tavily DPA, GDPR and security documentation](https://help.tavily.com/articles/8202749643-gdpr-dpa-security-documentation), last updated 2026-11-04: a DPA is offered to Enterprise customers and self-serve customers subject to GDPR; infrastructure is primarily in the United States, and an EU data region may be Enterprise-only. The public page points customers to the current subprocessor list and Trust Center. No executed DPA, account-specific zero-retention setting, or region commitment has been evidenced for BOR AI.
+- [Tavily Platform Terms](https://www.tavily.com/terms), last updated 2026-05-04, §§2, 3.2, 3.4 and 3.5: the API may be integrated with Customer Applications, but the API itself may not be transferred/resold; the customer is responsible for end-user privacy notices and required consent, and for the terms governing third-party end users. Obtain written confirmation that BOR AI's exact customer-facing SaaS use, plan and Order Form are covered.
+- [Tavily permitted-use FAQ](https://help.tavily.com/articles/5880393096-permitted-use-customer-applications), last updated 2026-11-02, says customer-facing commercial applications are permitted when the API key remains server-side and users are not given direct API access. Retain this FAQ together with the governing Order Form; resolve any ambiguity against the signed contract, not an FAQ alone.
+- [Tavily output retention FAQ](https://help.tavily.com/articles/1612400809-storing-caching-retaining-output), last updated 2026-12-20, says API outputs may be stored long-term without a Tavily-imposed maximum retention period, but underlying page content remains owned by publishers and customer use must respect their rights. This governs BOR AI's storage of output; it does **not** establish Tavily's retention period for Customer Input/query data.
+- [Tavily data-source and SSRF FAQ](https://help.tavily.com/articles/4262628172-data-sources-crawling-technical-behavior), last updated 2026-11-08, directs questions about private/internal destinations and redirect-by-redirect SSRF controls to its Trust Center or security team. It does not itself prove Extract's DNS, redirect, IP-range or origin TLS behavior.
+
+### Current application-side minimization controls
+
+The checked-in `src/tavily-extract.js` currently:
+
+- Rejects non-public URLs, embedded username/password, sensitive query keys, **all query strings** (including innocuous key names), private-action path patterns and JWT-like path segments; strips fragments before provider submission.
+- Sends only eligible URL strings to `https://api.tavily.com/extract`; this direct vendor API call does not traverse the application Worker's VPC egress binding.
+- Caps one request at three URLs, uses an 8-second deadline, limits provider response bytes to 1 MB and returned page text to 16,000 characters, and requires the independent D1 daily extraction budget.
+- Treats returned page text as untrusted input and avoids returning provider secrets or raw provider errors to the user.
+
+These controls reduce data exposure from URL parameters and bound the application-side request. They do **not** prove that an arbitrary path contains no personal data, do not control Tavily's internal DNS/redirect/TLS behavior, and do not replace account-specific privacy/retention commitments.
+
+### Required Gate C evidence before production release
+
+1. Obtain and review the applicable signed Tavily Order Form/terms and DPA (if applicable), including the exact account, API plan, customer-facing SaaS usage, query-data improvement use, retention/deletion, subprocessors, processing locations, cross-border safeguards, incident notice and support commitments.
+2. Obtain written account-specific confirmation of whether zero query retention is enabled for the exact Extract/Search API key and endpoint. Do not infer ZDR from marketing statements, another product's EU endpoint, or a generic security page.
+3. Obtain endpoint-specific written SSRF and TLS evidence for Extract: A/AAAA and mixed DNS, CNAME/rebinding, special-use IPs, every redirect hop, metadata destinations, original-host SNI and certificate validation.
+4. Complete Indonesian PDP Law and cross-border processing assessment with qualified local counsel; update BOR AI's end-user privacy notice and consent wording as required. No legal compliance claim is made here.
+5. Record the source version, reviewer, decision, evidence references, and any residual risks. Public SOC 2/ISO claims alone do not close these product-specific gates.
+
+**Decision remains NO-GO for expanding the Reader or changing production security posture.** Keep the existing owner-directed Tavily Reader at its current 8-URL/day cap as a compatibility constraint; do not claim it is independently verified. Gate B hosted Sandbox transport proof and Gate C vendor/privacy review remain OPEN. No provider call, credential read, production setting change, D1 write, or deployment was performed during this review.
