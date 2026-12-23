@@ -13,9 +13,9 @@ function fixture(overrides={}) {
   persistDispatchIntent:async()=>({persisted:true,intentRef:"intent1"}),
   claimDispatch:async()=>({claimed:true,claimRef:"claim1"}),
   dispatchOnce:async()=>({accepted:true,executionRef:"exec1"}),
-  observeOutcome:async()=>({authoritative:true,receiptRef:"provider-receipt1",actualCostMicroUsd:42}),
-  settleBudget:async()=>({settled:true,settlementRef:"settlement1"}),
-  finishTask:async()=>({finished:true,receiptRef:"finish1"}),
+  observeOutcome:async()=>({authoritative:true,outcome:"succeeded",receiptRef:"provider-receipt1",actualCostMicroUsd:42}),
+  settleBudget:async()=>({settled:true,settlementRef:"settlement1",receiptRef:"provider-receipt1"}),
+  finishTask:async()=>({finished:true,receiptRef:"provider-receipt1",settlementRef:"settlement1"}),
   releaseReservation:async()=>{calls.push("release");},
   markUncertain:async()=>{calls.push("uncertain");},
   ...overrides
@@ -108,7 +108,7 @@ test("terminal and stopping task snapshots are rejected before admission",async(
 });
 
 test("actual provider cost above the immutable reservation is quarantined",async()=>{
- const f=fixture({observeOutcome:async()=>({authoritative:true,receiptRef:"provider-receipt1",actualCostMicroUsd:101})});
+ const f=fixture({observeOutcome:async()=>({authoritative:true,outcome:"succeeded",receiptRef:"provider-receipt1",actualCostMicroUsd:101})});
  const result=await f.dispatcher.dispatch(request);
  assert.equal(result.reason,"reconciliation_required");
  assert.equal(f.calls.includes("markUncertain"),true);
@@ -155,9 +155,9 @@ test("verified approval evidence is carried into every durable dispatch boundary
   persistDispatchIntent:async args=>{await capture("intent")(args);return {persisted:true,intentRef:"intent1"};},
   claimDispatch:async args=>{await capture("claim")(args);return {claimed:true,claimRef:"claim1"};},
   dispatchOnce:async args=>{await capture("dispatch")(args);return {accepted:true,executionRef:"exec1"};},
-  observeOutcome:async args=>{await capture("observe")(args);return {authoritative:true,receiptRef:"provider-receipt1",actualCostMicroUsd:42};},
-  settleBudget:async args=>{await capture("settle")(args);return {settled:true,settlementRef:"settlement1"};},
-  finishTask:async args=>{await capture("finish")(args);return {finished:true,receiptRef:"finish1"};}
+  observeOutcome:async args=>{await capture("observe")(args);return {authoritative:true,outcome:"succeeded",receiptRef:"provider-receipt1",actualCostMicroUsd:42};},
+  settleBudget:async args=>{await capture("settle")(args);return {settled:true,settlementRef:"settlement1",receiptRef:"provider-receipt1"};},
+  finishTask:async args=>{await capture("finish")(args);return {finished:true,receiptRef:"provider-receipt1",settlementRef:"settlement1"};}
  });
  const result=await f.dispatcher.dispatch(request);
  assert.equal(result.status,"completed");
