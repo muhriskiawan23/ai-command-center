@@ -15,7 +15,7 @@ function eventFrom(text,taskId,expectedRevision){
     Object.keys(e).length!==3+keys.length||!keys.every(k=>Object.hasOwn(e,k)&&id(e[k])))throw Error('invalid_journal_event');
  return e;
 }
-export function prepareTaskJournalRead(db,scope){
+function prepareJournalRead(db,scope,sessionHash){
  if(!scope||![scope.userId,scope.workspaceId,scope.taskId].every(id)||typeof db?.prepare!=='function')throw Error('invalid_journal_scope');
  const {userId,workspaceId,taskId}=scope;
  // One SQL snapshot avoids a plan/events race. Transfer the bounded plan once.
@@ -24,8 +24,23 @@ export function prepareTaskJournalRead(db,scope){
    e.revision AS event_revision,CASE WHEN length(CAST(e.event_json AS BLOB))<=4096 THEN e.event_json ELSE NULL END AS event_json
    FROM core_task_journals j LEFT JOIN core_task_events e
    ON e.user_id=j.user_id AND e.workspace_id=j.workspace_id AND e.task_id=j.task_id
-   WHERE j.user_id=? AND j.workspace_id=? AND j.task_id=?
-   ORDER BY e.revision LIMIT 513`).bind(userId,workspaceId,taskId);
+   WHERE j.user_id=? AND j.workspace_id=? AND j.task_id=?${sessionHash===undefined?'':`
+   AND EXISTS (SELECT 1 FROM core_workspaces w JOIN core_tasks t
+     ON t.user_id=w.user_id AND t.workspace_id=w.id
+     JOIN sessions s ON s.user_id=w.user_id JOIN users u ON u.id=s.user_id
+     WHERE w.user_id=j.user_id AND w.id=j.workspace_id AND t.id=j.task_id
+     AND s.token_hash=? AND s.expires_at>unixepoch())`}
+   ORDER BY e.revision LIMIT 513`).bind(userId,workspaceId,taskId,...(sessionHash===undefined?[]:[sessionHash]));
+}
+
+export function prepareTaskJournalRead(db,scope){
+ return prepareJournalRead(db,scope);
+}
+// Trusted dispatcher composition only: the session token hash is derived by
+// the Worker auth boundary, never from a dispatcher request or public JSON.
+export function prepareAuthorizedTaskJournalRead(db,scope,sessionHash){
+ if(typeof sessionHash!=='string'||!/^[a-f0-9]{64}$/.test(sessionHash))throw Error('invalid_journal_session');
+ return prepareJournalRead(db,scope,sessionHash);
 }
 
 export function decodeTaskJournalRead(result,taskId){
