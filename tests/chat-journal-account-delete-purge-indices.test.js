@@ -18,7 +18,8 @@ const TURN=Object.freeze({
   user_content:'SYNTHETIC_PRIVATE_PROMPT_SENTINEL',
   assistant_content:'SYNTHETIC_PRIVATE_ANSWER_SENTINEL',
   created_at:1780001234,links_json:JSON.stringify([{
-    url:'https://example.invalid/private-citation',title:'Synthetic private title'
+    sourceId:1,ok:true,url:'https://example.invalid/private-citation',
+    host:'example.invalid',title:'Synthetic private title'
   }])
 });
 function fixture({failOnSql=''}={}){

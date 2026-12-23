@@ -2,6 +2,8 @@
 // A successful append commits to storage separate from primary D1. Do not
 // enable or claim zero loss until ALL mutation paths, backfill and replay pass
 // a separately reviewed production disaster drill.
+import { isCanonicalResearchLinksJson } from "./chat-journal-links.js";
+
 const ID = /^[A-Za-z0-9_-]{2,160}$/;
 const isId = value => typeof value === 'string' && ID.test(value);
 const CHAT_EVENTS = new Set([
@@ -76,17 +78,7 @@ function validateEvent(event){
       !Number.isSafeInteger(p.created_at)||p.created_at<1||
       !(p.links_json===null||(typeof p.links_json==='string'&&p.links_json.length<=4096)))
       throw Error('invalid_event');
-    if(p.links_json!==null){
-      let links;
-      try{links=JSON.parse(p.links_json);}catch{throw Error('invalid_event');}
-      if(!Array.isArray(links)||links.length>8||
-        links.some(link=>!link||typeof link!=='object'||Array.isArray(link)||
-          !Object.keys(link).every(key=>['url','title'].includes(key))||
-          typeof link.url!=='string'||link.url.length>2048||
-          !/^https:\/\//i.test(link.url)||
-          typeof link.title!=='string'||link.title.length>180))
-        throw Error('invalid_event');
-    }
+    if(!isCanonicalResearchLinksJson(p.links_json)) throw Error('invalid_event');
   }else if(k==='conversation.updated'){
     if(!shape(p,['conversation_id'],['title','pinned','archived'])||!isId(p.conversation_id)||
       Object.keys(p).length<2||

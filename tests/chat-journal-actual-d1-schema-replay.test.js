@@ -223,7 +223,7 @@ const ATOMIC_TURN={
   assistant_content:'SYNTHETIC_ATOMIC_ASSISTANT_RESPONSE',
   request_id:'synthetic-request-atomic-one',
   created_at:1780001234,
-  links_json:JSON.stringify([{url:'https://example.invalid/synthetic',title:'Synthetic source'}])
+  links_json:JSON.stringify([{sourceId:1,ok:true,url:'https://example.invalid/synthetic',host:'example.invalid',title:'Synthetic source'}])
 };
 
 test('one durable turn.saved projects BOTH real SQLite messages atomically with idempotency key, original timestamp and citation links',async()=>{

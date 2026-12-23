@@ -305,7 +305,7 @@ const SYNTHETIC_ATOMIC_TURN=Object.freeze({
   assistant_content:'SYNTHETIC_RESPONSE_ATOMIC',
   request_id:'synthetic-request-a',
   created_at:1763890800,
-  links_json:JSON.stringify([{url:'https://example.invalid/synthetic',title:'Synthetic source'}])
+  links_json:JSON.stringify([{sourceId:1,ok:true,url:'https://example.invalid/synthetic',host:'example.invalid',title:'Synthetic source'}])
 });
 const atomicEvent=(event_id='atomic-first',payload=SYNTHETIC_ATOMIC_TURN)=>({
   event_id,user_id:'user-one',kind:'turn.saved',payload

@@ -127,7 +127,7 @@ test('a committed DO turn survives D1 rollback and replays once with stable mess
   const conversationId = 'synthetic-recovery-chat';
   const requestId = 'synthetic-recovery-request';
   const createdAt = 1780001234;
-  const links = JSON.stringify([{url: 'https://example.invalid/citation', title: 'Synthetic citation'}]);
+  const links = JSON.stringify([{sourceId:1,ok:true,url:'https://example.invalid/citation',host:'example.invalid',title:'Synthetic citation'}]);
   const durableObject = journal.env.CHAT_JOURNAL.get();
   async function journalRequest(path, event) {
     const response = await durableObject.fetch(new Request('https://journal.internal' + path, {
