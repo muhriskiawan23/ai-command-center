@@ -11,6 +11,24 @@ function assertPorts(ports) {
     throw new TypeError("core_dispatch_ports_incomplete");
 }
 function blocked(reason, extra = {}) { return Object.freeze({status:"blocked",reason,...extra}); }
+const stepStatuses = new Set(["pending","awaiting_approval","running","succeeded","failed","uncertain","cancelled","blocked"]);
+function validTaskSteps(steps) {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 64) return false;
+  const ids = new Set();
+  for (const step of steps) {
+    if (!step || typeof step !== "object" || Array.isArray(step) || !id(step.id) || ids.has(step.id) ||
+        !capabilities.has(step.capability) || typeof step.action !== "string" ||
+        !step.action.startsWith(step.capability + ".") || !stepStatuses.has(step.status) ||
+        !Object.hasOwn(step,"approvalRef") || !(step.approvalRef === null || id(step.approvalRef)) ||
+        !Array.isArray(step.dependsOn) || step.dependsOn.length > 64 ||
+        !step.dependsOn.every(id) || new Set(step.dependsOn).size !== step.dependsOn.length ||
+        step.dependsOn.includes(step.id)) return false;
+    ids.add(step.id);
+    if (step.status === "running" && (!id(step.runId) || !id(step.admissionRef))) return false;
+    if (["succeeded","failed","uncertain","cancelled"].includes(step.status) && !id(step.receiptRef)) return false;
+  }
+  return steps.every(step => step.dependsOn.every(dep => ids.has(dep)));
+}
 export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
   assertPorts(ports);
   if (typeof now !== "function") throw new TypeError("invalid_dispatch_clock");
@@ -32,7 +50,7 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           !Number.isSafeInteger(task.revision) || task.revision < 0 || task.revision > 512 ||
           task.revision !== request.expectedRevision || typeof task.stopping !== "boolean" ||
           !["pending","running","stopping","awaiting_approval","succeeded","failed","reconciliation_required","cancelled"].includes(task.status) ||
-          !Array.isArray(task.steps) || task.steps.length < 1 || task.steps.length > 64)
+          !validTaskSteps(task.steps))
         return blocked("task_revision_conflict");
       if (task.stopping === true || ["succeeded","failed","reconciliation_required","cancelled"].includes(task.status))
         return blocked("task_stopped");
