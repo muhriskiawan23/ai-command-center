@@ -29,7 +29,10 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         return blocked("workspace_forbidden");
       const task = await ports.loadTask({principal,workspaceId:request.workspaceId,taskId:request.taskId});
       if (!task || task.version !== 1 || task.taskId !== request.taskId ||
-          task.revision !== request.expectedRevision || !Array.isArray(task.steps))
+          !Number.isSafeInteger(task.revision) || task.revision < 0 || task.revision > 512 ||
+          task.revision !== request.expectedRevision || typeof task.stopping !== "boolean" ||
+          !["pending","running","stopping","awaiting_approval","succeeded","failed","reconciliation_required","cancelled"].includes(task.status) ||
+          !Array.isArray(task.steps) || task.steps.length < 1 || task.steps.length > 64)
         return blocked("task_revision_conflict");
       if (task.stopping === true || ["succeeded","failed","reconciliation_required","cancelled"].includes(task.status))
         return blocked("task_stopped");
@@ -45,9 +48,11 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
       if (!admission || admission.allowed !== true || !ref(admission.admissionRef) ||
           !Number.isSafeInteger(admission.maxCostMicroUsd) || admission.maxCostMicroUsd < 0)
         return blocked("step_admission_denied");
-      if (admission.requiresApproval === true) {
-        const approval = await ports.verifyApproval({principal,workspaceId:request.workspaceId,task,step,admission});
-        if (!approval || approval.verified !== true || !ref(approval.approvalRef))
+      const approvalRequired = admission.requiresApproval === true || step.capability === "forge" || step.approvalRef !== null;
+      if (approvalRequired) {
+        const approval = await ports.verifyApproval({principal,workspaceId:request.workspaceId,task,step,admission,expectedApprovalRef:step.approvalRef});
+        if (!approval || approval.verified !== true || !ref(approval.approvalRef) ||
+            (step.approvalRef !== null && approval.approvalRef !== step.approvalRef))
           return blocked("approval_required");
       }
       // requestId is the stable idempotency key for every durable write in this attempt.
