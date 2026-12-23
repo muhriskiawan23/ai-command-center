@@ -40,11 +40,12 @@ const admittedV2 = [...admitted, REVIEW_TICK_FLAG];
 // survives feature rollback so previously claimed owner requests cannot replay
 // through legacy Chat. Never accept raw overrides of either derived flag.
 export const DISPATCH_CHAT_FLAG = 'BOR_CORE_DISPATCH_CHAT_ENABLED';
+export const DISPATCH_AGENT_FLAG = 'BOR_CORE_DISPATCH_AGENT_ENABLED';
 export const DISPATCH_CHAT_SCHEMA_BINDING = 'BOR_CORE_DISPATCH_CHAT_SCHEMA_READY';
 export const DISPATCH_CHAT_SCHEMA_VERSION = 'dispatcher-chat-v1';
 export const DISPATCH_CHAT_OWNER_DURABLE = 'BOR_CORE_DISPATCH_CHAT_OWNER_DURABLE';
-const admittedV4 = [...admittedV2, DISPATCH_CHAT_FLAG];
-const allFlags = [...admitted, ...SAFETY_FLAGS, ...DEFERRED_FLAGS, DISPATCH_CHAT_FLAG, DISPATCH_CHAT_OWNER_DURABLE];
+const admittedV4 = [...admittedV2, DISPATCH_CHAT_FLAG, DISPATCH_AGENT_FLAG];
+const allFlags = [...admitted, ...SAFETY_FLAGS, ...DEFERRED_FLAGS, DISPATCH_CHAT_FLAG, DISPATCH_AGENT_FLAG, DISPATCH_CHAT_OWNER_DURABLE];
 // Internal derived budget selection; never accepted as a direct compact input.
 export const SINGLE_ATTEMPT_FLAG = 'BOR_CORE_AUTOMATION_SINGLE_ATTEMPT';
 const controlled = [...allFlags, SINGLE_ATTEMPT_FLAG, 'DANA_COMMERCIAL_MODE'];

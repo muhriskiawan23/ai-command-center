@@ -1,4 +1,5 @@
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
+import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
 import { resolveCompactReleaseEnv, scopeDispatcherChatAdmission, DISPATCH_CHAT_OWNER_DURABLE } from './core/compact-release-config.js';
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
 import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
@@ -1952,6 +1953,10 @@ export default {
     if (danaReviewStatus) return danaReviewStatus;
     const danaPreflight = handleDanaRegistrationPreflight(request, env);
     if (danaPreflight) return danaPreflight;
+    if (new URL(request.url).pathname === "/api/core/agent/plan") return handleCoreAgentPlan(request,env,{
+      getSession,activeSessionHash:activeChatSessionHash,readJsonRequest,
+      protectResponse:(response,routeEnv,prompt)=>protectSavedResponse(response,routeEnv,"id",prompt)
+    });
     const automationResponse = maybeHandleAutomationHttp(request, env, { getSession });
     if (automationResponse) return automationResponse;
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&

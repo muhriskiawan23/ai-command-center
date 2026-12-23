@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
-import {coreChatPilotEnabled,dispatchCoreChat} from "../src/core/dispatcher-chat.js";
+import {coreChatPilotEnabled,dispatchCoreChat,dispatchCoreAgentPlan} from "../src/core/dispatcher-chat.js";
 const hash="a".repeat(64),requestId="a1111111-1111-4111-8111-111111111111";
 function fixture(t,{limit=50000,badProof=false,losePost=false,revoke=false}={}){
  const sql=new DatabaseSync(":memory:");t.after(()=>sql.close());
@@ -206,3 +206,35 @@ for(const stage of ["count","generation"]){
   assert.equal(f.count("core_dispatch_settlements"),stage==="count"?0:1);
  });
 }
+
+function agentArgs(f){
+ const {history,conversationId,language,...rest}=f.args;
+ return {...rest,env:{...rest.env,BOR_CORE_DISPATCH_CHAT_ENABLED:"false",BOR_CORE_DISPATCH_AGENT_ENABLED:"true"},
+   request:new Request("https://example.test/api/core/agent/plan",{method:"POST",headers:{Origin:"https://example.test"}}),
+   workspaceId:"w1",message:"Plan a safe implementation."};
+}
+test("Agent uses the same durable claim, budget, receipt and workspace journal with no tools",async t=>{
+ const f=fixture(t),args=agentArgs(f),fetch=args.fetchImpl;
+ args.fetchImpl=async(url,init)=>{if(init.method==="POST"){assert.match(init.body,/Do not claim to execute actions/);assert.match(init.body,/Plan a safe implementation/);}return fetch(url,init);};
+ const out=await dispatchCoreAgentPlan(args);
+ assert.match(out.taskId,/^agent:/);assert.equal(out.workspaceId,"w1");
+ const row=f.sql.prepare("SELECT revision,plan_json FROM core_task_journals").get();
+ assert.equal(row.revision,2);assert.deepEqual(JSON.parse(row.plan_json),[{id:"plan",capability:"agent",action:"agent.plan",dependsOn:[]}]);
+ assert.equal(f.count("core_dispatch_settlements"),1);assert.equal(f.count("core_dispatch_claims"),1);
+ assert.equal(f.sql.prepare("SELECT spent_micro_usd FROM core_dispatch_budget_accounts").get().spent_micro_usd,20);
+ const n=f.calls.length;await assert.rejects(dispatchCoreAgentPlan(args));assert.equal(f.calls.length,n);
+});
+test("Agent cannot use Chat's flag, foreign workspace, arbitrary action, or revoked session",async t=>{
+ const f=fixture(t),args=agentArgs(f);
+ await assert.rejects(dispatchCoreAgentPlan({...args,env:{...args.env,BOR_CORE_DISPATCH_AGENT_ENABLED:"false",BOR_CORE_DISPATCH_CHAT_ENABLED:"true"}}));
+ await assert.rejects(dispatchCoreAgentPlan({...args,workspaceId:"w2"}));
+ await assert.rejects(dispatchCoreAgentPlan({...args,user:{id:"u2"}}));
+ f.sql.exec("DELETE FROM sessions");
+ await assert.rejects(dispatchCoreAgentPlan(args));assert.equal(f.calls.length,0);assert.equal(f.count("core_tasks"),0);
+});
+test("Agent uncertain provider effect retains hold without retry",async t=>{
+ const f=fixture(t,{losePost:true}),args=agentArgs(f);
+ await assert.rejects(dispatchCoreAgentPlan(args));assert.equal(f.count("core_dispatch_reconciliation"),1);
+ assert.equal(f.count("core_dispatch_settlements"),0);const n=f.calls.length;
+ await assert.rejects(dispatchCoreAgentPlan(args));assert.equal(f.calls.length,n);
+});

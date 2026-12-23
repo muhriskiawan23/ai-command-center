@@ -1,3 +1,4 @@
+import {createCoreDispatcher} from './dispatcher.js';
 import {createPrivateForgeAdmissionReceiver} from './forge-admission-transport.js';
 import {createHash} from 'node:crypto';
 import {assertGenericJournalTask} from './task-admission.js';
@@ -28,7 +29,7 @@ export function createD1ForgeAdmissionVerifier(db,{authenticateSession,readArtif
       session?.authenticated===true&&session.sessionRef===proof.sessionRef&&session.githubUserId===githubUserId;
    };
    const proposal=draftProposal(binding,stepId,binding);
-   if(proposal.actionDigest!==binding.actionDigest||!await authenticate())return false;
+   if(proposal.actionDigest!==binding.actionDigest)return false;
    const proposalDigest=hash(JSON.stringify([1,userId,workspaceId,taskId,stepId,binding.action,proposal.targetDigest,proposal.actionDigest]));
    const scope={userId,workspaceId,taskId};
 
@@ -72,12 +73,29 @@ export function createD1ForgeAdmissionVerifier(db,{authenticateSession,readArtif
     return {revision:state.revision,row,artifact:a,producerRevision:producer.revision};
    };
 
-   const first=await snapshot();
-   if(!first)return false;
-   const maxBytes=180000;
-   const bytes=await readArtifactBytes(Object.freeze({userId,workspaceId,artifactId:first.artifact.artifact_id,version:first.artifact.version,digest:patchDigest,maxBytes}));
-   if(!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>maxBytes||hash(new Uint8Array(bytes))!==patchDigest)return false;
-   return JSON.stringify(await snapshot())===JSON.stringify(first)&&await authenticate()&&same(input,binding)&&now()<first.row.expires_at;
+   // The private runner's existing single-use approval/admission remains
+   // authoritative. The shared Dispatcher observes the exact, already
+   // admitted task; this read path never creates an approval or publishes.
+   const dispatcher=createCoreDispatcher({mode:'observation',ports:{
+    authenticate:async()=>await authenticate()?Object.freeze({kind:'user',subjectId:userId}):null,
+    authorizeWorkspace:async({principal,workspaceId:wid})=>{
+     if(principal.subjectId!==userId||wid!==workspaceId)return false;
+     const rows=await db.prepare('SELECT id FROM core_workspaces WHERE user_id=? AND id=?').bind(userId,wid).all();
+     return rows?.success===true&&rows.results?.length===1&&rows.results[0].id===wid;
+    },
+    observations:{'forge.readDraftAdmission':async({principal,workspaceId:wid,taskId:tid})=>{
+     if(principal.subjectId!==userId||wid!==workspaceId||tid!==taskId)return null;
+     const first=await snapshot();
+     if(!first)return null;
+     const maxBytes=180000;
+     const bytes=await readArtifactBytes(Object.freeze({userId,workspaceId,artifactId:first.artifact.artifact_id,version:first.artifact.version,digest:patchDigest,maxBytes}));
+     if(!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>maxBytes||hash(new Uint8Array(bytes))!==patchDigest)return null;
+     return JSON.stringify(await snapshot())===JSON.stringify(first)?first.row.expires_at:null;
+    }}
+   }});
+   const observed=await dispatcher.observeWorkspace({workspaceId,taskId,action:'forge.readDraftAdmission'});
+   return observed.status==='observed'&&Number.isSafeInteger(observed.value)&&same(input,binding)&&now()<observed.value;
+
   }catch{return false;}
  };
 }
