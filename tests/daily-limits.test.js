@@ -430,7 +430,7 @@ test("production chat refuses inference when mandatory CHAT_LIMITER binding is a
   t.after(() => app.close());
   const response = await fetch(app.url + "/api/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Origin: app.url, "CF-Connecting-IP": "203.0.113.9" },
+    headers: { "Content-Type": "application/json", "X-BOR-Attachments": "1", Origin: app.url, "CF-Connecting-IP": "203.0.113.9" },
     body: JSON.stringify({ message: "Synthetic fail-closed test" })
   });
   assert.equal(response.status, 503);
