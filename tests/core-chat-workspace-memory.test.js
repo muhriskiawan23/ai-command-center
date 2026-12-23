@@ -405,6 +405,7 @@ test('HTTP Chat hands approved workspace Memory to the durable Dispatcher and sa
  for(const path of ['staging/core-chat-attempt-claims.sql','evaluation/core-dispatcher-registry-candidate.sql'])
   f.DB.sqlite.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
  f.DB.sqlite.prepare('INSERT INTO core_dispatch_budget_accounts(user_id,workspace_id,limit_micro_usd) VALUES(?,?,50000)').run(owner,'chat:'+a);
+ delete f.env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED; // Compact configuration rejects direct controlled flag overrides.
  Object.assign(f.env,{
   BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:4,enabled:['BOR_CORE_DISPATCH_CHAT_ENABLED','BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED']}),
   BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'dispatcher-chat-v1',

@@ -61,7 +61,8 @@ export async function readChatWorkspaceMemoryContext({db,userId,conversationId,r
 // authorization to dispatch. Place in the same atomic chat write batch.
 export function prepareWorkspaceMemoryWriteFence(db,userId,conversationId,snapshot){
  if(!validId(conversationId)||!Array.isArray(snapshot)||snapshot.length<1||snapshot.length>limit||
-  snapshot.some(x=>!itemId(x?.id)||typeof x.content!=='string'||!Number.isSafeInteger(x.created_at)))throw Error('invalid_workspace_memory_fence');
+  snapshot.some(x=>!itemId(x?.id)||typeof x.content!=='string'||!Number.isSafeInteger(x.created_at))||
+  new Set(snapshot.map(x=>x.id)).size!==snapshot.length)throw Error('invalid_workspace_memory_fence');
  const wid=workspace(conversationId),encoded=JSON.stringify(snapshot);
  return db.prepare(`SELECT json(CASE WHEN EXISTS(${owned}) AND ${accountEnabled}
  AND EXISTS(SELECT 1 FROM core_chat_workspace_memory_settings WHERE user_id=? AND workspace_id=? AND conversation_id=? AND enabled=1)
