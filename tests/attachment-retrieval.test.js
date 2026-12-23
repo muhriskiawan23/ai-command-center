@@ -36,3 +36,34 @@ test("attachment retrieval safely ignores malformed sources and caps source coun
 test("attachment retrieval rejects unsafe context limits", () => {
   assert.throws(() => buildAttachmentRetrievalContext([], "", { maxChars: 100001 }), /invalid_attachment_retrieval_limits/);
 });
+
+test("partial final chunk reports incomplete coverage even without fully omitted chunks", () => {
+  const result = buildAttachmentRetrievalContext([{ name: "single", content: "x".repeat(300) }], "", { maxChars: 100, chunkChars: 400 });
+  assert.match(result, /Coverage notice: 200 extracted character\(s\)/);
+});
+
+test("tight context budgets distribute evidence across sources", () => {
+  const result = buildAttachmentRetrievalContext([
+    { name: "first", content: "A".repeat(400) },
+    { name: "second", content: "B".repeat(400) }
+  ], "", { maxChars: 100, chunkChars: 256 });
+  assert.match(result, /A{50}/);
+  assert.match(result, /B{50}/);
+  assert.doesNotMatch(result, /A{51}|B{51}/);
+  assert.equal((result.match(/Coverage notice:/g) || []).length, 2);
+});
+
+test("Unicode query terms prioritize relevant non-ASCII excerpts", () => {
+  const result = buildAttachmentRetrievalContext([{
+    name: "multi-language", content: "a".repeat(512) + "важный результат " + "b".repeat(300)
+  }], "результат", { maxChars: 512, chunkChars: 256 });
+  assert.match(result, /важный результат/);
+  assert.doesNotMatch(result, /a{257}/);
+});
+
+test("retrieval reports valid sources excluded by the source cap", () => {
+  const result = buildAttachmentRetrievalContext(Array.from({ length: 21 }, (_, i) => ({
+    name: "file-" + i, content: "text"
+  })), "");
+  assert.match(result, /1 additional source file\(s\) excluded/);
+});
