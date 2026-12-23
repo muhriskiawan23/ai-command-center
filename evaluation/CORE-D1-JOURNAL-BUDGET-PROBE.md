@@ -31,7 +31,8 @@ This probe creates a fresh temporary D1 binding through Wrangler \`getPlatformPr
 
 ## Recorded execution
 
-- GitHub Actions run: `51377807731` — **28 passed, 0 failed, 0 skipped**.
+- Initial push validation: `51377807731` — **28 passed**.
+- Latest PR validation: `51378744866` — **30 passed, 0 failed, 0 skipped**.
 - Node `v22.23.5`, Wrangler `4.165.0`, disposable local Workerd/D1 database.
 - No Cloudflare account token, account ID, provider secret, remote database, or external provider call was configured.
 
