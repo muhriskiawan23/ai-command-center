@@ -130,7 +130,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4 deploy --config wrangler.ai-diagnostic.generated.jsonc --message "diagnostic:github-sha:$PINNED_RELEASE_SHA"
+          npx --yes wrangler@4.172.1 deploy --config wrangler.ai-diagnostic.generated.jsonc --message "diagnostic:github-sha:$PINNED_RELEASE_SHA"
       - name: Verify production health and one real synthetic chat
         shell: bash
         run: |
