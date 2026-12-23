@@ -2279,7 +2279,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // standard chat quota. Attachments keep their separate admission and any
       // additional multi-agent cost remains covered by the existing reservation.
       const isolatedReasoning = freeIsolation && independentReasoning && useMultiAgent && !attachmentFeature;
-      const extras = (imageVisions.length ? 2 : 0) + linkCharge + researchCharge;
+      const extras = imageVisions.length * 2 + linkCharge + researchCharge;
       let usage = await enforceDailyLimits(env, request, user, (isolatedReasoning || (useMultiAgent && !independentReasoning) ? MULTI_AGENT_UNITS : 1) + extras, guest, isolatedReasoning ? "reasoning" : attachmentFeature, researchCharge);
       let multiAgentFallback = false;
       if (isolatedReasoning && !usage.ok && usage.reasoningLimit === true) {
