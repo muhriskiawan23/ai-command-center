@@ -2204,7 +2204,7 @@ async function uploadAnyFile(files){
       }catch(error){if(previewUrl)URL.revokeObjectURL(previewUrl);throw error;}
     }
     toast(selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
-  }catch(error){if(request===attachmentSequence){attachmentPending={name:"Lampiran",stage:String(error?.message||"File tidak dapat diproses.").slice(0,160),error:true};toast(error.message||"Lampiran gagal diproses.");}}
+  }catch(error){if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}}
   finally{if(request===attachmentSequence){renderAttachmentPreview();lockComposer();}}
 }
 function clearSelectedAttachment(preserveUrls=[]){
@@ -2273,10 +2273,10 @@ async function submit(options={}){
   let createdNew=false;
   if(!activeId){activeId=id();createdNew=true;conversations.push({id:activeId,serverId:null,title:text.replace(/\s+/g," ").slice(0,72),messages:[],updated:Date.now(),loaded:true})}
   const chat=conversations.find(c=>c.id===activeId);$("exportConversation").hidden=false;$("printConversation").hidden=false;const startId=chat.id;
-  const history=buildHistory(chat);const sentPreviewUrls=options.previewUrls||selectedAttachments.map(file=>file.previewUrl).filter(Boolean);
-  sentPreviewUrls.forEach(keepSentThumbnail);
+  const history=buildHistory(chat);const sentPreviewUrls=options.previewUrls||selectedAttachments.map(file=>file.previewUrl||null);
+  sentPreviewUrls.filter(Boolean).forEach(keepSentThumbnail);
   const userEntry={role:"user",content:savedText,previewUrls:sentPreviewUrls};chat.messages.push(userEntry);chat.updated=Date.now();
-  welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrls:sentPreviewUrls});promptEl.value="";resizePrompt();clearSelectedAttachment(sentPreviewUrls);showTyping();renderHistory();
+  welcomeEl.hidden=true;messagesEl.hidden=false;appendMessage("user",savedText,true,{previewUrls:sentPreviewUrls});promptEl.value="";resizePrompt();clearSelectedAttachment(sentPreviewUrls.filter(Boolean));showTyping();renderHistory();
   if(createdNew)replaceRoute({name:"chat",id:chat.id});
   const requestOwner=state===AppState.AUTH?currentUser?.id:null;
   const stillActive=()=>activeId===startId;const start=Date.now();let clientDraftChunks=0,clientFirstDraftMs=null;
