@@ -9,7 +9,7 @@ function fixture(overrides={}) {
   loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]}),
   authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:false}),
   verifyApproval:async()=>({verified:true,approvalRef:"approval1"}),
-  reserveBudget:async()=>({reserved:true,reservationRef:"reserve1"}),
+  reserveBudget:async()=>({reserved:true,reservationRef:"reserve1",reservedMicroUsd:100}),
   persistDispatchIntent:async()=>({persisted:true,intentRef:"intent1"}),
   claimDispatch:async()=>({claimed:true,claimRef:"claim1"}),
   dispatchOnce:async()=>{calls.push("dispatch");return {accepted:true,executionRef:"exec1"};},
@@ -105,4 +105,13 @@ test("terminal and stopping task snapshots are rejected before admission",async(
  assert.equal(terminal.calls.includes("authorizeStep"),false);
  const stopping=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:true,status:"running",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]})});
  assert.equal((await stopping.dispatcher.dispatch(request)).reason,"task_stopped");
+});
+
+test("actual provider cost above the immutable reservation is quarantined",async()=>{
+ const f=fixture({observeOutcome:async()=>({authoritative:true,receiptRef:"provider-receipt1",actualCostMicroUsd:101})});
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"reconciliation_required");
+ assert.equal(f.calls.includes("markUncertain"),true);
+ assert.equal(f.calls.includes("settleBudget"),false);
+ assert.equal(f.calls.includes("finishTask"),false);
 });
