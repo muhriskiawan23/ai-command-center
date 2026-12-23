@@ -32,12 +32,12 @@ async function fresh(t){
   "CREATE TABLE users(id TEXT PRIMARY KEY)",
   "CREATE TABLE sessions(user_id TEXT,token_hash TEXT PRIMARY KEY,expires_at INTEGER)",
   "CREATE TABLE core_workspaces(user_id TEXT,id TEXT,PRIMARY KEY(user_id,id))",
-  "CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,PRIMARY KEY(user_id,workspace_id,id))",
+  "CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,request_id TEXT,created_at INTEGER,PRIMARY KEY(user_id,workspace_id,id))",
   "CREATE TABLE core_task_journals(user_id TEXT,workspace_id TEXT,task_id TEXT,plan_json TEXT,revision INTEGER,PRIMARY KEY(user_id,workspace_id,task_id))",
   "CREATE TABLE core_task_events(user_id TEXT,workspace_id TEXT,task_id TEXT,revision INTEGER,event_id TEXT,event_json TEXT,PRIMARY KEY(user_id,workspace_id,task_id,revision),UNIQUE(user_id,workspace_id,task_id,event_id))",
   "INSERT INTO users VALUES('u1')",
   "INSERT INTO core_workspaces VALUES('u1','w1')",
-  "INSERT INTO core_tasks VALUES('u1','w1','t1')",
+  "INSERT INTO core_tasks(user_id,workspace_id,id) VALUES('u1','w1','t1')",
   "INSERT INTO core_task_journals VALUES('u1','w1','t1','[]',0)"
  ];
  const results=await db.batch([...init,...statements].map(x=>db.prepare(x)));
@@ -168,4 +168,29 @@ test("native D1 settlement and reservation failure injection rolls back counters
  await assert.rejects(f.budget.settleBudget({...a,reservation,claim,executionRef:"execution:2"}));
  assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_settlements").first()).n,0);
  assert.deepEqual(await f.db.prepare("SELECT held_micro_usd AS held,spent_micro_usd AS spent FROM core_dispatch_budget_accounts").first(),{held:100,spent:0});
+});
+
+test("native local D1 Chat composition settles and pins provider evidence",async t=>{
+ const {dispatchCoreChat}=await import("../../src/core/dispatcher-chat.js");
+ const f=await fresh(t);
+ const env={DB:f.db,BOR_CORE_DISPATCH_CHAT_ENABLED:"true",BOR_CORE_DURABLE_CHAT_ADMISSION:"true",BOR_FEEDBACK_REPORT_OWNER_ID:"u1",
+  BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID:"w1",BOR_CORE_DISPATCH_CHAT_HMAC_KEY:"ab".repeat(32),BOR_CORE_DISPATCH_CHAT_MODEL:"model-1",
+  BOR_CORE_DISPATCH_CHAT_API_KEY:"test-key",BOR_CORE_DISPATCH_CHAT_PROJECT:"proj_test",
+  BOR_CORE_DISPATCH_CHAT_INPUT_MICRO_USD_PER_MILLION:"10000",BOR_CORE_DISPATCH_CHAT_OUTPUT_MICRO_USD_PER_MILLION:"20000"};
+ let metadata,starts=0,reads=0;
+ const args={env,request:new Request("https://example.test/api/chat",{method:"POST",headers:{Origin:"https://example.test"}}),user:{id:"u1"},
+  requestId:"a1111111-1111-4111-8111-111111111111",message:"Hello",history:[],language:"en",
+  resolveSession:async()=>({id:"u1"}),resolveSessionHash:async()=>sessionHash,
+  fetchImpl:async(url,init)=>{
+   if(url.endsWith("/input_tokens"))return Response.json({object:"response.input_tokens",input_tokens:10});
+   if(init.method==="POST"){starts++;metadata=JSON.parse(init.body).metadata;}else reads++;
+   return Response.json({object:"response",id:"resp_test",model:"model-1",service_tier:"default",status:"completed",metadata,tools:[],
+    output:[{type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:"Hello from native D1"}]}],
+    usage:{input_tokens:10,output_tokens:5,total_tokens:15}});
+  }};
+ const result=await dispatchCoreChat(args);assert.equal(result.response,"Hello from native D1");
+ assert.equal(starts,1);assert.ok(reads>=2);assert.equal(await f.count(),1);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_chat_executions").first()).n,1);
+ assert.deepEqual(await f.db.prepare("SELECT held_micro_usd AS held,spent_micro_usd AS spent FROM core_dispatch_budget_accounts").first(),{held:0,spent:1});
+ await assert.rejects(dispatchCoreChat(args));assert.equal(starts,1);
 });

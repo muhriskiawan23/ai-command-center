@@ -1,3 +1,4 @@
+import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
 import { resolveCompactReleaseEnv } from './core/compact-release-config.js';
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
 import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
@@ -2460,6 +2461,28 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const ordinaryText = agentId === "coordinator" && !useMultiAgent && !githubToolRequest &&
         !imageVisions.length && !hasAttachments &&
         !researchMode && !found.urls.length;
+      // P0 owner-only candidate; never falls back after entering Dispatcher.
+      // Other capabilities and commercial routes keep their existing behavior.
+      if (coreChatPilotEnabled(rawTextEnv,user) && ordinaryText && !commercialMeter &&
+          !capabilityOverview && !detectResearchMode(message) && !multiAgentFallback &&
+          !body.replaceLastTurn && rememberText===null && !memoryContext && !workspaceMemorySnapshot &&
+          !custom.value?.length) {
+        try {
+          throwIfCancelled(request.signal);
+          const dispatched=await dispatchCoreChat({env:rawTextEnv,request,user,requestId:body.requestId,
+            message,history,conversationId:body.conversationId||null,language,
+            resolveSession:r=>getSession(r,env),resolveSessionHash:(r,id)=>activeChatSessionHash(r,env,id)});
+          const response=protectSavedResponse(dispatched.response,env,language,message);
+          if (await activeChatSessionHash(request,env,user.id)!==dispatched.sessionHash) throw Error("chat_session_changed");
+          const saved=await persistConversation(env,user,body.conversationId||null,message,response,[],body.requestId,[],dispatched.sessionHash);
+          if (await activeChatSessionHash(request,env,user.id)!==dispatched.sessionHash) return authRequiredResponse();
+          return json({agent:AGENTS[agentId].name,model:dispatched.model,workflow:"core-dispatcher",
+            response,links:[],conversationId:saved.conversationId,responseId:saved.responseId,saved:true});
+        } catch {
+          return json({error:language==="id"?"Status Dispatcher belum dapat dipastikan. Jangan kirim ulang otomatis.":"Dispatcher status is unconfirmed. Do not retry automatically.",
+            code:"ai_provider_reconciliation_required",retryable:false,stage:"ai_generation"},503);
+        }
+      }
       const textBucket = ordinaryText ? (user ? "user" : "guest") : "other";
       const pooledEnv = commercialMeter
         ? withTextInferenceBudget({...rawTextEnv, BOR_TEXT_LUNA_PRIMARY:"false", BOR_TEXT_BACKUP_ENABLED:"false"}, "user", usage.identitySubject, async () => {

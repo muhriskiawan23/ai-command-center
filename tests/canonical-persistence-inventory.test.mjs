@@ -154,10 +154,10 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.deepEqual(r.migrationSourceSummary,{
     'root-migrations-source-only':19,
     'separate-commercial-candidate':1,
-    'isolated-candidate':94
+    'isolated-candidate':95
   });
   // Registry schema is an isolated candidate, not an approved root migration.
-  for(const name of ['core_dispatch_operations','core_dispatch_claims','core_dispatch_budget_accounts','core_dispatch_budget_holds','core_dispatch_settlements','core_dispatch_reconciliation']){
+  for(const name of ['core_dispatch_operations','core_dispatch_claims','core_dispatch_budget_accounts','core_dispatch_budget_holds','core_dispatch_settlements','core_dispatch_reconciliation','core_dispatch_chat_executions']){
     const table=r.schema.find(x=>x.table===name);
     assert.equal(table?.migrationFamily,'isolated-candidate',name);
   }

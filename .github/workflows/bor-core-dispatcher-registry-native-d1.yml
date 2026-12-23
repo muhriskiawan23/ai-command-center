@@ -7,6 +7,7 @@ on:
       - 'evaluation/core-dispatcher-registry-candidate.sql'
       - 'tests/fixtures/probe-core-dispatcher-d1-registry.mjs'
       - 'tests/core-dispatcher-d1-budget.test.js'
+      - 'tests/core-dispatcher-chat.test.js'
       - '.github/workflows/bor-core-dispatcher-registry-native-d1.yml'
 permissions:
   contents: read
@@ -33,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          node --test tests/core-dispatcher.test.js tests/core-dispatcher-d1-read.test.js tests/core-dispatcher-d1-registry.test.js tests/core-dispatcher-d1-budget.test.js
+          node --test tests/core-dispatcher.test.js tests/core-dispatcher-d1-read.test.js tests/core-dispatcher-d1-registry.test.js tests/core-dispatcher-d1-budget.test.js tests/core-dispatcher-chat.test.js
       - name: Install pinned local Wrangler
         run: npm install --prefix "$RUNNER_TEMP/bor-registry-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
       - name: Exercise actual registry adapter with disposable D1

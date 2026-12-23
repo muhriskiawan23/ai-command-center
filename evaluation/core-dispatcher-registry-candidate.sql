@@ -205,3 +205,18 @@ WHEN NEW.user_id<>OLD.user_id OR NEW.workspace_id<>OLD.workspace_id OR NEW.task_
  OR NEW.reason<>OLD.reason OR NEW.created_at<>OLD.created_at OR NEW.possibly_settled<OLD.possibly_settled
  OR (OLD.state='resolved' AND (NEW.state<>OLD.state OR NEW.resolved_ref IS NOT OLD.resolved_ref))
 BEGIN SELECT RAISE(ABORT,'immutable reconciliation evidence'); END;
+-- Durable provider acceptance pin, only after the one-shot claim. Metadata
+-- only: no provider secret, prompt or answer. Retention remains review-gated.
+CREATE TABLE core_dispatch_chat_executions (
+ user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, task_id TEXT NOT NULL, operation_key TEXT NOT NULL,
+ claim_ref TEXT NOT NULL UNIQUE, execution_ref TEXT NOT NULL UNIQUE,
+ response_id TEXT NOT NULL UNIQUE CHECK(length(response_id) BETWEEN 6 AND 255),
+ correlation TEXT NOT NULL CHECK(length(correlation)=64),
+ request_digest TEXT NOT NULL CHECK(length(request_digest)=64),
+ PRIMARY KEY(user_id,workspace_id,task_id,operation_key),
+ FOREIGN KEY(user_id,workspace_id,task_id,operation_key) REFERENCES core_dispatch_claims(user_id,workspace_id,task_id,operation_key) ON DELETE RESTRICT
+);
+CREATE TRIGGER core_dispatch_chat_execution_no_update BEFORE UPDATE ON core_dispatch_chat_executions
+BEGIN SELECT RAISE(ABORT,'immutable chat execution'); END;
+CREATE TRIGGER core_dispatch_chat_execution_no_delete BEFORE DELETE ON core_dispatch_chat_executions
+BEGIN SELECT RAISE(ABORT,'chat execution retention pending'); END;
