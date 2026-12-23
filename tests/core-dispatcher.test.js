@@ -221,3 +221,21 @@ test("malformed journal snapshots with duplicate steps or invalid running pins f
  assert.equal((await unpinned.dispatcher.dispatch(request)).reason,"task_revision_conflict");
  assert.equal(unpinned.calls.includes("authorizeStep"),false);
 });
+
+test("verified approval evidence is deeply immutable across trusted ports",async()=>{
+ let nestedFrozen=false,mutationRejected=false;
+ const approvalRef="approval-deep-freeze-1";
+ const f=fixture({
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef,dependsOn:[]}]}),
+  authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:true}),
+  verifyApproval:async()=>({verified:true,approvalRef,evidence:{proposalDigest:"a".repeat(64)}}),
+  reserveBudget:async args=>{
+   nestedFrozen=Object.isFrozen(args.approval.evidence);
+   try{args.approval.evidence.proposalDigest="tampered";}catch{mutationRejected=true;}
+   return {reserved:true,reservationRef:"reserve1",reservedMicroUsd:100};
+  }
+ });
+ assert.equal((await f.dispatcher.dispatch(request)).status,"completed");
+ assert.equal(nestedFrozen,true);
+ assert.equal(mutationRejected,true);
+});
