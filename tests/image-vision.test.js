@@ -76,6 +76,21 @@ test("chat API accepts exactly twenty document attachments in one turn",async()=
  }finally{await app.close()}
 });
 
+test("chat API rejects image generation intents mixed with chat attachments",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Generate an image of a cat.",agent:"coordinator",language:"id",attachments:[
+       {kind:"pdf",document:{name:"brief.pdf",content:"A short brief."}}
+     ]})
+   });
+   assert.equal(response.status,400);
+   assert.match((await response.json()).error,/buat\/edit gambar/i);
+ }finally{await app.close()}
+});
+
 test("large attachment headers are rate-limited before the 16 MiB body allowance",async()=>{
  const app=await startHarness({chatLimit:1});
  try{
