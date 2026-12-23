@@ -226,3 +226,19 @@ test("spreadsheet batch metadata preserves the legacy single-source field", () =
   assert.match(workerJs, /result\.spreadsheet = spreadsheetMetadata\[0\]/);
   assert.match(workerJs, /result\.spreadsheets = spreadsheetMetadata/);
 });
+
+
+test("multi-attachment reader uses bounded concurrency and per-file progress", () => {
+  assert.match(appJs, /Memproses file \"\+\(current\.index\+1\)\+\"\/\"\+prepared\.length/);
+  assert.match(appJs, /Promise\.all\(\[processNext\(\),processNext\(\)\]\)/);
+  assert.match(appJs, /staged\.some\(item=>!item\)/);
+  assert.match(appJs, /if\(firstError\)throw firstError/);
+});
+
+test("scanned PDF OCR reuses one worker and serializes recognition", () => {
+  const pdfOcr = readFileSync(new URL("../public/pdf-ocr.js", import.meta.url), "utf8");
+  assert.match(pdfOcr, /sharedOcrWorkerPromise/);
+  assert.match(pdfOcr, /ocrRecognitionQueue/);
+  assert.match(pdfOcr, /recognizeWithSharedWorker\(canvas,createWorker,onProgress\)/);
+  assert.match(pdfOcr, /pagehide/);
+});

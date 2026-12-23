@@ -2193,22 +2193,50 @@ async function uploadAnyFile(files){
       return {file,name,pdf,image};
     });
   }catch(error){toast(error.message||"Lampiran tidak valid.");return;}
-  const request=++attachmentSequence,staged=[],createdUrls=[];
+  const request=++attachmentSequence,staged=new Array(prepared.length),createdUrls=[];
+  const statuses=new Array(prepared.length).fill("Menunggu");
+  let nextIndex=0,completed=0,firstError=null;
   $("attachmentMenu").open=false;
-  try{
-    for(const item of prepared){
-      if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
-      const {file,name,pdf,image}=item;
+  const updateProgress=()=>{
+    if(request!==attachmentSequence||!attachmentPending)return;
+    const active=statuses.map((status,index)=>status!=="Menunggu"&&status!=="Selesai"?({index,status}):null).filter(Boolean);
+    const current=active[0];
+    attachmentPending.stage=current
+      ?"Memproses file "+(current.index+1)+"/"+prepared.length+" · "+current.status
+      :"Memproses lampiran "+completed+"/"+prepared.length+"…";
+    renderAttachmentPreview();
+  };
+  attachmentPending={stage:"Menyiapkan "+prepared.length+" lampiran…",error:false};
+  renderAttachmentPreview();lockComposer();
+  const processNext=async()=>{
+    while(!firstError&&request===attachmentSequence){
+      const index=nextIndex++;
+      if(index>=prepared.length)return;
+      const {file,name,pdf,image}=prepared[index];
       const previewUrl=image&&URL.createObjectURL?URL.createObjectURL(file):null;
       if(previewUrl)createdUrls.push(previewUrl);
-      attachmentPending={name,stage:image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca halaman PDF…":"Membaca dokumen di perangkat…",error:false};
-      renderAttachmentPreview();lockComposer();
-      const onProgress=message=>{if(request===attachmentSequence&&attachmentPending){attachmentPending.stage=String(message||"Membaca file…").slice(0,100);renderAttachmentPreview();}};
-      const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
-      if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
-      staged.push({...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl});
+      statuses[index]=image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca PDF…":"Membaca dokumen…";
+      updateProgress();
+      const onProgress=message=>{
+        if(request!==attachmentSequence||!attachmentPending)return;
+        statuses[index]=String(message||"Memproses file…").slice(0,72);
+        updateProgress();
+      };
+      try{
+        const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
+        if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+        staged[index]={...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl};
+        statuses[index]="Selesai";completed++;updateProgress();
+      }catch(error){firstError=error;statuses[index]="Gagal";updateProgress();return;}
     }
+  };
+  try{
+    // Two concurrent readers reduce long waits without loading all 20 files
+    // into memory at once on mobile devices.
+    await Promise.all([processNext(),processNext()]);
     if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+    if(firstError)throw firstError;
+    if(staged.some(item=>!item))throw Error("Tidak semua lampiran berhasil diproses. Silakan coba lagi.");
     activeAttachments.push(...staged);
     activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;
     activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;

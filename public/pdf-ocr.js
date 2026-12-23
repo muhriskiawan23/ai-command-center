@@ -2,6 +2,57 @@ const MAX_OCR_PAGES = 10;
 const MAX_RENDER_DIMENSION = 1800;
 const MAX_OCR_TEXT_CHARS = 30000;
 
+let sharedOcrWorkerPromise=null;
+let sharedOcrWorker=null;
+let activeOcrProgress=()=>{};
+let ocrRecognitionQueue=Promise.resolve();
+
+async function getSharedOcrWorker(createWorker){
+  if(sharedOcrWorker)return sharedOcrWorker;
+  if(!sharedOcrWorkerPromise){
+    sharedOcrWorkerPromise=createWorker("eng+ind",1,{
+      logger:message=>activeOcrProgress({status:message.status||"loading-language",progress:message.progress||0,page:0,total:0}),
+      workerPath:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+      corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
+      langPath:"https://tessdata.projectnaptha.com/4.0.0",
+      gzip:true
+    }).then(worker=>{
+      sharedOcrWorker=worker;
+      return worker;
+    }).catch(error=>{
+      sharedOcrWorkerPromise=null;
+      throw error;
+    });
+  }
+  return sharedOcrWorkerPromise;
+}
+
+async function recognizeWithSharedWorker(canvas,createWorker,onProgress){
+  let release;
+  const previous=ocrRecognitionQueue;
+  ocrRecognitionQueue=new Promise(resolve=>{release=resolve;});
+  await previous;
+  try{
+    activeOcrProgress=onProgress;
+    onProgress({status:"loading-language",progress:0,page:0,total:0});
+    const worker=await getSharedOcrWorker(createWorker);
+    return await worker.recognize(canvas);
+  }finally{
+    activeOcrProgress=()=>{};
+    release();
+  }
+}
+
+if(typeof window!=="undefined"&&!window.__borPdfOcrCleanupRegistered){
+  window.__borPdfOcrCleanupRegistered=true;
+  window.addEventListener("pagehide",()=>{
+    const worker=sharedOcrWorker;
+    sharedOcrWorker=null;
+    sharedOcrWorkerPromise=null;
+    if(worker)void worker.terminate();
+  });
+}
+
 export async function ocrScannedPdf(file, {
   pdfjs = globalThis.pdfjsLib,
   tesseract = globalThis.Tesseract,
@@ -22,19 +73,9 @@ export async function ocrScannedPdf(file, {
     throw new Error("PDF scan memiliki " + pdf.numPages + " halaman. OCR lokal dibatasi maksimal " + MAX_OCR_PAGES + " halaman per file.");
   }
 
-  let worker;
   const pages = [];
   let totalChars = 0;
   try {
-    onProgress({ status: "loading-language", progress: 0, page: 0, total: pdf.numPages });
-    worker = await createWorker("eng+ind", 1, {
-      logger: message => onProgress({ status: message.status || "loading-language", progress: message.progress || 0, page: 0, total: pdf.numPages }),
-      workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
-      corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
-      langPath: "https://tessdata.projectnaptha.com/4.0.0",
-      gzip: true
-    });
-
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
       onProgress({ status: "rendering", progress: pageNumber / pdf.numPages, page: pageNumber, total: pdf.numPages });
       const page = await pdf.getPage(pageNumber);
@@ -49,7 +90,7 @@ export async function ocrScannedPdf(file, {
         if (!context) throw new Error("Browser tidak dapat menyiapkan gambar OCR.");
         await page.render({ canvasContext: context, viewport }).promise;
         onProgress({ status: "recognizing", progress: pageNumber / pdf.numPages, page: pageNumber, total: pdf.numPages });
-        const result = await worker.recognize(canvas);
+        const result = await recognizeWithSharedWorker(canvas,createWorker,onProgress);
         const text = String(result?.data?.text || "").trim();
         if (text) {
           const remaining = MAX_OCR_TEXT_CHARS - totalChars;
@@ -70,7 +111,6 @@ export async function ocrScannedPdf(file, {
       if (totalChars >= MAX_OCR_TEXT_CHARS) break;
     }
   } finally {
-    if (worker) await worker.terminate();
     await pdf.destroy?.();
   }
 
