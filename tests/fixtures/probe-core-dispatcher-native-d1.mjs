@@ -58,12 +58,12 @@ class NativeD1Journal{
  }
  async pinReservation({operationKey,identityDigest,binding,bindingDigest}){
   if(sha(canonical(operationIdentity(binding)))!==identityDigest||sha(canonical(binding))!==bindingDigest)throw Error("reservation_binding_digest_mismatch");
-  await this.db.prepare(`UPDATE eval_operations SET binding_digest=?,reservation_ref=?,reserved_micro_usd=?
+  const result=await this.db.prepare(`UPDATE eval_operations SET binding_digest=?,reservation_ref=?,reserved_micro_usd=?
    WHERE operation_key=? AND identity_digest=? AND state='prepared' AND binding_digest IS NULL`)
    .bind(bindingDigest,binding.reservationRef,binding.reservedMicroUsd,operationKey,identityDigest).run();
   const row=await this.inspect(operationKey);
   if(row?.identity_digest===identityDigest&&row.binding_digest===bindingDigest&&row.reservation_ref===binding.reservationRef&&row.reserved_micro_usd===binding.reservedMicroUsd)
-   return {pinned:true,replayed:row.state!=="prepared"};
+   return {pinned:true,replayed:changes(result)===0};
   throw Error("reservation_binding_conflict");
  }
  setSecret(secret,keyVersion="v1"){this.secret=secret;this.keyVersion=keyVersion}
@@ -150,6 +150,11 @@ test("native D1 derives stable operation identity independently of client reques
  assert.notEqual(f.request.operationKey,f.request.requestId);
  assert.equal(f.request.operationKey,retry.operationKey);
  assert.equal(f.request.bindingDigest,retry.bindingDigest);
+ const afterReservation={...f.op,reservationRef:"reservation-created-after-key",reservedMicroUsd:400};
+ const after=trustedRequest("retry-with-new-client-id",afterReservation,f.secret);
+ assert.equal(f.request.operationKey,after.operationKey);
+ assert.notEqual(f.request.bindingDigest,after.bindingDigest);
+ assert.match(f.request.operationKey,/^op_v1_[a-f0-9]{64}$/);
 });
 test("native D1 rejects same operation key with a different immutable binding",async t=>{
  const f=await fresh(t),changed={...f.op,action:"research.export"};
@@ -249,4 +254,26 @@ test("native D1 same-key same-digest operation registration is idempotent under 
  const registrations=await Promise.all(Array.from({length:8},()=>f.journal.register(f.request.operationKey,operationIdentity(f.op),f.request.identityDigest)));
  assert.ok(registrations.every(row=>row.state==="prepared"&&row.identity_digest===f.request.identityDigest));
  assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_operations WHERE operation_key=?").bind(f.request.operationKey).first()).n,1);
+});
+
+test("native D1 pins the full reservation binding after pre-reservation operation registration",async t=>{
+ const f=await fresh(t),changed={...f.op,reservationRef:"reservation-substituted",reservedMicroUsd:251};
+ const changedRequest=trustedRequest("same-operation-new-request-id",changed,f.secret);
+ assert.equal(changedRequest.operationKey,f.request.operationKey);
+ await assert.rejects(f.journal.pinReservation({operationKey:changedRequest.operationKey,
+  identityDigest:changedRequest.identityDigest,binding:changed,bindingDigest:changedRequest.bindingDigest}),/reservation_binding_conflict/);
+ const row=await f.journal.inspect(f.request.operationKey);
+ assert.equal(row.reservation_ref,f.op.reservationRef);
+ assert.equal(row.reserved_micro_usd,f.op.reservedMicroUsd);
+});
+test("native D1 reservation pin acknowledgement replay returns the exact pinned result",async t=>{
+ const f=await fresh(t),same=await f.journal.pinReservation({operationKey:f.request.operationKey,
+  identityDigest:f.request.identityDigest,binding:f.op,bindingDigest:f.request.bindingDigest});
+ assert.deepEqual(same,{pinned:true,replayed:true});
+});
+test("native D1 operation key carries an explicit derivation version",async t=>{
+ const f=await fresh(t),v2=trustedRequest("new-request",f.op,"rotated-server-secret-material-at-least-32bytes","v2");
+ assert.match(f.request.operationKey,/^op_v1_/);
+ assert.match(v2.operationKey,/^op_v2_/);
+ assert.notEqual(v2.operationKey,f.request.operationKey);
 });
