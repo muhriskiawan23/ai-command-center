@@ -154,8 +154,13 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.deepEqual(r.migrationSourceSummary,{
     'root-migrations-source-only':19,
     'separate-commercial-candidate':1,
-    'isolated-candidate':93
+    'isolated-candidate':94
   });
+  // Registry schema is an isolated candidate, not an approved root migration.
+  for(const name of ['core_dispatch_operations','core_dispatch_claims']){
+    const table=r.schema.find(x=>x.table===name);
+    assert.equal(table?.migrationFamily,'isolated-candidate',name);
+  }
   assert.ok(r.bindings.d1.some(x=>x.binding==='DB'));
   assert.equal(r.workerConfigs.length,5);
   assert.ok(r.workerConfigs.some(x=>x.configPath==='wrangler.dana-sandbox.jsonc'&&x.main==='src/dana-sandbox-worker.js'));
