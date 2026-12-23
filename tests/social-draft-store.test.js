@@ -105,11 +105,11 @@ test("Social Agent registry and planning proposal reuse BOR Core contracts witho
   assert.deepEqual(proposal.plan.dependencyLayers.map(layer => layer.length), [1, 1, 1, 1, 1, 1]);
 });
 
-test("explicit consent, durable revisions, integrity, and idempotent retry work within owner scope", async t => {
+test("Social Agent draft store requires explicit owner configuration", async t => {\n  const f = fixture(t);\n  assert.throws(() => createD1SocialDraftStore(f.db), /social_owner_configuration_required/);\n});\n\ntest("explicit consent, durable revisions, integrity, and idempotent retry work within owner scope", async t => {
   const f = fixture(t);
   const request = makeRequest(tokenA);
   const principal = await f.resolver(request);
-  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: principal });
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: principal, ownerUserId: "owner" });
   await assert.rejects(store.confirmConsent(request, { workspaceId: "workspace", consentId: "social", confirmed: false }), /explicit_social_consent_required/);
   const consent = await store.confirmConsent(request, { workspaceId: "workspace", consentId: "social", confirmed: true });
   assert.equal(consent.status, "active");
@@ -156,7 +156,7 @@ test("owner, workspace, and exact session fences reject cross-account access", a
 test("idempotency conflicts and stale revisions are rejected without extra writes", async t => {
   const f = fixture(t);
   const request = makeRequest(tokenA);
-  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request) });
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request), ownerUserId: "owner" });
   await store.confirmConsent(request, { workspaceId: "workspace", consentId: "social", confirmed: true });
   const input = {
     workspaceId: "workspace", consentId: "social", idempotencyKey: "same-key",
@@ -171,7 +171,7 @@ test("idempotency conflicts and stale revisions are rejected without extra write
 test("revocation blocks subsequent draft writes and retention purge deletes expired records", async t => {
   const f = fixture(t);
   const request = makeRequest(tokenA);
-  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request) });
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request), ownerUserId: "owner" });
   await store.confirmConsent(request, { workspaceId: "workspace", consentId: "social", confirmed: true });
   await store.saveDraft(request, {
     workspaceId: "workspace", consentId: "social", idempotencyKey: "write-1",
@@ -196,7 +196,7 @@ test("session guard failure aborts the entire D1 batch before consent is persist
     if (invalidate) sqlite.prepare("DELETE FROM sessions WHERE user_id='owner'").run();
   }});
   const request = makeRequest(tokenA);
-  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request) });
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request), ownerUserId: "owner" });
   invalidate = true;
   await assert.rejects(store.confirmConsent(request, {
     workspaceId: "workspace", consentId: "social", confirmed: true
@@ -210,7 +210,7 @@ test("workspace guard failure aborts the entire D1 batch before consent is persi
     sqlite.prepare("DELETE FROM core_workspaces WHERE id='workspace'").run();
   }});
   const request = makeRequest(tokenA);
-  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request) });
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request), ownerUserId: "owner" });
   await assert.rejects(store.confirmConsent(request, {
     workspaceId: "workspace", consentId: "social", confirmed: true
   }));
@@ -221,7 +221,7 @@ test("workspace guard failure aborts the entire D1 batch before consent is persi
 test("session change invalidates a store instance pinned to the previously admitted session", async t => {
   const f = fixture(t);
   const request = makeRequest(tokenA);
-  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request) });
+  const store = createD1SocialDraftStore(f.db, { expectedPrincipal: await f.resolver(request), ownerUserId: "owner" });
   assert.equal(await store.confirmConsent(makeRequest(tokenB), {
     workspaceId: "workspace", consentId: "social", confirmed: true
   }), null);
