@@ -19,7 +19,7 @@ export async function drill(env,{payload,runId}={}){
   const db=env.RECOVERY_D1, secret=env.CHAT_JOURNAL_INTERNAL_SECRET;
   const stub=env.CHAT_JOURNAL.get(env.CHAT_JOURNAL.idFromName('synthetic-recovery-'+runId));
   const uid='synthetic-owner-'+runId,cid='synthetic-chat-'+runId,rid='synthetic-request-'+runId;
-  const stamp=1780001234, links=JSON.stringify([{url:'https://example.invalid/cite',title:'Synthetic citation'}]);
+  const stamp=1780001234, links=JSON.stringify([{sourceId:1,ok:true,url:'https://example.invalid/cite',host:'example.invalid',title:'Synthetic citation'}]);
   const turn={conversation_id:cid,request_id:rid,user_message_id:'synthetic-u-'+runId,
     assistant_message_id:'synthetic-a-'+runId,user_content:'Synthetic question',
     assistant_content:'Synthetic answer',created_at:stamp,links_json:links};

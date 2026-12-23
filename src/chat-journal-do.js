@@ -2,6 +2,8 @@
 // A successful append commits to storage separate from primary D1. Do not
 // enable or claim zero loss until ALL mutation paths, backfill and replay pass
 // a separately reviewed production disaster drill.
+import { isCanonicalResearchLinksJson } from "./chat-journal-links.js";
+
 const ID = /^[A-Za-z0-9_-]{2,160}$/;
 const isId = value => typeof value === 'string' && ID.test(value);
 const CHAT_EVENTS = new Set([
@@ -76,17 +78,7 @@ function validateEvent(event){
       !Number.isSafeInteger(p.created_at)||p.created_at<1||
       !(p.links_json===null||(typeof p.links_json==='string'&&p.links_json.length<=4096)))
       throw Error('invalid_event');
-    if(p.links_json!==null){
-      let links;
-      try{links=JSON.parse(p.links_json);}catch{throw Error('invalid_event');}
-      if(!Array.isArray(links)||links.length>8||
-        links.some(link=>!link||typeof link!=='object'||Array.isArray(link)||
-          !Object.keys(link).every(key=>['url','title'].includes(key))||
-          typeof link.url!=='string'||link.url.length>2048||
-          !/^https:\/\//i.test(link.url)||
-          typeof link.title!=='string'||link.title.length>180))
-        throw Error('invalid_event');
-    }
+    if(!isCanonicalResearchLinksJson(p.links_json)) throw Error('invalid_event');
   }else if(k==='conversation.updated'){
     if(!shape(p,['conversation_id'],['title','pinned','archived'])||!isId(p.conversation_id)||
       Object.keys(p).length<2||
@@ -139,7 +131,7 @@ function init(storage){
 }
 const first=(sql,query,...args)=>sql.exec(query,...args).toArray()[0]||null;
 const list=(sql,query,...args)=>sql.exec(query,...args).toArray();
-function append(storage,event){
+function append(storage,event,receiptId){
   const sql=storage.sql;
   return storage.transactionSync(()=>{
     let owner=first(sql,'SELECT user_id,deleted FROM journal_owner WHERE singleton=1');
@@ -148,19 +140,28 @@ function append(storage,event){
       sql.exec('INSERT INTO journal_owner(singleton,user_id,deleted) VALUES(1,?,0)',event.user_id);
       owner={user_id:event.user_id,deleted:0};
     }
+    const storedEventId=event.kind==='account.deleted'?receiptId:event.event_id;
+    if(event.kind==='account.deleted'&&first(sql,'SELECT 1 AS found FROM journal_events WHERE event_id=?',event.event_id))
+      throw Error('event_id_conflict');
+    const existing=first(sql,'SELECT seq,kind,payload_json,redacted,conversation_id FROM journal_events WHERE event_id=?',storedEventId);
+    if(owner.deleted){
+      if(event.kind!=='account.deleted'&&first(sql,'SELECT 1 AS found FROM journal_events WHERE event_id=?',receiptId))
+        throw Error('event_id_conflict');
+      if(existing){
+        if(existing.kind!=='account.deleted'||event.kind!=='account.deleted'||
+          existing.redacted||existing.payload_json!==event.payload_json||
+          existing.conversation_id!==event.conversation_id)throw Error('event_id_conflict');
+        return {seq:existing.seq,duplicate:true};
+      }
+      throw Error('deleted_account');
+    }
     if(owner.user_id!==event.user_id)throw Error('owner_mismatch');
-    const existing=first(sql,'SELECT seq,kind,payload_json,redacted,conversation_id FROM journal_events WHERE event_id=?',event.event_id);
     if(existing){
-      // Account erasure is a durable idempotent command: a lost 200 response
-      // must be safely retryable without allowing any pre-erasure content to
-      // return. All earlier events are redacted by the account tombstone.
-      if(owner.deleted&&existing.kind!=='account.deleted')throw Error('deleted_account');
       if(existing.redacted)throw Error('deleted_event');
       if(existing.kind!==event.kind||existing.payload_json!==event.payload_json||
         existing.conversation_id!==event.conversation_id)throw Error('event_id_conflict');
       return {seq:existing.seq,duplicate:true};
     }
-    if(owner.deleted)throw Error('deleted_account');
     if(event.conversation_id){
       const tombstone=first(sql,'SELECT 1 AS found FROM conversation_tombstones WHERE conversation_id=?',event.conversation_id);
       if(tombstone)throw Error('deleted_conversation');
@@ -197,9 +198,9 @@ function append(storage,event){
     }
     sql.exec(
       'INSERT INTO journal_events(event_id,user_id,kind,conversation_id,payload_json) VALUES(?,?,?,?,?)',
-      event.event_id,event.user_id,event.kind,event.conversation_id,event.payload_json
+      storedEventId,event.user_id,event.kind,event.conversation_id,event.payload_json
     );
-    const inserted=first(sql,'SELECT seq FROM journal_events WHERE event_id=?',event.event_id);
+    const inserted=first(sql,'SELECT seq FROM journal_events WHERE event_id=?',storedEventId);
     if(!inserted)throw Error('journal_write_not_verified');
     if(event.kind==='message.saved'){
       sql.exec('INSERT INTO journal_message_ids(message_id,conversation_id,role,seq,ordinal) VALUES(?,?,?,?,0)',
@@ -238,15 +239,14 @@ function append(storage,event){
       // only the ordered redacted rows + final account-deleted receipt for
       // recovery; remove lookup metadata that would otherwise identify old
       // conversations, messages and request IDs after erasure.
-      // Randomized opaque event IDs replace caller-provided event IDs, which
-      // may themselves encode a conversation or message identifier. The
-      // account.deleted event ID stays stable for idempotent ACK retries.
+      // Randomized opaque event IDs replace caller-provided IDs in prior rows.
+      // The final receipt uses a one-way fingerprint computed before this transaction.
       // Every mutation is in this SAME Durable Object SQLite transaction.
-      sql.exec("UPDATE journal_events SET payload_json='{}',redacted=1,conversation_id=NULL,event_id=lower(hex(randomblob(32))) WHERE seq<?",inserted.seq);
+      sql.exec("UPDATE journal_events SET user_id=lower(hex(randomblob(32))),payload_json=CASE WHEN seq<? THEN '{}' ELSE payload_json END,redacted=CASE WHEN seq<? THEN 1 ELSE redacted END,conversation_id=NULL,event_id=CASE WHEN seq<? THEN lower(hex(randomblob(32))) ELSE event_id END WHERE seq<=?",inserted.seq,inserted.seq,inserted.seq,inserted.seq);
       sql.exec('DELETE FROM journal_message_ids');
       sql.exec('DELETE FROM journal_turn_requests');
       sql.exec('DELETE FROM conversation_tombstones');
-      sql.exec('UPDATE journal_owner SET deleted=1 WHERE singleton=1');
+      sql.exec('UPDATE journal_owner SET user_id=lower(hex(randomblob(32))),deleted=1 WHERE singleton=1');
     }
     return {seq:inserted.seq,duplicate:false};
   });
@@ -269,7 +269,8 @@ export class ChatJournalDurableObject {
         let payload;
         try{payload=JSON.parse(raw);}catch{throw Error('invalid_event');}
         const event=validateEvent(payload);
-        const result=append(this.ctx.storage,event);
+        const receiptId='deleted:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(event.user_id+':'+event.event_id))),byte=>byte.toString(16).padStart(2,'0')).join('');
+        const result=append(this.ctx.storage,event,receiptId);
         return respond({ok:true,...result});
       }catch(error){
         const known=['invalid_event','account_not_initialized','owner_mismatch','deleted_account',

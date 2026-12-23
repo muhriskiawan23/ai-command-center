@@ -18,7 +18,8 @@ const TURN=Object.freeze({
   user_content:'SYNTHETIC_PRIVATE_PROMPT_SENTINEL',
   assistant_content:'SYNTHETIC_PRIVATE_ANSWER_SENTINEL',
   created_at:1780001234,links_json:JSON.stringify([{
-    url:'https://example.invalid/private-citation',title:'Synthetic private title'
+    sourceId:1,ok:true,url:'https://example.invalid/private-citation',
+    host:'example.invalid',title:'Synthetic private title'
   }])
 });
 function fixture({failOnSql=''}={}){
@@ -61,7 +62,7 @@ function fixture({failOnSql=''}={}){
   const close=()=>db.close();
   return {db,storage,journal,post,event,seed,close};
 }
-const deleteEvent={event_id:'synthetic-final-account-erasure',kind:'account.deleted',user_id:OWNER,payload:{}};
+const deleteEvent={event_id:OWNER,kind:'account.deleted',user_id:OWNER,payload:{}};
 
 test('account deletion atomically scrubs all prior event identifiers, source bodies, request/message indexes and conversation tombstones',async()=>{
   const h=fixture();try{
@@ -80,17 +81,23 @@ test('account deletion atomically scrubs all prior event identifiers, source bod
       assert.equal(row.conversation_id,null);
       assert.match(row.event_id,/^[0-9a-f]{64}$/);
     }
-    assert.equal(history.at(-1).event_id,deleteEvent.event_id);
+    assert.match(history.at(-1).event_id,/^deleted:[a-f0-9]{64}$/);
+    assert.equal(history.at(-1).event_id.includes(OWNER),false);
     assert.equal(history.at(-1).redacted,0);
     for(const table of ['journal_message_ids','journal_turn_requests','conversation_tombstones']){
       assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0);
     }
     const stored=JSON.stringify({
       rows:h.db.prepare('SELECT * FROM journal_events').all(),
+      owner:h.db.prepare('SELECT * FROM journal_owner').all(),
       msg:h.db.prepare('SELECT * FROM journal_message_ids').all(),
       requests:h.db.prepare('SELECT * FROM journal_turn_requests').all(),
       tombstones:h.db.prepare('SELECT * FROM conversation_tombstones').all()
     });
+    assert.equal(stored.includes(OWNER),false);
+    assert.ok(h.db.prepare('SELECT user_id FROM journal_events').all()
+      .every(row=>/^[a-f0-9]{64}$/.test(row.user_id)));
+    assert.match(h.db.prepare('SELECT user_id FROM journal_owner').get().user_id,/^[a-f0-9]{64}$/);
     for(const secret of [C1,C2,TURN.user_message_id,TURN.assistant_message_id,
       TURN.request_id,TURN.user_content,TURN.assistant_content,
       'SYNTHETIC_PRIVATE_CHAT_TITLE','SYNTHETIC_FEEDBACK',
@@ -104,6 +111,7 @@ test('account deletion atomically scrubs all prior event identifiers, source bod
       method:'POST',headers:{'X-BOR-Journal-Token':SECRET},body:JSON.stringify(deleteEvent)
     }));
     assert.deepEqual(await response.json(),{ok:true,seq:7,duplicate:true});
+    assert.equal((await h.post({...deleteEvent,user_id:'synthetic-other-owner'})).body.code,'deleted_account');
     assert.equal((await h.post(h.event('synthetic-new-event','account.created'))).body.code,'deleted_account');
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM journal_events').get().n,7);
   }finally{h.close();}

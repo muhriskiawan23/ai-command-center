@@ -26,7 +26,7 @@ test('all migrations: snapshot + verified post-checkpoint tail restore original 
     'deletionTombstonesApplied','noDeletedChatOrAccountResurrection',
     'noDuplicateFeedbackOrImageCharge','foreignKeysClean'])
     assert.equal(result[key],true,key);
-  assert.equal(result.migrationsReplayed,18);
+  assert.equal(result.migrationsReplayed,19);
   assert.equal(result.tailEventsApplied,5);
   assert.equal(result.checkpoint,5);
   assert.equal(result.cloudflareCalled,false);

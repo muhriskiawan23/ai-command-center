@@ -16,21 +16,25 @@ const MAX_EVENTS=5000;
 const fail=(message)=>{throw Error(message);};
 const parseRow=(row,userId)=>{
   if(!row||typeof row!=='object'||!Number.isSafeInteger(row.seq)||row.seq<1||
-     typeof row.event_id!=='string'||!USER.test(row.event_id)||
-     row.user_id!==userId||!EVENTS.has(row.kind)||![0,1].includes(row.redacted)||
+     typeof row.event_id!=='string'||!(USER.test(row.event_id)||
+      (row.kind==='account.deleted'&&row.redacted===0&&/^deleted:[a-f0-9]{64}$/.test(row.event_id)))||
+     !EVENTS.has(row.kind)||![0,1].includes(row.redacted)||
      typeof row.payload_json!=='string'||row.payload_json.length>22000||
      !(row.conversation_id===null||(typeof row.conversation_id==='string'&&USER.test(row.conversation_id))))
     fail('journal_snapshot_event_invalid');
   let p;
   try{p=JSON.parse(row.payload_json);}catch{fail('journal_snapshot_payload_invalid');}
   if(!p||typeof p!=='object'||Array.isArray(p))fail('journal_snapshot_payload_invalid');
+  const erasedOwner=typeof row.user_id==='string'&&/^[a-f0-9]{64}$/.test(row.user_id)&&
+    (row.redacted===1||row.kind==='account.deleted');
+  if(row.user_id!==userId&&!erasedOwner)fail('journal_snapshot_event_invalid');
   if(row.redacted===1&&row.payload_json!=='{}')fail('journal_snapshot_redaction_invalid');
   if(row.redacted===0){
     if(CONTENT_EVENTS.has(row.kind)||row.kind==='conversation.deleted'){
       if(p.conversation_id!==row.conversation_id)fail('journal_snapshot_conversation_mismatch');
     }else if(row.conversation_id!==null)fail('journal_snapshot_account_event_with_conversation');
   }
-  return {...row};
+  return {...row,user_id:userId};
 };
 
 // Call with a *private* already-authorized Durable Object stub. Do not expose

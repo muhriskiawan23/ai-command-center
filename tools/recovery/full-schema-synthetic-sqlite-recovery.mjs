@@ -19,7 +19,8 @@ export const REVIEWED_MIGRATIONS=Object.freeze([
   '0011_search_provider_usage.sql','0012_image_jobs.sql',
   '0016_image_chat_history.sql','0017_web_search_v2_usage.sql',
   '0018_web_search_v2_user_usage.sql','0019_account_recovery_codes.sql',
-  '0030_exa_search_provider_usage.sql','0040_image_commercial_jobs.sql'
+  '0030_exa_search_provider_usage.sql','0040_image_commercial_jobs.sql',
+  '0041_chat_journal_message_identity.sql'
 ]);
 
 function ensureReviewedMigrations(){

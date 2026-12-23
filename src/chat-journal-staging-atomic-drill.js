@@ -62,8 +62,8 @@ export async function executeClosedAtomicSyntheticJournalDrill(env,{payload,inst
     assistant_content:'SYNTHETIC_ATOMIC_ANSWER_ONLY',
     created_at:1780001234,
     links_json:JSON.stringify([{
-      url:'https://example.invalid/fake-citation',
-      title:'SYNTHETIC_CITATION_TITLE'
+      sourceId:1,ok:true,url:'https://example.invalid/fake-citation',
+      host:'example.invalid',title:'SYNTHETIC_CITATION_TITLE'
     }])
   });
 
