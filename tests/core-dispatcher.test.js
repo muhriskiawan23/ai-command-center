@@ -6,7 +6,7 @@ function fixture(overrides={}) {
  const ports={
   authenticate:async()=>({kind:"user",subjectId:"u1"}),
   authorizeWorkspace:async()=>true,
-  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]}),
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:[]}]}),
   authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:false}),
   verifyApproval:async()=>({verified:true,approvalRef:"approval1"}),
   reserveBudget:async()=>({reserved:true,reservationRef:"reserve1",reservedMicroUsd:100}),
@@ -65,12 +65,12 @@ test("stale task revision, wrong step and unsatisfied dependency are rejected",a
  assert.equal((await stale.dispatcher.dispatch(request)).reason,"task_revision_conflict");
  const missing=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[]})});
  assert.equal((await missing.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
- const dependency=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:["s0"]}]})});
+ const dependency=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:["s0"]}]})});
  assert.equal((await dependency.dispatcher.dispatch(request)).reason,"dependency_not_satisfied");
 });
 
 test("capability/action namespace mismatch is rejected before admission",async()=>{
- const f=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"chat",action:"research.collect",status:"pending",dependsOn:[]}]})});
+ const f=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"chat",action:"research.collect",status:"pending",approvalRef:null,dependsOn:[]}]})});
  assert.equal((await f.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
  assert.equal(f.calls.includes("authorizeStep"),false);
 });
@@ -100,10 +100,10 @@ test("explicit budget denial remains a clean no-dispatch outcome",async()=>{
 });
 
 test("terminal and stopping task snapshots are rejected before admission",async()=>{
- const terminal=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"reconciliation_required",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]})});
+ const terminal=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"reconciliation_required",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:[]}]})});
  assert.equal((await terminal.dispatcher.dispatch(request)).reason,"task_stopped");
  assert.equal(terminal.calls.includes("authorizeStep"),false);
- const stopping=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:true,status:"running",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]})});
+ const stopping=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:true,status:"running",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef:null,dependsOn:[]}]})});
  assert.equal((await stopping.dispatcher.dispatch(request)).reason,"task_stopped");
 });
 
