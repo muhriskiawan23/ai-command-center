@@ -190,3 +190,20 @@ test("settlement acknowledgement with a mismatched receipt is quarantined as pos
  assert.equal(uncertainty?.settled,true);
  assert.equal(f.calls.includes("finishTask"),false);
 });
+
+test("pre-claim reservation release retains the same admission and approval evidence",async()=>{
+ let released=null;
+ const approvalRef="approval-release-1";
+ const f=fixture({
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef,dependsOn:[]}]}),
+  authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:true}),
+  verifyApproval:async()=>({verified:true,approvalRef}),
+  claimDispatch:async()=>({claimed:false}),
+  releaseReservation:async args=>{released=args;}
+ });
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"dispatch_already_claimed");
+ assert.equal(released?.admission?.admissionRef,"admit1");
+ assert.equal(released?.approval?.approvalRef,approvalRef);
+ assert.equal(released?.reservation?.reservationRef,"reserve1");
+});
