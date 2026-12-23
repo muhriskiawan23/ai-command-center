@@ -73,6 +73,9 @@ test('uploaded photo plus an edit prompt routes to image edit and survives chat 
  await loginAs(context,app,{id:'photo-edit-chat',email:'photo-edit-chat@example.test'});
  app.db.sqlite.prepare('INSERT INTO image_wallets VALUES(?,?,?)').run('photo-edit-chat',100,1);
  await page.goto(app.url);
+ // The signed-in composer is hydrated asynchronously; never upload into the unbound input.
+ await expect(page.locator('#prompt')).toBeVisible();
+ await expect(page.locator('#pdfFile')).toBeEnabled();
  await page.locator('#pdfFile').setInputFiles({name:'source.png',mimeType:'image/png',buffer:png});
  await expect(page.locator('#attachmentPreview')).toHaveAttribute('data-status','ready',{timeout:12000});
  await page.locator('#prompt').fill('Ganti background foto ini jadi biru');

@@ -47,6 +47,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
+      - name: Vendor integrity-verified browser runtime assets
+        run: npm run build:pdfjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e -- tests/e2e/creative-voice.spec.js tests/e2e/image-jobs.spec.js tests/e2e/image-chat-reload.spec.js
   release-bundle:
