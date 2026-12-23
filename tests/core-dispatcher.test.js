@@ -68,3 +68,9 @@ test("stale task revision, wrong step and unsatisfied dependency are rejected",a
  const dependency=fixture({loadTask:async()=>({taskId:"t1",revision:2,steps:[{id:"s1",action:"research.collect",status:"pending",dependsOn:["s0"]}]})});
  assert.equal((await dependency.dispatcher.dispatch(request)).reason,"dependency_not_satisfied");
 });
+
+test("capability/action namespace mismatch is rejected before admission",async()=>{
+ const f=fixture({loadTask:async()=>({taskId:"t1",revision:2,steps:[{id:"s1",capability:"chat",action:"research.collect",status:"pending",dependsOn:[]}]})});
+ assert.equal((await f.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
+ assert.equal(f.calls.includes("authorizeStep"),false);
+});
