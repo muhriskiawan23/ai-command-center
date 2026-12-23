@@ -27,7 +27,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Vendor integrity-verified PDF.js assets
+      - name: Vendor integrity-verified browser runtime assets
         run: npm run build:pdfjs
       - name: Check Worker syntax
         run: npm run check
