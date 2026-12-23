@@ -23,7 +23,7 @@ function fixture(overrides={}) {
  for(const name of Object.keys(ports)){const fn=ports[name];ports[name]=async(...args)=>{calls.push(name);return fn(...args);};}
  return {ports,calls,dispatcher:createCoreDispatcher({ports,now:()=>100})};
 }
-const request={requestId:"req1",workspaceId:"w1",taskId:"t1",stepId:"s1",action:"research.collect",expectedRevision:2};
+const request={requestId:"client-correlation-1",operationKey:"server-operation-1",workspaceId:"w1",taskId:"t1",stepId:"s1",action:"research.collect",expectedRevision:2};
 test("dispatcher executes one admitted step in strict reserve-claim-observe-settle-finish order",async()=>{
  const f=fixture(),result=await f.dispatcher.dispatch(request);
  assert.equal(result.status,"completed");
@@ -238,4 +238,21 @@ test("verified approval evidence is deeply immutable across trusted ports",async
  assert.equal((await f.dispatcher.dispatch(request)).status,"completed");
  assert.equal(nestedFrozen,true);
  assert.equal(mutationRejected,true);
+});
+
+
+test("durable idempotency uses the trusted operation key, never the client correlation ID",async()=>{
+ let received=null;
+ const f=fixture({reserveBudget:async args=>{received=args.operationKey;return {reserved:true,reservationRef:"reserve1",reservedMicroUsd:100};}});
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.status,"completed");
+ assert.equal(received,"server-operation-1");
+ assert.notEqual(received,request.requestId);
+});
+
+test("dispatch rejects a request without a trusted operation key",async()=>{
+ const f=fixture();
+ const {operationKey,...unkeyed}=request;
+ await assert.rejects(()=>f.dispatcher.dispatch(unkeyed),{name:"TypeError",message:"invalid_dispatch_request"});
+ assert.equal(f.calls.length,0);
 });
