@@ -55,6 +55,9 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
       const approvalRequired = admission.requiresApproval === true || step.capability === "forge" || step.approvalRef !== null;
       let approval = null;
       if (approvalRequired) {
+        // Approval must already be observed in the durable task journal. A successful
+        // live check cannot substitute for the journaled approval-observed transition.
+        if (step.approvalRef === null) return blocked("approval_required");
         approval = await ports.verifyApproval({principal,workspaceId:request.workspaceId,task,step,admission,expectedApprovalRef:step.approvalRef});
         if (!approval || approval.verified !== true || !ref(approval.approvalRef) ||
             (step.approvalRef !== null && approval.approvalRef !== step.approvalRef))
