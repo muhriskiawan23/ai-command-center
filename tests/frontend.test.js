@@ -177,7 +177,7 @@ test("file card is moved from composer to the sent user message with no raw bina
   assert.match(appJs, /appendMessage\("user",savedText,true,\{previewUrls:sentPreviewUrls\}\)/);
   assert.match(appJs, /clearSelectedAttachment\(sentPreviewUrls\.filter\(Boolean\)\);showTyping\(\)/);
   assert.match(appJs, /const selectedAttachments=options\.attachmentData\?\.attachments\|\|activeAttachments/);
-  assert.match(appJs, /if\(request!==attachmentSequence\)return/);
+  assert.match(appJs, /if\(request!==attachmentSequence\)throw Error/);
   assert.match(appJs, /URL\.createObjectURL\(file\)/);
   assert.match(appJs, /function keepSentThumbnail/);
   assert.match(appJs, /fileMessage\.attachments\.forEach\(\(file,index\)=>body\.append\(buildSentFileCard\(file,controls\.previewUrls\?\.\[index\]\|\|controls\.previewUrl\)\)\)/);
