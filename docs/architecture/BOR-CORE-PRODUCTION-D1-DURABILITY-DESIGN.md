@@ -113,7 +113,7 @@ The dispatch claim must be unique for the approved step/revision/operation. Acqu
 Required behavior:
 - confirmed claim winner may invoke the adapter once;
 - confirmed loser does not invoke the adapter and may release an unused hold only after durable proof no claim exists;
-- lost claim acknowledgement is uncertain: retain the hold, fence the task, do not invoke the provider, and reconcile;
+- lost dispatch-intent or claim acknowledgement is uncertain: retain the hold, fence the task, do not invoke the provider, and reconcile;
 - after a confirmed claim, timeout/reset/unknown provider response never triggers automatic retry;
 - a task with an unresolved claim cannot be dispatched again.
 
@@ -152,7 +152,7 @@ Provider invoice reconciliation remains a separate blocker. This design does not
 
 ### 3.6 Reconciliation fence and recovery
 
-Any ambiguous reservation, claim, dispatch, provider observation, settlement, or task-finish acknowledgement must create or preserve a durable reconciliation fence.
+Any ambiguous reservation, dispatch-intent persistence, claim, dispatch, provider observation, settlement, or task-finish acknowledgement must create or preserve a durable reconciliation fence. An intent write whose acknowledgement is lost is not proof that no worker can later claim it; do not release its reservation until the durable operation/claim state is reconciled.
 
 The fence must identify:
 - operation and task scope;
