@@ -256,3 +256,18 @@ test("dispatch rejects a request without a trusted operation key",async()=>{
  await assert.rejects(()=>f.dispatcher.dispatch(unkeyed),{name:"TypeError",message:"invalid_dispatch_request"});
  assert.equal(f.calls.length,0);
 });
+
+
+test("lost dispatch-intent acknowledgement is reconciled without releasing the reservation",async()=>{
+ let uncertain=null;
+ const f=fixture({
+  persistDispatchIntent:async()=>{throw Error("intent acknowledgement lost");},
+  markUncertain:async args=>{uncertain=args;}
+ });
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"reconciliation_required");
+ assert.equal(uncertain?.reason,"dispatch_boundary_outcome_ambiguous");
+ assert.equal(f.calls.includes("releaseReservation"),false);
+ assert.equal(f.calls.includes("claimDispatch"),false);
+ assert.equal(f.calls.includes("dispatchOnce"),false);
+});
