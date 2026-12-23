@@ -39,6 +39,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --version
           node --check tests/fixtures/probe-core-dispatcher-native-d1.mjs
+          node --check evaluation/core-dispatcher-d1-offline-harness.js
+      - name: Offline SQLite semantic cross-check
+        run: node --test evaluation/core-dispatcher-d1-offline-harness.test.js
       - name: Install pinned local Wrangler
         run: npm install --prefix "$RUNNER_TEMP/bor-dispatcher-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
       - name: Exercise synthetic intent and claim protocol on native local D1
