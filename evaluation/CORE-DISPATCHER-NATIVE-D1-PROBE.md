@@ -1,0 +1,15 @@
+# Core Dispatcher native local D1 probe
+
+Status: **native local proof candidate; not production integration**.
+
+Run with Node 22 and an already-installed pinned Wrangler 4 module:
+
+```sh
+node tests/fixtures/probe-core-dispatcher-native-d1.mjs /absolute/path/to/node_modules/wrangler/wrangler-dist/cli.js
+```
+
+The probe creates a fresh, non-persistent local Workerd D1 binding using `getPlatformProxy`. It never reads the repository Wrangler config, production database IDs, account credentials, provider secrets, or live services.
+
+It checks server-derived HMAC operation identity, immutable digest conflict, atomic D1 batch rollback, concurrent idempotent intent writes, lost intent acknowledgement fencing, concurrent single-winner claims, lost claim acknowledgement without provider execution/replay, and stale revision rejection.
+
+The probe deliberately uses only synthetic `eval_*` tables created in the disposable local database. It is not a deployable schema, production migration, Core Dispatcher adapter, Worker route, budget ledger, provider settlement, or hosted D1 proof. Local Workerd/D1 results do not establish production D1 configuration, tenant authorization, provider accounting, or release readiness.
