@@ -21,9 +21,9 @@ The canonical capability namespace is exactly: `chat`, `research`, `memory`, `au
 | `persistDispatchIntent` | Persist the exact request/admission/reservation digest before the external side effect. |
 | `claimDispatch` | Atomically compare the journal revision and all authorization/approval/reservation bindings, then win a unique one-shot claim. Concurrent losers must receive a definitive `claimed:false`; a lost acknowledgement is ambiguous. |
 | `dispatchOnce` | Make one bounded provider/runner request only after a confirmed claim. No automatic retry, including on timeout or connection reset. |
-| `observeOutcome` | Independently retrieve authoritative provider/runner status and usage, bound to the durable execution pin. Actual cost above either the immutable hold or admission ceiling is quarantined for reconciliation, never silently settled. |
-| `settleBudget` | Idempotently settle from verified actual usage; operation replay must return the same settlement, not debit twice. |
-| `finishTask` | Atomically append the receipt and terminal transition with revision fencing; receipt and settlement must be cross-bound. |
+| `observeOutcome` | Independently retrieve authoritative provider/runner status and usage, bound to the durable execution pin, and normalize the terminal outcome to `succeeded`, `failed` or `cancelled`. Actual cost above either the immutable hold or admission ceiling is quarantined for reconciliation, never silently settled. |
+| `settleBudget` | Idempotently settle from verified actual usage; operation replay must return the same settlement, not debit twice. The settlement must reference the exact observed receipt. |
+| `finishTask` | Atomically append the same observed receipt and terminal transition with revision fencing; the persisted receipt and settlement reference must match the verified settlement. |
 | `releaseReservation` | Release only after durable proof that no dispatch claim was acquired. Bind the release to the same admission, verified approval evidence, reservation and operation digest. The release itself must be idempotent and auditable. |
 | `markUncertain` | Persist a reconciliation fence for any ambiguous reservation, claim, dispatch, observation, settlement or finish outcome, retaining the same admission and verified approval evidence when present. It must prohibit further dispatch until independently reconciled. |
 
