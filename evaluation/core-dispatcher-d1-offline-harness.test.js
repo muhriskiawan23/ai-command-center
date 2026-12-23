@@ -5,15 +5,22 @@ import {createTrustedOperationRequest,digestOperationBinding,OfflineDispatcherJo
 const binding=()=>({ownerId:"u1",workspaceId:"w1",taskId:"t1",stepId:"s1",action:"research.collect",
  expectedRevision:4,admissionDigest:"a".repeat(64),approvalDigest:null,reservationRef:"reserve1",reservedMicroUsd:250});
 const token="attempt-token-that-is-random-and-private-0001";
+const serverSecret="test-only-secret-material-longer-than-32-bytes";
 function setup() {
  const journal=new OfflineDispatcherJournal();
  journal.seedTask({ownerId:"u1",workspaceId:"w1",taskId:"t1",revision:4});
- const b=binding(),req=createTrustedOperationRequest({requestId:"client-request-1",binding:b});
+ const b=binding(),req=createTrustedOperationRequest({requestId:"client-request-1",binding:b,serverSecret});
  journal.registerOperation({operationKey:req.operationKey,binding:b,bindingDigest:req.bindingDigest});
  return {journal,b,req};
 }
-test("server operation key is distinct from client correlation ID",()=>{
- const {req}=setup(); assert.notEqual(req.operationKey,"client-request-1"); assert.match(req.operationKey,/^op_/);
+test("server-derived operation key is stable across client correlation IDs",()=>{
+ const b=binding();
+ const first=createTrustedOperationRequest({requestId:"client-request-1",binding:b,serverSecret});
+ const retry=createTrustedOperationRequest({requestId:"client-request-retry",binding:b,serverSecret});
+ assert.notEqual(first.operationKey,"client-request-1");
+ assert.equal(first.operationKey,retry.operationKey);
+ assert.notEqual(first.requestId,retry.requestId);
+ assert.match(first.operationKey,/^op_[a-f0-9]{64}$/);
 });
 test("canonical operation digest is independent of object property order",()=>{
  const b=binding(),reordered=Object.fromEntries(Object.entries(b).reverse());
