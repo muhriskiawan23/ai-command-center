@@ -19,16 +19,20 @@ const canonical=value=>{
  throw new TypeError("non_canonical_binding");
 };
 const id=value=>typeof value==="string"&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+const operationIdentity=op=>({ownerId:op.ownerId,workspaceId:op.workspaceId,taskId:op.taskId,stepId:op.stepId,
+ action:op.action,expectedRevision:op.expectedRevision,admissionDigest:op.admissionDigest,approvalDigest:op.approvalDigest});
 const binding=()=>({ownerId:"u-native",workspaceId:"w-native",taskId:"t-native",stepId:"s-native",action:"research.collect",
  expectedRevision:7,admissionDigest:"a".repeat(64),approvalDigest:null,reservationRef:"reservation-native",reservedMicroUsd:250});
-function trustedRequest(requestId,operation,secret){
- if(!id(requestId)||typeof secret!=="string"||secret.length<32)throw new TypeError("trusted_operation_context_invalid");
- const digest=sha(canonical(operation));
- return {requestId,operationKey:"op_"+createHmac("sha256",secret).update(canonical(operation)).digest("hex"),bindingDigest:digest};
+function trustedRequest(requestId,operation,secret,keyVersion="v1"){
+ if(!id(requestId)||typeof secret!=="string"||secret.length<32||!/^v[1-9][0-9]{0,2}$/.test(keyVersion))throw new TypeError("trusted_operation_context_invalid");
+ const identity=operationIdentity(operation),identityDigest=sha(canonical(identity));
+ const bindingDigest=sha(canonical(operation));
+ return {requestId,keyVersion,identityDigest,bindingDigest,
+  operationKey:"op_"+keyVersion+"_"+createHmac("sha256",secret).update(canonical(identity)).digest("hex")};
 }
 const schema=[
  `CREATE TABLE eval_task_heads(owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 512),active_operation_key TEXT,PRIMARY KEY(owner_id,workspace_id,task_id))`,
- `CREATE TABLE eval_operations(operation_key TEXT PRIMARY KEY,binding_digest TEXT NOT NULL CHECK(length(binding_digest)=64),owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,step_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('prepared','intent_persisted','claimed','uncertain')),intent_ref TEXT,attempt_token_digest TEXT,claim_ref TEXT,uncertainty_reason TEXT,UNIQUE(owner_id,workspace_id,task_id,step_id,expected_revision))`,
+ `CREATE TABLE eval_operations(operation_key TEXT PRIMARY KEY,identity_digest TEXT NOT NULL CHECK(length(identity_digest)=64),binding_digest TEXT CHECK(binding_digest IS NULL OR length(binding_digest)=64),reservation_ref TEXT,reserved_micro_usd INTEGER,owner_id TEXT NOT NULL,workspace_id TEXT NOT NULL,task_id TEXT NOT NULL,step_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('prepared','intent_persisted','claimed','uncertain')),intent_ref TEXT,attempt_token_digest TEXT,claim_ref TEXT,uncertainty_reason TEXT,UNIQUE(owner_id,workspace_id,task_id,step_id,expected_revision))`,
  `CREATE TABLE eval_dispatch_intents(operation_key TEXT PRIMARY KEY REFERENCES eval_operations(operation_key),binding_digest TEXT NOT NULL,intent_ref TEXT NOT NULL UNIQUE)`,
  `CREATE TABLE eval_dispatch_claims(operation_key TEXT PRIMARY KEY REFERENCES eval_operations(operation_key),binding_digest TEXT NOT NULL,claim_ref TEXT NOT NULL UNIQUE)`
 ];
@@ -36,24 +40,33 @@ const success=results=>{assert.ok(Array.isArray(results));for(const r of results
 const changes=result=>Number(result?.meta?.changes??0);
 class NativeD1Journal{
  constructor(db){this.db=db}
- async seed(op,revision=op.expectedRevision){
-  await this.db.batch([
-   this.db.prepare("INSERT INTO eval_task_heads(owner_id,workspace_id,task_id,revision) VALUES(?,?,?,?)").bind(op.ownerId,op.workspaceId,op.taskId,revision),
-   this.db.prepare("INSERT INTO eval_operations(operation_key,binding_digest,owner_id,workspace_id,task_id,step_id,expected_revision,state) VALUES(?,?,?,?,?,?,?,'prepared')")
-    .bind(op.operationKey,op.bindingDigest,op.ownerId,op.workspaceId,op.taskId,op.stepId,op.expectedRevision)
-  ]).then(success);
+ async seed(op,identityDigest,revision=op.expectedRevision){
+  await this.db.prepare("INSERT INTO eval_task_heads(owner_id,workspace_id,task_id,revision) VALUES(?,?,?,?)")
+   .bind(op.ownerId,op.workspaceId,op.taskId,revision).run();
+  await this.register(op.operationKey,operationIdentity(op),identityDigest);
  }
  async inspect(key){return this.db.prepare("SELECT * FROM eval_operations WHERE operation_key=?").bind(key).first()}
- async register(key,op,digest){
-  if(key!== "op_"+createHmac("sha256",this.secret).update(canonical(op)).digest("hex"))throw Error("operation_key_not_server_derived");
-  if(digest!==sha(canonical(op)))throw Error("operation_digest_mismatch");
-  await this.db.prepare("INSERT INTO eval_operations(operation_key,binding_digest,owner_id,workspace_id,task_id,step_id,expected_revision,state) VALUES(?,?,?,?,?,?,?,'prepared') ON CONFLICT(operation_key) DO NOTHING")
-   .bind(key,digest,op.ownerId,op.workspaceId,op.taskId,op.stepId,op.expectedRevision).run();
+ async register(key,identity,identityDigest){
+  const expected="op_"+this.keyVersion+"_"+createHmac("sha256",this.secret).update(canonical(identity)).digest("hex");
+  if(key!==expected)throw Error("operation_key_not_server_derived");
+  if(identityDigest!==sha(canonical(identity)))throw Error("operation_identity_digest_mismatch");
+  await this.db.prepare("INSERT INTO eval_operations(operation_key,identity_digest,owner_id,workspace_id,task_id,step_id,expected_revision,state) VALUES(?,?,?,?,?,?,?,'prepared') ON CONFLICT(operation_key) DO NOTHING")
+   .bind(key,identityDigest,identity.ownerId,identity.workspaceId,identity.taskId,identity.stepId,identity.expectedRevision).run();
   const row=await this.inspect(key);
-  if(!row||row.binding_digest!==digest||row.owner_id!==op.ownerId||row.workspace_id!==op.workspaceId||row.task_id!==op.taskId||row.step_id!==op.stepId||row.expected_revision!==op.expectedRevision)throw Error("operation_key_digest_conflict");
+  if(!row||row.identity_digest!==identityDigest||row.owner_id!==identity.ownerId||row.workspace_id!==identity.workspaceId||row.task_id!==identity.taskId||row.step_id!==identity.stepId||row.expected_revision!==identity.expectedRevision)throw Error("operation_key_identity_conflict");
   return row;
  }
- setSecret(secret){this.secret=secret}
+ async pinReservation({operationKey,identityDigest,binding,bindingDigest}){
+  if(sha(canonical(operationIdentity(binding)))!==identityDigest||sha(canonical(binding))!==bindingDigest)throw Error("reservation_binding_digest_mismatch");
+  await this.db.prepare(`UPDATE eval_operations SET binding_digest=?,reservation_ref=?,reserved_micro_usd=?
+   WHERE operation_key=? AND identity_digest=? AND state='prepared' AND binding_digest IS NULL`)
+   .bind(bindingDigest,binding.reservationRef,binding.reservedMicroUsd,operationKey,identityDigest).run();
+  const row=await this.inspect(operationKey);
+  if(row?.identity_digest===identityDigest&&row.binding_digest===bindingDigest&&row.reservation_ref===binding.reservationRef&&row.reserved_micro_usd===binding.reservedMicroUsd)
+   return {pinned:true,replayed:row.state!=="prepared"};
+  throw Error("reservation_binding_conflict");
+ }
+ setSecret(secret,keyVersion="v1"){this.secret=secret;this.keyVersion=keyVersion}
  async persistIntent({operationKey,bindingDigest,intentRef,attemptToken}){
   if(!id(intentRef)||typeof attemptToken!=="string"||attemptToken.length<32)throw Error("invalid_intent_parameters");
   const tokenHash=sha(attemptToken);
@@ -126,7 +139,9 @@ async function fresh(t){
  success(await db.batch(schema.map(sql=>db.prepare(sql))));
  const secret="native-only-server-secret-material-32bytes-minimum";
  const op=binding(),request=trustedRequest("client-correlation-1",op,secret);
- const journal=new NativeD1Journal(db);journal.setSecret(secret);await journal.seed({...op,operationKey:request.operationKey,bindingDigest:request.bindingDigest});
+ const journal=new NativeD1Journal(db);journal.setSecret(secret,request.keyVersion);
+ await journal.seed({...op,operationKey:request.operationKey},request.identityDigest);
+ await journal.pinReservation({operationKey:request.operationKey,identityDigest:request.identityDigest,binding:op,bindingDigest:request.bindingDigest});
  return {db,journal,op,request,secret,token:"native-attempt-token-secret-000000000001"};
 }
 
@@ -138,7 +153,7 @@ test("native D1 derives stable operation identity independently of client reques
 });
 test("native D1 rejects same operation key with a different immutable binding",async t=>{
  const f=await fresh(t),changed={...f.op,action:"research.export"};
- await assert.rejects(f.journal.register(f.request.operationKey,changed,sha(canonical(changed))),/operation_key_not_server_derived|operation_key_digest_conflict/);
+ await assert.rejects(f.journal.register(f.request.operationKey,operationIdentity(changed),sha(canonical(operationIdentity(changed)))),/operation_key_not_server_derived|operation_key_digest_conflict/);
 });
 test("native D1 intent batch is atomic when its second statement fails",async t=>{
  const f=await fresh(t);
@@ -216,7 +231,8 @@ test("native D1 allows only one active step claim per task revision",async t=>{
  const f=await fresh(t);
  const secondOp={...f.op,stepId:"s-native-other"};
  const secondRequest=trustedRequest("second-client-correlation",secondOp,f.secret);
- await f.journal.register(secondRequest.operationKey,secondOp,secondRequest.bindingDigest);
+ await f.journal.register(secondRequest.operationKey,operationIdentity(secondOp),secondRequest.identityDigest);
+ await f.journal.pinReservation({operationKey:secondRequest.operationKey,identityDigest:secondRequest.identityDigest,binding:secondOp,bindingDigest:secondRequest.bindingDigest});
  const firstIntent={operationKey:f.request.operationKey,bindingDigest:f.request.bindingDigest,intentRef:"intent-first",attemptToken:f.token};
  const secondIntent={operationKey:secondRequest.operationKey,bindingDigest:secondRequest.bindingDigest,intentRef:"intent-second",attemptToken:"second-attempt-token-secret-00000000001"};
  await f.journal.persistIntent(firstIntent);
@@ -230,7 +246,7 @@ test("native D1 allows only one active step claim per task revision",async t=>{
 
 test("native D1 same-key same-digest operation registration is idempotent under concurrency",async t=>{
  const f=await fresh(t);
- const registrations=await Promise.all(Array.from({length:8},()=>f.journal.register(f.request.operationKey,f.op,f.request.bindingDigest)));
- assert.ok(registrations.every(row=>row.state==="prepared"&&row.binding_digest===f.request.bindingDigest));
+ const registrations=await Promise.all(Array.from({length:8},()=>f.journal.register(f.request.operationKey,operationIdentity(f.op),f.request.identityDigest)));
+ assert.ok(registrations.every(row=>row.state==="prepared"&&row.identity_digest===f.request.identityDigest));
  assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_operations WHERE operation_key=?").bind(f.request.operationKey).first()).n,1);
 });
