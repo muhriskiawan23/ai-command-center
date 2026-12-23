@@ -57,7 +57,7 @@ test('attachment chooser remains reachable through the compact plus menu',async(
  await enter(page,app);await page.locator('#attachmentMenu > summary').click();
  const pending=page.waitForEvent('filechooser');await page.locator('#attachPdf').click();
  const chooser=await pending;await chooser.setFiles({name:'preview.csv',mimeType:'text/csv',buffer:Buffer.from('Name,Value\nSample,42')});
- await expect(page.locator('#csvName')).toContainText('preview.csv');await expect(page.locator('#csvAttachment')).toBeVisible();
+ await expect(page.locator('#attachmentChips .pdf-attachment').first()).toContainText('preview.csv');await expect(page.locator('#attachmentChips .pdf-attachment')).toBeVisible();
  await expect(page.locator('#attachmentMenu')).not.toHaveAttribute('open','');expect(app.aiCalls).toHaveLength(0);
 });
 
