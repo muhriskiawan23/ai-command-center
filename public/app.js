@@ -2124,11 +2124,17 @@ async function readPdfFile(file,onProgress){
   const {extractPdfLocally}=await import("/pdf-ocr.js");
   return extractPdfLocally(file,{
     pdfjs:window.pdfjsLib,tesseract:window.Tesseract,
-    onProgress:({status,page,total})=>{
-      const message=status==="loading-language"?"Mengunduh model OCR…":
-        status==="recognizing"?"OCR halaman "+page+"/"+total+"…":
-        status==="rendering"?"Memuat halaman "+page+"/"+total+"…":"Membaca PDF…";
-      onProgress(message);
+    onProgress:({status,page,total,progress})=>{
+      const count=Number.isInteger(page)&&Number.isInteger(total)&&total>0?" "+page+"/"+total:"";
+      const percent=Number.isFinite(progress)&&progress>0?" ("+Math.round(progress*100)+"%)":"";
+      const messages={
+        loading:"Memuat struktur PDF…",
+        extracting:"Mengekstrak teks halaman"+count+"…",
+        rendering:"Merender halaman untuk OCR"+count+"…",
+        recognizing:"Mengenali teks OCR"+count+"…",
+        "loading-language":"Menyiapkan model OCR Bahasa Inggris & Indonesia…"
+      };
+      onProgress((messages[status]||"Membaca PDF…")+percent);
     }
   });
 }
