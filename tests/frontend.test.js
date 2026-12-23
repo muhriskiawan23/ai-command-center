@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 const page = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const appJs = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
 const appCss = readFileSync(new URL("../public/app.css", import.meta.url), "utf8");
+const workerJs = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
 const workspaceCss = readFileSync(new URL("../public/workspace.css", import.meta.url), "utf8");
 const html = page + "\n" + appJs + "\n" + appCss;
 
@@ -215,13 +216,13 @@ test("image intents cannot silently consume a multi-attachment chat batch", () =
 });
 
 test("large attachment request admission checks session and rate limit before body read", () => {
-  assert.ok(appJs.indexOf("preflightUser = await getSession(request, env)") < appJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
-  assert.ok(appJs.indexOf("await env.CHAT_LIMITER.limit({ key: clientKey })") < appJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
-  assert.match(appJs, /if \(!env\.CHAT_LIMITER\?\.limit\) return json\(\{ error: "Pembatasan permintaan belum tersedia untuk unggahan besar\." \}, 503\)/);
+  assert.ok(workerJs.indexOf("preflightUser = await getSession(request, env)") < workerJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
+  assert.ok(workerJs.indexOf("await env.CHAT_LIMITER.limit({ key: clientKey })") < workerJs.indexOf("readBodyWithinLimit(request, requestLimit)"));
+  assert.match(workerJs, /if \(!env\.CHAT_LIMITER\?\.limit\) return json\(\{ error: "Pembatasan permintaan belum tersedia untuk unggahan besar\." \}, 503\)/);
 });
 
 test("spreadsheet batch metadata preserves the legacy single-source field", () => {
-  assert.match(appJs, /if \(allSpreadsheets\.length\)/);
-  assert.match(appJs, /result\.spreadsheet = spreadsheetMetadata\[0\]/);
-  assert.match(appJs, /result\.spreadsheets = spreadsheetMetadata/);
+  assert.match(workerJs, /if \(allSpreadsheets\.length\)/);
+  assert.match(workerJs, /result\.spreadsheet = spreadsheetMetadata\[0\]/);
+  assert.match(workerJs, /result\.spreadsheets = spreadsheetMetadata/);
 });
