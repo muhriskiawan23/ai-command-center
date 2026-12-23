@@ -70,6 +70,8 @@ A durable operation record is required for each mutation that can be retried aft
 Logical fields:
 - owner/workspace/task scope;
 - operation key supplied by a trusted server-generated caller;
+
+**Kernel integration constraint:** the current draft dispatcher accepts `request.requestId` and forwards it as `operationKey`. That value is part of the dispatch request and must be treated as caller-controlled unless a trusted Worker route constructs the request internally. It is not acceptable as the durable operation key by itself. Before any D1 adapter or route integration, the trusted route must generate an opaque operation key (or derive a server-authenticated key from a canonical binding), keep any client request ID as correlation metadata only, and bind the operation key to the full immutable binding digest. The adapter must reject a reused key with a different digest. Update the kernel contract/tests before claiming this requirement is implemented.
 - operation type and canonical binding digest;
 - state: `prepared`, `committed`, `rejected`, or `uncertain`;
 - immutable result reference/digest when known;
