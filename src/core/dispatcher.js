@@ -74,14 +74,14 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         reservation = await ports.reserveBudget({principal,workspaceId:request.workspaceId,task,step,admission,approval,operationKey});
       } catch {
         // The hold may have committed even if its acknowledgement was lost.
-        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
+        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
         return blocked("reconciliation_required");
       }
       if (reservation?.reserved === false) return blocked("budget_reservation_denied");
       if (!reservation || reservation.reserved !== true || !ref(reservation.reservationRef) ||
           !Number.isSafeInteger(reservation.reservedMicroUsd) || reservation.reservedMicroUsd < 0 ||
           reservation.reservedMicroUsd > admission.maxCostMicroUsd) {
-        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation:reservation?.reservationRef?reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
+        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation:reservation?.reservationRef?reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
         return blocked("reconciliation_required");
       }
       let claimAttempted = false;
@@ -96,7 +96,7 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         claimAttempted = true;
         const claim = await ports.claimDispatch({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,intent,operationKey});
         if (claim && claim.claimed === false) {
-          await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed",operationKey});
+          await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"dispatch_not_claimed",operationKey});
           return blocked("dispatch_already_claimed",{reservationRef:reservation.reservationRef});
         }
         if (!claim || claim.claimed !== true || !ref(claim.claimRef))
@@ -124,7 +124,7 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         if (claimAttempted || claimed) {
           // A claim call may have committed even when its response was lost. Record
           // reconciliation state; never release or dispatch again on an ambiguous claim.
-          await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"post_claim_outcome_ambiguous",settled,operationKey});
+          await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"post_claim_outcome_ambiguous",settled,operationKey});
           return blocked("reconciliation_required",{reservationRef:reservation.reservationRef});
         }
         await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed",operationKey});
