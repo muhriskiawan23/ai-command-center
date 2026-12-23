@@ -77,12 +77,20 @@ Logical fields:
 - immutable result reference/digest when known;
 - timestamps and reconciliation metadata.
 
-The uniqueness scope must prevent a duplicate operation key from being reused for a different binding. The binding digest must cover, at minimum, principal, workspace, task, step, action, expected revision, admission, approval digest, reservation reference, and relevant policy/version identifiers.
+The uniqueness scope must prevent a duplicate operation key from being reused for a different binding. The protocol has two distinct digests because the operation key is needed before the budget reservation exists:
+
+- **Pre-reservation identity digest:** principal, workspace, task, step, action, expected revision, admission digest, approval digest, and policy/version identifiers. The trusted Worker route derives a versioned opaque operation key from this canonical identity using server-only key material (for example, HMAC-SHA-256).
+- **Full immutable binding digest:** the pre-reservation identity plus reservation reference, reserved amount, provider/model, pricing version and any other immutable budget/dispatch fields. The durable operation record pins this digest after the reservation is created and before dispatch intent is persisted.
+
+Do not derive the operation key from the reservation reference: that creates a circular dependency because `reserveBudget` needs the operation key to create/query the reservation. Instead, the operation key is stable from pre-reservation identity, and the reservation is then immutably pinned to that key.
 
 Rules:
-- same key + same digest returns the existing authoritative result;
-- same key + different digest is a hard conflict;
-- an unknown commit outcome is queried by operation key; never create a second operation to “try again”;
+- same key + same identity digest returns the existing operation and reservation state;
+- same key + different identity digest is a hard conflict;
+- after reservation pinning, the same key cannot be rebound to a different full binding digest, reservation reference, or reserved amount;
+- a lost reservation acknowledgement is resolved by querying the existing reservation using the operation key; never create a second hold;
+- a lost full-binding pin acknowledgement is resolved by reading the pinned digest by operation key; do not proceed to intent unless the exact digest is confirmed;
+- key derivation version is stored/prefixed and remains resolvable for the entire retry/reconciliation retention window. Rotation must not silently derive a new key for an existing operation;
 - operation keys are not authorization tokens;
 - retention must exceed every supported retry and reconciliation window.
 
