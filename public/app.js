@@ -343,6 +343,7 @@ const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,activeAttachments=[],attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
+let workspaceModulesEnabled=false,workspaceModuleMode=null,workspaceModuleSeq=0,workspaceArtifacts=[];
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
 function clearCoreAutomationSchedules(){
   $("coreAutomationSchedulePanel").hidden=true;
@@ -350,10 +351,12 @@ function clearCoreAutomationSchedules(){
 }
 function resetCoreTasks(){
   closeStudioEvidence();
+  closeWorkspaceModules();workspaceModulesEnabled=false;
+  for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"])$(id).disabled=true;
   workspaceMemoryEnabled=false;resetWorkspaceMemory();
   coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;coreAutomationsEnabled=false;clearCoreAutomationSchedules();
   $("coreAutomationSchedulePaused").hidden=true;
-  $("sidebarTasks").disabled=true;$("sidebarTasks").title="Coming soon";$("sidebarTasksState").textContent="Coming soon";
+  $("sidebarTasks").disabled=true;$("sidebarTasks").title="Masuk untuk melihat Tasks";$("sidebarTasksState").textContent="";
   $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";$("coreTasksCoverage").textContent="";$("coreTasksCoverage").hidden=true;
   $("coreTasksRefresh").disabled=false;
   if($("coreTasksDialog").open)$("coreTasksDialog").close();
@@ -372,8 +375,10 @@ async function refreshCoreTasksAvailability(){
     coreAutomationsEnabled=coreTasksEnabled&&config.coreAutomationsEnabled===true;
     $("coreAutomationSchedulePaused").hidden=config.coreAutomationTickEnabled===true;
     $("sidebarTasks").disabled=!coreTasksEnabled;
-    $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan":"Coming soon";
-    $("sidebarTasksState").textContent=coreTasksEnabled?"Riwayat":"Coming soon";
+    $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan":"Riwayat belum aktif";
+    $("sidebarTasksState").textContent=coreTasksEnabled?"Riwayat":"Tidak aktif";
+    workspaceModulesEnabled=config.coreWorkspaceModulesEnabled===true;
+    for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"]){$(id).disabled=!workspaceModulesEnabled;$(id).title=workspaceModulesEnabled?"":"Modul belum aktif";}
   }catch{/* Leave the feature unavailable if configuration is unverified. */}
 }
 const coreTaskLabels=Object.freeze({pending:"Menunggu",running:"Berjalan",succeeded:"Berhasil",failed:"Gagal",reconciliation_required:"Perlu pemeriksaan"});
@@ -588,6 +593,89 @@ async function loadCoreTasks(){
     if(active()){list.replaceChildren();coverage.textContent="";coverage.hidden=true;status.textContent="Riwayat tugas tidak dapat dimuat. Coba lagi.";}
   }finally{if(active())refresh.disabled=false;}
 }
+
+/* Owner-scoped modules. The server returns recorded state, never permission
+   to execute external Forge actions. Clear views on logout/back navigation. */
+function closeWorkspaceModules(){
+  workspaceModuleSeq++;workspaceModuleMode=null;workspaceArtifacts=[];
+  $("workspaceModulesList").replaceChildren();$("workspaceModulesStatus").textContent="";
+  $("projectCreateForm").reset();$("forgeReviewForm").reset();$("forgeArtifact").replaceChildren();
+  $("projectCreateForm").hidden=true;$("forgeReviewForm").hidden=true;
+  $("projectCreate").disabled=false;$("forgeReviewCreate").disabled=false;$("workspaceModulesRefresh").disabled=false;
+  if($("workspaceModulesDialog").open)$("workspaceModulesDialog").close();
+}
+function moduleActive(owner,epoch,seq){return state===AppState.AUTH&&currentUser?.id===owner&&coreTasksEpoch===epoch&&workspaceModuleSeq===seq&&$("workspaceModulesDialog").open;}
+async function loadWorkspaceModules(){
+  if(!workspaceModulesEnabled||!workspaceModuleMode||state!==AppState.AUTH||!currentUser?.id)return;
+  const owner=currentUser.id,epoch=coreTasksEpoch,seq=++workspaceModuleSeq,mode=workspaceModuleMode;
+  const active=()=>moduleActive(owner,epoch,seq),status=$("workspaceModulesStatus"),list=$("workspaceModulesList");
+  list.replaceChildren();$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
+  $("workspaceModulesRefresh").disabled=true;status.textContent="Memuat data…";
+  try{
+    const response=await fetch(API+"/api/core/workspaces",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!active())return;if(response.status===401){expireSession();return;}if(!response.ok)throw Error("read");
+    const data=await response.json();if(!active())return;
+    if(data.version!==1||!Array.isArray(data.projects)||!Array.isArray(data.workspaces)||!Array.isArray(data.reviews)||!Array.isArray(data.artifacts))throw Error("invalid");
+    const entries=mode==="projects"?data.projects:mode==="workspace"?data.workspaces:data.reviews;
+    if(entries.length>100)throw Error("limit");
+    for(const entry of entries){
+      const li=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
+      if(mode==="forge"){
+        if(!Object.hasOwn(coreJournalLabels,entry.status)||typeof entry.taskId!=="string")throw Error("review");
+        heading.textContent="BOR Forge — "+coreJournalLabels[entry.status];detail.textContent=entry.workspaceId+" · "+entry.taskId;
+        li.append(heading,detail);
+        addCoreJournalDetail(li,{id:entry.taskId,workspaceId:entry.workspaceId,status:entry.status,revision:entry.revision,capabilities:[...new Set(entry.steps.map(step=>step.capability))],kind:"journal"},active);
+      }else{
+        if(typeof entry.title!=="string")throw Error("title");
+        heading.textContent=entry.title;li.append(heading);
+        if(mode==="workspace"){detail.textContent=entry.taskCount+" pekerjaan · "+entry.id;li.append(detail);}
+        const cid=entry.conversationId;
+        if(typeof cid==="string"&&/^[A-Za-z0-9-]{8,80}$/.test(cid)){
+          const button=document.createElement("button");button.type="button";button.textContent="Buka chat";
+          button.addEventListener("click",async()=>{if(!active())return;closeWorkspaceModules();const e=coreTasksEpoch;if(await openRemoteChat(cid)&&e===coreTasksEpoch&&currentUser?.id===owner)commitRoute({name:"chat",id:cid});});li.append(button);
+        }
+      }
+      list.append(li);
+    }
+    $("projectCreateForm").hidden=mode!=="projects";
+    if(mode==="forge"){
+      workspaceArtifacts=data.artifacts;
+      $("forgeArtifact").replaceChildren();
+      for(const [i,a] of workspaceArtifacts.entries()){
+        const opt=document.createElement("option");opt.value=String(i);opt.textContent=a.workspaceId+" · "+a.artifactId+" v"+a.version;$("forgeArtifact").append(opt);
+      }
+      $("forgeReviewForm").hidden=data.reviewIntake!==true||workspaceArtifacts.length===0;
+      status.textContent=(entries.length?entries.length+" draft/pekerjaan Forge tercatat. ":"Belum ada pekerjaan Forge. ")+(data.reviewIntake===true?(workspaceArtifacts.length?"Pilih artefak untuk draft review.":"Belum ada artefak kode yang dapat direview."):"Penyimpanan draft review belum aktif.")+" Publikasi GitHub memerlukan otorisasi terpisah.";
+    }else status.textContent=entries.length?"Menampilkan "+entries.length+" "+(mode==="projects"?"proyek.":"workspace."):(mode==="projects"?"Belum ada proyek.":"Belum ada workspace.");
+    if(data.truncated)status.textContent+=" Sebagian data belum ditampilkan.";
+  }catch{if(active()){list.replaceChildren();status.textContent="Data tidak dapat dimuat. Coba lagi.";}}
+  finally{if(active())$("workspaceModulesRefresh").disabled=false;}
+}
+function openWorkspaceModules(mode){
+  if(!workspaceModulesEnabled||state!==AppState.AUTH||!currentUser||$("workspaceModulesDialog").open)return;
+  if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
+  workspaceModuleMode=mode;$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
+  $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
+}
+async function submitWorkspaceModule(event,mode){
+  event.preventDefault();if(workspaceModuleMode!==mode||!workspaceModulesEnabled||state!==AppState.AUTH||!currentUser?.id)return;
+  const owner=currentUser.id,epoch=coreTasksEpoch,seq=workspaceModuleSeq,active=()=>moduleActive(owner,epoch,seq);
+  const button=$(mode==="projects"?"projectCreate":"forgeReviewCreate");if(button.disabled)return;
+  let body,path;
+  if(mode==="projects"){path="/api/core/projects";body={title:$("projectTitle").value.trim(),requestId:crypto.randomUUID()};}
+  else{const chosen=workspaceArtifacts[Number($("forgeArtifact").value)];if(!chosen)return;path="/api/core/forge/review";
+    body={workspaceId:chosen.workspaceId,artifactId:chosen.artifactId,version:chosen.version,baseSha:$("forgeBaseSha").value,patch:$("forgePatch").value,confirmed:$("forgeReviewConfirmed").checked};}
+  button.disabled=true;$("workspaceModulesRefresh").disabled=true;$("workspaceModulesStatus").textContent="Menyimpan…";
+  try{
+    const r=await fetch(API+path,{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+    if(!active())return;if(r.status===401){expireSession();return;}if(!r.ok)throw Error("not saved");
+    const data=await r.json();if(!active())return;if(data.version!==1)throw Error("invalid");
+    $(mode==="projects"?"projectCreateForm":"forgeReviewForm").reset();
+    await loadWorkspaceModules();
+  }catch{if(active())$("workspaceModulesStatus").textContent="Penyimpanan belum terkonfirmasi. Muat ulang sebelum mencoba kembali.";}
+  finally{if(epoch===coreTasksEpoch&&currentUser?.id===owner){button.disabled=false;if(active())$("workspaceModulesRefresh").disabled=false;}}
+}
+
 function openCoreTasks(){
   if(!coreTasksEnabled||state!==AppState.AUTH||!currentUser||$("coreTasksDialog").open)return;
   if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
@@ -1284,7 +1372,7 @@ async function openRemoteChat(cid){
 }
 window.addEventListener("popstate",e=>{
   if($("coreTasksDialog").open)closeCoreTasks();
-  closeStudioEvidence();
+  closeWorkspaceModules();closeStudioEvidence();
   const s=e.state;
   if(memoryOpen&&s?.overlay!=="memory"){
     closeMemoryDom(s?.overlay!=="account");
@@ -2534,6 +2622,14 @@ window.addEventListener("resize",resizePrompt);
 window.visualViewport?.addEventListener("resize",resizePrompt);
 $("newChat").addEventListener("click",newChat);
 $("topbarNewChat").addEventListener("click",newChat);
+$("sidebarProjects").addEventListener("click",()=>openWorkspaceModules("projects"));
+$("sidebarWorkspace").addEventListener("click",()=>openWorkspaceModules("workspace"));
+$("sidebarForge").addEventListener("click",()=>openWorkspaceModules("forge"));
+$("workspaceModulesClose").addEventListener("click",closeWorkspaceModules);
+$("workspaceModulesDialog").addEventListener("cancel",e=>{e.preventDefault();closeWorkspaceModules()});
+$("workspaceModulesRefresh").addEventListener("click",loadWorkspaceModules);
+$("projectCreateForm").addEventListener("submit",e=>submitWorkspaceModule(e,"projects"));
+$("forgeReviewForm").addEventListener("submit",e=>submitWorkspaceModule(e,"forge"));
 $("sidebarTasks").addEventListener("click",openCoreTasks);
 $("coreTasksClose").addEventListener("click",closeCoreTasks);
 $("coreTasksRefresh").addEventListener("click",loadCoreTasks);

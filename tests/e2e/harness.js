@@ -23,6 +23,8 @@ export function createD1() {
   // node:sqlite treats ?NNN as named parameters; pass a name/value map for
   // those statements so repeated indices bind once, with the same semantics.
   const parameters = (sql, values) => {
+    // D1 supports ArrayBuffer BLOB bindings; Node SQLite accepts Uint8Array.
+    values=values.map(value=>value instanceof ArrayBuffer?new Uint8Array(value):value);
     const numbered = [...new Set(sql.match(/\?\d+/g) || [])];
     if (!numbered.length) return values;
     if (numbered.some(name => Number(name.slice(1)) < 1 || Number(name.slice(1)) > values.length)) {

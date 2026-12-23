@@ -1,4 +1,6 @@
 import {test,expect,openSettings,drawerMode,loginAs,seedSession} from './fixtures.js';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
 async function enter(page,app){await page.goto(app.url);await page.locator('#continueGuest').click();await expect(page.locator('#prompt')).toBeVisible();}
 test('workspace uses the original logo, readable light surfaces and a bounded viewport',async({page,app})=>{
@@ -111,7 +113,7 @@ test('plugin search covers connected and upcoming services and resets on close',
 });
 
 
-test('unified starters only prepare prompts and planned modules remain disabled',async({page,app})=>{
+test('unified starters only prepare prompts and signed-out modules remain disabled',async({page,app})=>{
  await enter(page,app);
  const starters=page.locator('.unified-starters .suggestion');
  await expect(starters).toHaveCount(4);
@@ -343,5 +345,50 @@ test.describe('explicitly enabled shared Tasks read view',()=>{
    await expect(page.locator('#userProfile')).toBeAttached();await expect(page.locator('#prompt')).toBeVisible();
    expect(app.aiCalls).toHaveLength(0);
   }finally{release();}
+ });
+});
+
+test.describe('backend-connected workspace navigation',()=>{
+ test.use({harnessOptions:{extraEnv:{BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_JOURNAL_READ_ENABLED:'true',BOR_CORE_JOURNAL_LIST_ENABLED:'true'}}});
+ test('Projects, Workspace, Tasks and Forge open real owner-scoped backend views',async({page,app,context})=>{
+  await loginAs(context,app,{id:'module-owner',email:'modules@example.test'});
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();
+  const open=async id=>{
+   if(drawerMode(page)&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
+   await expect(page.locator('#'+id)).toBeEnabled();await page.locator('#'+id).click();
+  };
+  await open('sidebarProjects');await expect(page.locator('#workspaceModulesDialog')).toBeVisible();
+  await expect(page.locator('#workspaceModulesStatus')).toHaveText('Belum ada proyek.');
+  await page.locator('#projectTitle').fill('Persistent project');await page.locator('#projectCreate').click();
+  await expect(page.locator('#workspaceModulesList')).toContainText('Persistent project');
+  expect(app.db.sqlite.prepare("SELECT count(*) n FROM conversations WHERE user_id='module-owner'").get().n).toBe(1);
+  await page.locator('#workspaceModulesClose').click();
+  await open('sidebarWorkspace');await expect(page.locator('#workspaceModulesList')).toContainText('Persistent project');
+  await page.locator('#workspaceModulesList').getByRole('button',{name:'Buka chat'}).click();
+  await expect(page.locator('#workspaceModulesDialog')).toBeHidden();await expect(page.locator('#prompt')).toBeVisible();
+  await open('sidebarTasks');await expect(page.locator('#coreTasksDialog')).toBeVisible();await page.locator('#coreTasksClose').click();
+  await open('sidebarForge');await expect(page.locator('#workspaceModulesDialog')).toBeVisible();
+  await expect(page.locator('#workspaceModulesStatus')).toContainText('Belum ada pekerjaan Forge.');
+  await expect(page.locator('#forgeReviewForm')).toBeHidden();
+  const db=app.db.sqlite,w=db.prepare("SELECT id FROM core_workspaces WHERE user_id='module-owner'").get().id,at=Math.floor(Date.now()/1000);
+  db.exec(readFileSync(new URL('../../staging/core-forge-reviewed-patches.sql',import.meta.url),'utf8'));
+  const patch='export const value = 1;',digest=createHash('sha256').update(patch).digest('hex');
+  db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run('code-producer','module-owner',w,'producer-request',at);
+  db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run('module-owner',w,'code-producer',JSON.stringify([{id:'plan',capability:'agent',action:'agent.plan',dependsOn:[]}]),2);
+  for(const [i,event] of [{type:'start',runId:'run',admissionRef:'admit'},{type:'finish',runId:'run',receiptRef:'receipt',outcome:'succeeded'}].entries())
+   db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run('module-owner',w,'code-producer',i+1,'event-'+i,JSON.stringify({taskId:'code-producer',expectedRevision:i,stepId:'plan',...event}));
+  db.prepare('INSERT INTO core_artifacts VALUES(?,?,?,?,?,?)').run('code-artifact','module-owner',w,'code-producer','code',at);
+  db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,?,?,?,?)').run('module-owner',w,'code-artifact',1,'code-producer',2,digest);
+  await page.locator('#workspaceModulesRefresh').click();
+  await expect(page.locator('#forgeReviewForm')).toBeVisible();
+  await page.locator('#forgeBaseSha').fill('e'.repeat(40));
+  await page.locator('#forgePatch').fill(patch);await page.locator('#forgeReviewConfirmed').check();
+  await page.locator('#forgeReviewCreate').click();
+  await expect(page.locator('#workspaceModulesList')).toContainText('Menunggu persetujuan');
+  expect(db.prepare('SELECT count(*) n FROM core_forge_reviewed_patches').get().n).toBe(1);
+  expect(db.prepare('SELECT count(*) n FROM core_forge_draft_admissions').get().n).toBe(0);
+  await page.locator('#workspaceModulesClose').click();
+  expect(app.aiCalls).toHaveLength(0);
  });
 });

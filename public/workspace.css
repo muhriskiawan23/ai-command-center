@@ -599,3 +599,5 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 #coreTasksList{list-style:none;padding:0;margin:12px 0}
 #coreTasksList li{display:grid;gap:4px;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 #coreTasksList li span{font-size:.85rem;color:var(--muted)}
+
+#workspaceModulesDialog form:not([hidden]){display:grid;gap:.6rem;margin:1rem 0} #workspaceModulesDialog input:not([type=checkbox]),#workspaceModulesDialog select,#workspaceModulesDialog textarea{width:100%;max-width:100%;padding:.65rem;border:1px solid currentColor;border-radius:.5rem;background:transparent;color:inherit;font:inherit} #workspaceModulesDialog li{overflow-wrap:anywhere}

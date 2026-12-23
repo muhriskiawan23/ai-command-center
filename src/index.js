@@ -1,4 +1,5 @@
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
+import {handleWorkspaceModules} from './core/workspace-modules.js';
 import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
 import { resolveCompactReleaseEnv, scopeDispatcherChatAdmission, DISPATCH_CHAT_OWNER_DURABLE } from './core/compact-release-config.js';
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
@@ -1364,6 +1365,7 @@ async function handleAuthRoute(request, env, url) {
       googleSignInEnabled: Boolean(env.GOOGLE_CLIENT_ID && env.DB),
       ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
+      ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && env.BOR_CORE_JOURNAL_READ_ENABLED === "true" && { coreWorkspaceModulesEnabled: true }),
       ...(env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && { coreChatWorkspaceMemoryEnabled: true }),
       ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && {
         coreAutomationsEnabled: true,
@@ -1957,6 +1959,8 @@ export default {
       getSession,activeSessionHash:activeChatSessionHash,readJsonRequest,
       protectResponse:(response,routeEnv,prompt)=>protectSavedResponse(response,routeEnv,"id",prompt)
     });
+    const workspaceResponse=await handleWorkspaceModules(request,env,{getSession,activeSessionHash:activeChatSessionHash,readJsonRequest,sameOrigin});
+    if(workspaceResponse)return workspaceResponse;
     const automationResponse = maybeHandleAutomationHttp(request, env, { getSession });
     if (automationResponse) return automationResponse;
     if (request.method === "POST" && new URL(request.url).pathname === "/api/chat" &&
