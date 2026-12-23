@@ -34,7 +34,7 @@ test("image attachment is resized locally, sent on submit to vision model, and s
  await guest(page,app);
  await setTextImage(page);
  await expect(page.locator("#attachmentPreview")).toBeVisible();
- await expect(page.locator("#csvAttachment")).toBeVisible();
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
  await expect(page.locator("#attachmentProgress")).toBeHidden();
  await page.locator("#prompt").fill("Apa isi foto ini?");
  await page.locator("#send").click();
@@ -52,32 +52,62 @@ test("image attachment is resized locally, sent on submit to vision model, and s
  expect(userText).not.toContain(vision.image);
 });
 
+test("two photos can be attached together and both reach vision in one chat turn",async({page,app})=>{
+ await guest(page,app);
+ await expect(page.locator("#pdfFile")).toBeEnabled();
+ await page.evaluate(async()=>{
+   const transfer=new DataTransfer();
+   for(const [index,color] of ["red","blue"].entries()){
+     const canvas=document.createElement("canvas");canvas.width=80;canvas.height=80;
+     const ctx=canvas.getContext("2d");ctx.fillStyle="white";ctx.fillRect(0,0,80,80);
+     ctx.fillStyle=color;ctx.fillRect(12,12,56,56);
+     const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",0.85));
+     transfer.items.add(new File([blob],"photo-"+index+".jpg",{type:"image/jpeg"}));
+   }
+   const input=document.getElementById("pdfFile");input.files=transfer.files;
+   input.dispatchEvent(new Event("change",{bubbles:true}));
+ });
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toHaveCount(2);
+ await expect(page.locator("#attachmentProgress")).toBeHidden();
+ await page.locator("#prompt").fill("Bandingkan dua foto ini.");
+ await page.locator("#send").click();
+ await expect(page.locator(".message.user .sent-file-card")).toHaveCount(2);
+ await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
+ const visions=app.aiCalls.filter(call=>call.task==="query");
+ expect(visions).toHaveLength(2);
+ expect(visions.every(call=>call.image.startsWith("data:image/jpeg;base64,"))).toBe(true);
+ const context=app.aiCalls.at(-1).messages.filter(message=>message.role==="user").at(-1).content;
+ expect(context).toContain("IMAGE ATTACHMENT 1");
+ expect(context).toContain("IMAGE ATTACHMENT 2");
+});
+
 test("file-only send persists safe filename card across signed-in account reload without uploading raw CSV",async({page,context,app})=>{
  await loginAs(context,app,account);
  await page.goto(app.url);
  await setCsv(page);
- await expect(page.locator("#csvAttachment")).toBeVisible();
- await expect(page.locator("#csvName")).toContainText("sales.csv");
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
+ await expect(page.locator("#attachmentChips .pdf-attachment").first()).toContainText("sales.csv");
  await expect(page.locator("#prompt")).toBeEmpty();
  await page.locator("#send").click();
  await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
  await expect(page.locator("#attachmentPreview")).toBeHidden();
  await expect(page.locator(".message.user .sent-file-card")).toContainText("sales.csv");
  const stored=app.db.sqlite.prepare("SELECT content FROM messages WHERE role = 'user' LIMIT 1").get().content;
- expect(stored).toContain("[BORAI_FILE:sales.csv]");
+ expect(stored).toContain("[BORAI_FILES:");
+ expect(stored).toContain("sales.csv");
  expect(stored).not.toContain("Coffee,120000");
  await page.reload();
  await expect(page.locator(".message.user .sent-file-card")).toContainText("sales.csv");
- await expect(page.locator(".message.user .message-text")).toContainText("Tolong analisis isi file terlampir.");
+ await expect(page.locator(".message.user .message-text")).toContainText("Tolong analisis seluruh file terlampir.");
  await expect(page.locator("#attachmentPreview")).toBeHidden();
 });
 
 test("removing an image before Send prevents raw image transmission and leaves chat usable",async({page,app})=>{
  await guest(page,app);
  await setTextImage(page,"removed.jpg");
- await expect(page.locator("#csvAttachment")).toBeVisible();
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
  await expect(page.locator("#attachmentProgress")).toBeHidden();
- await page.locator("#clearCsv").click();
+ await page.locator("#attachmentChips .pdf-attachment button").first().click();
  await expect(page.locator("#attachmentPreview")).toBeHidden();
  await page.locator("#prompt").fill("halo");
  await expect(page.locator("#send")).toBeEnabled();
@@ -89,7 +119,7 @@ test("removing an image before Send prevents raw image transmission and leaves c
 test("retry after AI provider error reuses extracted file context even after composer chip has been cleared",async({page,app})=>{
  await guest(page,app);
  await setCsv(page);
- await expect(page.locator("#csvAttachment")).toBeVisible();
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
  app.control.aiFail=true;
  await page.locator("#prompt").fill("Ringkas angka penjualan pada dokumen ini.");
  await page.locator("#send").click();
@@ -112,14 +142,15 @@ test("signed-in photo conversation never stores image pixels in D1 chat messages
  await expect(composer).toBeVisible();
  await expect(composer).toBeEditable();
  await setTextImage(page,"blue.jpg");
- await expect(page.locator("#csvAttachment")).toBeVisible();
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
  await expect(page.locator("#attachmentProgress")).toBeHidden();
  await page.locator("#prompt").fill("Jelaskan gambar ini");
  await page.locator("#send").click();
  await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
  const saved=app.db.sqlite.prepare("SELECT role,content FROM messages ORDER BY id").all();
  expect(saved.map(x=>x.role)).toEqual(["user","assistant"]);
- expect(saved[0].content).toContain("[BORAI_FILE:blue.jpg]");
+ expect(saved[0].content).toContain("[BORAI_FILES:");
+ expect(saved[0].content).toContain("blue.jpg");
  for(const row of saved){
    expect(row.content).not.toContain("data:image/");
    expect(row.content).not.toContain("/9j/");
