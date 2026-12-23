@@ -24,11 +24,13 @@ export function digestOperationBinding(binding) {
       !(binding.approvalDigest === null || /^[a-f0-9]{64}$/.test(binding.approvalDigest))) throw new TypeError("operation_binding_invalid");
   return digest(canonical(binding));
 }
-export function createTrustedOperationRequest({requestId,binding,serverSecret}) {
+export function createTrustedOperationRequest({requestId,binding,serverSecret,keyVersion="v1"}) {
   if (!identifier(requestId)) throw new TypeError("invalid_correlation_id");
-  if (typeof serverSecret !== "string" || serverSecret.length < 32) throw new TypeError("trusted_operation_secret_required");
+  if (typeof serverSecret !== "string" || serverSecret.length < 32 || !/^v[1-9][0-9]{0,2}$/.test(keyVersion)) throw new TypeError("trusted_operation_secret_required");
+  const identity={ownerId:binding.ownerId,workspaceId:binding.workspaceId,taskId:binding.taskId,stepId:binding.stepId,
+    action:binding.action,expectedRevision:binding.expectedRevision,admissionDigest:binding.admissionDigest,approvalDigest:binding.approvalDigest};
   const bindingDigest=digestOperationBinding(binding);
-  const operationKey="op_" + createHmac("sha256",serverSecret).update(canonical(binding)).digest("hex");
+  const operationKey="op_"+keyVersion+"_"+createHmac("sha256",serverSecret).update(canonical(identity)).digest("hex");
   return Object.freeze({requestId,operationKey,bindingDigest});
 }
 const tokenDigest = token => {
