@@ -227,3 +227,10 @@ test("native D1 allows only one active step claim per task revision",async t=>{
  assert.deepEqual(second,{claimed:false,reason:"task_already_claimed"});
  assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_dispatch_claims").first()).n,1);
 });
+
+test("native D1 same-key same-digest operation registration is idempotent under concurrency",async t=>{
+ const f=await fresh(t);
+ const registrations=await Promise.all(Array.from({length:8},()=>f.journal.register(f.request.operationKey,f.op,f.request.bindingDigest)));
+ assert.ok(registrations.every(row=>row.state==="prepared"&&row.binding_digest===f.request.bindingDigest));
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_operations WHERE operation_key=?").bind(f.request.operationKey).first()).n,1);
+});
