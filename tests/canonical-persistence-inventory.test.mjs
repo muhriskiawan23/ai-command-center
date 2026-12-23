@@ -157,7 +157,7 @@ test('runs the full read-only inventory against this repository source tree',()=
     'isolated-candidate':94
   });
   // Registry schema is an isolated candidate, not an approved root migration.
-  for(const name of ['core_dispatch_operations','core_dispatch_claims']){
+  for(const name of ['core_dispatch_operations','core_dispatch_claims','core_dispatch_budget_accounts','core_dispatch_budget_holds','core_dispatch_settlements','core_dispatch_reconciliation']){
     const table=r.schema.find(x=>x.table===name);
     assert.equal(table?.migrationFamily,'isolated-candidate',name);
   }

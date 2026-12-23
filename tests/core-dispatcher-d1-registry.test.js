@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
 import {createCoreDispatcher} from "../src/core/dispatcher.js";
 import {createCoreD1Registry} from "../src/core/dispatcher-d1-registry.js";
-import {createCoreOperationIdentity} from "../src/core/dispatcher-operation-identity.js";
+import {deriveCoreReservationBinding,createCoreOperationIdentity} from "../src/core/dispatcher-operation-identity.js";
 import {createCoreD1ReadPorts} from "../src/core/dispatcher-d1-read.js";
 
 const schema=readFileSync(new URL("../evaluation/core-dispatcher-registry-candidate.sql",import.meta.url),"utf8");
@@ -26,6 +26,7 @@ async function fixture(t){
  INSERT INTO core_task_journals VALUES('u1','w1','t1','[]',0),('u2','w2','t1','[]',0);`);
  sql.prepare("INSERT INTO sessions VALUES('u1',?,unixepoch()+3600)").run(hash);
  sql.exec(schema);
+ sql.exec("INSERT INTO core_dispatch_budget_accounts(user_id,workspace_id,limit_micro_usd) VALUES('u1','w1',1000)");
  let failAfter=null;
  const db={prepare(query){return {bind(...args){return {
    async first(){return sql.prepare(query).get(...args)??null;},
@@ -51,7 +52,12 @@ async function fixture(t){
    try{for(const s of stmts)await s.all();sql.exec("COMMIT");}
    catch(e){sql.exec("ROLLBACK");throw e;}
  }
- async function pin(a){await batch(await registry.prepareReservationPin(a));}
+ async function pin(a){
+   const i=await derive(a),binding=await deriveCoreReservationBinding(i,a.reservation);
+   const insert=db.prepare("INSERT INTO core_dispatch_budget_holds(user_id,workspace_id,task_id,operation_key,binding_digest,reservation_ref,reserved_micro_usd) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING")
+     .bind(i.userId,i.workspaceId,i.taskId,i.operationKey,binding,a.reservation.reservationRef,a.reservation.reservedMicroUsd);
+   await batch([insert,...await registry.prepareReservationPin(a)]);
+ }
  async function ready(a){await registry.registerOperation(a);await pin(a);return registry.persistDispatchIntent(a);}
  const rows=()=>sql.prepare("SELECT * FROM core_dispatch_operations ORDER BY step_id").all();
  const claims=()=>sql.prepare("SELECT * FROM core_dispatch_claims").all();
@@ -144,7 +150,11 @@ test("revoked session, stale revision, expired admission and foreign workspace c
    if(scenario==="session")f.sql.exec("DELETE FROM sessions");
    if(scenario==="revision")f.sql.exec("UPDATE core_task_journals SET revision=1 WHERE user_id='u1'");
    if(scenario==="expiry")f.sql.exec("UPDATE sessions SET expires_at=unixepoch()");
-   if(scenario==="workspace")f.sql.exec("DELETE FROM core_workspaces WHERE user_id='u1'");
+   if(scenario==="workspace"){
+     assert.throws(()=>f.sql.exec("DELETE FROM core_workspaces WHERE user_id='u1'"),/FOREIGN KEY/);
+     // Simulate inconsistent data after an external restore; guard still fails closed.
+     f.sql.exec("PRAGMA foreign_keys=OFF; DELETE FROM core_workspaces WHERE user_id='u1'");
+   }
    await assert.rejects(f.registry.claimDispatch({...a,intent}),/claim_unconfirmed/);
    assert.equal(f.claims().length,0);assert.equal(f.rows()[0].state,"intent");
  }

@@ -7,9 +7,10 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {randomUUID} from "node:crypto";
+import {createCoreD1BudgetPorts} from "../../src/core/dispatcher-d1-budget.js";
 import {createCoreD1Registry} from "../../src/core/dispatcher-d1-registry.js";
 import {createCoreD1ReadPorts} from "../../src/core/dispatcher-d1-read.js";
-import {createCoreOperationIdentity} from "../../src/core/dispatcher-operation-identity.js";
+import {deriveCoreReservationBinding,createCoreOperationIdentity} from "../../src/core/dispatcher-operation-identity.js";
 const path=process.argv[2];
 if(!path||!path.startsWith("/"))throw Error("absolute local Wrangler path required");
 const {getPlatformProxy}=await import(pathToFileURL(resolve(path)));
@@ -33,6 +34,7 @@ async function fresh(t){
   "CREATE TABLE core_workspaces(user_id TEXT,id TEXT,PRIMARY KEY(user_id,id))",
   "CREATE TABLE core_tasks(user_id TEXT,workspace_id TEXT,id TEXT,PRIMARY KEY(user_id,workspace_id,id))",
   "CREATE TABLE core_task_journals(user_id TEXT,workspace_id TEXT,task_id TEXT,plan_json TEXT,revision INTEGER,PRIMARY KEY(user_id,workspace_id,task_id))",
+  "CREATE TABLE core_task_events(user_id TEXT,workspace_id TEXT,task_id TEXT,revision INTEGER,event_id TEXT,event_json TEXT,PRIMARY KEY(user_id,workspace_id,task_id,revision),UNIQUE(user_id,workspace_id,task_id,event_id))",
   "INSERT INTO users VALUES('u1')",
   "INSERT INTO core_workspaces VALUES('u1','w1')",
   "INSERT INTO core_tasks VALUES('u1','w1','t1')",
@@ -40,6 +42,7 @@ async function fresh(t){
  ];
  const results=await db.batch([...init,...statements].map(x=>db.prepare(x)));
  assert.ok(results.every(x=>x.success===true));
+ await db.prepare("INSERT INTO core_dispatch_budget_accounts(user_id,workspace_id,limit_micro_usd) VALUES('u1','w1',1000)").run();
  await db.prepare("INSERT INTO sessions VALUES('u1',?,unixepoch()+3600)").bind(sessionHash).run();
  let fail=null;
  const wrapped={prepare(sql){return {bind(...values){const statement=db.prepare(sql).bind(...values);return {
@@ -62,12 +65,17 @@ async function fresh(t){
    return {...a,operationKey:(await derive(a)).operationKey};
  }
  async function pin(a){
-   const results=await db.batch(await nativeRegistry.prepareReservationPin(a));
+   const i=await derive(a),binding=await deriveCoreReservationBinding(i,a.reservation);
+   const insert=db.prepare("INSERT INTO core_dispatch_budget_holds(user_id,workspace_id,task_id,operation_key,binding_digest,reservation_ref,reserved_micro_usd) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING")
+     .bind(i.userId,i.workspaceId,i.taskId,i.operationKey,binding,a.reservation.reservationRef,a.reservation.reservedMicroUsd);
+   const results=await db.batch([insert,...await nativeRegistry.prepareReservationPin(a)]);
    assert.ok(results.every(x=>x.success===true));
  }
  async function prepare(a){await registry.registerOperation(a);await pin(a);}
  async function count(){return (await db.prepare("SELECT count(*) AS n FROM core_dispatch_claims").first()).n;}
- return {db,registry,args,pin,prepare,count,failAfter:value=>{fail=value;}};
+ const budget=createCoreD1BudgetPorts({db,readPorts,registry:nativeRegistry,deriveOperationIdentity:derive,
+   verifyReceipt:async input=>({authoritative:true,...input,receiptRef:"receipt:"+input.executionRef,evidenceDigest:"d".repeat(64),actualCostMicroUsd:3,outcome:"succeeded"})});
+ return {db,registry,args,pin,prepare,count,budget,readPorts,failAfter:value=>{fail=value;}};
 }
 test("native D1 concurrent registration, pin and one-shot claim",async t=>{
  const f=await fresh(t),a=await f.args();
@@ -116,4 +124,48 @@ test("native D1 revocation fences claims in the same write",async t=>{
  await f.db.prepare("DELETE FROM sessions").run();
  await assert.rejects(f.registry.claimDispatch({...a,intent}),/claim_unconfirmed/);
  assert.equal(await f.count(),0);
+});
+
+test("native D1 real technical hold and settlement are atomic and idempotent",async t=>{
+ const f=await fresh(t),a=await f.args();
+ await f.db.prepare("UPDATE core_task_journals SET plan_json=? WHERE user_id='u1'").bind(JSON.stringify([{id:"s1",capability:"chat",action:"chat.reply",dependsOn:[]}])).run();
+ const r=await Promise.all(Array.from({length:8},()=>f.budget.reserveBudget(a)));
+ assert.ok(r.every(x=>x.reserved&&x.reservationRef===r[0].reservationRef));
+ const account=()=>f.db.prepare("SELECT held_micro_usd AS held,spent_micro_usd AS spent FROM core_dispatch_budget_accounts").first();
+ assert.deepEqual(await account(),{held:100,spent:0});
+ const reservation=r[0],intent=await f.registry.persistDispatchIntent({...a,reservation});
+ const claim=await f.registry.claimDispatch({...a,reservation,intent});
+ const bound={...a,reservation,intent,claim,executionRef:"execution:1",observed:{authoritative:true,receiptRef:"receipt:execution:1",actualCostMicroUsd:3,outcome:"succeeded"}};
+ const settlements=await Promise.all(Array.from({length:8},()=>f.budget.settleBudget(bound)));
+ assert.ok(settlements.every(x=>x.settlementRef===settlements[0].settlementRef));
+ assert.deepEqual(await account(),{held:0,spent:3});
+ await f.budget.markUncertain({...bound,reason:"dispatch_boundary_outcome_ambiguous",settled:true});
+ assert.equal((await f.budget.reconcileClaimed(bound)).finished,true);
+ assert.equal((await f.budget.inspectReconciliation(bound)).state,"resolved");
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_task_events").first()).n,2);
+ assert.deepEqual(await account(),{held:0,spent:3});
+});
+test("native D1 no-claim reconciliation releases the hold without a dispatch",async t=>{
+ const f=await fresh(t),a=await f.args(),reservation=await f.budget.reserveBudget(a);
+ const intent=await f.registry.persistDispatchIntent({...a,reservation});
+ await f.budget.markUncertain({...a,reason:"dispatch_boundary_outcome_ambiguous",settled:false});
+ await assert.rejects(f.registry.claimDispatch({...a,reservation,intent}),/claim_unconfirmed/);
+ assert.equal((await f.budget.reconcileUnclaimed(a)).resolved,true);
+ assert.equal((await f.budget.inspectReconciliation(a)).state,"resolved");
+ assert.equal(await f.count(),0);
+ assert.deepEqual(await f.db.prepare("SELECT held_micro_usd AS held,spent_micro_usd AS spent FROM core_dispatch_budget_accounts").first(),{held:0,spent:0});
+});
+test("native D1 settlement and reservation failure injection rolls back counters",async t=>{
+ const f=await fresh(t),a=await f.args();
+ await f.db.prepare("CREATE TRIGGER fail_pin BEFORE UPDATE OF state ON core_dispatch_operations WHEN NEW.state='pinned' BEGIN SELECT RAISE(ABORT,'injected'); END").run();
+ await assert.rejects(f.budget.reserveBudget(a));
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_budget_holds").first()).n,0);
+ assert.equal((await f.db.prepare("SELECT held_micro_usd AS n FROM core_dispatch_budget_accounts").first()).n,0);
+ await f.db.prepare("DROP TRIGGER fail_pin").run();
+ const reservation=await f.budget.reserveBudget(a),intent=await f.registry.persistDispatchIntent({...a,reservation});
+ const claim=await f.registry.claimDispatch({...a,reservation,intent});
+ await f.db.prepare("CREATE TRIGGER fail_debit BEFORE UPDATE OF spent_micro_usd ON core_dispatch_budget_accounts BEGIN SELECT RAISE(ABORT,'injected'); END").run();
+ await assert.rejects(f.budget.settleBudget({...a,reservation,claim,executionRef:"execution:2"}));
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM core_dispatch_settlements").first()).n,0);
+ assert.deepEqual(await f.db.prepare("SELECT held_micro_usd AS held,spent_micro_usd AS spent FROM core_dispatch_budget_accounts").first(),{held:100,spent:0});
 });

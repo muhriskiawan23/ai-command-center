@@ -13,6 +13,7 @@ const guard=`EXISTS(SELECT 1 FROM core_task_journals j
  AND s.token_hash=? AND s.expires_at>unixepoch() AND ?>unixepoch())`;
 const scope="user_id=? AND workspace_id=? AND task_id=? AND operation_key=? AND identity_digest=?";
 const pin="binding_digest=? AND reservation_ref=? AND reserved_micro_usd=?";
+const noReconciliation="NOT EXISTS(SELECT 1 FROM core_dispatch_reconciliation r WHERE r.user_id=? AND r.workspace_id=? AND r.task_id=? AND r.state='open')";
 function resultRows(result){
  if(result?.success!==true||!Array.isArray(result.results)||result.results.length>1)
    throw Error("dispatch_registry_ack_unconfirmed");
@@ -68,12 +69,13 @@ export function createCoreD1Registry({db,readPorts,deriveOperationIdentity}={}){
    const intentRef="intent:"+crypto.randomUUID();
    const rows=resultRows(await db.prepare(`UPDATE core_dispatch_operations SET state='intent',intent_ref=?
      WHERE ${scope} AND state='pinned' AND ${pin} AND ${guard}
+     AND ${noReconciliation}
      AND NOT EXISTS(SELECT 1 FROM core_dispatch_operations active
        WHERE active.user_id=? AND active.workspace_id=? AND active.task_id=?
        AND active.state IN ('intent','claimed','uncertain'))
      RETURNING intent_ref`)
      .bind(intentRef,...c.keys,binding,args.reservation.reservationRef,args.reservation.reservedMicroUsd,
-       ...c.fence,...c.keys.slice(0,3)).all());
+       ...c.fence,...c.keys.slice(0,3),...c.keys.slice(0,3)).all());
    // Never reissue a previously persisted attempt token; an earlier caller
    // may have received its acknowledgement. Unknown outcomes are reconciled.
    if(rows.length!==1||rows[0].intent_ref!==intentRef)throw Error("dispatch_intent_unconfirmed");
@@ -86,9 +88,9 @@ export function createCoreD1Registry({db,readPorts,deriveOperationIdentity}={}){
    const claimRef="claim:"+crypto.randomUUID();
    const rows=resultRows(await db.prepare(`INSERT INTO core_dispatch_claims(user_id,workspace_id,task_id,operation_key,claim_ref,intent_ref)
      SELECT user_id,workspace_id,task_id,operation_key,?,intent_ref FROM core_dispatch_operations
-     WHERE ${scope} AND state='intent' AND ${pin} AND intent_ref=? AND ${guard}
+     WHERE ${scope} AND state='intent' AND ${pin} AND intent_ref=? AND ${guard} AND ${noReconciliation}
      ON CONFLICT DO NOTHING RETURNING claim_ref`)
-     .bind(claimRef,...c.keys,binding,args.reservation.reservationRef,args.reservation.reservedMicroUsd,intentRef,...c.fence).all());
+     .bind(claimRef,...c.keys,binding,args.reservation.reservationRef,args.reservation.reservedMicroUsd,intentRef,...c.fence,...c.keys.slice(0,3)).all());
    if(rows.length===1){
      if(rows[0].claim_ref!==claimRef)throw Error("dispatch_claim_ack_unconfirmed");
      return Object.freeze({claimed:true,claimRef});
