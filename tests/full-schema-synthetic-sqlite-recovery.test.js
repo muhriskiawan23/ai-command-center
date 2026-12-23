@@ -15,7 +15,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
   const out=await runFullSchemaSyntheticSqliteRestoreDrill();
   assert.equal(out.passed,true);
   assert.equal(out.temporaryFilesDeleted,true);
-  assert.equal(out.migrationCount,18);
+  assert.equal(out.migrationCount,19);
   assert.ok(out.tableCount>=15);
   assert.ok(out.indexCount>=15);
   assert.ok(out.triggerCount>=4);
@@ -36,7 +36,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
 test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequence and real image DB triggers',()=>{
   assert.deepEqual(REVIEWED_MIGRATIONS.map(x=>x.split('_')[0]),
     ['0001','0002','0003','0004','0005','0006','0007','0008',
-      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040']);
+      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040','0041']);
   const db=createFullSchemaSyntheticFixture();
   try{
     const first=fingerprintFullSyntheticSchema(db);
@@ -56,6 +56,31 @@ test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequen
     db.prepare('UPDATE messages SET content=? WHERE id=1002').run('SYNTHETIC_TAMPERED_ONLY');
     const after=fingerprintFullSyntheticSchema(db);
     assert.notEqual(after.sha256,first.sha256,'Row tampering must change full backup fingerprint');
+  }finally{db.close();}
+});
+
+test('0041 adds a unique stable journal identity without changing integer message IDs or historical rows',()=>{
+  const db=createFullSchemaSyntheticFixture();
+  try{
+    const columns=db.prepare("PRAGMA table_info('messages')").all().map(x=>x.name);
+    assert.ok(columns.includes('journal_message_id'));
+    const index=db.prepare("PRAGMA index_list('messages')").all()
+      .find(x=>x.name==='idx_messages_journal_message_id');
+    assert.ok(index);
+    assert.equal(index.unique,1);
+    assert.equal(index.partial,1);
+    assert.equal(get(db,'SELECT COUNT(*) AS n FROM messages WHERE journal_message_id IS NULL').n,4);
+    db.prepare('UPDATE messages SET journal_message_id=? WHERE id=?')
+      .run('msg_u_synthetic_request','1001');
+    db.prepare('UPDATE messages SET journal_message_id=? WHERE id=?')
+      .run('msg_a_synthetic_request','1002');
+    assert.equal(get(db,'SELECT id FROM messages WHERE journal_message_id=?','msg_u_synthetic_request').id,1001);
+    assert.equal(get(db,'SELECT id FROM messages WHERE journal_message_id=?','msg_a_synthetic_request').id,1002);
+    assert.throws(()=>db.prepare('UPDATE messages SET journal_message_id=? WHERE id=?')
+      .run('msg_u_synthetic_request',1003),/UNIQUE constraint failed/);
+    assert.equal(get(db,'SELECT id FROM messages WHERE id=1001').id,1001);
+    assert.equal(get(db,'SELECT COUNT(*) AS n FROM messages WHERE journal_message_id IS NULL').n,2);
+    assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
   }finally{db.close();}
 });
 

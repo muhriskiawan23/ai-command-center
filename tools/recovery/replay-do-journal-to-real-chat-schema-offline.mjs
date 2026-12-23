@@ -1,15 +1,18 @@
 // NONPRODUCTION / SYNTHETIC ONLY. Never binds Cloudflare or reads a user D1.
 // Exercises the REAL migrations for BOR AI chat against a fresh in-memory SQLite
-// database, mapping stable journal IDs to its INTEGER AUTOINCREMENT message IDs.
-// This intentionally cannot recreate actual sessions, timestamps, links,
-// idempotency keys, image foreign keys or a historic production checkpoint.
+// database, preserving stable journal IDs alongside INTEGER AUTOINCREMENT IDs.
+// It can replay only fields present in admitted journal events; it cannot recover
+// pre-journal sessions, original historical integer IDs, omitted legacy links,
+// image foreign keys or a historic production checkpoint.
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {isCanonicalResearchLinksJson} from '../../src/chat-journal-links.js';
 
 const MIGRATIONS=[
   '0001_auth_and_chat.sql','0004_conversation_pinning.sql',
   '0005_conversation_archive.sql','0006_chat_request_idempotency.sql',
-  '0007_answer_feedback.sql','0008_message_link_sources.sql'
+  '0007_answer_feedback.sql','0008_message_link_sources.sql',
+  '0041_chat_journal_message_identity.sql'
 ];
 const KINDS=new Set(['account.created','conversation.created','message.saved','turn.saved',
   'conversation.updated','turn.replaced','feedback.set','conversation.deleted',
@@ -42,8 +45,12 @@ function checkedSnapshot(snapshot){
   const ids=new Set(), events=snapshot.events;
   for(let i=0;i<events.length;i++){
     const e=events[i];
-    if(!e||e.seq!==i+1||!idOk(e.event_id)||ids.has(e.event_id)||
-       e.user_id!==snapshot.userId||!KINDS.has(e.kind)||
+    const erasedOwner=typeof e?.user_id==='string'&&/^[a-f0-9]{64}$/.test(e.user_id)&&
+      (e.redacted===1||e.kind==='account.deleted');
+    const validEventId=idOk(e?.event_id)||
+      (e?.kind==='account.deleted'&&e.redacted===0&&/^deleted:[a-f0-9]{64}$/.test(e.event_id));
+    if(!e||e.seq!==i+1||!validEventId||ids.has(e.event_id)||
+       (e.user_id!==snapshot.userId&&!erasedOwner)||!KINDS.has(e.kind)||
        ![0,1].includes(e.redacted)||typeof e.payload_json!=='string'||
        e.payload_json.length>22000||
        !(e.conversation_id===null||idOk(e.conversation_id)))
@@ -80,7 +87,9 @@ const owned=(db,userId,conversationId)=>{
 };
 const mapped=(db,id,conversationId,role)=>{
   const row=one(db,'SELECT d1_message_id,conversation_id,role,active FROM offline_recovery_messages WHERE stable_message_id=?',id);
-  if(!row||row.active!==1||row.conversation_id!==conversationId||row.role!==role)
+  const durable=one(db,'SELECT id,conversation_id,role FROM messages WHERE journal_message_id=?',id);
+  if(!row||row.active!==1||row.conversation_id!==conversationId||row.role!==role||
+     !durable||durable.id!==row.d1_message_id||durable.conversation_id!==conversationId||durable.role!==role)
     fail('offline_actual_d1_message_mapping_missing');
   return row.d1_message_id;
 };
@@ -90,8 +99,8 @@ const addMessage=(db,userId,conversationId,stable,role,content,stamp,{requestId=
   if(has(db,'SELECT 1 FROM offline_recovery_messages WHERE stable_message_id=?',stable))
     fail('offline_actual_d1_message_id_reused');
   const info=run(db,
-    'INSERT INTO messages(conversation_id,user_id,role,content,created_at,idempotency_key,links_json) VALUES(?,?,?,?,?,?,?)',
-    conversationId,userId,role,content,stamp,requestId,linksJson);
+    'INSERT INTO messages(conversation_id,user_id,role,content,created_at,idempotency_key,links_json,journal_message_id) VALUES(?,?,?,?,?,?,?,?)',
+    conversationId,userId,role,content,stamp,requestId,linksJson,stable);
   run(db,'INSERT INTO offline_recovery_messages(stable_message_id,d1_message_id,conversation_id,role) VALUES(?,?,?,?)',
     stable,Number(info.lastInsertRowid),conversationId,role);
 };
@@ -121,15 +130,10 @@ function project(db,e,user,stamp){
       !Number.isSafeInteger(p.created_at)||p.created_at<1||
       !(p.links_json===null||typeof p.links_json==='string'))
       fail('offline_actual_d1_turn_invalid');
-    // Defensive snapshot validation is separate from the DO admission.
-    if(p.links_json!==null){
-      let links;
-      try{links=JSON.parse(p.links_json);}catch{fail('offline_actual_d1_turn_invalid');}
-      if(!Array.isArray(links)||links.length>8||
-        links.some(link=>!link||typeof link.url!=='string'||
-          !/^https:\/\//i.test(link.url)||typeof link.title!=='string'))
-        fail('offline_actual_d1_turn_invalid');
-    }
+    // Reuse the same canonical, bounded source projection validated by the
+    // journal append path. This is the persisted shape consumed by history.
+    if(!isCanonicalResearchLinksJson(p.links_json))
+      fail('offline_actual_d1_turn_invalid');
     addMessage(db,id,p.conversation_id,p.user_message_id,'user',p.user_content,p.created_at,
       {requestId:p.request_id});
     addMessage(db,id,p.conversation_id,p.assistant_message_id,'assistant',p.assistant_content,p.created_at,

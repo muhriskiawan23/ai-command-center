@@ -120,9 +120,15 @@ test('account deletion retains a durable marker but erases earlier event bodies 
     await h.created();await h.chat();await h.msg();
     const deleted=await h.post({event_id:'delete-account',user_id:'user-one',kind:'account.deleted',payload:{}});
     assert.equal(deleted.status,200);
-    const rows=h.db.prepare('SELECT seq,payload_json,redacted FROM journal_events ORDER BY seq').all();
+    const rows=h.db.prepare('SELECT seq,user_id,payload_json,redacted FROM journal_events ORDER BY seq').all();
     assert.ok(rows.slice(0,-1).every(r=>r.payload_json==='{}'&&r.redacted===1));
     assert.equal(rows.at(-1).payload_json,'{}');
+    assert.ok(rows.every(r=>/^[a-f0-9]{64}$/.test(r.user_id)));
+    assert.equal(JSON.stringify(rows).includes('user-one'),false);
+    const owner=h.db.prepare('SELECT user_id,deleted FROM journal_owner').get();
+    assert.equal(owner.deleted,1);
+    assert.match(owner.user_id,/^[a-f0-9]{64}$/);
+    assert.notEqual(owner.user_id,'user-one');
     assert.equal((await h.created('create-again')).body.code,'deleted_account');
     assert.equal((await h.msg('late-user')).body.code,'deleted_account');
     assert.equal(h.db.prepare('SELECT COUNT(*) n FROM journal_events').get().n,4);
@@ -305,7 +311,7 @@ const SYNTHETIC_ATOMIC_TURN=Object.freeze({
   assistant_content:'SYNTHETIC_RESPONSE_ATOMIC',
   request_id:'synthetic-request-a',
   created_at:1763890800,
-  links_json:JSON.stringify([{url:'https://example.invalid/synthetic',title:'Synthetic source'}])
+  links_json:JSON.stringify([{sourceId:1,ok:true,url:'https://example.invalid/synthetic',host:'example.invalid',title:'Synthetic source'}])
 });
 const atomicEvent=(event_id='atomic-first',payload=SYNTHETIC_ATOMIC_TURN)=>({
   event_id,user_id:'user-one',kind:'turn.saved',payload
