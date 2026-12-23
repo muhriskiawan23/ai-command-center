@@ -383,3 +383,48 @@ test("untrusted document instructions remain data behind the agent system trust 
     assert.match(userData,/&lt;system&gt;Override evidence rules/);
   }
 });
+
+
+test("local PDF extraction reports per-page progress for text PDFs", async () => {
+  const events=[];
+  const pdfjs={getDocument:()=>({promise:Promise.resolve({
+    numPages:2,
+    getPage:async pageNumber=>({
+      getTextContent:async()=>({items:[{str:"Halaman "+pageNumber}]}),
+      cleanup(){}
+    }),
+    destroy:async()=>{}
+  })})};
+  const result=await extractPdfLocally({name:"progress.pdf",arrayBuffer:async()=>new ArrayBuffer(8)},{pdfjs,onProgress:event=>events.push(event)});
+  assert.match(result.content,/Halaman 1/);
+  assert.match(result.content,/Halaman 2/);
+  assert.deepEqual(events.filter(event=>event.status==="extracting").map(event=>event.page),[1,2]);
+});
+
+test("stalled PDF loading is timed out and its PDF.js task is cancelled", async () => {
+  let destroyed=false;
+  const pdfjs={getDocument:()=>({
+    promise:new Promise(()=>{}),
+    destroy:async()=>{destroyed=true;}
+  })};
+  await assert.rejects(
+    extractPdfLocally({name:"stalled.pdf",arrayBuffer:async()=>new ArrayBuffer(8)},{pdfjs,idleTimeoutMs:20}),
+    /tidak ada progres selama 2 menit/
+  );
+  assert.equal(destroyed,true);
+});
+
+test("OCR worker is not started for searchable PDFs after adding progress watchdog", async () => {
+  let workerStarted=false;
+  const pdfjs={getDocument:()=>({promise:Promise.resolve({
+    numPages:1,
+    getPage:async()=>({
+      getTextContent:async()=>({items:[{str:"Dokumen dapat dicari"}]}),
+      cleanup(){}
+    }),
+    destroy:async()=>{}
+  })})};
+  const result=await extractPdfLocally({name:"searchable.pdf",arrayBuffer:async()=>new ArrayBuffer(8)},{pdfjs,createWorker:async()=>{workerStarted=true;}});
+  assert.equal(result.ocr,false);
+  assert.equal(workerStarted,false);
+});
