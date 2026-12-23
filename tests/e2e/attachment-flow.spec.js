@@ -1,6 +1,26 @@
 import {test,expect,loginAs} from "./fixtures.js";
 
-const account={id:"attachment-style-tester",email:"attachments@example.test",name:"Attachment Tester"};
+
+function createMinimalPdf(text) {
+  const parts = ["%PDF-1.4\n"];
+  const offsets = [0];
+  const add = (id, body) => {
+    offsets[id] = Buffer.byteLength(parts.join(""), "binary");
+    parts.push(`${id} 0 obj\n${body}\nendobj\n`);
+  };
+  add(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  add(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  add(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>");
+  add(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
+  add(5, `<< /Length ${Buffer.byteLength(stream, "binary")} >>\nstream\n${stream}\nendstream`);
+  const xrefOffset = Buffer.byteLength(parts.join(""), "binary");
+  parts.push("xref\n0 6\n0000000000 65535 f \n");
+  for (let id = 1; id <= 5; id++) parts.push(`${String(offsets[id]).padStart(10, "0")} 00000 n \n`);
+  parts.push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  return Buffer.from(parts.join(""), "binary");
+}
+\nconst account={id:"attachment-style-tester",email:"attachments@example.test",name:"Attachment Tester"};
 async function guest(page,app){await page.goto(app.url);await page.locator("#continueGuest").click();await expect(page.locator("#prompt")).toBeVisible();}
 async function setTextImage(page,name="invoice.jpg"){
   // The actual input is disabled while chat/session history is loading.
@@ -161,4 +181,18 @@ test("signed-in photo conversation never stores image pixels in D1 chat messages
    expect(row.content).not.toContain("data:image/");
    expect(row.content).not.toContain("/9j/");
  }
+});
+
+
+test("self-hosted PDF.js module and matching worker extract a normal PDF in Chromium",async({page,app})=>{
+ await page.goto(app.url);
+ const pdf=Array.from(createMinimalPdf("BOR AI PDF runtime fixture"));
+ const result=await page.evaluate(async bytes=>{
+   const pdfjs=await window.BOR_PDFJS_READY;
+   const {extractPdfLocally}=await import("/pdf-ocr.js");
+   const file=new File([new Uint8Array(bytes)],"normal.pdf",{type:"application/pdf"});
+   return extractPdfLocally(file,{pdfjs});
+ },pdf);
+ expect(result.ocr).toBe(false);
+ expect(result.content).toContain("BOR AI PDF runtime fixture");
 });
