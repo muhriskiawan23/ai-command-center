@@ -1,6 +1,6 @@
 "use strict";
 
-const version = "4.2.67";
+const version = "6.5.438";
 const base = `/vendor/pdfjs/${version}`;
 
 window.BOR_PDFJS_READY = import(`${base}/legacy/build/pdf.min.mjs`)
