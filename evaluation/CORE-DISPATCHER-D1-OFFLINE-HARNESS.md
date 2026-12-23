@@ -4,7 +4,7 @@
 
 ## What it checks
 
-- A trusted helper creates an opaque server-side operation key; client `requestId` remains correlation metadata.
+- A trusted helper derives a stable opaque operation key using HMAC-SHA-256 with server-only secret material over the canonical operation binding; client `requestId` remains correlation metadata. Retries of the same immutable binding derive the same key even if the correlation ID changes.
 - The key is bound to a canonical SHA-256 digest covering owner/workspace/task/step/action/revision/admission/approval/reservation.
 - Same key + same digest is idempotent; same key + different digest fails closed.
 - Intent is bound to the operation digest and an ephemeral per-attempt token.
@@ -14,7 +14,7 @@
 
 ## Important limitation
 
-SQLite transaction behavior here is a local semantic rehearsal only. It does not prove D1 batch atomicity, Cloudflare Workerd behavior, cross-isolate concurrency, session reauthorization, provider execution safety, reservation/settlement correctness, or production readiness. The ephemeral attempt token is a proposed fencing input for a future trusted adapter; it is not wired into PR #829's kernel or Worker route. A separate D1-specific implementation and disposable D1/Workerd concurrency/failure-injection suite remain mandatory.
+SQLite transaction behavior here is a local semantic rehearsal only. It does not prove D1 batch atomicity, Cloudflare Workerd behavior, cross-isolate concurrency, session reauthorization, provider execution safety, reservation/settlement correctness, or production readiness. The HMAC secret and ephemeral attempt token are simulation inputs for a future trusted route/adapter contract; they are not wired into PR #829's kernel or Worker route. A separate D1-specific implementation and disposable D1/Workerd concurrency/failure-injection suite remain mandatory.
 
 Run with Node 22+:
 
