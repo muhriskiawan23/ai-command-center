@@ -50,7 +50,7 @@ if(typeof window!=="undefined"&&!window.__borPdfOcrCleanupRegistered){
     sharedOcrWorker=null;
     sharedOcrWorkerPromise=null;
     if(worker)void worker.terminate();
-  },{once:true});
+  });
 }
 
 export async function ocrScannedPdf(file, {
