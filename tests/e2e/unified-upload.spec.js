@@ -19,8 +19,8 @@ test("single upload picker accepts real JPG and answers with visual understandin
  await page.locator("#attachPdf").click();
  const fileChooser=await chooser;
  await fileChooser.setFiles({name:"invoice.jpg",mimeType:"image/jpeg",buffer:Buffer.from(jpegBase64,"base64")});
- await expect(page.locator("#csvAttachment")).toBeVisible();
- await expect(page.locator("#csvName")).toContainText("invoice.jpg");
+ await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
+ await expect(page.locator("#attachmentChips .pdf-attachment").first()).toContainText("invoice.jpg");
  await expect(page.locator("#attachmentProgress")).toBeHidden();
  await page.locator("#prompt").fill("Apa yang ada di foto ini?");
  await page.locator("#send").click();
