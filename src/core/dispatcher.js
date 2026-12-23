@@ -11,6 +11,12 @@ function assertPorts(ports) {
     throw new TypeError("core_dispatch_ports_incomplete");
 }
 function blocked(reason, extra = {}) { return Object.freeze({status:"blocked",reason,...extra}); }
+function deepFreeze(value, seen = new WeakSet()) {
+  if (!value || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  for (const child of Object.values(value)) deepFreeze(child, seen);
+  return Object.freeze(value);
+}
 const stepStatuses = new Set(["pending","awaiting_approval","running","succeeded","failed","uncertain","cancelled","blocked"]);
 function validTaskSteps(steps) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 64) return false;
@@ -82,7 +88,7 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           return blocked("approval_required");
         // Preserve the verified approval evidence through every durable boundary.
         // Adapters must bind its immutable reference/digest into reservation, intent and claim.
-        approval = Object.freeze({...approval});
+        approval = deepFreeze({...approval});
       }
       // requestId is the stable idempotency key for every durable write in this attempt.
       // Adapters must scope it by owner/workspace/task/step and return the prior result on replay.
