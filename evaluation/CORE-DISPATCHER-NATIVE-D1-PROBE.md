@@ -16,13 +16,11 @@ The probe deliberately uses only synthetic `eval_*` tables created in the dispos
 
 ## Recorded execution
 
-The first 10-test native run passed on the previous probe revision. A follow-up test now strengthens the claim model by reserving a task-level active-operation slot, preventing two different steps at the same task revision from both claiming. This additional test is pending native rerun.
-
-- Initial candidate PR head: `d87b07d6eafae90705963e0cf0e2d6c735b73fc4`; run `51371947969`: **10/10 passed**.
-- Task-fence follow-up head: `7b665a0706d7da5f5a03ff8ef87774f085ea7a51`; run `51372352759`: **11/11 passed**.
-- Latest candidate PR head: `698fbe0b2dfc6d1b023a356800647d7e4eda33ec`; run `51372725975`: **12/12 passed, 0 failed, 0 skipped** (TAP duration approximately 6.3 seconds).
+- Earlier local native D1 runs: 10/10, then 11/11, then 12/12 passed as the test matrix expanded.
+- Latest native D1 candidate head: `bd8c0bf6c84e5ec9c1ed227a0d5a507490b9c333`; GitHub Actions run `51373787242`: **15 passed, 0 failed, 0 skipped** (TAP duration approximately 7.0 seconds).
 - Runner: Node `v22.23.5`, Wrangler `4.165.0`.
-- The latest run additionally proves concurrent same-key/same-digest operation registration is idempotent.
-- Execution used a temporary local Workerd/D1 binding; Cloudflare account token, account ID, OpenAI key, remote database, deployment and provider calls were empty/disabled.
+- The latest tests prove that the versioned operation key derives from pre-reservation identity, while the full binding digest (including reservation reference/amount) is pinned afterward. A reservation cannot be rebound to another reference/amount under the same operation key.
+- The native run used a temporary local Workerd/D1 binding; Cloudflare account token, account ID, OpenAI key, remote database, deployment and provider calls were empty/disabled.
+- A follow-up workflow revision adds the offline SQLite contract suite to the same CI job; that combined workflow rerun is pending.
 
 This is reproducible local native D1 evidence for the synthetic protocol only. It does not establish hosted production D1 behavior or complete Core Dispatcher integration.
