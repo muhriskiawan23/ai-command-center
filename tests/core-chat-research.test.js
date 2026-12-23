@@ -4,6 +4,12 @@ import { readFileSync } from 'node:fs';
 import { loadCoreStudioReportStagingMigration } from '../scripts/prepare-core-studio-report-staging.mjs';
 import { loadCoreResearchStagingMigration } from '../scripts/prepare-core-research-staging.mjs';
 import test from 'node:test';
+import { AUTOMATION_REVIEW_CRON } from '../src/core/automation-runtime.js';
+import { createAutomationSessionResolver } from '../src/core/automation-session.js';
+import { createD1ForgeApprovalWriter } from '../src/core/forge-d1-approval.js';
+import { createD1ForgeReviewedPatchStore } from '../src/core/forge-d1-reviewed-patches.js';
+import { createPrivateD1ForgeAdmissionService } from '../src/core/forge-d1-admission.js';
+import { draftProposal } from '../src/core/forge-draft-proposal.js';
 import worker from '../src/index.js';
 import {createTaskState,applyTaskEvent} from '../src/core/task-state.js';
 import { recordSavedChatResearch, handleStudioChatEvidence } from '../src/core/chat-research.js';
@@ -597,4 +603,154 @@ test('cleanup queue actual router rollback when drain aborts, and retry is safe'
 });
 test('cleanup queue actual router flag enabled without schema fails closed',async t=>{
  const f=fixture(t,{reportStore:true,cleanup:true,cleanupSchema:false});const a=await seedCleanupReport(f,cleanupId(8));assert.equal((await f.fetch(cleanupChatPath(a),f.owner,{method:'DELETE'})).status,503);assert.equal((await f.fetch(cleanupReportPath(a))).status,200);assert.equal(f.DB.sqlite.prepare('SELECT count(*) n FROM conversations WHERE id=?').get(a.conversationId).n,1);
+});
+
+test('seven capabilities share a real owner workspace, durable journal and explicit handoffs',async t=>{
+ const f=fixture(t,{inspect:true,report:true,reportStore:true,journalList:true,automation:true,cleanup:true});
+ const db=f.DB.sqlite;
+ const read=async(res,status=200)=>{assert.equal(res.status,status,await res.clone().text());return res.json();};
+ const post=(path,body,token=f.owner)=>f.fetch(path,token,{method:'POST',body});
+ const hash=value=>createHash('sha256').update(value).digest('hex');
+ // Research uses its existing provider boundary, and Studio persists the exact evidence report.
+ const saved=await read(await f.chat());
+ assert.equal(saved.saved,true);assert.equal(saved.researchEvidenceAvailable,true);
+ const workspaceId='chat:'+saved.conversationId;
+ const reportPath=cleanupReportPath(saved);
+ await read(await post(studio(saved)));
+ const report=await read(await post(reportPath));
+ const download=await f.fetch(reportPath);
+ assert.equal(download.status,200);
+ const reportText=await download.text();
+ assert.equal(hash(reportText),report.artifact.digest);
+ assert.equal((await f.fetch(reportPath,f.other)).status,404);
+ assert.equal(f.searchCalls(),1);
+
+ for(const path of ['staging/core-chat-attempt-claims.sql','evaluation/core-dispatcher-registry-candidate.sql','staging/core-forge-approvals.sql','staging/core-forge-reviewed-patches.sql'])
+  db.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
+ db.prepare('INSERT INTO core_dispatch_budget_accounts(user_id,workspace_id,limit_micro_usd) VALUES(?,?,50000)').run('owner',workspaceId);
+ for(const key of Object.keys(f.env))if(key.startsWith('BOR_CORE_'))delete f.env[key];
+ Object.assign(f.env,{
+  BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:4,enabled:['BOR_CORE_DISPATCH_CHAT_ENABLED','BOR_CORE_DISPATCH_AGENT_ENABLED','BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED','BOR_CORE_TASKS_READ_ENABLED','BOR_CORE_JOURNAL_READ_ENABLED','BOR_CORE_JOURNAL_LIST_ENABLED','BOR_CORE_RESEARCH_HANDOFF_ENABLED','BOR_CORE_STUDIO_REPORT_ENABLED','BOR_CORE_STUDIO_INSPECT_ENABLED','BOR_CORE_STUDIO_REPORT_STORE_ENABLED','BOR_CORE_AUTOMATIONS_ENABLED','BOR_CORE_AUTOMATION_TICK_ENABLED']}),
+  BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'dispatcher-chat-v1',
+  BOR_FEEDBACK_REPORT_OWNER_ID:'owner',BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID:workspaceId,
+  BOR_CORE_DISPATCH_CHAT_HMAC_KEY:'ab'.repeat(32),BOR_CORE_DISPATCH_CHAT_MODEL:'model-1',
+  BOR_CORE_DISPATCH_CHAT_API_KEY:'test-key',BOR_CORE_DISPATCH_CHAT_PROJECT:'proj_test',
+  BOR_CORE_DISPATCH_CHAT_INPUT_MICRO_USD_PER_MILLION:'1000000',BOR_CORE_DISPATCH_CHAT_OUTPUT_MICRO_USD_PER_MILLION:'2000000',
+  BOR_WEB_SEARCH_MODE:'off'
+ });
+ const memoryPath='/api/core/workspace/memory?'+new URLSearchParams({conversationId:saved.conversationId});
+ const marker='Prefer concise implementation summaries';
+ await read(await f.fetch('/api/memory/settings',undefined,{method:'PUT',body:{enabled:true}}));
+ await read(await post(memoryPath,{action:'enable'}));
+ await read(await post(memoryPath,{action:'add',content:marker}),201);
+ assert.equal((await read(await f.fetch(memoryPath))).items[0].content,marker);
+ assert.equal((await f.fetch(memoryPath,f.other)).status,404);
+
+ const previous=globalThis.fetch;const generated=new Map();
+ const proposalText='export const greet = () => "Hello";';
+ const excerpt=reportText.slice(0,800);
+ const agentInput={workspaceId,requestId:crypto.randomUUID(),prompt:'Prepare a code proposal from this report: '+excerpt};
+ globalThis.fetch=async(url,init)=>{
+  const parsed=new URL(url);assert.equal(parsed.origin,'https://api.openai.com');
+  if(init.method==='POST'){
+   const body=JSON.parse(init.body),input=JSON.parse(body.input[0].content[0].text);
+   if(input.message===agentInput.prompt){
+    assert.equal(input.message,'Prepare a code proposal from this report: '+excerpt);
+   }else {assert.equal(input.message,'Write a short greeting.');assert.ok(input.workspaceMemory.includes(marker));}
+   if(parsed.pathname.endsWith('/input_tokens'))return Response.json({object:'response.input_tokens',input_tokens:10});
+   assert.equal(parsed.pathname,'/v1/responses');assert.deepEqual(body.tools,[]);
+   const agent=input.message===agentInput.prompt,id=agent?'resp_seven_agent':'resp_seven_chat';
+   assert.equal(generated.has(id),false);
+   const response={object:'response',id,model:'model-1',service_tier:'default',status:'completed',metadata:body.metadata,tools:[],
+    output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:agent?proposalText:'Dispatcher memory reply'}]}],
+    usage:{input_tokens:10,output_tokens:5,total_tokens:15}};
+   generated.set(id,response);return Response.json(response);
+  }
+  const response=generated.get(parsed.pathname.split('/').at(-1));assert.ok(response);
+  return Response.json(response);
+ };
+ t.after(()=>{globalThis.fetch=previous;});
+ const chatInput={message:'Write a short greeting.',language:'en',conversationId:saved.conversationId,requestId:crypto.randomUUID()};
+ const answer=await read(await f.chat(chatInput));
+ assert.equal(answer.workflow,'core-dispatcher');assert.equal(answer.saved,true);assert.equal(answer.conversationId,saved.conversationId);
+ assert.equal(db.prepare("SELECT count(*) n FROM messages WHERE conversation_id=? AND content='Dispatcher memory reply'").get(saved.conversationId).n,1);
+ assert.equal((await post('/api/core/agent/plan',agentInput,f.other)).status,404);
+ const agent=await read(await post('/api/core/agent/plan',agentInput));
+ assert.equal(agent.workflow,'core-dispatcher');assert.equal(agent.externalExecution,false);assert.equal(agent.workspaceId,workspaceId);
+ assert.equal(agent.response,proposalText);
+ const detail=taskId=>'/api/core/tasks/detail?'+new URLSearchParams({workspaceId,taskId});
+ const agentTask=(await read(await f.fetch(detail(agent.taskId)))).task;
+ assert.equal(agentTask.status,'succeeded');assert.equal(agentTask.steps[0].capability,'agent');
+ assert.equal((await f.fetch(detail(agent.taskId),f.other)).status,404);
+ assert.equal((await post('/api/core/agent/plan',agentInput)).status,503);
+ assert.equal(generated.size,2);
+ assert.equal(db.prepare('SELECT count(*) n FROM core_dispatch_claims').get().n,2);
+ assert.equal(db.prepare('SELECT count(*) n FROM core_dispatch_settlements').get().n,2);
+ const budget=db.prepare('SELECT held_micro_usd,spent_micro_usd FROM core_dispatch_budget_accounts WHERE user_id=? AND workspace_id=?').get('owner',workspaceId);
+ assert.equal(budget.held_micro_usd,0);assert.equal(budget.spent_micro_usd,40);
+
+ // Automations: actual consent routes; separately seed an already due review to avoid waiting on wall clock.
+ const at=Math.floor(Date.now()/1000);
+ const schedule={workspaceId,scheduleId:'seven-review',expectedVersion:0,intervalSeconds:60,firstDue:at+120,expiresAt:at+600};
+ const auto=(action,body,token)=>post('/api/core/automations/'+action,body,token);
+ assert.equal((await auto('prepare',schedule,f.other)).status,409);
+ const consent=(await read(await auto('prepare',schedule))).result;
+ assert.equal(consent.maxCostMicroUsd,0);
+ const confirm={...schedule,consentRef:consent.consentRef,confirmed:true};
+ await read(await auto('confirm',confirm));assert.equal((await auto('confirm',confirm)).status,409);
+ db.prepare('INSERT INTO core_automation_schedules VALUES(?,?,?,?,?,?,?,0)').run('owner',workspaceId,'fixture-due',1,'ref-due',60,at-1);
+ db.prepare('INSERT INTO core_automation_consents VALUES(?,?,?,?,?,?,?,?,?)').run('owner',workspaceId,'fixture-due',1,'ref-due',60,at-100,at-1,at+500);
+ const jobs=[];
+ await worker.scheduled({cron:AUTOMATION_REVIEW_CRON},f.env,{waitUntil:p=>jobs.push(p)});
+ assert.equal(jobs.length,1);await Promise.all(jobs);
+ const list=await read(await f.fetch('/api/core/automations/list'));
+ const review=list.schedules.find(s=>s.scheduleId==='fixture-due').latestReview;
+ assert.ok(review.taskId);
+ assert.equal((await read(await f.fetch(detail(review.taskId)))).task.status,'pending');
+ assert.deepEqual((await read(await f.fetch('/api/core/automations/list',f.other))).schedules,[]);
+ await read(await auto('acknowledge',{workspaceId,scheduleId:'fixture-due',expectedVersion:1,expectedDue:at-1}));
+ assert.equal((await read(await f.fetch(detail(review.taskId)))).task.status,'succeeded');
+
+ // Forge: explicit test-only reviewed artifact materialization, bound to the REAL Agent finish.
+ // This is not automatic code generation, approval or PR publication in the application.
+ const forgeTask='seven-forge',artifactId='seven-reviewed-code',baseSha='e'.repeat(40);
+ const bytes=new TextEncoder().encode(agent.response),digest=hash(bytes);
+ db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,?)').run(forgeTask,'owner',workspaceId,forgeTask,at);
+ db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,?)').run('owner',workspaceId,forgeTask,JSON.stringify([{id:'draft',capability:'forge',action:'forge.pull_request',dependsOn:[]}]),1);
+ db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run('owner',workspaceId,forgeTask,1,'fixture-wait',JSON.stringify({taskId:forgeTask,expectedRevision:0,type:'wait_for_approval',stepId:'draft'}));
+ db.prepare('INSERT INTO core_artifacts VALUES(?,?,?,?,?,?)').run(artifactId,'owner',workspaceId,agent.taskId,'code',at);
+ db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,?,?,?,?)').run('owner',workspaceId,artifactId,1,agent.taskId,agentTask.revision,digest);
+ // Node SQLite accepts Uint8Array for the D1 ArrayBuffer BLOB binding.
+ const forgeDb={prepare(sql){const stmt=f.DB.prepare(sql);return {...stmt,bind:(...values)=>stmt.bind(...values.map(v=>v instanceof ArrayBuffer?new Uint8Array(v):v))};},batch:items=>f.DB.batch(items)};
+ const store=createD1ForgeReviewedPatchStore(forgeDb);
+ await store.sealReviewedPatch({userId:'owner',workspaceId,taskId:forgeTask,stepId:'draft',expectedRevision:1,artifactId,version:1,digest,baseSha,bytes});
+ const target={githubUserId:'308138823',appId:'6034232',installationId:'188450461',repositoryId:'1481415876',baseRef:'refs/heads/main',baseSha,patchDigest:digest};
+ const scope={userId:'owner',workspaceId,taskId:forgeTask};
+ const input={workspaceId,taskId:forgeTask,stepId:'draft',expectedRevision:1,actionDigest:draftProposal(scope,'draft',target).actionDigest,confirmation:'approve'};
+ const req=token=>new Request(origin+'/api/forge/approve',{method:'POST',headers:{Origin:origin,Cookie:'__Host-borai_session='+token}});
+ const writer=createD1ForgeApprovalWriter(forgeDb,{loadReviewedArtifact:store.loadReviewedArtifact,verifyRepositoryIdentity:async(p,intent)=>({...intent,verified:true,userId:p.subjectId})});
+ assert.equal(await writer(req(f.other),input),null);
+ assert.equal(await writer(req(f.owner),{...input,actionDigest:'1'.repeat(64)}),null);
+ assert.equal(db.prepare('SELECT count(*) n FROM core_action_approvals').get().n,0);
+ const approved=await writer(req(f.owner),input);assert.ok(approved);
+ assert.equal(await writer(req(f.owner),input),null);
+ const resolve=createAutomationSessionResolver(f.DB);
+ const principal=await resolve(req(f.owner));assert.ok(principal);
+ const session={authenticated:true,githubUserId:target.githubUserId,sessionRef:principal.sessionRef};
+ const service=createPrivateD1ForgeAdmissionService(forgeDb,{requireSealedPatch:true,readArtifactBytes:store.readArtifactBytes,
+  authenticateSession:async proof=>{const p=await resolve(req(f.owner));return p&&p.sessionRef===proof.sessionRef?{userId:p.subjectId,sessionRef:p.sessionRef,...target}:null;}});
+ const admission=(binding=approved.binding,proof=session)=>service.fetch(new Request('https://bor-core.internal/forge/admission',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({admission:binding,session:proof})}));
+ assert.equal((await admission()).status,204);
+ assert.equal((await admission({...approved.binding,workspaceId:'wrong-workspace'})).status,403);
+ assert.equal((await admission(approved.binding,{...session,sessionRef:'invalid'})).status,403);
+ const forge=db.prepare('SELECT finish_revision,verified_pr_number FROM core_forge_draft_admissions').get();
+ assert.equal(forge.finish_revision,null);assert.equal(forge.verified_pr_number,null);
+ assert.equal((await read(await f.fetch(detail(forgeTask)))).task.status,'running');
+ const tasks=await read(await f.fetch('/api/core/tasks'));
+ for(const capability of ['chat','research','studio','automations','agent','forge']){
+  assert.ok(tasks.tasks.some(x=>x.workspaceId===workspaceId&&x.capability===capability),capability);
+ }
+ assert.equal(db.prepare('SELECT count(*) n FROM core_tasks WHERE user_id<>? OR workspace_id<>?').get('owner',workspaceId).n,0);
+ assert.equal(generated.size,2);assert.equal(f.searchCalls(),1);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });

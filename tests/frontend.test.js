@@ -193,11 +193,19 @@ test("appendWordDocumentSource does not shadow the browser document", () => {
 });
 
 
-test("unified navigation keeps unfinished modules disabled and existing actions wired", () => {
-  for(const label of ["Projects","Workspace","BOR Forge"]){
-    assert.match(page,new RegExp('class="unified-nav-item" type="button" disabled[^>]*>.*?<span>'+label+'</span><small>Coming soon</small>'));
+test("unified navigation exposes authenticated backend modules without false availability", () => {
+  for(const [id,label,mode] of [["sidebarProjects","Projects","projects"],["sidebarWorkspace","Workspace","workspace"],["sidebarForge","BOR Forge","forge"]]){
+    const button=page.match(new RegExp('<button[^>]*id="'+id+'"[^>]*>.*?</button>'))?.[0];
+    assert.ok(button);assert.match(button,/disabled/);assert.ok(button.includes('<span>'+label+'</span>'));assert.doesNotMatch(button,/Coming soon/);
+    assert.ok(appJs.includes('$("'+id+'").addEventListener("click",()=>openWorkspaceModules("'+mode+'"))'));
   }
+  assert.match(appJs,/config\.coreWorkspaceModulesEnabled===true/);
+  assert.match(appJs,/fetch\(API\+"\/api\/core\/workspaces"/);
+  assert.match(appJs,/path="\/api\/core\/projects"/);
+  assert.match(appJs,/path="\/api\/core\/forge\/review"/);
+  assert.match(page,/id="workspaceModulesDialog"/);
   assert.match(page,/id="sidebarTasks" type="button" disabled/);
+  assert.doesNotMatch(page.match(/<button[^>]*id="sidebarTasks"[^>]*>.*?<\/button>/)?.[0]||"",/Coming soon/);
   assert.match(page,/id="coreTasksDialog"/);
   assert.match(appJs,/\$\("sidebarTasks"\)\.addEventListener\("click",openCoreTasks\)/);
   assert.match(appJs,/config\.coreTasksReadEnabled===true/);

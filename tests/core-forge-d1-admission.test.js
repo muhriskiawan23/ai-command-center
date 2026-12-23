@@ -207,3 +207,17 @@ test('hosted sealed admission rejects missing patch and mismatched review revisi
  f.sqlite.prepare("INSERT INTO core_forge_reviewed_patches VALUES('owner','work','target','draft',2,'code-id',1,?,?,?)").run(f.binding.patchDigest,f.binding.baseSha,contents);
  assert.equal(await verify(f.binding,f.session),false);
 });
+
+test('Forge Dispatcher observation withholds approval proof if exact identity changes after artifact read',async t=>{
+ const f=fixture(t);let live=true;const original=f.options.authenticateSession;
+ f.options.authenticateSession=async p=>live?original(p):null;
+ f.options.readArtifactBytes=async()=>{live=false;return contents;};
+ assert.equal(await f.verify(),false);
+ assert.equal(f.sqlite.prepare('SELECT revision FROM core_task_journals WHERE task_id=?').get('target').revision,3);
+});
+test('Forge Dispatcher observation rejects a workspace deleted during proof read',async t=>{
+ const f=fixture(t);f.options.readArtifactBytes=async()=>{
+  f.sqlite.exec("DELETE FROM core_workspaces WHERE id='work'");return contents;
+ };
+ assert.equal(await f.verify(),false);
+});

@@ -1,4 +1,5 @@
 import { json, sha256Hex } from '../http.js';
+import { createCoreDispatcher } from './dispatcher.js';
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const validDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -172,18 +173,36 @@ export async function readSessionBoundStudioEvidence(db, scope, ref, resolveSess
   if (!validReference(scope, ref) || typeof resolveSession !== 'function') throw new TypeError('invalid_research_handoff');
   const pinnedScope = Object.freeze({ userId: scope.userId, workspaceId: scope.workspaceId, targetTaskId: scope.targetTaskId });
   const pinnedRef = Object.freeze({ artifactId: ref.artifactId, version: ref.version, digest: ref.digest });
-  if ((await resolveSession())?.id !== pinnedScope.userId) return { status: 'unauthorized' };
-  const artifact = await readStudioResearchEvidence(db, pinnedScope, pinnedRef);
-  if ((await resolveSession())?.id !== pinnedScope.userId) return { status: 'unauthorized' };
-  if (!artifact) return { status: 'not_found', artifact: null };
-  // Recheck provenance and exact evidence after the session await. A later
-  // write/dispatch still needs its own transaction-bound authorization fence.
-  const verified = await readStudioResearchEvidence(db, pinnedScope, pinnedRef);
-  if ((await resolveSession())?.id !== pinnedScope.userId) return { status: 'unauthorized' };
-  if (!verified || verified.receiptRef !== artifact.receiptRef ||
-      verified.producerTaskId !== artifact.producerTaskId || verified.producerRevision !== artifact.producerRevision)
-    return { status: 'not_found', artifact: null };
-  return { status: 'available', artifact: verified };
+  // Research evidence crosses into Studio only as a registered read
+  // observation. The Dispatcher is responsible for checking the same owned
+  // workspace and current principal before and after the adapter invocation.
+  const dispatcher = createCoreDispatcher({mode:"observation",ports:{
+    authenticate:async()=>{
+      const user=await resolveSession();
+      return user?.id===pinnedScope.userId ? Object.freeze({kind:"user",subjectId:user.id}) : null;
+    },
+    authorizeWorkspace:async({principal,workspaceId})=>{
+      const row=await db.prepare("SELECT 1 AS allowed FROM core_workspaces WHERE user_id=? AND id=?")
+        .bind(principal.subjectId,workspaceId).first();
+      return row?.allowed===1;
+    },
+    observations:{"studio.readResearchEvidence":async({principal,workspaceId,taskId})=>{
+      const scoped={userId:principal.subjectId,workspaceId,targetTaskId:taskId};
+      const artifact=await readStudioResearchEvidence(db,scoped,pinnedRef);
+      if((await resolveSession())?.id!==principal.subjectId)return {status:"unauthorized"};
+      if(!artifact)return {status:"not_found",artifact:null};
+      // Recheck exact producer receipt, version and digest after the session
+      // await. A subsequent inspection write has its own transaction fence.
+      const verified=await readStudioResearchEvidence(db,scoped,pinnedRef);
+      if(!verified||verified.receiptRef!==artifact.receiptRef||
+          verified.producerTaskId!==artifact.producerTaskId||verified.producerRevision!==artifact.producerRevision)
+        return {status:"not_found",artifact:null};
+      return {status:"available",artifact:verified};
+    }}
+  }});
+  const result=await dispatcher.observeWorkspace({workspaceId:pinnedScope.workspaceId,taskId:pinnedScope.targetTaskId,action:"studio.readResearchEvidence"});
+  if(result.status==="observed")return result.value;
+  return result.reason==="authentication_required"?{status:"unauthorized"}:{status:"not_found",artifact:null};
 }
 
 export async function handleStudioResearchArtifact(request, env, getSession) {

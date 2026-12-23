@@ -6,18 +6,20 @@ const amount=x=>Number.isSafeInteger(x)&&x>=0;
 const encoder=new TextEncoder();
 const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,"0")).join("");
 const sha=async value=>hex(await crypto.subtle.digest("SHA-256",encoder.encode(JSON.stringify(value))));
-export function createCoreOperationIdentity({keyVersion,secret}={}){
+export function createCoreOperationIdentity({keyVersion,secret,allowAgentPlan=false}={}){
  if(typeof keyVersion!=="string"||!/^[a-zA-Z0-9]{1,16}$/.test(keyVersion)||
-    !(secret instanceof Uint8Array)||secret.byteLength<32||secret.byteLength>128)
+    typeof allowAgentPlan!=="boolean"||!(secret instanceof Uint8Array)||secret.byteLength<32||secret.byteLength>128)
    throw new TypeError("invalid_operation_key_config");
  const key=crypto.subtle.importKey("raw",secret.slice(),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
  return async function derive({principal,workspaceId,task,step,admission,approval}={}){
-   // P0 Chat only: approval-bearing and non-Chat steps require a dedicated
-   // durable admission/approval adapter before they can use the registry.
+   // The only non-Chat action admitted by this adapter is explicitly
+   // enabled bounded Agent planning. No approval-bearing external effects.
+   const supported=step?.capability==="chat"&&step.action==="chat.reply"||
+     allowAgentPlan&&step?.capability==="agent"&&step.action==="agent.plan"&&admission?.policyVersion==="agent-plan-pilot-v1";
    if(principal?.kind!=="user"||!id(principal.subjectId)||!id(workspaceId)||
       !id(task?.taskId)||!amount(task.revision)||task.revision>512||
       task.stopping!==false||!["pending","running"].includes(task.status)||
-      !id(step?.id)||step.capability!=="chat"||step.action!=="chat.reply"||
+      !id(step?.id)||!supported||
       step.status!=="pending"||step.approvalRef!==null||approval!==null||
       admission?.allowed!==true||admission.requiresApproval!==false||!id(admission.admissionRef)||
       !digest(admission.admissionDigest)||!id(admission.policyVersion)||!id(admission.provider)||

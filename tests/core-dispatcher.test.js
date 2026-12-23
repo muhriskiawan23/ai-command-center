@@ -271,3 +271,88 @@ test("lost dispatch-intent acknowledgement is reconciled without releasing the r
  assert.equal(f.calls.includes("claimDispatch"),false);
  assert.equal(f.calls.includes("dispatchOnce"),false);
 });
+
+test("shared Dispatcher observation is read-only, server-registered and workspace-scoped",async()=>{
+ const calls=[];
+ const principal=Object.freeze({kind:"user",subjectId:"owner"});
+ const ports={
+  authenticate:async()=>{calls.push("auth");return principal;},
+  authorizeWorkspace:async({principal:p,workspaceId})=>{calls.push("workspace");return p===principal&&workspaceId==="w1";},
+  observations:{"studio.readResearchEvidence":async({principal:p,workspaceId,taskId,action})=>{
+    calls.push("observe");assert.equal(p,principal);assert.equal(workspaceId,"w1");assert.equal(taskId,"t1");
+    assert.equal(action,"studio.readResearchEvidence");
+    return Object.freeze({artifactId:"a1",producerTaskId:"research1"});
+  }}
+ };
+ const d=createCoreDispatcher({mode:"observation",ports});
+ assert.equal(d.dispatch,undefined);
+ const scope={workspaceId:"w1",taskId:"t1",action:"studio.readResearchEvidence",userId:"attacker"};
+ assert.deepEqual(await d.observeWorkspace(scope),{status:"observed",value:{artifactId:"a1",producerTaskId:"research1"}});
+ assert.deepEqual(calls,["auth","workspace","observe","auth","workspace","auth"]);
+ calls.length=0;
+ assert.equal((await d.observeWorkspace({...scope,workspaceId:"w2"})).reason,"workspace_forbidden");
+ assert.deepEqual(calls,["auth","workspace"]);
+ await assert.rejects(d.observeWorkspace({...scope,action:"forge.merge"}),/invalid_core_observation_request/);
+ assert.throws(()=>createCoreDispatcher({mode:"observation",ports:{...ports,observations:{"forge.merge":async()=>{}}}}),/invalid_core_observation/);
+});
+test("workspace observation hides result when session or scope changes mid-read",async()=>{
+ for(const revoked of ["session","workspace"]){
+  let active=true,observed=0;
+  const d=createCoreDispatcher({mode:"observation",ports:{
+   authenticate:async()=>revoked==="session"&&!active?null:{kind:"user",subjectId:"owner"},
+   authorizeWorkspace:async()=>revoked!=="workspace"||active,
+   observations:{"studio.readResearchEvidence":async()=>{observed++;active=false;return {secret:"not-to-be-disclosed"};}}
+  }});
+  const result=await d.observeWorkspace({workspaceId:"w1",taskId:"t1",action:"studio.readResearchEvidence"});
+  assert.equal(result.status,"blocked");assert.equal(observed,1);assert.equal(Object.hasOwn(result,"value"),false);
+ }
+});
+
+test("workspace-scoped observation requires no fabricated task and never relaxes task-scoped reads",async()=>{
+ const d=createCoreDispatcher({mode:"observation",ports:{
+  authenticate:async()=>({kind:"user",subjectId:"u1"}),
+  authorizeWorkspace:async({workspaceId})=>workspaceId==="w1",
+  observations:{
+   "memory.readWorkspaceContext":{scope:"workspace",read:async({taskId})=>{assert.equal(taskId,null);return "approved";}},
+   "studio.readResearchEvidence":async()=>"evidence"
+  }
+ }});
+ assert.deepEqual(await d.observeWorkspace({workspaceId:"w1",action:"memory.readWorkspaceContext"}),{status:"observed",value:"approved"});
+ await assert.rejects(d.observeWorkspace({workspaceId:"w1",action:"memory.readWorkspaceContext",taskId:"t1"}));
+ await assert.rejects(d.observeWorkspace({workspaceId:"w1",action:"studio.readResearchEvidence"}));
+ assert.equal((await d.observeWorkspace({workspaceId:"w2",action:"memory.readWorkspaceContext"})).reason,"workspace_forbidden");
+});
+
+test("bounded bulk observation checks all workspace scopes twice without granting dispatch",async()=>{
+ const calls=[];let owner="u1",allow=true;
+ const d=createCoreDispatcher({mode:"observation",ports:{
+  authenticate:async()=>{calls.push("auth");return {kind:"user",subjectId:owner};},
+  authorizeWorkspace:async()=>false,
+  authorizeWorkspaces:async({principal,workspaceIds})=>{calls.push(["scope",...workspaceIds]);return allow&&principal.subjectId==="u1"&&workspaceIds.every(w=>["w1","w2"].includes(w));},
+  observations:{"automations.readScheduleReviews":{scope:"workspace",read:async({workspaceId,taskId})=>{calls.push(["read",workspaceId]);assert.equal(taskId,null);return workspaceId;}}}
+ }});
+ const req=workspaceId=>({workspaceId,action:"automations.readScheduleReviews"});
+ assert.deepEqual(await d.observeWorkspaces([req("w1"),req("w2")]),{status:"observed",values:["w1","w2"]});
+ assert.deepEqual(calls,["auth",["scope","w1","w2"],["read","w1"],["read","w2"],"auth",["scope","w1","w2"],"auth"]);
+ calls.length=0;
+ assert.deepEqual(await d.observeWorkspaces([req("w1"),req("foreign")]),{status:"blocked",reason:"workspace_forbidden"});
+ assert.deepEqual(calls,["auth",["scope","w1","foreign"]]);
+ await assert.rejects(d.observeWorkspaces(Array.from({length:9},()=>req("w1"))),/invalid_core_observation_batch/);
+ await assert.rejects(d.observeWorkspaces([{...req("w1"),taskId:"fabricated"}]),/invalid_core_observation_request/);
+ assert.equal(d.dispatch,undefined);
+});
+test("bulk observation discards every result if session or workspace changes mid-read",async()=>{
+ for(const reason of ["authentication_required","workspace_forbidden"]){
+  let active=true,authorized=true;
+  const d=createCoreDispatcher({mode:"observation",ports:{
+   authenticate:async()=>active?{kind:"user",subjectId:"u1"}:null,
+   authorizeWorkspace:async()=>authorized,
+   authorizeWorkspaces:async()=>authorized,
+   observations:{"automations.readScheduleReviews":{scope:"workspace",read:async()=>{
+    if(reason==="authentication_required")active=false;else authorized=false;
+    return {secret:"never returned"};
+   }}}
+  }});
+  assert.deepEqual(await d.observeWorkspaces([{workspaceId:"w1",action:"automations.readScheduleReviews"}]),{status:"blocked",reason});
+ }
+});

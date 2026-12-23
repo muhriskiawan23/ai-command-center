@@ -72,3 +72,43 @@ test('runtime cron and shared Tasks agree on owner-scoped Automation review life
  const input={workspaceId:'owner-w',scheduleId:'s1',expectedVersion:1,expectedDue:at-1};assert.equal((await f.call('acknowledge',input)).status,200);
  assert.equal((await read('owner')).status,'succeeded');assert.equal((await read('other')).status,'pending');assert.deepEqual(f.raw.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('Automation list uses bounded bulk Dispatcher observation and retains exact task handoff',async t=>{
+ const f=fixture(t);await f.pending();
+ const at=f.now();
+ // The first nine workspace picker rows contain no schedules. The live
+ // authorization query must also cover scheduled workspaces off that page.
+ for(let i=0;i<9;i++)f.raw.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run('owner-a'+i,'owner','Earlier '+i,at-100);
+ for(let i=0;i<9;i++){
+  const w='owner-z'+i;
+  f.raw.prepare('INSERT INTO core_workspaces VALUES(?,?,?,?)').run(w,'owner','Fixture '+i,at-100);
+  f.raw.prepare('INSERT INTO core_automation_schedules VALUES(?,?,?,?,?,?,?,0)').run('owner',w,'s1',1,'ref-'+i,60,at-1);
+  f.raw.prepare('INSERT INTO core_automation_consents VALUES(?,?,?,?,?,?,?,?,?)').run('owner',w,'s1',1,'ref-'+i,60,at-100,at-1,at+500);
+ }
+ f.raw.prepare('INSERT INTO core_automation_schedules VALUES(?,?,?,?,?,?,?,0)').run('other','other-w','foreign-schedule',1,'foreign-ref',60,at-1);
+ f.raw.prepare('INSERT INTO core_automation_consents VALUES(?,?,?,?,?,?,?,?,?)').run('other','other-w','foreign-schedule',1,'foreign-ref',60,at-100,at-1,at+500);
+ const before=f.snapshot(),reads=f.reads(),batches=f.batches();let auth=0;
+ const res=await maybeHandleAutomationHttp(new Request(origin+'/api/core/automations/list'),f.env,{getSession:async()=>{auth++;return {id:'owner'};},now:f.now});
+ assert.equal(res.status,200);const list=await res.json();
+ assert.equal(list.schedules.length,8);assert.equal(list.truncated,true);
+ assert.equal(list.workspaces.length,8);assert.equal(list.workspacesTruncated,true);
+ assert.ok(list.workspaces.every(row=>row.id.startsWith('owner-a')));
+ assert.ok(list.schedules.every(row=>row.workspaceId.startsWith('owner-')));
+ assert.equal(list.schedules[0].latestReview.status,'pending');
+ assert.equal(list.schedules[0].latestReview.taskId,f.raw.prepare('SELECT task_id FROM core_automation_occurrences').get().task_id);
+ assert.equal(f.reads()-reads,2);assert.equal(auth,6);assert.equal(f.batches(),batches);assert.deepEqual(f.snapshot(),before);
+});
+test('Automation list withholds all review results when session is revoked during Dispatcher observation',async t=>{
+ const f=fixture(t);await f.pending();let auth=0;
+ const before=f.snapshot();
+ const res=await maybeHandleAutomationHttp(new Request(origin+'/api/core/automations/list'),f.env,{getSession:async()=>++auth<4?{id:'owner'}:null,now:f.now});
+ assert.equal(res.status,401);assert.equal((await res.json()).schedules,undefined);assert.deepEqual(f.snapshot(),before);
+});
+test('Automation list withholds review results when the workspace disappears during Dispatcher observation',async t=>{
+ const f=fixture(t);await f.pending();let auth=0;
+ const res=await maybeHandleAutomationHttp(new Request(origin+'/api/core/automations/list'),f.env,{getSession:async()=>{
+  if(++auth===4)f.raw.prepare('DELETE FROM core_workspaces WHERE id=?').run('owner-w');
+  return {id:'owner'};
+ },now:f.now});
+ assert.equal(res.status,503);assert.equal((await res.json()).schedules,undefined);
+});

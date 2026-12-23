@@ -95,3 +95,14 @@ test('owner-scoped admission survives pilot rollback and excludes guest/non-owne
  assert.equal(rollback.BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
  assert.equal(scope(resolve({...env,BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'wrong'}),{id:'owner-1'}).BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
 });
+
+test('bounded Agent planning requires explicit owner schema-latched v4 flag',()=>{
+ const flag='BOR_CORE_DISPATCH_AGENT_ENABLED',base={[S]:V,BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'dispatcher-chat-v1',BOR_FEEDBACK_REPORT_OWNER_ID:'owner-1'};
+ const packed=version=>JSON.stringify({version,enabled:[flag]});
+ assert.equal(resolve({...base,[C]:packed(4)})[flag],'true');
+ assert.equal(resolve({...base,[C]:packed(3)})[flag],'false');
+ assert.equal(resolve({...base,[C]:packed(4),BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'wrong'})[flag],'false');
+ assert.equal(resolve({...base,[C]:packed(4),[flag]:'true'})[flag],'false');
+ assert.equal(resolve({...base,[C]:packed(4)}).BOR_FORGE_STAGING_ENABLED,'false');
+ assert.equal(resolve({...base,[C]:packed(4)}).BOR_CORE_DURABLE_CHAT_ADMISSION,'false');
+});

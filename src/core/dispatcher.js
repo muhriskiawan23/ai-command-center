@@ -35,7 +35,82 @@ function validTaskSteps(steps) {
   }
   return steps.every(step => step.dependsOn.every(dep => ids.has(dep)));
 }
-export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
+// Read-only observations share the Dispatcher authorization boundary, but
+// deliberately expose no execution method, provider call, claim or write port.
+// Only server-registered read adapters may be selected; HTTP input cannot
+// register a handler. Effectful actions continue through the durable path.
+function createWorkspaceObserver(ports) {
+  if (typeof ports?.authenticate !== "function" ||
+      typeof ports?.authorizeWorkspace !== "function" ||
+      !ports.observations || Object.getPrototypeOf(ports.observations) !== Object.prototype)
+    throw new TypeError("core_observation_ports_incomplete");
+  const entries = Object.entries(ports.observations);
+  if (!entries.length || entries.length > 64 || entries.some(([action,handler]) =>
+    !id(action) || !capabilities.has(action.split(".")[0]) ||
+    !/^[a-z]+\.read[A-Z][A-Za-z0-9]*$/.test(action) || (typeof handler !== "function" && !(handler?.scope === "workspace" && typeof handler.read === "function"))))
+    throw new TypeError("invalid_core_observation");
+  const handlers = new Map(entries.map(([action,handler]) => [action,typeof handler === "function"
+    ? {taskScoped:true,read:handler} : {taskScoped:false,read:handler.read}]));
+  return Object.freeze({
+    async observeWorkspace(request) {
+      const handler = handlers.get(request?.action);
+      if (!request || !id(request.workspaceId) || !handler ||
+          (handler.taskScoped ? !id(request.taskId) : request.taskId != null))
+        throw new TypeError("invalid_core_observation_request");
+      // Pin only the server-declared action and opaque resource scope.
+      const scope = Object.freeze({workspaceId:request.workspaceId,taskId:request.taskId??null,action:request.action});
+      const principal = await ports.authenticate();
+      if (!principal || principal.kind !== "user" || !id(principal.subjectId))
+        return blocked("authentication_required");
+      if (await ports.authorizeWorkspace({principal,workspaceId:scope.workspaceId}) !== true)
+        return blocked("workspace_forbidden");
+      const value = await handler.read({principal,...scope});
+      const current = await ports.authenticate();
+      if (!current || current.kind !== "user" || current.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      if (await ports.authorizeWorkspace({principal:current,workspaceId:scope.workspaceId}) !== true)
+        return blocked("workspace_forbidden");
+      const final = await ports.authenticate();
+      if (!final || final.kind !== "user" || final.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      return Object.freeze({status:"observed",value});
+    },
+    // Bounded account-list handoffs are still workspace-scoped. Authorize the
+    // entire set before and after reads, with one live bulk storage check at
+    // each boundary rather than multiplying session and D1 reads by list size.
+    async observeWorkspaces(requests) {
+      if (typeof ports.authorizeWorkspaces !== "function" || !Array.isArray(requests) ||
+          requests.length < 1 || requests.length > 8)
+        throw new TypeError("invalid_core_observation_batch");
+      const scopes = Object.freeze(requests.map(request => {
+        const handler = handlers.get(request?.action);
+        if (!request || !id(request.workspaceId) || !handler ||
+            (handler.taskScoped ? !id(request.taskId) : request.taskId != null))
+          throw new TypeError("invalid_core_observation_request");
+        return Object.freeze({workspaceId:request.workspaceId,taskId:request.taskId??null,action:request.action});
+      }));
+      const workspaceIds = Object.freeze([...new Set(scopes.map(scope=>scope.workspaceId))]);
+      const principal = await ports.authenticate();
+      if (!principal || principal.kind !== "user" || !id(principal.subjectId))
+        return blocked("authentication_required");
+      const authorize = (p,phase) => ports.authorizeWorkspaces({principal:p,workspaceIds,phase});
+      if (await authorize(principal,"before") !== true) return blocked("workspace_forbidden");
+      const values = [];
+      for (const scope of scopes) values.push(await handlers.get(scope.action).read({principal,...scope}));
+      const current = await ports.authenticate();
+      if (!current || current.kind !== "user" || current.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      if (await authorize(current,"after") !== true) return blocked("workspace_forbidden");
+      const final = await ports.authenticate();
+      if (!final || final.kind !== "user" || final.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      return Object.freeze({status:"observed",values:Object.freeze(values)});
+    }
+  });
+}
+export function createCoreDispatcher({ports, now = () => Date.now(), mode = "durable"} = {}) {
+  if (mode === "observation") return createWorkspaceObserver(ports);
+  if (mode !== "durable") throw new TypeError("invalid_core_dispatch_mode");
   assertPorts(ports);
   if (typeof now !== "function") throw new TypeError("invalid_dispatch_clock");
   return Object.freeze({
@@ -167,4 +242,3 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
     }
   });
 }
-
