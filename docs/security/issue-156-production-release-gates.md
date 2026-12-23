@@ -59,8 +59,8 @@ The manual [BOR AI Sandbox egress proof](../../.github/workflows/sandbox-egress-
 
 Configure the protected GitHub environment `egress-proof-sandbox` before dispatch:
 
-- Variable: `SANDBOX_EGRESS_VPC_SERVICE_ID` (dedicated Sandbox VPC Service ID).
 - Secrets: `SANDBOX_EGRESS_CF_ACCOUNT_ID`, `SANDBOX_EGRESS_CF_API_TOKEN`, and `SANDBOX_EGRESS_PROXY_TOKEN`.
+- The VPC service is not user-selectable: the proof hardcodes and revalidates the exact existing `bor-ai-railway-egress-staging` service (`01a21ff7-dc23-7963-9bf3-5cb26dbb13c0`, HTTP port 10001, loopback host, exact Cloudflare Tunnel ID). It rejects the production `bor-ai-termux-egress` service and the separate `bor-forge-runner-staging` service. The Worker-to-proxy VPC leg is HTTP over the Cloudflare VPC tunnel; the proof's TLS checks apply to the proxy's outbound origin connections.
 
 The workflow installs pinned Wrangler `4.172.1`, dispatches only from `main`, uses a run-specific temporary Worker, redacts CLI/API diagnostics, and attempts cleanup even when the probe fails. A passing run proves only the fixed synthetic cases it executes; it does not prove the live Tavily Extract path, account-wide egress policy, production origin peer-IP/TLS, vendor SSRF behavior, or privacy/retention obligations. Gate B remains OPEN until the exact run evidence is reviewed.
 
