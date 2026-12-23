@@ -196,7 +196,7 @@ test("D1 journal refuses a terminal task transition without appending an orphan 
 });
 test("D1 budget refuses a second reservation binding for the same operation key",async t=>{
  const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);
- assert.deepEqual(await f.budget.reserve({...x,reservationRef:"resv-substitute",bindingDigest:"9".repeat(64)}),{reserved:false,reason:"reservation_binding_conflict"});
+ assert.deepEqual(await f.budget.reserve(reserveInput({...x,reservationRef:"resv-substitute"})),{reserved:false,reason:"reservation_binding_conflict"});
  assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).held_micro_usd,400);
 });
 test("D1 budget refuses settlement without a committed dispatch claim",async t=>{
