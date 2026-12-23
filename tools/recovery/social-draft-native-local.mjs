@@ -128,9 +128,9 @@ try {
 
   const otherPrincipal = await resolver(request(tokenOther));
   const otherStore = createD1SocialDraftStore(db, { now: clock, expectedPrincipal: otherPrincipal, ownerUserId: "owner" });
-  assert.equal(await otherStore.getDraft(request(tokenOther), {
+  await assert.rejects(otherStore.getDraft(request(tokenOther), {
     workspaceId: "workspace-owner", draftId: "draft-native"
-  }), null);
+  }), /social_owner_only/);
   assert.equal(await store.getDraft(request(tokenOther), {
     workspaceId: "workspace-owner", draftId: "draft-native"
   }), null);
