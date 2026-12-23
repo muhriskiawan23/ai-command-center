@@ -23,7 +23,8 @@
     "eval:evidence:sign": "node evaluation/evidence-provenance.js sign",
     "eval:evidence:verify": "node evaluation/evidence-provenance.js verify",
     "preview:workspace": "node tests/e2e/preview-workspace.mjs",
-    "build:pdfjs": "node scripts/vendor-pdfjs.mjs"
+    "build:pdfjs": "npm run build:runtime-assets",
+    "build:runtime-assets": "node scripts/vendor-pdfjs.mjs && node scripts/vendor-jszip.mjs && node scripts/vendor-sheetjs.mjs"
   },
   "engines": {
     "node": ">=22"
