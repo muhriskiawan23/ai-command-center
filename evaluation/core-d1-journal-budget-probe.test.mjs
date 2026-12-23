@@ -247,3 +247,41 @@ test("D1 budget settlement requires provider and model to match the reservation"
  assert.deepEqual(result,{settled:false,reason:"receipt_or_settlement_binding_conflict"});
  assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).held_micro_usd,400);
 });
+
+test("D1 budget verifies the HMAC operation key and identity digest server-side",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();
+ await assert.rejects(f.budget.reserve({...x,operationKey:"op_v1_"+"0".repeat(64)}),/reservation_identity_or_binding_digest_mismatch/);
+ await assert.rejects(f.budget.reserve({...x,action:"forge.publish"}),/reservation_identity_or_binding_digest_mismatch/);
+ assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).available_micro_usd,1000);
+});
+test("D1 budget full binding digest pins provider, model, price and reservation amount",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();
+ await assert.rejects(f.budget.reserve({...x,provider:"provider-other"}),/reservation_identity_or_binding_digest_mismatch/);
+ await assert.rejects(f.budget.reserve({...x,model:"model-other"}),/reservation_identity_or_binding_digest_mismatch/);
+ await assert.rejects(f.budget.reserve({...x,pricingVersion:"price-v2"}),/reservation_identity_or_binding_digest_mismatch/);
+ await assert.rejects(f.budget.reserve({...x,amount:450}),/reservation_identity_or_binding_digest_mismatch/);
+ assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).available_micro_usd,1000);
+});
+test("D1 budget reservation batch rolls back if account hold mutation fails",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);
+ await f.db.prepare("CREATE TRIGGER reject_budget_hold BEFORE UPDATE ON eval_budget_accounts BEGIN SELECT RAISE(ABORT,'budget hold write rejected'); END").run();
+ await assert.rejects(f.budget.reserve(reserveInput()));
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_budget_reservations").first()).n,0);
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_budget_events").first()).n,0);
+ assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).available_micro_usd,1000);
+});
+test("D1 settlement batch rolls back if budget account settlement fails",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);await f.budget.claim(x.operationKey,x.reservationRef);
+ const q={receiptRef:"receipt-rollback",operationKey:x.operationKey,provider:x.provider,model:x.model,pricingVersion:x.pricingVersion,usageDigest:"e".repeat(64),actualCost:250};await f.budget.observeReceipt(q);
+ await f.db.prepare("CREATE TRIGGER reject_budget_settlement BEFORE UPDATE ON eval_budget_accounts WHEN NEW.spent_micro_usd>OLD.spent_micro_usd BEGIN SELECT RAISE(ABORT,'settlement write rejected'); END").run();
+ await assert.rejects(f.budget.settle({operationKey:x.operationKey,reservationRef:x.reservationRef,receiptRef:q.receiptRef,settlementRef:"settle-rollback",usageDigest:q.usageDigest,actualCost:250,pricingVersion:x.pricingVersion}));
+ assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_budget_settlements").first()).n,0);
+ assert.equal((await f.db.prepare("SELECT state FROM eval_budget_reservations").first()).state,"held");
+ const a=await f.budget.account(scope.ownerId,scope.workspaceId);assert.equal(a.held_micro_usd,400);assert.equal(a.spent_micro_usd,0);
+});
+test("D1 journal detects event digest tampering when append-only enforcement is bypassed",async t=>{
+ const f=await fixture(t);await f.journal.create({...scope,plan:{steps:[]}});
+ await f.db.prepare("DROP TRIGGER eval_task_events_no_update").run();
+ await f.db.prepare("UPDATE eval_task_events SET payload_json='{}' WHERE revision=0").run();
+ await assert.rejects(f.journal.read(scope.ownerId,scope.workspaceId,scope.taskId),/journal_event_digest_mismatch/);
+});
