@@ -95,9 +95,9 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_ACCOUNT_ID" && test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Missing Cloudflare read-only audit credentials"; exit 1; }
-          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc | tee "$RUNNER_TEMP/production-d1-pending.txt"
+          npx --yes wrangler@4.172.1 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc | tee "$RUNNER_TEMP/production-d1-pending.txt"
           node scripts/verify-image-schema-pending.mjs "$RUNNER_TEMP/production-d1-pending.txt" --expect-pair
-          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc | tee "$RUNNER_TEMP/image-d1-pending.txt"
+          npx --yes wrangler@4.172.1 d1 migrations list bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc | tee "$RUNNER_TEMP/image-d1-pending.txt"
           node scripts/verify-image-schema-pending.mjs "$RUNNER_TEMP/image-d1-pending.txt" --expect-pair
 
       - name: Verify pinned production D1 identity and Time Travel restore bookmark (GET only)
@@ -135,7 +135,7 @@ jobs:
             echo "::error::Missing protected-production CLOUDFLARE_D1_MIGRATION_TOKEN (D1 Edit, account scoped)"
             exit 1
           fi
-          npx --yes wrangler@4 d1 migrations apply bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc
+          npx --yes wrangler@4.172.1 d1 migrations apply bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc
 
       - name: Inspect remote image migration state after failed apply (READ ONLY)
         if: ${{ always() && inputs.phase == 'apply' && steps.approved_image_sql_apply.outcome == 'failure' }}
@@ -147,7 +147,7 @@ jobs:
           set -euo pipefail
           # Check the exact full pair remains pending. If partial, this fails
           # closed rather than silently applying the missing half or restoring.
-          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote \
+          npx --yes wrangler@4.172.1 d1 migrations list bor-ai-chat --remote \
             --config wrangler.image-only-migrations.generated.jsonc \
             > "$RUNNER_TEMP/image-d1-after-failed-apply.txt"
           node scripts/verify-image-schema-pending.mjs \
@@ -168,7 +168,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc | tee "$RUNNER_TEMP/image-d1-after.txt"
+          npx --yes wrangler@4.172.1 d1 migrations list bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc | tee "$RUNNER_TEMP/image-d1-after.txt"
           node scripts/verify-image-schema-pending.mjs "$RUNNER_TEMP/image-d1-after.txt" --expect-none
 
       - name: Explain safety status
