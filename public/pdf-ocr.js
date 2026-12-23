@@ -2,6 +2,7 @@ const MAX_OCR_PAGES = 10;
 const MAX_RENDER_DIMENSION = 1800;
 const MAX_OCR_TEXT_CHARS = 30000;
 const PDF_READ_IDLE_TIMEOUT_MS = 120000;
+const PDFJS_ASSET_BASE = "/vendor/pdfjs/4.2.67";
 
 let sharedOcrWorkerPromise=null;
 let sharedOcrWorker=null;
