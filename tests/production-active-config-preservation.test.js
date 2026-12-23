@@ -110,7 +110,7 @@ test('preserves all 62 active v757 bindings without leaking legacy wrangler.json
   assert.equal(built.config.workers_dev, true);
   assert.equal(built.config.preview_urls, false);
   assert.equal(built.config.keep_vars, true);
-  assert.equal(Object.keys(built.config.vars).length, 38);
+  assert.equal(Object.keys(built.config.vars).length, 39);
   assert.deepEqual(built.config.secrets.required, [...V757_SECRETS].sort());
   assert.deepEqual(built.config.r2_buckets, [{ binding: 'IMAGE_FILES', bucket_name: 'bor-ai-images' }]);
   assert.deepEqual(built.config.queues, { producers: [{ binding: 'IMAGE_QUEUE', queue: 'bor-ai-image-jobs' }] });
