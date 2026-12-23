@@ -1,0 +1,73 @@
+# BOR Core — seven-capability evidence matrix
+
+**Snapshot:** 2026-12-23  
+**Repository:** `muhriskiawan23/ai-command-center`  
+**Reviewed source:** `9fe1938b80fc6b0513e4ef503f661c000d8da172`  
+**Decision:** **NOT ACCEPTED AS A COMPLETE SEVEN-CAPABILITY RUNTIME**
+
+This document separates source presence, offline tests, route wiring, feature activation, hosted proof and production deployment. A module or green unit test is not proof that a customer-facing capability is active or that the seven capabilities share one live orchestration runtime.
+
+## Executive result
+
+The repository contains substantial implementation for Chat, Research, personal Memory, Automations, Agent, Forge and Studio. However, the current evidence does **not** establish seven end-to-end live capabilities under one BOR Core dispatcher.
+
+The central distinction is explicit in source:
+
+- `src/core/contracts.js` describes itself as pure versioned contract scaffolding: no runtime wiring, authorization, persistence, provider dispatch or ledger mutation.
+- `src/core/registry.js` describes itself as metadata-only: no dispatch, grant or provider calls.
+- `src/core/task-state.js` describes an in-memory lifecycle prototype; task readiness is not execution authorization.
+- `src/core/task-view.js` and `src/core/task-journal-route.js` expose read-only task projections/details, not a generic dispatch API.
+- `tests/core-seven-capability-workflow.test.mjs` explicitly says no model, connector or scheduled action is executed. It uses synthetic reads and pauses Forge for approval.
+
+Therefore the 7-capability offline workflow is useful orchestration-contract evidence, but it is not hosted or customer-facing execution proof.
+
+## Capability-by-capability status
+
+| Capability | Current source evidence | Runtime / activation evidence | Acceptance |
+|---|---|---|---|
+| **Chat** | Main `/api/chat` route, provider failover/budget wrappers, durable admission and chat persistence paths in `src/index.js`. | Existing production Worker serves Chat, but active version 769 is deployed from `73892b58f7593345f0068d36f48ecd717a478129`, older than this reviewed main. Latest main CI is not a production deployment. | **Implemented; current-main production parity not proven.** |
+| **Research** | Existing search providers and tiered routing; saved chat Research evidence and Research-to-Studio artifact handlers. | Basic Research runs through Chat. Core artifact handoff is gated by `BOR_CORE_RESEARCH_HANDOFF_ENABLED`; current `wrangler.jsonc` does not enable it. Production Tavily Extract is direct to Tavily, cap 8 URLs/day, and does not traverse the application Worker's VPC binding. Issue #156 Gate B/C remain open. | **Basic Research implemented; unified handoff and egress/privacy acceptance open.** |
+| **Memory** | Personal Memory API and `readCoreMemory` bridge are wired into Chat with authenticated-session reauthorization. Workspace Memory route and write fence exist. | Workspace Memory requires `BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED=true`; the checked-in main config does not set it. Personal account Memory is not the same as shared project/task memory. | **Personal Memory implemented; Core workspace/project Memory not accepted as active.** |
+| **Automations** | D1 consent, prepare/confirm/revoke, list, schedule, tick, lease/cursor and bounded review enqueue modules exist. | HTTP routes require `BOR_CORE_AUTOMATIONS_ENABLED=true`; scheduled work additionally requires `BOR_CORE_AUTOMATION_TICK_ENABLED=true`. These flags and a dedicated automation cron are not enabled in checked-in `wrangler.jsonc`. Tests use synthetic schedules/reviews. | **Implementation and offline tests present; hosted scheduled execution/recovery not proven or enabled.** |
+| **Agent** | Managed Agent and bounded Responses transports, durable request/pin helpers, lifecycle adapter and synthetic transport tests exist. | No Agent dispatch route is imported/wired in the main `src/index.js` request router. The transports require server-supplied authorization callbacks and default-off environment flags. PR #775 remains an old-base draft with overlapping paths; it is not a merged runtime. | **Transport/lifecycle candidate only; no accepted customer-facing Core Agent runtime.** |
+| **Forge** | Staging HTTP handler, D1 admission/approval/reviewed-patch stores, signed receipt verification and private runner transport exist. | The staging handler expects a dedicated staging origin, `BOR_FORGE_STAGING_ENABLED`, runner binding and receipt keys. It is not wired into the main `src/index.js` route. Private/offline tests and lab fixtures do not prove live production Forge execution or arbitrary-code isolation. | **Isolated staging candidate; live Core-to-runner execution and effect proof open.** |
+| **Studio** | Saved-report, Research artifact, image-job, document-coverage, image-read and voice route modules exist. | Saved reports require `BOR_CORE_RESEARCH_HANDOFF_ENABLED` and `BOR_CORE_STUDIO_REPORT_STORE_ENABLED`. Image and voice have separate gates/quotas; checked-in `BOR_IMAGES_ENABLED=false`, and production image/voice activation is not established by the current main CI. | **Partial implementation; persisted report and multimedia production acceptance open.** |
+
+## Shared-runtime acceptance gaps
+
+The following are not yet proven by the current-main source and offline test evidence:
+
+1. A single server-authenticated principal and workspace-membership boundary used by every capability, including background jobs and private service bindings.
+2. A runtime capability registry that binds exact input/output schemas, availability, permissions, data classification, side effects and trusted adapter implementation. The current registry is metadata-only.
+3. One durable task lifecycle joining plan, dispatch, approval, provider/runner observation, measured usage settlement, cancellation and reconciliation. Current task projections are read-only; several execution prototypes remain offline/evaluation-only.
+4. Atomic budget reservation and measured-cost settlement across text, image, voice, embeddings, search, tools, Agent and Forge. Fixture arithmetic and synthetic ledgers are not provider invoice reconciliation.
+5. Actual hosted proof for each enabled capability using isolated synthetic identities, including cross-owner denial, consent revocation, cancellation, retries/unknown outcomes, restart recovery and artifact handoff.
+6. Evidence that all flags, bindings, cron schedules, routes and database schemas match the exact candidate in a protected no-spend staging environment.
+7. Production parity: deployed Worker source/configuration must be reconciled to the exact accepted main SHA before any release decision.
+
+## Current verification evidence
+
+- Main at the time of review: `9fe1938b80fc6b0513e4ef503f661c000d8da172`.
+- Mainline checks observed for the preceding exact source before the documentation-only changes: unit/syntax/preview, E2E, browser matrix, creative browser, release bundle, isolated container, native recovery and offline scan passed. PR #824 then passed its exact-head checks and merged as `9fe1938b80fc6b0513e4ef503f661c000d8da172`; the opt-in external DNS rebinding check was skipped. These results prove code/test/build behavior for those SHAs, not hosted seven-capability execution.
+- The seven-capability workflow test is explicitly offline/synthetic and must never be summarized as seven live capabilities.
+- Production Worker version 769 was observed at 100% traffic from older source commit `73892b58f7593345f0068d36f48ecd717a478129`. No production deployment is performed or authorized by this document.
+
+## Recommended implementation sequence
+
+1. Keep Chat and existing Research/Memory behavior stable; do not change the production Reader or its 8-URL/day compatibility cap in this workstream.
+2. Finish the Core shared-runtime design against actual current adapters: trusted principal/workspace, versioned capability schema, explicit approval, budget reservation, durable journal and receipt verification. Reuse existing modules only where their runtime contracts fit.
+3. Deliver one vertical slice at a time in isolated staging. Start with a read-only Research → Studio artifact handoff; prove actual route, D1 ownership/session fences, artifact bytes/digest and readback. No provider spend.
+4. Add Automation only after consent/revocation, dedicated cron, lease/cursor and crash recovery are proven in protected staging.
+5. Add Agent and Forge dispatch only after budget holds, one-shot dispatch, immutable provider/runner receipts, no-retry-on-ambiguity and independent effect observation are connected to the same durable task lifecycle.
+6. Complete image/voice/document coverage, storage retention, export/deletion and backup/restore proof as separate Studio gates.
+7. Re-run exact-current-main unit, E2E, browser, native recovery, security and cost suites; then protected staging proof. Founder approval of exact SHA and release scope remains required before production deployment.
+
+## Explicit no-go boundaries
+
+- No production deployment, D1 migration, feature-flag activation, cron activation or service-binding change.
+- No paid provider inference, Agent dispatch, Forge execution, customer billing or payment gateway work.
+- No production backup export/restore. The second authorized private-chat backup attempt failed; Issue #382 explicitly prohibits a third export without new informed owner approval and root-cause remediation.
+- No change to the existing production Tavily Reader behavior or quota.
+- A successful CI run, merged PR, source module or synthetic test does not equal production readiness.
+
+**Overall status: PARTIAL IMPLEMENTATION — SEVEN-CAPABILITY RUNTIME NOT ACCEPTED — PRODUCTION RELEASE HOLD.**
