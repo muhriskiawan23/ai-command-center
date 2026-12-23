@@ -1,11 +1,13 @@
-# BOR Core — seven-capability evidence matrix
+# BOR Core — current runtime evidence matrix
 
 **Snapshot:** 2026-12-23  
 **Repository:** `muhriskiawan23/ai-command-center`  
 **Reviewed source:** `9fe1938b80fc6b0513e4ef503f661c000d8da172`  
 **Decision:** **NOT ACCEPTED AS A COMPLETE SEVEN-CAPABILITY RUNTIME**
 
-This document separates source presence, offline tests, route wiring, feature activation, hosted proof and production deployment. A module or green unit test is not proof that a customer-facing capability is active or that the seven capabilities share one live orchestration runtime.
+This document separates source presence, offline tests, route wiring, feature activation, hosted proof and production deployment. A module or green unit test is not proof that a customer-facing capability is active or that seven capabilities share one live orchestration runtime.
+
+**Canonical capability scope:** the founder-approved seven capabilities are explicitly enumerated in `docs/BOR-AI-MASTER-ROADMAP-V2.md` §1: Chat, Research, Memory, Automations, Agent, BOR Forge and Studio. The rows below map current runtime evidence to those seven product capabilities. Multi-agent Chat is a separate existing chat orchestration/quota path and must not be conflated with the durable OpenAI Agent lifecycle. This matrix assesses implementation and runtime evidence; it does not redefine the canonical product scope.
 
 ## Executive result
 
@@ -21,7 +23,7 @@ The central distinction is explicit in source:
 
 Therefore the 7-capability offline workflow is useful orchestration-contract evidence, but it is not hosted or customer-facing execution proof.
 
-## Capability-by-capability status
+## Capability-by-capability status — canonical seven-capability scope
 
 | Capability | Current source evidence | Runtime / activation evidence | Acceptance |
 |---|---|---|---|
@@ -43,6 +45,20 @@ A separate read-only Worker schedules query returned an empty schedule list. The
 
 The same settings snapshot showed Vision true, Images false and Voice false. This is configuration evidence only, not proof of capability quality or full end-to-end acceptance. Production version 769 remains 14 commits behind current main; do not claim the latest source matrix is deployed.
 
+
+
+## Historical staging evidence — correctly scoped
+
+Earlier acceptance records contain meaningful local/staging integration evidence, but they are explicitly narrower than complete seven-capability hosted execution:
+
+- Core workspace run #702 recorded 52/52 passing for actual application-router paths with local SQLite and synthetic AI/search: Memory opt-in/retrieval in Chat, Research publication, persisted Studio report, Automation zero-cost consent/revoke and owner isolation in one workspace.
+- Session revocation run #703 recorded 51/51 passing across history list/detail/rename/delete-one/delete-all races.
+- App integration PR #704 recorded 3046 regression pass / 0 fail / 2 skip and 1044 browser pass / 12 skip on its exact candidate.
+- Private Forge lab PR #4 recorded 52/52 passing for prebound admission, single-use approval, publisher/transport rechecks and signed receipts. The follow-up main integration PR #705 was explicitly described as **local integration, not live remote Forge execution**.
+- The historical final-acceptance document explicitly says the local seven-capability task projection used seeded journal events, and that actual Agent and Forge execution/approval/effect-receipt integration was not established.
+- The Core metering adapter validation explicitly lists actual Chat, Agent, Automation, Forge, Studio generation adapters, server authentication, approval and artifact handoff as outstanding gaps in that candidate.
+
+These historical passes must be preserved as evidence for the paths they actually exercised. They are not discarded, but they cannot be promoted into a claim of seven real end-to-end capabilities. The current production compact-config snapshot separately shows Research/Studio report, Workspace Memory and Automation HTTP flags enabled, while Automation tick remains off, Agent/Forge remain default-off and Images/Voice remain off. Current main is also newer than the deployed production source.
 ## Shared-runtime acceptance gaps
 
 The following are not yet proven by the current-main source and offline test evidence:
