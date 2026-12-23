@@ -240,6 +240,6 @@ test("scanned PDF OCR reuses one worker and serializes recognition", () => {
   assert.match(pdfOcr, /sharedOcrWorkerPromise/);
   assert.match(pdfOcr, /ocrRecognitionQueue/);
   assert.match(pdfOcr, /async function recognizeWithSharedWorker\(canvas,createWorker,onProgress,signal\)/);
-  assert.match(pdfOcr, /await previous;[\\s\\S]*return await worker\\.recognize\\(canvas\\)/);
+  assert.match(pdfOcr, /await previous;[\s\S]*return await worker\.recognize\(canvas\)/);
   assert.match(pdfOcr, /pagehide/);
 });
