@@ -2353,7 +2353,7 @@ function replaceLastTurn(action,content){
   const chat=conversations.find(c=>c.id===activeId);if(!chat||chat.messages.length<2)return;
   const assistant=chat.messages.at(-1),user=chat.messages.at(-2);
   if(user.role!=="user"||assistant.role!=="assistant")return;
-  if(unpackAttachmentMessage(user.content).attachment){toast("Unggah ulang file untuk membuat ulang jawaban. Berkas asli tidak disimpan BOR AI.");return;}
+  if(unpackAttachmentMessage(user.content).attachments.length){toast("Unggah ulang file untuk membuat ulang jawaban. Berkas asli tidak disimpan BOR AI.");return;}
   let nextText=user.content;
   if(action==="edit"){
     const edited=window.prompt("Edit pesan terakhir:",user.content);
