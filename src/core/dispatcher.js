@@ -42,7 +42,7 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           step.dependsOn.length > 64 || !step.dependsOn.every(id) ||
           new Set(step.dependsOn).size !== step.dependsOn.length ||
           !Object.hasOwn(step,"approvalRef") || !(step.approvalRef === null || id(step.approvalRef)) ||
-          !["pending","awaiting_approval"].includes(step.status))
+          step.status !== "pending")
         return blocked("step_not_dispatchable");
       if (task.steps.some(item => item?.status === "running")) return blocked("task_run_in_progress");
       if (step.dependsOn.some(dep => !task.steps.some(item => item?.id === dep && item?.status === "succeeded")))
