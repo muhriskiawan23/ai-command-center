@@ -30,7 +30,9 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
       if (!task || task.taskId !== request.taskId || task.revision !== request.expectedRevision ||
           !Array.isArray(task.steps)) return blocked("task_revision_conflict");
       const step = task.steps.find(item => item?.id === request.stepId);
-      if (!step || step.action !== request.action || !["pending","awaiting_approval"].includes(step.status))
+      if (!step || step.action !== request.action || !id(step.capability) ||
+          !step.action.startsWith(step.capability + ".") || !Array.isArray(step.dependsOn) ||
+          !["pending","awaiting_approval"].includes(step.status))
         return blocked("step_not_dispatchable");
       if (task.steps.some(item => item.status === "running")) return blocked("task_run_in_progress");
       if (step.dependsOn.some(dep => !task.steps.some(item => item.id === dep && item.status === "succeeded")))
