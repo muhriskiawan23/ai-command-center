@@ -24,8 +24,8 @@ This produces two byte-identical copies (0012 and 0016 only) under .wrangler/ima
 
 The CI workflow runs these **read-only** commands:
 
-    npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc
-    npx --yes wrangler@4 d1 migrations list bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc
+    npx --yes wrangler@4.172.1 d1 migrations list bor-ai-chat --remote --config wrangler.jsonc
+    npx --yes wrangler@4.172.1 d1 migrations list bor-ai-chat --remote --config wrangler.image-only-migrations.generated.jsonc
 
 The first lists all pending migrations. The second lists only pending 0012 and 0016. Neither applies SQL, deploys a Worker, provisions a resource, or contacts an image model.
 
