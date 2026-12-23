@@ -17,10 +17,6 @@ function throwIfAborted(signal){
 function safeName(file,fallback){
   return String(file.name||fallback).replace(/[\/\\\u0000-\u001f]/g,"_").slice(0,120);
 }
-function reportProgress(onProgress,event){
-  onProgress(event);
-}
-
 async function withPdfReadWatchdog(run,onProgress,timeoutMs=PDF_READ_IDLE_TIMEOUT_MS){
   const controller=new AbortController();
   let timer;
@@ -64,6 +60,7 @@ async function openPdf(file,pdfjs,signal,onProgress){
   try{
     const pdf=await task.promise;
     if(aborting||signal?.aborted){await pdf.destroy?.();throw signal.reason||abortError();}
+    signal?.addEventListener("abort",()=>{void pdf.destroy?.();},{once:true});
     return pdf;
   }catch(error){
     if(signal?.aborted)throw signal.reason||abortError();
@@ -103,7 +100,6 @@ async function recognizeWithSharedWorker(canvas,createWorker,onProgress,signal){
   const previous=ocrRecognitionQueue;
   ocrRecognitionQueue=new Promise(resolve=>{release=resolve;});
   await previous;
-  throwIfAborted(signal);
   let worker;
   const abort=()=>{
     if(worker){
@@ -112,8 +108,9 @@ async function recognizeWithSharedWorker(canvas,createWorker,onProgress,signal){
       void worker.terminate?.();
     }
   };
-  signal?.addEventListener("abort",abort,{once:true});
   try{
+    throwIfAborted(signal);
+    signal?.addEventListener("abort",abort,{once:true});
     activeOcrProgress=onProgress;
     onProgress({status:"loading-language",progress:0,page:0,total:0});
     worker=await getSharedOcrWorker(createWorker,signal);
