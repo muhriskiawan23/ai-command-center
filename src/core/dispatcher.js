@@ -34,8 +34,8 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           !step.action.startsWith(step.capability + ".") || !Array.isArray(step.dependsOn) ||
           !["pending","awaiting_approval"].includes(step.status))
         return blocked("step_not_dispatchable");
-      if (task.steps.some(item => item.status === "running")) return blocked("task_run_in_progress");
-      if (step.dependsOn.some(dep => !task.steps.some(item => item.id === dep && item.status === "succeeded")))
+      if (task.steps.some(item => item?.status === "running")) return blocked("task_run_in_progress");
+      if (step.dependsOn.some(dep => !task.steps.some(item => item?.id === dep && item?.status === "succeeded")))
         return blocked("dependency_not_satisfied");
       const admission = await ports.authorizeStep({principal,workspaceId:request.workspaceId,task,step,at:startedAt});
       if (!admission || admission.allowed !== true || !ref(admission.admissionRef) ||
@@ -49,9 +49,19 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
       // requestId is the stable idempotency key for every durable write in this attempt.
       // Adapters must scope it by owner/workspace/task/step and return the prior result on replay.
       const operationKey = request.requestId;
-      const reservation = await ports.reserveBudget({principal,workspaceId:request.workspaceId,task,step,admission,operationKey});
-      if (!reservation || reservation.reserved !== true || !ref(reservation.reservationRef))
-        return blocked("budget_reservation_denied");
+      let reservation;
+      try {
+        reservation = await ports.reserveBudget({principal,workspaceId:request.workspaceId,task,step,admission,operationKey});
+      } catch {
+        // The hold may have committed even if its acknowledgement was lost.
+        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
+        return blocked("reconciliation_required");
+      }
+      if (reservation?.reserved === false) return blocked("budget_reservation_denied");
+      if (!reservation || reservation.reserved !== true || !ref(reservation.reservationRef)) {
+        await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
+        return blocked("reconciliation_required");
+      }
       let claimAttempted = false;
       let claimed = false;
       let settled = false;
