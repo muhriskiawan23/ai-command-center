@@ -2180,34 +2180,42 @@ async function uploadAnyFile(files){
   const selected=Array.from(files||[]);
   if(!selected.length)return;
   if(activeAttachments.length+selected.length>20){toast("Maksimal 20 lampiran dalam satu pesan.");return;}
-  const request=++attachmentSequence;
+  // Validate the complete selection before reading any file. A rejected batch
+  // must never leave a partially accepted set in the composer.
+  const prepared=selected.map(file=>{
+    const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
+    const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower),structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
+    if(!pdf&&!image&&!structured)throw Error("Format belum didukung: "+name);
+    const limit=pdf?8*1024*1024:5*1024*1024;
+    if(file.size<1||file.size>limit)throw Error(name+" harus berukuran 1 byte–"+(pdf?"8":"5")+" MB.");
+    return {file,name,pdf,image};
+  });
+  const request=++attachmentSequence,staged=[],createdUrls=[];
   $("attachmentMenu").open=false;
   try{
-    for(const file of selected){
-      if(request!==attachmentSequence)return;
-      const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
-      const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower),structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
-      if(!pdf&&!image&&!structured)throw Error("Format belum didukung: "+name);
-      const limit=pdf?8*1024*1024:5*1024*1024;
-      if(file.size<1||file.size>limit)throw Error(name+" harus berukuran 1 byte–"+(pdf?"8":"5")+" MB.");
+    for(const item of prepared){
+      if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+      const {file,name,pdf,image}=item;
       const previewUrl=image&&URL.createObjectURL?URL.createObjectURL(file):null;
+      if(previewUrl)createdUrls.push(previewUrl);
       attachmentPending={name,stage:image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca halaman PDF…":"Membaca dokumen di perangkat…",error:false};
       renderAttachmentPreview();lockComposer();
       const onProgress=message=>{if(request===attachmentSequence&&attachmentPending){attachmentPending.stage=String(message||"Membaca file…").slice(0,100);renderAttachmentPreview();}};
-      try{
-        const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
-        if(request!==attachmentSequence){if(previewUrl)URL.revokeObjectURL(previewUrl);return;}
-        const attachment={...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl};
-        activeAttachments.push(attachment);
-        activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;
-        activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;
-        if(!attachmentThumbnailUrl&&previewUrl)attachmentThumbnailUrl=previewUrl;
-        attachmentPending=null;renderAttachmentPreview();
-      }catch(error){if(previewUrl)URL.revokeObjectURL(previewUrl);throw error;}
+      const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
+      if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+      staged.push({...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl});
     }
+    if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
+    activeAttachments.push(...staged);
+    activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;
+    activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;
+    if(!attachmentThumbnailUrl)attachmentThumbnailUrl=staged.find(item=>item.previewUrl)?.previewUrl||null;
+    attachmentPending=null;renderAttachmentPreview();
     toast(selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
-  }catch(error){if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}}
-  finally{if(request===attachmentSequence){renderAttachmentPreview();lockComposer();}}
+  }catch(error){
+    for(const url of createdUrls)URL.revokeObjectURL(url);
+    if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}
+  }finally{if(request===attachmentSequence){renderAttachmentPreview();lockComposer();}}
 }
 function clearSelectedAttachment(preserveUrls=[]){
   attachmentSequence++;releaseUnsentThumbnail(preserveUrls);attachmentPending=null;activeAttachments=[];activePdf=null;activeCsv=null;
@@ -2264,7 +2272,12 @@ async function submit(options={}){
       const implicitPrior=priorJob&&(referencesEarlierImage(text)||imageIntent(text,false,composeImageMode)==="edit")?priorJob:null;
       const sourceJobId=selectedSource?null:(chosenJob||implicitPrior);
       const mode=imageIntent(text,Boolean(selectedSource||sourceJobId),composeImageMode);
-      if(mode){await prepareImageRequest(text,mode,selectedCsv,mode==="edit"?sourceJobId:null);return;}
+      // Image generation/editing is a separate workflow. Never let it consume
+      // only one item from a multi-file batch and silently drop the remaining files.
+      if(mode&&selectedAttachments.length===0){await prepareImageRequest(text,mode,null,mode==="edit"?sourceJobId:null);return;}
+      if(mode==="edit"&&selectedAttachments.length===1&&selectedAttachments[0].originalFile){
+        await prepareImageRequest(text,mode,selectedAttachments[0],null);return;
+      }
     }finally{routingImageRequest=false;}
   }
   const savedText=packAttachmentMessage(text,selectedAttachments);
