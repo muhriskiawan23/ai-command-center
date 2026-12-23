@@ -42,7 +42,10 @@ try {
     "package/legacy/build/pdf.min.mjs",
     "package/legacy/build/pdf.worker.min.mjs",
     "package/cmaps",
-    "package/standard_fonts"
+    "package/standard_fonts",
+    "package/wasm",
+    "package/iccs",
+    "package/legacy/image_decoders"
   ]);
 
   const source = join(extracted, "legacy", "build");
@@ -52,10 +55,14 @@ try {
   await cp(join(source, "pdf.worker.min.mjs"), join(destination, "legacy", "build", "pdf.worker.min.mjs"));
   await cp(join(extracted, "cmaps"), join(destination, "cmaps"), { recursive: true });
   await cp(join(extracted, "standard_fonts"), join(destination, "standard_fonts"), { recursive: true });
+  await cp(join(extracted, "wasm"), join(destination, "wasm"), { recursive: true });
+  await cp(join(extracted, "iccs"), join(destination, "iccs"), { recursive: true });
+  await cp(join(extracted, "legacy", "image_decoders"), join(destination, "legacy", "image_decoders"), { recursive: true });
   await writeFile(join(destination, "vendor-manifest.json"), JSON.stringify({
     package: "pdfjs-dist",
     version: VERSION,
     integrity: `sha512-${EXPECTED_INTEGRITY}`,
+    runtimeAssets: ["cmaps", "standard_fonts", "wasm", "iccs", "legacy/image_decoders"],
     source: "npm registry; archive integrity verified before extraction"
   }, null, 2) + "\n");
   console.log(`PDF.js ${VERSION} vendored and SHA-512 verified.`);
