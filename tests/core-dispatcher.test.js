@@ -148,6 +148,7 @@ test("verified approval evidence is carried into every durable dispatch boundary
  const approvalRef="approval-immutable-1";
  const capture=name=>async args=>{seen[name]=args.approval?.approvalRef;};
  const f=fixture({
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef,dependsOn:[]}]}),
   authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:true}),
   verifyApproval:async()=>({verified:true,approvalRef}),
   reserveBudget:async args=>{await capture("reserve")(args);return {reserved:true,reservationRef:"reserve1",reservedMicroUsd:100};},
