@@ -34,6 +34,7 @@ async function recognizeWithSharedWorker(canvas,createWorker,onProgress){
   await previous;
   try{
     activeOcrProgress=onProgress;
+    onProgress({status:"loading-language",progress:0,page:0,total:0});
     const worker=await getSharedOcrWorker(createWorker);
     return await worker.recognize(canvas);
   }finally{
