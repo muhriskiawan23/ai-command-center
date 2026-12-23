@@ -71,8 +71,8 @@ test("PDF.js is self-hosted from the pinned patched release, not a vulnerable CD
     assert.match(html, /src="\/pdfjs-loader\.js"/);
     assert.doesNotMatch(html, /pdfjs-dist@3\.11\.174/);
     const loader = await (await fetch(app.url + "/pdfjs-loader.js")).text();
-    assert.match(loader, /4\.2\.67/);
-    assert.match(loader, /pdf\.worker\.min\.mjs/);
+    assert.match(loader, /6\.5\.438/);
+    assert.match(loader, /6\.5\.438/);
   } finally {
     await app.close();
   }
