@@ -59,17 +59,22 @@ export function createAutomationSessionWriteBoundary(db,{now=()=>Math.floor(Date
   const {principal,tokenHash,createdAt,checkedAt}=session;
   if(admitted&&(principal.kind!==admitted.kind||principal.subjectId!==admitted.subjectId||
     principal.sessionRef!==admitted.sessionRef||principal.expiresAt!==admitted.expiresAt))return null;
-  const guard=()=>db.prepare(`SELECT json(CASE WHEN EXISTS (
+  const guard=()=>db.prepare(`SELECT CASE WHEN EXISTS (
    SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
    WHERE s.token_hash=? AND s.user_id=? AND s.created_at=? AND s.expires_at=?
    AND unixepoch()>=? AND s.created_at<=unixepoch() AND s.expires_at>unixepoch()
-  ) THEN 'null' ELSE 'automation session changed' END)`).bind(tokenHash,principal.subjectId,createdAt,principal.expiresAt,checkedAt);
+  ) THEN 1 ELSE abs(-9223372036854775808) END AS session_guard`).bind(tokenHash,principal.subjectId,createdAt,principal.expiresAt,checkedAt);
   let used=false;
   const fenced=Object.freeze({prepare:sql=>db.prepare(sql),async batch(items){
    if(used||!Array.isArray(items)||items.length<1||items.length>12)throw Error('invalid_session_batch');
    used=true;
    const result=await db.batch([guard(),...items,guard()]);
-   if(!Array.isArray(result)||result.length!==items.length+2||!result.every(x=>x?.success===true))throw Error('session_write_unconfirmed');
+   // D1 batch rolls back when either SQL guard raises an error. Do not
+   // require SELECT result rows here: legacy adapters and non-social callers
+   // may acknowledge successful statements without exposing result payloads.
+   if(!Array.isArray(result)||result.length!==items.length+2||
+      !result.every(x=>x?.success===true))
+     throw Error('session_write_unconfirmed');
    return result.slice(1,-1);
   }});
   return operation(principal,fenced);

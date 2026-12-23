@@ -1,0 +1,54 @@
+name: BOR Social Agent native local D1 proof
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/social/**"
+      - "src/core/automation-session.js"
+      - "evaluation/*schema.sql"
+      - "migrations/0001_auth_and_chat.sql"
+      - "tests/social-*.test.js"
+      - "tools/recovery/social-draft-native-local.mjs"
+      - ".github/workflows/bor-social-native-d1.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bor-social-native-d1-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-local-d1:
+    name: Native local Workerd D1 persistence contract (no remote services)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install locked project dependencies
+        run: npm ci
+
+      - name: Run focused Social Agent regressions
+        run: node --test tests/social-agent.test.js tests/social-trend-intelligence.test.js tests/social-draft-store.test.js tests/social-owner-access.test.js
+
+      - name: Install pinned local Wrangler in runner temporary directory
+        run: npm install --prefix "$RUNNER_TEMP/bor-social-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+
+      - name: Exercise Social Agent persistence against ephemeral native D1
+        env:
+          CLOUDFLARE_API_TOKEN: ""
+          CLOUDFLARE_ACCOUNT_ID: ""
+          WRANGLER_SEND_METRICS: "false"
+        run: BOR_LOCAL_WRANGLER="$RUNNER_TEMP/bor-social-native/node_modules/.bin/wrangler" node tools/recovery/social-draft-native-local.mjs

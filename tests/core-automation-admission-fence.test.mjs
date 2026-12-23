@@ -12,7 +12,7 @@ function fixture(t){
  for(const user of ['owner','other'])raw.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,?,?)').run(user,user+'@example.invalid',at-10,at-10);
  for(const value of [token,alternate])raw.prepare('INSERT INTO sessions VALUES(?,?,?,?)').run(hash(value),'owner',at+300,at-10);
  let reads=0,batches=0,operations=0;
- const db={prepare(sql){let args=[];const stmt={bind(...x){args=x;return stmt;},async first(){reads++;return raw.prepare(sql).get(...args)??null;},run(){const s=raw.prepare(sql);if(/^SELECT/.test(sql))s.all(...args);else s.run(...args);return {success:true};}};return stmt;},async batch(items){batches++;raw.exec('BEGIN IMMEDIATE');try{const result=items.map(x=>x.run());raw.exec('COMMIT');return result;}catch(e){raw.exec('ROLLBACK');throw e;}}};
+ const db={prepare(sql){let args=[];const stmt={bind(...x){args=x;return stmt;},async first(){reads++;return raw.prepare(sql).get(...args)??null;},run(){const s=raw.prepare(sql);if(/^SELECT/.test(sql))return {success:true,results:s.all(...args)};s.run(...args);return {success:true};}};return stmt;},async batch(items){batches++;raw.exec('BEGIN IMMEDIATE');try{const result=items.map(x=>x.run());raw.exec('COMMIT');return result;}catch(e){raw.exec('ROLLBACK');throw e;}}};
  const resolve=createAutomationSessionResolver(db,{now});
  const run=(expectedPrincipal,req=request())=>createAutomationSessionWriteBoundary(db,{now,expectedPrincipal})(req,async(p,fenced)=>{operations++;await fenced.batch([fenced.prepare('INSERT INTO effects VALUES(?)').bind(p.subjectId)]);return p.subjectId;});
  return {raw,db,now,resolve,run,counts:()=>[reads,batches,operations],effects:()=>raw.prepare('SELECT owner FROM effects ORDER BY rowid').all().map(x=>x.owner)};

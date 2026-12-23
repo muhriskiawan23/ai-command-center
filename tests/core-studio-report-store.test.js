@@ -40,7 +40,7 @@ function fixture(t,{migration=false}={}){
   db.exec('BEGIN');assert.throws(()=>db.exec(sql));db.exec('ROLLBACK');assert.deepEqual(snapshot(),data);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
  }
- const api={beforeBatch:null,batches:[],prepare(sql){return {bind(...args){return {sql,args,first:async()=>db.prepare(sql).get(...args)??null};}};},async batch(items){api.beforeBatch?.();api.batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))stmt.all(...args);else stmt.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const api={beforeBatch:null,batches:[],prepare(sql){return {bind(...args){return {sql,args,first:async()=>db.prepare(sql).get(...args)??null};}};},async batch(items){api.beforeBatch?.();api.batches.push(items.length);db.exec('BEGIN IMMEDIATE');try{const results=items.map(({sql,args})=>{const stmt=db.prepare(sql);if(/^SELECT/i.test(sql))return {success:true,results:stmt.all(...args)};stmt.run(...args);return {success:true};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
  const service=createStudioReportStore(api,{now:()=>at});const save=(req=request(),data=input)=>service.save(req,data);
  const count=()=>db.prepare('SELECT count(*) n FROM core_studio_reports').get().n;
  return {db,api,save,count};
