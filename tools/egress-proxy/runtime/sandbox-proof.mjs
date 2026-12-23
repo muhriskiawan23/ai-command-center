@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { summarizeCliFailure } from "./safe-diagnostics.mjs";
 import { waitForProbe, safeProbeError, fetchAuthenticatedProbe } from "./probe-client.mjs";
 import { cleanupProbe } from "./cleanup-probe.mjs";
+import { APPROVED_SANDBOX_EGRESS_VPC, isApprovedSandboxServiceId, matchesApprovedSandboxService } from "./sandbox-vpc-guard.mjs";
 
 const cfg = JSON.parse(fs.readFileSync("wrangler.jsonc", "utf8"));
 const productionService = "01a1cefa-5d93-7da2-bfce-91aae9fe11f1";
@@ -15,17 +16,17 @@ function requireCheck(value, code) { if (!value) throw Error(code); }
 requireCheck(process.env.GITHUB_REF === "refs/heads/main", "main_required");
 requireCheck(/^\d+$/.test(run || "") && /^\d+$/.test(attempt || ""), "actions_context_required");
 requireCheck(token?.length >= 32 && !/\s/.test(token) && account && apiToken, "credentials_missing_or_invalid");
-const sandboxService = process.env.SANDBOX_EGRESS_VPC_SERVICE_ID;
-requireCheck(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sandboxService || ""), "sandbox_vpc_service_required");
-requireCheck(sandboxService.toLowerCase() !== productionService, "production_vpc_service_forbidden");
+const sandboxService = APPROVED_SANDBOX_EGRESS_VPC.serviceId;
+requireCheck(isApprovedSandboxServiceId(sandboxService), "unapproved_sandbox_vpc_service");
+requireCheck(sandboxService !== productionService, "production_vpc_service_forbidden");
 
 // Keep CLI output and API response bodies private, including errors. No artifacts contain secrets.
 async function cli(args, input = "") {
   await new Promise((resolve, reject) => {
     let output = "";
     const wranglerBin = process.env.BOR_WRANGLER_BIN;
-requireCheck(typeof wranglerBin === "string" && wranglerBin.length > 0, "wrangler_binary_required");
-const child = spawn(wranglerBin, args, {
+    requireCheck(typeof wranglerBin === "string" && wranglerBin.length > 0, "wrangler_binary_required");
+    const child = spawn(wranglerBin, args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, WRANGLER_SEND_METRICS: "false" }
     });
@@ -56,8 +57,9 @@ const probeConfig = "tools/egress-proxy/runtime/wrangler.sandbox.generated.json"
 let probeMayExist = false;
 let stage = "verify_infrastructure_access";
 try {
-  await api("connectivity/directory/services/" + sandboxService);
-  console.log("sandbox_vpc_resource_access=verified");
+  const service = await api("connectivity/directory/services/" + sandboxService);
+  requireCheck(matchesApprovedSandboxService(service), "sandbox_vpc_service_metadata_mismatch");
+  console.log("sandbox_vpc_resource_access=verified; service=bor-ai-railway-egress-staging");
   const subdomain = await api("workers/subdomain");
   requireCheck(/^[a-z0-9-]+$/.test(subdomain.subdomain || ""), "worker_subdomain_unverified");
   const fixtureOrigin = `https://${probeName}.${subdomain.subdomain}.workers.dev`;
