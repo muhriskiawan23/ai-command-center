@@ -2243,8 +2243,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const toolSessionActive = githubToolRequest ? async () => Boolean(await activeChatSessionHash(request, env, user.id)) : undefined;
       let useMultiAgent = !arithmeticRequest && !imageVisions.length && !hasAttachments && !githubToolRequest && agentId === "coordinator" && shouldUseMultiAgent(message);
       const found = extractUrls(message);
-      const capabilityOverview = agentId === "coordinator" && !document && !spreadsheet && !presentation &&
-        !wordDocument && !imageOcr && !imageVisions.length && !hasAttachments && chatCapabilityOverview(message, env, Boolean(user));
+      const capabilityOverview = agentId === "coordinator" && !hasAttachments && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
       let commercialMeter = null;
       if (user && danaCommercialMeteringEnabled(rawTextEnv)) {
@@ -2448,11 +2447,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // The original signed-in session must still authorize this request after
       // asynchronous history, quota and memory reads, before downstream work.
       if(user && !(await activeChatSessionHash(request,env,user.id)))throw new GitHubChatSessionChanged();
-      const pdfContext = document ? buildPdfContext(document) : "";
-      const spreadsheetContext = spreadsheet ? buildSpreadsheetContext(spreadsheet) : "";
-      const presentationContext = presentation ? buildPresentationContext(presentation) : "";
-      const wordDocumentContext = wordDocument ? buildWordDocumentContext(wordDocument) : "";
-      const imageOcrContext = imageOcr ? buildImageOcrContext(imageOcr) : "";
+      const pdfContexts = allDocuments.map(buildPdfContext);
+      const spreadsheetContexts = allSpreadsheets.map(buildSpreadsheetContext);
+      const presentationContexts = allPresentations.map(buildPresentationContext);
+      const wordDocumentContexts = allWordDocuments.map(buildWordDocumentContext);
+      const imageOcrContexts = allImageOcrs.map(buildImageOcrContext);
       if (found.urls.length) {
         onActivity?.("read_links", "running");
         const results = await readChatLinks(found.urls, env, url.hostname);
@@ -2515,7 +2514,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         pages = [pages, research.context].filter(Boolean).join("\n\n");
         links.push(...research.sources);
       }
-      if (pdfContext || spreadsheetContext || presentationContext || wordDocumentContext || imageOcrContext) pages = [pages, pdfContext, spreadsheetContext, presentationContext, wordDocumentContext, imageOcrContext].filter(Boolean).join("\n\n");
+      const attachmentContexts = [...pdfContexts, ...spreadsheetContexts, ...presentationContexts, ...wordDocumentContexts, ...imageOcrContexts];
+      if (attachmentContexts.some(Boolean)) pages = [pages, ...attachmentContexts].filter(Boolean).join("\n\n");
         let grounded;
         let searchRequired = false;
         let tieredEvidence = false;
@@ -2571,21 +2571,20 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         }
         let visionObservation = "";
         let equivalentReport = null;
-        if (imageVision) {
-          // Vision uses the bounded AI binding directly, not the text-only message wrappers.
-          // Only model-produced observations enter the text-agent context, never raw pixels.
+        if (imageVisions.length) {
           onActivity?.("image_vision", "running");
           const visionStarted = Date.now();
-          const observed = await analyzeImageWithVision(withAiDeadline(requestEnv, deadline, request.signal).AI, imageVision, message, language);
-          visionObservation = observed;
+          const observations = await Promise.all(imageVisions.map(async (image, index) => {
+            const observed = await analyzeImageWithVision(withAiDeadline(requestEnv, deadline, request.signal).AI, image, message, language);
+            modelTrace.push({ agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
+              modelId: selectVisionModel(message), adapter: "workers-ai", policyVersion: "vision-v1",
+              calls: 1, durationMs: Date.now() - visionStarted, retryCount: 0, outcome: "success" });
+            return "IMAGE ATTACHMENT " + (index + 1) + " (" + image.name + "):\\n" + buildImageVisionContext(observed);
+          }));
+          visionObservation = observations.join("\n\n");
           onActivity?.("image_vision", "completed");
-          modelTrace.push({
-            agentId: "vision", taskProfile: "multimodal_vision", provider: "cloudflare-workers-ai",
-            modelId: selectVisionModel(message), adapter: "workers-ai", policyVersion: "vision-v1",
-            calls: 1, durationMs: Date.now() - visionStarted, retryCount: 0, outcome: "success"
-          });
-          pages = [pages, buildImageVisionContext(observed)].filter(Boolean).join("\n\n");
-          toolActivity.push({ tool: "image_vision", status: "completed" });
+          pages = [pages, visionObservation].filter(Boolean).join("\n\n");
+          toolActivity.push({ tool: "image_vision", status: "completed", count: imageVisions.length });
           if (agentId === "coordinator" && equivalentUnitsIntent(message)) {
             const checked = calculateEquivalentUnits(extractEquivalentUnitFacts(observed));
             const report = renderEquivalentUnits(checked, language);
