@@ -17,11 +17,11 @@ The canonical capability namespace is exactly: `chat`, `research`, `memory`, `au
 | `loadTask` | Return a complete, validated version-1 journal snapshot scoped to that principal and workspace. |
 | `authorizeStep` | Check current policy, capability permission, effect class, limits, deadline and admission evidence. |
 | `verifyApproval` | Verify immutable approval against the exact owner, workspace, task, step, action, proposal digest, revision and expiry. |
-| `reserveBudget` | Create or return one immutable hold, bound to the exact approved operation and an idempotency key. Unknown commit outcomes must be queryable; never guess whether a hold exists. |
+| `reserveBudget` | Create or return one immutable hold, bound to the exact approved operation and an idempotency key. Return its amount in integer micro-USD, no greater than the admitted ceiling. Unknown commit outcomes must be queryable; never guess whether a hold exists. |
 | `persistDispatchIntent` | Persist the exact request/admission/reservation digest before the external side effect. |
 | `claimDispatch` | Atomically compare the journal revision and all authorization/approval/reservation bindings, then win a unique one-shot claim. Concurrent losers must receive a definitive `claimed:false`; a lost acknowledgement is ambiguous. |
 | `dispatchOnce` | Make one bounded provider/runner request only after a confirmed claim. No automatic retry, including on timeout or connection reset. |
-| `observeOutcome` | Independently retrieve authoritative provider/runner status and usage, bound to the durable execution pin. |
+| `observeOutcome` | Independently retrieve authoritative provider/runner status and usage, bound to the durable execution pin. Actual cost above either the immutable hold or admission ceiling is quarantined for reconciliation, never silently settled. |
 | `settleBudget` | Idempotently settle from verified actual usage; operation replay must return the same settlement, not debit twice. |
 | `finishTask` | Atomically append the receipt and terminal transition with revision fencing; receipt and settlement must be cross-bound. |
 | `releaseReservation` | Release only after durable proof that no dispatch claim was acquired. The release itself must be idempotent and auditable. |
