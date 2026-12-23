@@ -15,7 +15,7 @@ const browserFile={name:"invoice.png",type:"image/png",size:900};
 
 test("vision attachment validates bounded JPEG pixels and safely returns metadata",()=>{
   assert.deepEqual(validateImageVision(photo),photo);
-  assert.equal(VISION_MAX_REQUEST_BYTES,900*1024);
+  assert.equal(VISION_MAX_REQUEST_BYTES,16*1024*1024);
   assert.equal(validateImageVision({...photo,name:"bad.svg"}),null);
   assert.equal(validateImageVision({...photo,dataUrl:imageData.replace("/9j/","AAAA")}),null);
   assert.equal(validateImageVision({...photo,dataUrl:"data:image/png;base64,"+imageData.split(",")[1]}),null);
@@ -41,6 +41,38 @@ test("vision inference passes real JPEG data URI and user's question to Cloudfla
  assert.match(captured.payload.question,/row and column labels/);
  assert.match(captured.payload.question,/\[unclear\]/);
  assert.equal(observed,"Foto ini menunjukkan sebuah kwitansi berwarna biru.");
+});
+
+test("one chat turn analyzes multiple attached photos together",async()=>{
+ const app=await startHarness();
+ try{
+   const second={...photo,name:"second.jpg"};
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Vision":"1","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Bandingkan isi kedua foto ini.",agent:"coordinator",language:"id",attachments:[
+       {kind:"image-vision",imageVision:photo},
+       {kind:"image-vision",imageVision:second}
+     ]})
+   });
+   assert.equal(response.status,200,await response.text().catch(()=> ""));
+   const body=await response.json();
+   assert.equal(typeof body.response,"string");
+   assert.equal(app.aiModelCalls.filter(model=>model===VISION_MODEL).length,2);
+ }finally{await app.close()}
+});
+
+test("chat API rejects attachment batches larger than twenty",async()=>{
+ const app=await startHarness();
+ try{
+   const response=await fetch(app.url+"/api/chat",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","X-BOR-Attachments":"1"},
+     body:JSON.stringify({message:"Analisis lampiran.",agent:"coordinator",language:"id",attachments:Array.from({length:21},(_,index)=>({kind:"pdf",document:{name:"file-"+index+".pdf",content:"text"}}))})
+   });
+   assert.equal(response.status,400);
+   assert.match((await response.json()).error,/20/);
+ }finally{await app.close()}
 });
 
 test("vision model errors never produce hallucinated fallback observations",async()=>{
