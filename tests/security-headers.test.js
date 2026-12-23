@@ -77,3 +77,17 @@ test("PDF.js is self-hosted from the pinned patched release, not a vulnerable CD
     await app.close();
   }
 });
+
+
+test("document parsers load only integrity-verified self-hosted JSZip and SheetJS", async () => {
+  const app = await startHarness();
+  try {
+    const source = await (await fetch(app.url + "/app.js")).text();
+    assert.match(source, /\/vendor\/jszip\/3\.10\.1\/jszip\.min\.js/);
+    assert.match(source, /\/vendor\/sheetjs\/0\.20\.3\/xlsx\.full\.min\.js/);
+    assert.doesNotMatch(source, /cdn\.jsdelivr\.net\/npm\/jszip/);
+    assert.doesNotMatch(source, /cdn\.sheetjs\.com\/xlsx-/);
+  } finally {
+    await app.close();
+  }
+});
