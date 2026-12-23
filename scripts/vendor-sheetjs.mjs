@@ -36,8 +36,8 @@ try {
   const destination = join(root, "public", "vendor", "sheetjs", VERSION);
   await mkdir(destination, { recursive: true });
   await cp(source, join(destination, "xlsx.full.min.js"));
-  const licenseName = licensePath.split("/").at(-1);
-  await cp(join(extracted, licenseName), join(destination, "LICENSE"));
+  const extractedLicensePath = licensePath.replace(/^package\\//, "");
+  await cp(join(extracted, extractedLicensePath), join(destination, "LICENSE"));
   await writeFile(join(destination, "vendor-manifest.json"), JSON.stringify({
     package: "xlsx", version: VERSION, source: PACKAGE_URL,
     tarballIntegrity: `sha512-${EXPECTED_TARBALL_INTEGRITY}`,
