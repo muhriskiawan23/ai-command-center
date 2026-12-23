@@ -309,3 +309,50 @@ This design is ready to inform an implementation proposal only after owners agre
 - production schema ownership and migration sequencing.
 
 Until then, keep the dispatcher dormant, keep PR #829 draft, and do not wire routes or enable production execution.
+
+
+### 7.2 Expanded SQL dependency and DDL coverage audit (2026-12-23)
+
+A second pass inspected the current `main` source consumers and the matching evaluation SQL assets. It expands the compatibility list above; it remains a repository-only audit and does not establish live D1 table existence.
+
+**Application SQL consumers observed**
+
+| Source area | Referenced table family |
+|---|---|
+| `src/core/chat-research.js` | `core_workspaces`, `core_tasks`, `core_task_journals`, `core_task_events`, `core_chat_research`, `core_artifact_versions`, `core_research_evidence` |
+| `src/core/chat-workspace-memory.js` | `core_workspaces`, `core_chat_workspace_memory_settings`, `core_chat_workspace_memories` |
+| `src/core/research-artifact.js`, `src/core/task-view.js` | `core_artifacts`, `core_artifact_versions`, `core_research_evidence`, task journal/event and task tables |
+| `src/core/forge-d1-approval.js`, `src/core/forge-d1-admission.js`, `src/core/forge-d1-reviewed-patches.js`, `src/core/forge-staging-http.js` | `core_forge_draft_admissions`, `core_forge_reviewed_patches`, `core_forge_dispatch_tickets`, `core_action_approvals`, artifact/version and journal/event tables |
+| `src/core/task-recovery-snapshot.js` | workspace/task/journal/event tables; `core_task_budget_reservations`, `core_task_budget_account_pins`, `core_task_budget_completions`, `core_task_budget_settlements`, `core_task_budget_cancellation_releases`, `core_local_openai_dispatches`, `core_model_context_grants` |
+| `src/core/managed-agent-journal-pin.js` | `core_managed_agent_session_pins`, `core_task_events` |
+| `src/core/studio-cleanup.js` | `core_studio_cleanup_pending`, workspace/task/artifact, chat workspace memory, automation schedule and consent tables |
+| `src/core/usage-cleanup.js`, `src/daily-limits.js` | `core_usage_cleanup_cursor`, budget reservation and account-pin tables |
+| `src/core/automation/core-d1-automation-enqueue.js` | workspace/task/journal/event plus automation schedule, consent, occurrence and tick-state tables |
+| `src/core/automation/core-d1-automation-tick.js`, `core-d1-automation-consent.js`, `core-d1-automation-mutations.js` | automation tick/schedule/consent/proposal/receipt tables and task event mutations |
+
+This is a bounded source-file inspection, not a claim that every SQL statement in the repository has been exhaustively enumerated. The source tree contains further automation, recovery, Studio, and Forge modules that must be included before a migration is finalized.
+
+**Evaluation DDL assets found during this pass**
+
+| Evaluation SQL file | Tables it creates |
+|---|---|
+| `evaluation/core-workspace-schema.sql` | `core_workspaces`, `core_tasks`, `core_artifacts` |
+| `evaluation/core-task-journal.sql` | `core_task_journals`, `core_task_events`, `core_forge_draft_admissions`, `core_task_budget_policies` |
+| `evaluation/core-task-budget-reservation.sql` | budget reservations, account pins, settlements, response guards, completions, cancellation releases |
+| `evaluation/core-artifact-handoff.sql` | `core_artifact_versions` |
+| `evaluation/core-chat-research.sql` | `core_chat_research` |
+| `evaluation/core-research-evidence.sql` | `core_research_evidence` |
+| `evaluation/core-task-outbox.sql` | `core_task_outbox` |
+| `evaluation/core-task-inbox.sql` | `core_task_inbox`, `core_task_projection` |
+
+The reviewed evaluation DDL does **not** provide a complete schema for every application consumer above. In particular, this pass did not find corresponding CREATE TABLE definitions in those reviewed SQL assets for the chat workspace memory tables, several Forge review/dispatch/approval tables, managed-agent session pins, cleanup cursor/pending tables, automation schedule/consent/occurrence/tick-state tables, local dispatch records, model context grants, or the full dispatcher operation/claim/reconciliation registry. Some may be defined in other repository SQL or migrations; their absence from this bounded list is not proof of absence from the repository or live D1.
+
+**Deletion and retention implications**
+
+- Workspace cleanup is dependency-aware: `src/core/studio-cleanup.js` deletes queued task rows before reclaiming a workspace and checks for remaining artifacts, chat workspace memory, automation schedules and consent history. Any proposed FK cascade or retention trigger must preserve this behavior and the intended consent/audit evidence.
+- Budget cleanup and daily-limit queries read reservation and account-pin records. Deleting a workspace/task cannot orphan held reservations or erase unresolved settlement/reconciliation evidence.
+- Journal/event history is consumed by recovery snapshots, Forge admission/approval, automation enqueue, and managed-agent session pin verification. Event deletion or compaction must preserve provenance and replay/recovery invariants.
+- Artifact versions and research evidence are cross-referenced by task views, research handoff, and Forge reviewed-patch admission. Artifact deletion must account for producer task ownership, version digests and active references.
+- The outbox/inbox/projection files are evaluation-only prototypes. They do not establish production dispatch or retention semantics.
+
+**Required next design artifact:** before DDL, create a table-by-table matrix with (1) every production SQL consumer and feature-flag/route reachability, (2) authoritative CREATE TABLE source or explicit missing definition, (3) primary/unique/composite-FK/index constraints, (4) delete/update behavior, (5) retention class and unresolved-operation hold, and (6) migration owner/order. Do not infer cascade behavior from application cleanup code.
