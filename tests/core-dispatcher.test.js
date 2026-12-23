@@ -6,7 +6,7 @@ function fixture(overrides={}) {
  const ports={
   authenticate:async()=>({kind:"user",subjectId:"u1"}),
   authorizeWorkspace:async()=>true,
-  loadTask:async()=>({taskId:"t1",revision:2,steps:[{id:"s1",action:"research.collect",status:"pending",dependsOn:[]}]}),
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:[]}]}),
   authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:false}),
   verifyApproval:async()=>({verified:true,approvalRef:"approval1"}),
   reserveBudget:async()=>({reserved:true,reservationRef:"reserve1"}),
@@ -61,16 +61,16 @@ test("ambiguous post-claim failure is marked uncertain and never retried",async(
  assert.equal(f.calls.includes("releaseReservation"),false);
 });
 test("stale task revision, wrong step and unsatisfied dependency are rejected",async()=>{
- const stale=fixture({loadTask:async()=>({taskId:"t1",revision:1,steps:[]})});
+ const stale=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:1,stopping:false,status:"pending",steps:[]})});
  assert.equal((await stale.dispatcher.dispatch(request)).reason,"task_revision_conflict");
- const missing=fixture({loadTask:async()=>({taskId:"t1",revision:2,steps:[]})});
+ const missing=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[]})});
  assert.equal((await missing.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
- const dependency=fixture({loadTask:async()=>({taskId:"t1",revision:2,steps:[{id:"s1",action:"research.collect",status:"pending",dependsOn:["s0"]}]})});
+ const dependency=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",dependsOn:["s0"]}]})});
  assert.equal((await dependency.dispatcher.dispatch(request)).reason,"dependency_not_satisfied");
 });
 
 test("capability/action namespace mismatch is rejected before admission",async()=>{
- const f=fixture({loadTask:async()=>({taskId:"t1",revision:2,steps:[{id:"s1",capability:"chat",action:"research.collect",status:"pending",dependsOn:[]}]})});
+ const f=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"chat",action:"research.collect",status:"pending",dependsOn:[]}]})});
  assert.equal((await f.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
  assert.equal(f.calls.includes("authorizeStep"),false);
 });
