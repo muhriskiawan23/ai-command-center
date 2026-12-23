@@ -497,3 +497,5 @@ body:not([data-creative-speech="true"]) .creative-voice-read{display:none}
 .creative-voice-dialog textarea,.creative-voice-dialog audio{display:block;width:100%;margin:12px 0}
 .creative-voice-dialog [hidden]{display:none}
 .creative-voice-dialog button:not(.about-close),.creative-voice-dialog select{margin:4px 4px 4px 0}
+
+.attachment-chips{display:flex;flex-wrap:wrap;gap:7px;max-height:150px;overflow:auto;padding:2px}.attachment-chips .pdf-attachment{max-width:min(220px,100%);min-width:0}.attachment-chips .attachment-thumbnail{width:28px;height:28px;object-fit:cover;border-radius:5px;flex:0 0 28px}.attachment-progress{margin:6px 3px 2px;color:var(--muted);font-size:11px}.attachment-progress[data-error="true"]{color:var(--danger)}
