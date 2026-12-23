@@ -39,6 +39,9 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
       const step = task.steps.find(item => item?.id === request.stepId);
       if (!step || step.action !== request.action || !capabilities.has(step.capability) ||
           !step.action.startsWith(step.capability + ".") || !Array.isArray(step.dependsOn) ||
+          step.dependsOn.length > 64 || !step.dependsOn.every(id) ||
+          new Set(step.dependsOn).size !== step.dependsOn.length ||
+          !Object.hasOwn(step,"approvalRef") || !(step.approvalRef === null || id(step.approvalRef)) ||
           !["pending","awaiting_approval"].includes(step.status))
         return blocked("step_not_dispatchable");
       if (task.steps.some(item => item?.status === "running")) return blocked("task_run_in_progress");
@@ -46,6 +49,7 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
         return blocked("dependency_not_satisfied");
       const admission = await ports.authorizeStep({principal,workspaceId:request.workspaceId,task,step,at:startedAt});
       if (!admission || admission.allowed !== true || !ref(admission.admissionRef) ||
+          typeof admission.requiresApproval !== "boolean" ||
           !Number.isSafeInteger(admission.maxCostMicroUsd) || admission.maxCostMicroUsd < 0)
         return blocked("step_admission_denied");
       const approvalRequired = admission.requiresApproval === true || step.capability === "forge" || step.approvalRef !== null;
