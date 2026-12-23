@@ -1,6 +1,6 @@
 # Tavily Extract — Provider Privacy, Security, and Billing Verification
 
-Status: **NO-GO** for production URL Reader. `URL_READER_ENABLED=false` remains mandatory until evidence and owner approval.
+Status as of 2026-12-19: **EXISTING READER PRESERVED; SECURITY CERTIFICATION / EXPANSION NO-GO.** The active production Worker v762 is configured with Tavily Extract and an application limit of 8 URLs/day, per the founder's instruction to preserve existing Reader functionality. This current configuration is not proof of provider-side SSRF/DNS/redirect safety, privacy compliance, or a guaranteed invoice cap. Do not execute the shutdown path, increase quota, or initiate new live extraction tests without separate explicit approval. The owner-provided billing screenshot described below is historical (2026-11-13), not a fresh account-state check.
 
 ## Verified from public Tavily documentation (2026-11-13)
 
@@ -22,13 +22,13 @@ The owner provided a Tavily Billing > Plan screenshot in the conversation (not c
 
 **Billing evidence status: PARTIALLY VERIFIED** (account-specific plan and overage toggle at capture). Not independently verified: provider enforcement at exhausted credits, billing of failed/timeout attempts, batch rounding, alert availability, key-specific limits, and any future account setting changes. No new live API requests are authorized. Do not include screenshot, credentials, or payment data in this repository.
 
-## Evidence required before enabling
+## Evidence required before any new transport, expansion, or commercial use
 
 1. **Billing account**: Owner screenshot confirms plan and pay-as-you-go OFF at capture. Still confirm key-specific limits and billing alerts if available, extraction credit rounding and failure/timeout charging, and whether requests reliably stop when monthly credits exhaust. Never post keys or payment data in GitHub. Provider credit consumption is **not** identical to URL attempt quota.
 2. **Security**: Obtain Tavily documentation or written support confirmation covering DNS resolution and re-resolution, private/loopback/link-local/metadata address blocking, redirect hop validation, DNS rebinding and SSRF protections. Do not probe internal or private targets against the live provider.
 3. **Privacy**: Confirm API-specific query/URL and retrieved-content retention, processing regions, subprocessors, training/improvement opt-out, deletion mechanism and applicable DPA. Provide a clear user-facing disclosure before third-party URL submission and document consent/legal basis.
 4. **Runtime**: Verify deployed Worker feature flag and explicit `TAVILY_EXTRACT_DAILY_URL_LIMIT` through approved deployment controls; ensure the D1 atomic quota works in production. Recheck deployment after merging tests and quota code.
-5. **Rollback**: Keep `URL_READER_ENABLED=false` as the immediate rollback mechanism; document operator and monitoring signals. Activation requires explicit owner approval.
+5. **Rollback / preservation**: Preserve the currently active Reader as the owner-directed compatibility baseline. The emergency containment exception, decision authority, operational steps, verification and restoration boundary are defined in `docs/security/issue-156-privacy-operations-audit.md`. Do not deploy the repository's OFF baseline as an ordinary release. Any new transport, quota change, or expanded use requires exact-candidate verification and explicit owner approval.
 
 ## Implemented application controls
 
@@ -39,4 +39,4 @@ The owner provided a Tavily Billing > Plan screenshot in the conversation (not c
 
 ## Decision
 
-**NO-GO** until all evidence items are reviewed and documented. Do not activate URL Reader or run additional paid Tavily extraction calls without separate explicit authorization.
+**NO-GO for security certification, expansion, or new activation.** Preserve the existing production Reader at its verified 8-URL/day application cap; do not describe it as security-certified. Provider-side SSRF/DNS/redirect guarantees, API-specific retention/training/deletion terms, current billing hard stops and actual cost behavior remain unverified. Do not run additional live extraction calls or increase spend without separate explicit authorization.
