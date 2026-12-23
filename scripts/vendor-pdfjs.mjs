@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
-const VERSION = "4.2.67";
-const EXPECTED_INTEGRITY = "rJmuBDFpD7cqC8WIkQUEClyB4UAH05K4AsyewToMTp2gSy3Rrx8c1ydAVqlJlGv3yZSOrhEERQU/4ScQQFlLHA==";
+const VERSION = "6.5.438";
+const EXPECTED_INTEGRITY = "vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==";
 const PACKAGE = `pdfjs-dist@${VERSION}`;
 const root = process.cwd();
 const temp = await mkdtemp(join(tmpdir(), "bor-ai-pdfjs-"));
