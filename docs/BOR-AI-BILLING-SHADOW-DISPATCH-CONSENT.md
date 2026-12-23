@@ -45,7 +45,7 @@ After the four-identity metadata check and production-only shadow config
 generation, the production workflow now executes:
 
 ```sh
-npx --yes wrangler@4 deploy --dry-run --config "$BOR_DEPLOY_CONFIG"
+npx --yes wrangler@4.172.1 deploy --dry-run --config "$BOR_DEPLOY_CONFIG"
 ```
 
 It first confirms the expected generated filename. If Worker bundling or
