@@ -176,3 +176,24 @@ test("native D1 rejects a stale task revision at the claim boundary",async t=>{
  assert.equal((await f.journal.claim({...intent,claimRef:"claim-native"})).claimed,false);
  assert.equal((await f.journal.inspect(f.request.operationKey)).state,"intent_persisted");
 });
+
+test("native D1 worker crash after committed claim leaves a non-replayable claim",async t=>{
+ const f=await fresh(t),intent={operationKey:f.request.operationKey,bindingDigest:f.request.bindingDigest,intentRef:"intent-native",attemptToken:f.token};
+ await f.journal.persistIntent(intent);
+ const committed=await f.journal.claim({...intent,claimRef:"claim-committed"});
+ assert.equal(committed.claimed,true);
+ // Simulate isolate death before it can mark uncertainty or invoke a provider.
+ let providerCalls=0;
+ const retry=await f.journal.claim({...intent,claimRef:"claim-after-restart"});
+ if(retry.claimed)providerCalls++;
+ assert.equal(providerCalls,0);
+ assert.equal(retry.claimed,false);
+ assert.equal(retry.reason,"already_claimed");
+ assert.equal((await f.journal.inspect(f.request.operationKey)).claim_ref,"claim-committed");
+});
+test("native D1 rejects an intent attempt token that differs from the persisted fence",async t=>{
+ const f=await fresh(t);
+ await f.journal.persistIntent({operationKey:f.request.operationKey,bindingDigest:f.request.bindingDigest,intentRef:"intent-native",attemptToken:f.token});
+ assert.equal((await f.journal.claim({operationKey:f.request.operationKey,bindingDigest:f.request.bindingDigest,
+  intentRef:"intent-native",attemptToken:"different-attempt-token-secret-000000000001",claimRef:"claim-native"})).claimed,false);
+});
