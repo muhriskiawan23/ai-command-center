@@ -474,10 +474,15 @@ test('managed agent pilot reserves once against real settled credit, across agen
   calls++;
   assert.equal(req.method,'POST');
   assert.equal(s.count('dana_review_meter_hold'),1);
+  const requestDigest=createHash('sha256').update(req.body).digest('hex');
+  const hold=s.raw.prepare('SELECT quote_json FROM dana_review_meter_hold WHERE request_id=?').get(meter.operationKey);
+  assert.equal(JSON.parse(hold.quote_json).requestDigest,requestDigest);
   return new Response('uncertain',{status:503});
  }});
  await assert.rejects(transport.start({...claim,input:'Synthetic task'}),/unconfirmed/);
  await assert.rejects(transport.start({...claim,input:'Synthetic task'}),/denied/);
+ await assert.rejects(transport.start({...claim,input:'Different task with same operation key'}),/denied/);
+ assert.equal(calls,1);
  const forge=await createManagedAgentMeter(env,owner,'forge',crypto.randomUUID(),()=>start);
  assert.equal(await forge.claimDispatch({operationKey:forge.operationKey,kind:'forge',limitCents:1}),false);
  assert.equal(calls,1);

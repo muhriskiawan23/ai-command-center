@@ -26,10 +26,11 @@ export async function createManagedAgentMeter(env,ownerId,kind,requestId,clock=D
  const {db}=await getDanaCommercialAccountContext(env);
  const operationKey=await sha256Hex(JSON.stringify(['bor-managed-agent-v1',ownerId,kind,requestId.toLowerCase()]));
  const model=env.BOR_OPENAI_AGENTS_MODEL;
- const quote=JSON.stringify({provider,model,version:tariff,modality,maxUnitsCost:maxUnits,kind,limitCents:pilotCents});
  return Object.freeze({operationKey,limitCents:pilotCents,
   async claimDispatch(claim){
-   if(claim?.operationKey!==operationKey||claim.kind!==kind||claim.limitCents!==pilotCents)return false;
+   if(claim?.operationKey!==operationKey||claim.kind!==kind||claim.limitCents!==pilotCents||
+      typeof claim.requestDigest!=='string'||!/^[a-f0-9]{64}$/.test(claim.requestDigest))return false;
+   const quote=JSON.stringify({provider,model,version:tariff,modality,maxUnitsCost:maxUnits,kind,limitCents:pilotCents,requestDigest:claim.requestDigest});
    const now=clock();
    if(!Number.isSafeInteger(now)||now<0)return false;
    // One lifetime attempt across both Agent and Forge in this exact pilot.
