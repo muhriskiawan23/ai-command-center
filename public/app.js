@@ -2163,10 +2163,10 @@ async function readStructuredFile(file){
   if(isExcel){
     const xlsx=await ensureXlsxLibrary();
     const {parseXlsxLocally}=await import("/xlsx-reader.js");
-    return parseXlsxLocally(file,{xlsx});
+    return {...await parseXlsxLocally(file,{xlsx}),kind:"spreadsheet"};
   }
   const {parseCsvLocally}=await import("/csv-reader.js");
-  return parseCsvLocally(file);
+  return {...await parseCsvLocally(file),kind:"spreadsheet"};
 }
 async function readImageFile(file,onProgress){
   const {prepareImageForVision}=await import("/image-vision.js");
