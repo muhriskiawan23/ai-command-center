@@ -33,3 +33,11 @@ test("secret metadata comparison uses only names and types, not values",()=>{
  const active=original.map(x=>x.name==="KEY"?{...x,text:"fixture-only"}:x);
  assert.deepEqual(assertRoutineBindingParity(version(active),version(original)),{bindingCount:6});
 });
+
+
+test("routine release permits only the additive production usage fail-closed guard",()=>{
+ const guarded=[...original,{name:"BOR_REQUIRE_USAGE_BINDINGS",type:"plain_text",text:"true"}];
+ assert.deepEqual(assertRoutineBindingParity(version(original),version(guarded)),{bindingCount:6});
+ assert.throws(()=>assertRoutineBindingParity(version(original),version([...original,{name:"BOR_REQUIRE_USAGE_BINDINGS",type:"plain_text",text:"false"}])),/binding parity failed/);
+ assert.throws(()=>assertRoutineBindingParity(version(original),version([...guarded,{name:"OTHER",type:"plain_text",text:"value"}])),/binding parity failed/);
+});
