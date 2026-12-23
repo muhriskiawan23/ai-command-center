@@ -71,7 +71,10 @@ test("two photos can be attached together and both reach vision in one chat turn
  await expect(page.locator("#attachmentChips .pdf-attachment")).toHaveCount(3);
  await expect(page.locator("#attachmentProgress")).toBeHidden();
  await page.locator("#prompt").fill("Bandingkan dua foto ini.");
+ const responsePromise=page.waitForResponse(response=>response.url().endsWith("/api/chat")&&response.request().method()==="POST");
  await page.locator("#send").click();
+ const response=await responsePromise;
+ if(response.status()!==200)throw Error("Multi-attachment /api/chat returned "+response.status()+": "+JSON.stringify(await response.json()));
  await expect(page.locator(".message.user .sent-file-card")).toHaveCount(3);
  await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
  const visions=app.aiCalls.filter(call=>call.task==="query");
