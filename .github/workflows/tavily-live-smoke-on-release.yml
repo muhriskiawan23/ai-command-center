@@ -44,7 +44,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          SECRET_LIST="$(npx --yes wrangler@4 secret list --config wrangler.jsonc --format json)"
+          SECRET_LIST="$(npx --yes wrangler@4.172.1 secret list --config wrangler.jsonc --format json)"
           PRESENT="$(printf '%s' "$SECRET_LIST" | node --input-type=module -e '
             let s=""; for await (const c of process.stdin) s+=c;
             const entries=JSON.parse(s);
