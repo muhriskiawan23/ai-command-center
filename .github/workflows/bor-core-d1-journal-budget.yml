@@ -3,12 +3,12 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'evaluation/core-d1-journal-budget-probe.test.mjs'
+      - 'evaluation/probe-core-d1-journal-budget.mjs'
       - '.github/workflows/bor-core-d1-journal-budget.yml'
   push:
-    branches: [eval/core-d1-journal-budget-20261223]
+    branches: [eval/core-d1-journal-budget-main-20261223]
     paths:
-      - 'evaluation/core-d1-journal-budget-probe.test.mjs'
+      - 'evaluation/probe-core-d1-journal-budget.mjs'
       - '.github/workflows/bor-core-d1-journal-budget.yml'
 permissions:
   contents: read
@@ -35,10 +35,10 @@ jobs:
         run: |
           set -euo pipefail
           node --version
-          node --check evaluation/core-d1-journal-budget-probe.test.mjs
+          node --check evaluation/probe-core-d1-journal-budget.mjs
       - name: Install pinned local Wrangler
         run: npm install --prefix "$RUNNER_TEMP/bor-core-d1-eval" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
       - name: Exercise synthetic journal and budget ledger on local D1
         env:
           WRANGLER_CLI_PATH: ${{ runner.temp }}/bor-core-d1-eval/node_modules/wrangler/wrangler-dist/cli.js
-        run: node --test evaluation/core-d1-journal-budget-probe.test.mjs
+        run: node --test evaluation/probe-core-d1-journal-budget.mjs
