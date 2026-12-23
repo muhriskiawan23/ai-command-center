@@ -1,17 +1,6 @@
 name: BOR AI install private egress secret and prove runtime
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/private-egress-install-and-prove.yml
-      - tools/egress-proxy/runtime/install-and-prove.mjs
-      - tools/egress-proxy/runtime/safe-diagnostics.mjs
-      - tools/egress-proxy/runtime/probe-client.mjs
-      - tools/egress-proxy/runtime/probe-worker.js
-      - tools/egress-proxy/runtime/extended-proof.js
-      - tools/egress-proxy/runtime/privacy-schema-audit.mjs
-      - tools/egress-proxy/runtime/cleanup-probe.mjs
 permissions:
   contents: read
 concurrency:
@@ -42,6 +31,10 @@ jobs:
           if (!t || t.length < 32 || /\s/.test(t)) throw Error("EGRESS_PROXY_TOKEN repository/production secret missing or invalid; upload the existing Termux token through gh secret set stdin");
           if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) throw Error("Cloudflare credentials missing");
           NODE
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Vendor integrity-verified browser runtime assets
+        run: npm run build:runtime-assets
       - name: Run regression and syntax checks
         run: |
           npm test
@@ -49,12 +42,12 @@ jobs:
           python3 tests/privacy-d1-cascade.test.py -v
       - name: Read-only production D1 schema privacy audit
         id: privacy_schema
-        continue-on-error: true
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_DB_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node tools/egress-proxy/runtime/privacy-schema-audit.mjs
       - name: Deploy OFF guard, install secret, verify metadata and private runtime
+        if: ${{ steps.privacy_schema.outcome == 'success' }}
         env:
           EGRESS_PROXY_TOKEN: ${{ secrets.EGRESS_PROXY_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_INFRA_API_TOKEN }}
