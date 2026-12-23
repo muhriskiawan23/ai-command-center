@@ -13,3 +13,13 @@ The probe creates a fresh, non-persistent local Workerd D1 binding using `getPla
 It checks server-derived HMAC operation identity, immutable digest conflict, atomic D1 batch rollback, concurrent idempotent intent writes, lost intent acknowledgement fencing, concurrent single-winner claims, lost claim acknowledgement without provider execution/replay, worker crash after committed claim without uncertainty update, attempt-token mismatch, and stale revision rejection.
 
 The probe deliberately uses only synthetic `eval_*` tables created in the disposable local database. It is not a deployable schema, production migration, Core Dispatcher adapter, Worker route, budget ledger, provider settlement, or hosted D1 proof. Local Workerd/D1 results do not establish production D1 configuration, tenant authorization, provider accounting, or release readiness.
+
+## Recorded execution
+
+- Candidate PR head: `d87b07d6eafae90705963e0cf0e2d6c735b73fc4`
+- GitHub Actions run: `51371947969` — **completed success**
+- Runner: Node `v22.23.5`, Wrangler `4.165.0`
+- Result: **10 passed, 0 failed, 0 skipped** (TAP duration approximately 4.4 seconds)
+- Execution used a temporary local Workerd/D1 binding; Cloudflare account token, account ID, OpenAI key, remote database, deployment and provider calls were empty/disabled.
+
+This is reproducible local native D1 evidence for the synthetic protocol only. It does not establish hosted production D1 behavior or complete Core Dispatcher integration.
