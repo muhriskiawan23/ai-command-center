@@ -132,7 +132,7 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"post_claim_outcome_ambiguous",settled,operationKey});
           return blocked("reconciliation_required",{reservationRef:reservation.reservationRef});
         }
-        await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed",operationKey});
+        await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,reason:"dispatch_not_claimed",operationKey});
         return blocked("dispatch_not_started");
       }
     }
