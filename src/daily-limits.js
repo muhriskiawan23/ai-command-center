@@ -102,7 +102,13 @@ async function cleanupHistoricalUsage(env, cutoff) {
 
 // Returns { ok:true, day, charges } or { ok:false, response }. Without a DB binding limits are skipped (local/dev).
 export async function enforceDailyLimits(env, request, user, units, guestSession = null, attachmentFeature = null, legacySearchCharge = 0) {
-  if (!env.DB) return { ok: true, day: null, charges: [] };
+  if (!env.DB?.prepare) {
+    if (env.BOR_REQUIRE_USAGE_BINDINGS === "true") {
+      return { ok: false, response: json({ error: "Layanan pembatasan pemakaian belum siap. Silakan coba lagi nanti." }, 503) };
+    }
+    // Local development and explicit fixtures may intentionally omit D1.
+    return { ok: true, day: null, charges: [] };
+  }
   const day = usageDay();
   // Keep successful partial charges visible to every error path so they can be refunded.
   const charges = [];
