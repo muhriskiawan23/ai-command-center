@@ -1,32 +1,37 @@
-name: BOR AI e2e (self-hosted)
+name: BOR AI e2e
 
-# Manual-only: this is a public repository. Do not run untrusted public PR code
-# automatically on a developer's self-hosted machine.
+# Safe browser validation against the local Worker, SQLite and AI stubs.
+# No production secrets, remote AI calls, or deployment.
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: bor-ai-e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   e2e:
-    runs-on: [self-hosted, windows, x64]
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.56.1-jammy
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
           cache: npm
-      - name: Install dependencies
-        run: npm ci
+      - run: npm ci
       - name: Check Worker syntax
         run: npm run check
       - name: Run unit and integration tests
         run: npm test
-      - name: Install Playwright Chromium
-        run: npx playwright install chromium
-      - name: Run browser E2E (single worker for 8 GB machines)
+      - name: Run browser E2E
         run: npm run test:e2e -- --workers=1
       - name: Build Cloudflare preview bundle
         run: npm run preview
