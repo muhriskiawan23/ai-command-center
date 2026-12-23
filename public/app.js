@@ -2004,11 +2004,10 @@ function appendPdfSource(pdf){
 // Only bounded, display-only file metadata is persisted in the user's text.
 // Raw file bytes never enter chat storage. Extracted text is sent separately
 // as the pre-existing bounded document context.
-function releaseUnsentThumbnail(){
-  if(attachmentThumbnailUrl){
-    URL.revokeObjectURL(attachmentThumbnailUrl);
-    attachmentThumbnailUrl=null;
-  }
+function releaseUnsentThumbnail(preserve=[]){
+  for(const file of activeAttachments){const url=file.previewUrl;if(url&&!preserve.includes(url))URL.revokeObjectURL(url);}
+  if(attachmentThumbnailUrl&&!preserve.includes(attachmentThumbnailUrl)&&!activeAttachments.some(file=>file.previewUrl===attachmentThumbnailUrl))URL.revokeObjectURL(attachmentThumbnailUrl);
+  attachmentThumbnailUrl=null;
 }
 function keepSentThumbnail(url){
   if(!url||sentImageUrls.includes(url))return;
@@ -2077,25 +2076,20 @@ function buildSentFileCard(attached,previewUrl=null){
   summary.append(title,note);tile.append(badge,summary);return tile;
 }
 function renderAttachmentPreview(){
-  const preview=$("attachmentPreview"),progress=$("attachmentProgress");
-  const pending=attachmentPending;
-  const pdf=pending||activePdf,csv=pending?null:activeCsv;
-  const pWrap=$("pdfAttachment"),cWrap=$("csvAttachment");
-  preview.hidden=!pdf&&!csv;
-  pWrap.hidden=!pdf;cWrap.hidden=!csv;
-  if(pdf){pWrap.dataset.filetype=attachmentFileType(pdf.name);$("pdfName").textContent=safeAttachmentName(pdf.name);}
-  if(csv){cWrap.dataset.filetype=attachmentFileType(csv.name);$("csvName").textContent=safeAttachmentName(csv.name);}
-  progress.hidden=!pending;
-  progress.textContent=pending?(pending.error?"Gagal membaca: ":"")+(pending.stage||"Membaca file di perangkat…"):"";
-  progress.dataset.error=pending?.error?"true":"false";
-  preview.dataset.status=pending?(pending.error?"error":"processing"):(pdf||csv?"ready":"empty");
-  $("clearPdf").setAttribute("aria-label","Lepas lampiran");
-  $("clearCsv").setAttribute("aria-label","Lepas lampiran");
-
-  const isImage=name=>/\.(?:jpe?g|png|webp)$/i.test(String(name||""));
-  showImageThumbnail($("pdfThumbnail"),attachmentThumbnailUrl,Boolean(pdf&&isImage(pdf.name)));
-  showImageThumbnail($("csvThumbnail"),attachmentThumbnailUrl,Boolean(csv&&isImage(csv.name)));
-  $("attachPdf").querySelector("span").textContent=pdf||csv?"Ganti lampiran":"Unggah file atau foto";
+  const preview=$("attachmentPreview"),progress=$("attachmentProgress"),chips=$("attachmentChips");
+  preview.hidden=!activeAttachments.length&&!attachmentPending;
+  chips.replaceChildren();
+  activeAttachments.forEach((file,index)=>{
+    const chip=document.createElement("span");chip.className="pdf-attachment";chip.dataset.filetype=attachmentFileType(file.name);
+    if(file.previewUrl){const img=document.createElement("img");img.className="attachment-thumbnail";img.alt="";img.src=file.previewUrl;chip.append(img);}
+    const name=document.createElement("span");name.textContent=safeAttachmentName(file.name);chip.append(name);
+    const remove=document.createElement("button");remove.type="button";remove.dataset.removeAttachment=String(index);remove.setAttribute("aria-label","Lepas "+safeAttachmentName(file.name));remove.textContent="×";chip.append(remove);chips.append(chip);
+  });
+  progress.hidden=!attachmentPending;
+  progress.textContent=attachmentPending?(attachmentPending.error?"Gagal membaca: ":"")+(attachmentPending.stage||"Membaca file di perangkat…"):"";
+  progress.dataset.error=attachmentPending?.error?"true":"false";
+  preview.dataset.status=attachmentPending?(attachmentPending.error?"error":"processing"):(activeAttachments.length?"ready":"empty");
+  $("attachPdf").querySelector("span").textContent=activeAttachments.length?"Tambah lampiran ("+activeAttachments.length+"/20)":"Unggah file atau foto";
 }
 function renderPdfAttachment(){renderAttachmentPreview();}
 function appendSpreadsheetSource(spreadsheet){
@@ -2179,43 +2173,42 @@ async function readImageFile(file,onProgress){
   prepared.originalFile=file;
   return prepared;
 }
-async function uploadAnyFile(file){
-  if(!file||busy||loadingChat)return;
-  const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
-  const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower);
-  const structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
-  if(!pdf&&!image&&!structured){toast("Format belum didukung. Pilih PDF, Word, Excel, PowerPoint, CSV, JPG, PNG, atau WEBP.");return;}
-  const limit=pdf?8*1024*1024:5*1024*1024;
-  if(file.size<1||file.size>limit){toast("Ukuran file harus 1 byte–"+(pdf?"8":"5")+" MB.");return;}
+async function uploadAnyFile(files){
+  if(busy||loadingChat||attachmentPending)return;
+  const selected=Array.from(files||[]);
+  if(!selected.length)return;
+  if(activeAttachments.length+selected.length>20){toast("Maksimal 20 lampiran dalam satu pesan.");return;}
   const request=++attachmentSequence;
-  releaseUnsentThumbnail();
-  if(image&&URL.createObjectURL)attachmentThumbnailUrl=URL.createObjectURL(file);
-  activePdf=null;activeCsv=null;
-  attachmentPending={name,stage:image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca halaman PDF…":"Membaca dokumen di perangkat…",error:false};
   $("attachmentMenu").open=false;
-  renderAttachmentPreview();lockComposer();
-  const onProgress=message=>{
-    if(request!==attachmentSequence||!attachmentPending)return;
-    attachmentPending.stage=String(message||"Membaca file…").slice(0,100);
-    renderAttachmentPreview();
-  };
   try{
-    const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
-    // Changing chats, removing, or replacing files invalidates an in-flight OCR result.
-    if(request!==attachmentSequence)return;
-    if(pdf)activePdf=parsed;else activeCsv=parsed;
-    attachmentPending=null;
-    toast(image?"Foto siap. AI akan melihat dan menganalisisnya saat dikirim.":"File siap dikirim bersama pesan.");
-  }catch(error){
-    if(request!==attachmentSequence)return;
-    attachmentPending={name,stage:String(error?.message||"File tidak dapat diproses.").slice(0,160),error:true};
-    toast("Lampiran gagal diproses. Lepas atau ganti file.");
-  }finally{
-    if(request===attachmentSequence){renderAttachmentPreview();lockComposer();}
-  }
+    for(const file of selected){
+      if(request!==attachmentSequence)return;
+      const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
+      const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower),structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
+      if(!pdf&&!image&&!structured)throw Error("Format belum didukung: "+name);
+      const limit=pdf?8*1024*1024:5*1024*1024;
+      if(file.size<1||file.size>limit)throw Error(name+" harus berukuran 1 byte–"+(pdf?"8":"5")+" MB.");
+      const previewUrl=image&&URL.createObjectURL?URL.createObjectURL(file):null;
+      attachmentPending={name,stage:image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca halaman PDF…":"Membaca dokumen di perangkat…",error:false};
+      renderAttachmentPreview();lockComposer();
+      const onProgress=message=>{if(request===attachmentSequence&&attachmentPending){attachmentPending.stage=String(message||"Membaca file…").slice(0,100);renderAttachmentPreview();}};
+      try{
+        const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
+        if(request!==attachmentSequence){if(previewUrl)URL.revokeObjectURL(previewUrl);return;}
+        const attachment={...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl};
+        activeAttachments.push(attachment);
+        activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;
+        activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;
+        if(!attachmentThumbnailUrl&&previewUrl)attachmentThumbnailUrl=previewUrl;
+        attachmentPending=null;renderAttachmentPreview();
+      }catch(error){if(previewUrl)URL.revokeObjectURL(previewUrl);throw error;}
+    }
+    toast(selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
+  }catch(error){if(request===attachmentSequence){attachmentPending={name:"Lampiran",stage:String(error?.message||"File tidak dapat diproses.").slice(0,160),error:true};toast(error.message||"Lampiran gagal diproses.");}}
+  finally{if(request===attachmentSequence){renderAttachmentPreview();lockComposer();}}
 }
-function clearSelectedAttachment(){
-  attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;
+function clearSelectedAttachment(preserveUrls=[]){
+  attachmentSequence++;releaseUnsentThumbnail(preserveUrls);attachmentPending=null;activeAttachments=[];activePdf=null;activeCsv=null;
   renderAttachmentPreview();lockComposer();
 }
 // A status check is a local read, never a resend or a provider recovery permit.
