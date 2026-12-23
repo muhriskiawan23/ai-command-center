@@ -162,3 +162,29 @@ test('revoked exact session cannot receive a previously loaded saved replay',asy
  assert.equal(f.calls(),count);
  assert.ok(!(await response.text()).includes('Tetes air jatuh'));
 });
+
+test('actual /api/chat owner pilot dispatches, settles, persists and replays through the real kernel',async t=>{
+ const f=fixture(t);
+ for(const file of ['core-workspace-schema.sql','core-task-journal.sql','core-dispatcher-registry-candidate.sql'])
+  f.DB.sqlite.exec(readFileSync(new URL('../evaluation/'+file,import.meta.url),'utf8'));
+ f.DB.sqlite.exec("INSERT INTO core_workspaces VALUES('pilot-w','fixture-owner','Pilot',1); INSERT INTO core_dispatch_budget_accounts(user_id,workspace_id,limit_micro_usd) VALUES('fixture-owner','pilot-w',50000)");
+ Object.assign(f.env,{BOR_CORE_DISPATCH_CHAT_ENABLED:'true',BOR_FEEDBACK_REPORT_OWNER_ID:'fixture-owner',
+  BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID:'pilot-w',BOR_CORE_DISPATCH_CHAT_HMAC_KEY:'ab'.repeat(32),
+  BOR_CORE_DISPATCH_CHAT_MODEL:'model-1',BOR_CORE_DISPATCH_CHAT_API_KEY:'test-key',BOR_CORE_DISPATCH_CHAT_PROJECT:'proj_test',
+  BOR_CORE_DISPATCH_CHAT_INPUT_MICRO_USD_PER_MILLION:'1000000',BOR_CORE_DISPATCH_CHAT_OUTPUT_MICRO_USD_PER_MILLION:'2000000'});
+ let metadata,starts=0,reads=0;
+ t.mock.method(globalThis,'fetch',async (url,init)=>{
+  const path=new URL(url).pathname;assert.equal(new URL(url).origin,'https://api.openai.com');
+  if(path.endsWith('/input_tokens'))return Response.json({object:'response.input_tokens',input_tokens:10});
+  if(init.method==='POST'){starts++;metadata=JSON.parse(init.body).metadata;}else reads++;
+  return Response.json({object:'response',id:'resp_test',model:'model-1',service_tier:'default',status:'completed',metadata,tools:[],
+   output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'Jawaban dari Dispatcher.'}]}],
+   usage:{input_tokens:10,output_tokens:5,total_tokens:15}});
+ });
+ const first=await f.post();const data=await first.json();
+ assert.equal(first.status,200,JSON.stringify(data));assert.equal(data.workflow,'core-dispatcher');assert.equal(data.saved,true);
+ assert.equal(data.response,'Jawaban dari Dispatcher.');assert.equal(f.calls(),0);
+ assert.equal(starts,1);assert.ok(reads>=2);
+ assert.equal(f.DB.sqlite.prepare('SELECT count(*) n FROM core_dispatch_settlements').get().n,1);
+ const retry=await (await f.post()).json();assert.equal(retry.replayed,true);assert.equal(retry.responseId,data.responseId);assert.equal(starts,1);
+});

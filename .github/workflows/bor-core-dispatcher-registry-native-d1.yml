@@ -1,0 +1,41 @@
+name: BOR Core registry native local D1 (NO DEPLOY)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/core/dispatcher*.js'
+      - 'evaluation/core-dispatcher-registry-candidate.sql'
+      - 'tests/fixtures/probe-core-dispatcher-d1-registry.mjs'
+      - 'tests/core-dispatcher-d1-budget.test.js'
+      - 'tests/core-dispatcher-chat.test.js'
+      - '.github/workflows/bor-core-dispatcher-registry-native-d1.yml'
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-registry-d1-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-d1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Verify local registry and exact candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test tests/core-dispatcher.test.js tests/core-dispatcher-d1-read.test.js tests/core-dispatcher-d1-registry.test.js tests/core-dispatcher-d1-budget.test.js tests/core-dispatcher-chat.test.js
+      - name: Install pinned local Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/bor-registry-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+      - name: Exercise actual registry adapter with disposable D1
+        run: node tests/fixtures/probe-core-dispatcher-d1-registry.mjs "$RUNNER_TEMP/bor-registry-native/node_modules/wrangler/wrangler-dist/cli.js"

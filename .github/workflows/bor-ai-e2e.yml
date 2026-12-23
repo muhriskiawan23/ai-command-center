@@ -33,13 +33,14 @@ jobs:
         run: npm run check
       - name: Run unit and integration tests
         run: npm test
-      - name: Run attachment browser regression across phone and desktop
+      - name: Run attachment and Core Dispatcher browser regression across phone and desktop
         run: >-
           npm run test:e2e --
           tests/e2e/attachment-flow.spec.js
           tests/e2e/csv-attachment.spec.js
           tests/e2e/pptx-attachment.spec.js
           tests/e2e/unified-upload.spec.js
+          tests/e2e/core-dispatcher-chat.spec.js
           --workers=2
           --project=phone-390x844
           --project=desktop-1280x800

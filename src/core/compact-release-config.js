@@ -35,7 +35,16 @@ const admitted = [...PHASE_ONE_FLAGS, MEMORY_FLAG];
 // No external task execution, retention deletion, commercial or Forge activation.
 export const REVIEW_TICK_FLAG = 'BOR_CORE_AUTOMATION_TICK_ENABLED';
 const admittedV2 = [...admitted, REVIEW_TICK_FLAG];
-const allFlags = [...admitted, ...SAFETY_FLAGS, ...DEFERRED_FLAGS];
+// Version 4 is a separately reviewed, owner-only Chat pilot. The existing
+// global durable admission flag stays deferred. An operator schema latch
+// survives feature rollback so previously claimed owner requests cannot replay
+// through legacy Chat. Never accept raw overrides of either derived flag.
+export const DISPATCH_CHAT_FLAG = 'BOR_CORE_DISPATCH_CHAT_ENABLED';
+export const DISPATCH_CHAT_SCHEMA_BINDING = 'BOR_CORE_DISPATCH_CHAT_SCHEMA_READY';
+export const DISPATCH_CHAT_SCHEMA_VERSION = 'dispatcher-chat-v1';
+export const DISPATCH_CHAT_OWNER_DURABLE = 'BOR_CORE_DISPATCH_CHAT_OWNER_DURABLE';
+const admittedV4 = [...admittedV2, DISPATCH_CHAT_FLAG];
+const allFlags = [...admitted, ...SAFETY_FLAGS, ...DEFERRED_FLAGS, DISPATCH_CHAT_FLAG, DISPATCH_CHAT_OWNER_DURABLE];
 // Internal derived budget selection; never accepted as a direct compact input.
 export const SINGLE_ATTEMPT_FLAG = 'BOR_CORE_AUTOMATION_SINGLE_ATTEMPT';
 const controlled = [...allFlags, SINGLE_ATTEMPT_FLAG, 'DANA_COMMERCIAL_MODE'];
@@ -76,27 +85,39 @@ export function resolveCompactReleaseEnv(env) {
   if (!(COMPACT_RELEASE_BINDING in env) && !(CLEANUP_SCHEMA_BINDING in env)) return env;
   const raw = env[COMPACT_RELEASE_BINDING];
   const schemaReady = env[CLEANUP_SCHEMA_BINDING] === CLEANUP_SCHEMA_VERSION;
+  const dispatcherReady = schemaReady && env[DISPATCH_CHAT_SCHEMA_BINDING] === DISPATCH_CHAT_SCHEMA_VERSION &&
+    typeof env.BOR_FEEDBACK_REPORT_OWNER_ID === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(env.BOR_FEEDBACK_REPORT_OWNER_ID);
   const overrides = Object.fromEntries(allFlags.map(key => [key, 'false']));
   overrides.DANA_COMMERCIAL_MODE = 'disabled';
   overrides[SINGLE_ATTEMPT_FLAG] = 'false';
   // Once the paired schema is installed, feature rollback must not disable cleanup.
   // This operator-managed latch is independent of the feature list, not a schema probe.
   if (schemaReady) for (const key of SAFETY_FLAGS) overrides[key] = 'true';
+  if (dispatcherReady) overrides[DISPATCH_CHAT_OWNER_DURABLE] = 'true';
   if (schemaReady && !controlled.some(key => key in env) && typeof raw === 'string' && raw.length <= 4096) {
     try {
       const parsed = JSON.parse(raw);
+      const allowlist = parsed?.version === 4 && dispatcherReady ? admittedV4 : parsed?.version >= 2 ? admittedV2 : admitted;
       if (parsed && Object.getPrototypeOf(parsed) === Object.prototype &&
           Object.keys(parsed).length === 2 && Object.hasOwn(parsed, 'version') &&
-          Object.hasOwn(parsed, 'enabled') && [1, 2, 3].includes(parsed.version) &&
-          Array.isArray(parsed.enabled) && parsed.enabled.length <= (parsed.version >= 2 ? admittedV2.length : admitted.length) &&
+          Object.hasOwn(parsed, 'enabled') && ([1, 2, 3].includes(parsed.version) || (parsed.version === 4 && dispatcherReady)) &&
+          Array.isArray(parsed.enabled) && parsed.enabled.length <= allowlist.length &&
           new Set(parsed.enabled).size === parsed.enabled.length &&
-          parsed.enabled.every(key => (parsed.version >= 2 ? admittedV2 : admitted).includes(key)) &&
+          parsed.enabled.every(key => allowlist.includes(key)) &&
           (!parsed.enabled.includes(REVIEW_TICK_FLAG) || parsed.enabled.includes('BOR_CORE_AUTOMATIONS_ENABLED'))) {
         for (const key of parsed.enabled) overrides[key] = 'true';
         // v3 preserves the v2 allowlist but caps eligible attempts at one.
-        if (parsed.version === 3 && parsed.enabled.includes(REVIEW_TICK_FLAG)) overrides[SINGLE_ATTEMPT_FLAG] = 'true';
+        if (parsed.version >= 3 && parsed.enabled.includes(REVIEW_TICK_FLAG)) overrides[SINGLE_ATTEMPT_FLAG] = 'true';
       }
     } catch { /* malformed feature config leaves only latched safety controls on */ }
   }
   return { ...env, ...overrides };
+}
+
+// Call only with a request-authenticated session. This does not authorize any
+// provider operation, and leaves the general production configuration off.
+export function scopeDispatcherChatAdmission(env,user) {
+  if (env[DISPATCH_CHAT_OWNER_DURABLE] !== 'true' ||
+      !user || user.id !== env.BOR_FEEDBACK_REPORT_OWNER_ID) return env;
+  return {...env, BOR_CORE_DURABLE_CHAT_ADMISSION: 'true'};
 }
