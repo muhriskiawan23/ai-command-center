@@ -37,7 +37,7 @@ Local dry-run only:
 
     npm test
     node scripts/prepare-chat-journal-staging.mjs
-    npx --yes wrangler@4 deploy --dry-run --config wrangler.chat-journal-staging.generated.jsonc
+    npx --yes wrangler@4.172.1 deploy --dry-run --config wrangler.chat-journal-staging.generated.jsonc
 
 The script itself only writes a **local** Wrangler config and never
 deploys. The owner separately approved and deployed a dedicated staging
