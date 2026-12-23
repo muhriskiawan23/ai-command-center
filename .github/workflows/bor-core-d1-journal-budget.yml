@@ -39,4 +39,6 @@ jobs:
       - name: Install pinned local Wrangler
         run: npm install --prefix "$RUNNER_TEMP/bor-core-d1-eval" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
       - name: Exercise synthetic journal and budget ledger on local D1
-        run: node --test evaluation/core-d1-journal-budget-probe.test.mjs "$RUNNER_TEMP/bor-core-d1-eval/node_modules/wrangler/wrangler-dist/cli.js"
+        env:
+          WRANGLER_CLI_PATH: ${{ runner.temp }}/bor-core-d1-eval/node_modules/wrangler/wrangler-dist/cli.js
+        run: node --test evaluation/core-d1-journal-budget-probe.test.mjs
