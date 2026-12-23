@@ -1,6 +1,7 @@
 // BOR Social Agent durable-draft candidate. Not route-registered and not production-migrated.
 // Every operation is owner/workspace/session fenced. Drafts remain review-only and non-publishable.
 import { createAutomationSessionWriteBoundary } from "../core/automation-session.js";
+import { createSocialOwnerGuard } from "./social-owner-access.js";
 
 const id = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const clockValue = value => Number.isSafeInteger(value) && value >= 0 && value <= 253402300799;
@@ -40,18 +41,24 @@ function validateDraft(value) {
 export function createD1SocialDraftStore(db, {
   now = () => Math.floor(Date.now() / 1000),
   expectedPrincipal,
+  ownerUserId,
   retentionSeconds = 90 * 24 * 60 * 60
 } = {}) {
   if (!Number.isSafeInteger(retentionSeconds) || retentionSeconds < 86400 || retentionSeconds > 365 * 86400)
     throw new TypeError("invalid_social_retention");
   const withSession = createAutomationSessionWriteBoundary(db, { now, expectedPrincipal });
+  const requireOwner = createSocialOwnerGuard({ ownerUserId });
+  const withOwnerSession = (request, operation) => withSession(request, async (principal, scoped) => {
+    requireOwner(principal);
+    return operation(principal, scoped);
+  });
   const clock = () => { const value = now(); if (!clockValue(value)) throw new Error("invalid_server_clock"); return value; };
 
   async function confirmConsent(request, input) {
     if (!input || typeof input !== "object" || Array.isArray(input) ||
         Object.keys(input).length !== 3 || !id(input.workspaceId) || !id(input.consentId) ||
         input.confirmed !== true) throw new TypeError("explicit_social_consent_required");
-    return withSession(request, async (principal, scoped) => {
+    return withOwnerSession(request, async (principal, scoped) => {
       const at = clock();
       const workspace = await scoped.prepare("SELECT 1 AS ok FROM core_workspaces WHERE user_id=? AND id=?")
         .bind(principal.subjectId, input.workspaceId).first();
@@ -85,7 +92,7 @@ export function createD1SocialDraftStore(db, {
     if (!input || typeof input !== "object" || Array.isArray(input) ||
         Object.keys(input).length !== 2 || !id(input.workspaceId) || !id(input.consentId))
       throw new TypeError("invalid_social_consent_revocation");
-    return withSession(request, async (principal, scoped) => {
+    return withOwnerSession(request, async (principal, scoped) => {
       const at = clock();
       const current = await scoped.prepare("SELECT consent_version,status FROM social_draft_consents WHERE user_id=? AND workspace_id=? AND consent_id=? AND session_ref=?")
         .bind(principal.subjectId, input.workspaceId, input.consentId, principal.sessionRef).first();
@@ -114,7 +121,7 @@ export function createD1SocialDraftStore(db, {
         input.expectedRevision < 0 || input.expectedRevision > 512)
       throw new TypeError("invalid_social_draft_write");
     const draft = validateDraft(input.draft);
-    return withSession(request, async (principal, scoped) => {
+    return withOwnerSession(request, async (principal, scoped) => {
       const at = clock();
       const consent = await scoped.prepare("SELECT consent_version FROM social_draft_consents WHERE user_id=? AND workspace_id=? AND consent_id=? AND status='active' AND session_ref=?")
         .bind(principal.subjectId, input.workspaceId, input.consentId, principal.sessionRef).first();
@@ -183,7 +190,7 @@ export function createD1SocialDraftStore(db, {
     if (!input || typeof input !== "object" || Array.isArray(input) ||
         Object.keys(input).length !== 2 || !id(input.workspaceId) || !id(input.draftId))
       throw new TypeError("invalid_social_draft_read");
-    return withSession(request, async (principal, scoped) => {
+    return withOwnerSession(request, async (principal, scoped) => {
       const at = clock();
       const row = await scoped.prepare(`SELECT r.revision,r.payload_json,r.payload_digest,r.created_at,d.expires_at
         FROM social_drafts d JOIN social_draft_revisions r
@@ -201,7 +208,7 @@ export function createD1SocialDraftStore(db, {
         Object.keys(input).length !== 3 || !id(input.workspaceId) || !id(input.draftId) ||
         !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 50)
       throw new TypeError("invalid_social_revision_list");
-    return withSession(request, async (principal, scoped) => {
+    return withOwnerSession(request, async (principal, scoped) => {
       const at = clock();
       const rows = await scoped.prepare(`SELECT r.revision,r.payload_json,r.payload_digest,r.created_at
         FROM social_drafts d JOIN social_draft_revisions r
@@ -225,7 +232,7 @@ export function createD1SocialDraftStore(db, {
     if (!input || typeof input !== "object" || Array.isArray(input) ||
         Object.keys(input).length !== 1 || !id(input.workspaceId))
       throw new TypeError("invalid_social_retention_request");
-    return withSession(request, async (principal, scoped) => {
+    return withOwnerSession(request, async (principal, scoped) => {
       const at = clock();
       await scoped.batch([
         scoped.prepare("DELETE FROM social_drafts WHERE user_id=? AND workspace_id=? AND expires_at<=?")
