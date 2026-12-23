@@ -74,3 +74,12 @@ test("capability/action namespace mismatch is rejected before admission",async()
  assert.equal((await f.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
  assert.equal(f.calls.includes("authorizeStep"),false);
 });
+
+test("lost claim response is uncertain: reservation is retained and provider is never called",async()=>{
+ const f=fixture({claimDispatch:async()=>{throw Error("claim response lost");}});
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"reconciliation_required");
+ assert.equal(f.calls.includes("markUncertain"),true);
+ assert.equal(f.calls.includes("releaseReservation"),false);
+ assert.equal(f.calls.includes("dispatchOnce"),false);
+});
