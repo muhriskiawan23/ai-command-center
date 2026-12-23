@@ -1,0 +1,45 @@
+name: BOR Core Dispatcher native local D1 proof (NO DEPLOY)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'evaluation/core-dispatcher-d1-offline-harness.js'
+      - 'tests/fixtures/probe-core-dispatcher-native-d1.mjs'
+      - '.github/workflows/bor-core-dispatcher-native-d1.yml'
+  push:
+    branches: [eval/core-dispatcher-d1-harness-20261223]
+    paths:
+      - 'evaluation/core-dispatcher-d1-offline-harness.js'
+      - 'tests/fixtures/probe-core-dispatcher-native-d1.mjs'
+      - '.github/workflows/bor-core-dispatcher-native-d1.yml'
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-dispatcher-native-d1-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-d1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      OPENAI_API_KEY: ''
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Verify exact candidate and probe syntax
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --version
+          node --check tests/fixtures/probe-core-dispatcher-native-d1.mjs
+      - name: Install pinned local Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/bor-dispatcher-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
+      - name: Exercise synthetic intent and claim protocol on native local D1
+        run: node tests/fixtures/probe-core-dispatcher-native-d1.mjs "$RUNNER_TEMP/bor-dispatcher-native/node_modules/wrangler/wrangler-dist/cli.js"
