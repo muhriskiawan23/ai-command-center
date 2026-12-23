@@ -68,3 +68,14 @@ test("claim requires exact intent, binding digest and ephemeral attempt token",(
  const result=journal.claimDispatch({operationKey:req.operationKey,bindingDigest:req.bindingDigest,intentRef:"intent1",attemptToken:"wrong-token-that-is-random-and-private-0002",claimRef:"claim1"});
  assert.equal(result.claimed,false); assert.equal(result.reason,"claim_fence_rejected"); journal.close();
 });
+
+test("one-shot claim admits exactly one claim for the operation",()=>{
+ const {journal,req}=setup();
+ journal.persistIntent({operationKey:req.operationKey,bindingDigest:req.bindingDigest,intentRef:"intent1",attemptToken:token});
+ const first=journal.claimDispatch({operationKey:req.operationKey,bindingDigest:req.bindingDigest,intentRef:"intent1",attemptToken:token,claimRef:"claim1"});
+ const duplicate=journal.claimDispatch({operationKey:req.operationKey,bindingDigest:req.bindingDigest,intentRef:"intent1",attemptToken:token,claimRef:"claim2"});
+ assert.equal(first.claimed,true);
+ assert.equal(duplicate.claimed,false);
+ assert.equal(journal.inspect(req.operationKey).claim_ref,"claim1");
+ journal.close();
+});
