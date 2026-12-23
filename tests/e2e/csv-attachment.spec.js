@@ -9,13 +9,13 @@ async function enterGuest(page, app) {
 test("CSV is parsed in the browser and only bounded derived context reaches chat", async ({ page, app }) => {
   await enterGuest(page, app);
   const rawCsv = "Product,Revenue\nCoffee,120000\nTea,80000";
-  await page.locator("#csvFile").setInputFiles({
+  await page.locator("#pdfFile").setInputFiles({
     name: "sales.csv",
     mimeType: "text/csv",
     buffer: Buffer.from(rawCsv, "utf8")
   });
-  await expect(page.locator("#csvAttachment")).toBeVisible();
-  await expect(page.locator("#csvName")).toContainText("sales.csv");
+  await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
+  await expect(page.locator("#attachmentChips .pdf-attachment").first()).toContainText("sales.csv");
   await page.locator("#prompt").fill("Ringkas pendapatan di file ini.");
   await page.locator("#send").click();
   await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
@@ -44,13 +44,13 @@ test("Excel workbook is parsed locally and only bounded derived context reaches 
     route.fulfill({ contentType: "application/javascript", body: fakeLibrary })
   );
   await enterGuest(page, app);
-  await page.locator("#csvFile").setInputFiles({
+  await page.locator("#pdfFile").setInputFiles({
     name: "sales.xlsx",
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0])
   });
-  await expect(page.locator("#csvAttachment")).toBeVisible();
-  await expect(page.locator("#csvName")).toContainText("sales.xlsx");
+  await expect(page.locator("#attachmentChips .pdf-attachment")).toBeVisible();
+  await expect(page.locator("#attachmentChips .pdf-attachment").first()).toContainText("sales.xlsx");
   await page.locator("#prompt").fill("Analisis file Excel ini.");
   await page.locator("#send").click();
   await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
