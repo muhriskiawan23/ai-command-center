@@ -355,7 +355,12 @@ test.describe('backend-connected workspace navigation',()=>{
   app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
   await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();
   const open=async id=>{
-   if(drawerMode(page)&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
+   if(drawerMode(page)){
+    const toggle=page.locator('#menuBtn');
+    if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded','true');
+    await expect(page.locator('#'+id)).toBeVisible();
+   }
    await expect(page.locator('#'+id)).toBeEnabled();await page.locator('#'+id).click();
   };
   await open('sidebarProjects');await expect(page.locator('#workspaceModulesDialog')).toBeVisible();
@@ -367,7 +372,7 @@ test.describe('backend-connected workspace navigation',()=>{
   await open('sidebarWorkspace');await expect(page.locator('#workspaceModulesList')).toContainText('Persistent project');
   await page.locator('#workspaceModulesList').getByRole('button',{name:'Buka chat'}).click();
   await expect(page.locator('#workspaceModulesDialog')).toBeHidden();await expect(page.locator('#prompt')).toBeVisible();
-  await open('sidebarTasks');await expect(page.locator('#coreTasksDialog')).toBeVisible();await page.locator('#coreTasksClose').click();
+  await open('sidebarTasks');await expect(page.locator('#coreTasksDialog')).toBeVisible();await page.locator('#coreTasksClose').click();await expect(page.locator('#coreTasksDialog')).toBeHidden();
   await open('sidebarForge');await expect(page.locator('#workspaceModulesDialog')).toBeVisible();
   await expect(page.locator('#workspaceModulesStatus')).toContainText('Belum ada pekerjaan Forge.');
   await expect(page.locator('#forgeReviewForm')).toBeHidden();
