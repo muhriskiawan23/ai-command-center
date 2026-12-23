@@ -790,7 +790,7 @@ function resetChatView(){
   closeStudioEvidence();
   clearDraftQueue();
   resetComposerIntent();
-  navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();lockComposer();
+  navSeq++;loadingChat=false;attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;activeAttachments=[];renderPdfAttachment();renderCsvAttachment();lockComposer();
   resetWorkspaceMemory();activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
   $("workflow").hidden=true;promptEl.value="";resizePrompt();
 }
@@ -1655,7 +1655,7 @@ async function showChat(cid){
   }
   if(seq!==navSeq)return null;
   clearDraftQueue();resetComposerIntent();
-  attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
+  attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;activeAttachments=[];renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
   for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,researchEvidenceAvailable:m.researchEvidenceAvailable,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
   $("workflow").hidden=true;renderHistory();draftFollow=true;jumpChatBottom();
   return true;
@@ -2018,7 +2018,7 @@ function keepSentThumbnail(url){
     const removed=sentImageUrls.shift();
     URL.revokeObjectURL(removed);
     for(const chat of conversations)for(const m of chat.messages||[]){
-      if(m.previewUrl===removed)m.previewUrl=null;
+      if(m.previewUrl===removed)m.previewUrl=null;if(Array.isArray(m.previewUrls))m.previewUrls=m.previewUrls.filter(url=>url!==removed);
     }
   }
 }
@@ -2241,7 +2241,7 @@ function appendFailedTurn(message,text,noRetry=false,requestId=null,attachmentDa
   btn.addEventListener("click",()=>{
     if(busy||loadingChat)return;
     const prev=row.previousElementSibling;row.remove();if(prev&&prev.classList.contains("user"))prev.remove();
-    promptEl.value=text;resizePrompt();submit({requestId,attachmentData,previewUrl,agent});
+    promptEl.value=text;resizePrompt();submit({requestId,attachmentData,previewUrls:Array.isArray(previewUrl)?previewUrl:previewUrl?[previewUrl]:[],agent});
   });
   body.append(btn);
 }
@@ -2249,7 +2249,7 @@ async function submit(options={}){
   if(busy||routingImageRequest||loadingChat||!inChatView()||attachmentPending)return;
   const selectedAttachments=options.attachmentData?.attachments||activeAttachments;
   const selectedPdf=selectedAttachments.find(file=>file.kind==="pdf")||null;
-  const selectedCsv=selectedAttachments.find(file=>file.kind!=="pdf")||null;
+  const selectedCsv=selectedAttachments.find(file=>file.originalFile)||selectedAttachments.find(file=>file.kind!=="pdf")||null;
   const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?"Tolong analisis seluruh file terlampir.":"");
   if(!text)return;
   if(!options.imageApproved){
