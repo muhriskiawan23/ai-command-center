@@ -53,18 +53,22 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           !Number.isSafeInteger(admission.maxCostMicroUsd) || admission.maxCostMicroUsd < 0)
         return blocked("step_admission_denied");
       const approvalRequired = admission.requiresApproval === true || step.capability === "forge" || step.approvalRef !== null;
+      let approval = null;
       if (approvalRequired) {
-        const approval = await ports.verifyApproval({principal,workspaceId:request.workspaceId,task,step,admission,expectedApprovalRef:step.approvalRef});
+        approval = await ports.verifyApproval({principal,workspaceId:request.workspaceId,task,step,admission,expectedApprovalRef:step.approvalRef});
         if (!approval || approval.verified !== true || !ref(approval.approvalRef) ||
             (step.approvalRef !== null && approval.approvalRef !== step.approvalRef))
           return blocked("approval_required");
+        // Preserve the verified approval evidence through every durable boundary.
+        // Adapters must bind its immutable reference/digest into reservation, intent and claim.
+        approval = Object.freeze({...approval});
       }
       // requestId is the stable idempotency key for every durable write in this attempt.
       // Adapters must scope it by owner/workspace/task/step and return the prior result on replay.
       const operationKey = request.requestId;
       let reservation;
       try {
-        reservation = await ports.reserveBudget({principal,workspaceId:request.workspaceId,task,step,admission,operationKey});
+        reservation = await ports.reserveBudget({principal,workspaceId:request.workspaceId,task,step,admission,approval,operationKey});
       } catch {
         // The hold may have committed even if its acknowledgement was lost.
         await ports.markUncertain({principal,workspaceId:request.workspaceId,task,step,reservation:null,reason:"budget_reservation_outcome_ambiguous",settled:false,operationKey});
@@ -81,13 +85,13 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
       let claimed = false;
       let settled = false;
       try {
-        const intent = await ports.persistDispatchIntent({principal,workspaceId:request.workspaceId,task,step,admission,reservation,operationKey});
+        const intent = await ports.persistDispatchIntent({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,operationKey});
         if (!intent || intent.persisted !== true || !ref(intent.intentRef))
           throw new Error("dispatch_intent_not_persisted");
         // From this point, a transport error can hide a committed claim. Do not release
         // funds or issue another provider call unless the durable adapter proves no claim.
         claimAttempted = true;
-        const claim = await ports.claimDispatch({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent,operationKey});
+        const claim = await ports.claimDispatch({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,intent,operationKey});
         if (claim && claim.claimed === false) {
           await ports.releaseReservation({principal,workspaceId:request.workspaceId,task,step,reservation,reason:"dispatch_not_claimed",operationKey});
           return blocked("dispatch_already_claimed",{reservationRef:reservation.reservationRef});
@@ -96,20 +100,20 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
           throw new Error("dispatch_claim_unconfirmed");
         claimed = true;
         // This is the only provider/runner invocation in this request. Never retry here.
-        const dispatched = await ports.dispatchOnce({principal,workspaceId:request.workspaceId,task,step,admission,reservation,intent,claim,operationKey});
+        const dispatched = await ports.dispatchOnce({principal,workspaceId:request.workspaceId,task,step,admission,approval,reservation,intent,claim,operationKey});
         if (!dispatched || dispatched.accepted !== true || !ref(dispatched.executionRef))
           throw new Error("dispatch_acceptance_unconfirmed");
-        const observed = await ports.observeOutcome({principal,workspaceId:request.workspaceId,task,step,executionRef:dispatched.executionRef});
+        const observed = await ports.observeOutcome({principal,workspaceId:request.workspaceId,task,step,approval,executionRef:dispatched.executionRef});
         if (!observed || observed.authoritative !== true || !ref(observed.receiptRef) ||
             !Number.isSafeInteger(observed.actualCostMicroUsd) || observed.actualCostMicroUsd < 0 ||
             observed.actualCostMicroUsd > reservation.reservedMicroUsd ||
             observed.actualCostMicroUsd > admission.maxCostMicroUsd)
           throw new Error("authoritative_outcome_unavailable_or_over_budget");
-        const settlement = await ports.settleBudget({principal,workspaceId:request.workspaceId,task,step,reservation,observed,operationKey});
+        const settlement = await ports.settleBudget({principal,workspaceId:request.workspaceId,task,step,approval,reservation,observed,operationKey});
         if (!settlement || settlement.settled !== true || !ref(settlement.settlementRef))
           throw new Error("budget_settlement_unconfirmed");
         settled = true;
-        const finished = await ports.finishTask({principal,workspaceId:request.workspaceId,task,step,observed,settlement,operationKey});
+        const finished = await ports.finishTask({principal,workspaceId:request.workspaceId,task,step,approval,observed,settlement,operationKey});
         if (!finished || finished.finished !== true || !ref(finished.receiptRef))
           throw new Error("task_finish_unconfirmed");
         return Object.freeze({status:"completed",executionRef:dispatched.executionRef,receiptRef:finished.receiptRef,settlementRef:settlement.settlementRef});
