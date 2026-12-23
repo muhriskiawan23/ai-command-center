@@ -163,3 +163,18 @@ test("verified approval evidence is carried into every durable dispatch boundary
  assert.equal(result.status,"completed");
  assert.deepEqual(seen,{reserve:approvalRef,intent:approvalRef,claim:approvalRef,dispatch:approvalRef,observe:approvalRef,settle:approvalRef,finish:approvalRef});
 });
+
+test("approval reference is retained in reconciliation after an ambiguous provider result",async()=>{
+ const approvalRef="approval-reconcile-1";
+ let observedApproval=null;
+ const f=fixture({
+  loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"pending",steps:[{id:"s1",capability:"research",action:"research.collect",status:"pending",approvalRef,dependsOn:[]}]}),
+  authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:true}),
+  verifyApproval:async()=>({verified:true,approvalRef}),
+  dispatchOnce:async()=>{throw Error("provider acknowledgement lost");},
+  markUncertain:async args=>{observedApproval=args.approval?.approvalRef;}
+ });
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"reconciliation_required");
+ assert.equal(observedApproval,approvalRef);
+});
