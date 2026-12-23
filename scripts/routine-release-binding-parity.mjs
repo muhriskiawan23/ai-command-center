@@ -27,8 +27,12 @@ export function assertRoutineBindingParity(active,candidate) {
   const a=index(active),b=index(candidate);
   const missing=[...a.keys()].filter(n=>!b.has(n));
   const added=[...b.keys()].filter(n=>!a.has(n));
+  // One narrowly scoped additive security control is allowed in a routine release.
+  // It forces production quota and rate-limit bindings to be mandatory; no other
+  // new binding or any value drift is accepted by this parity contract.
+  const unexpectedAdded=added.filter(name=>!(name==="BOR_REQUIRE_USAGE_BINDINGS"&&b.get(name)?.type==="plain_text"&&b.get(name)?.text==="true"));
   const changed=[...a.keys()].filter(n=>b.has(n)&&comparable(a.get(n))!==comparable(b.get(n)));
-  if(missing.length||added.length||changed.length)
+  if(missing.length||unexpectedAdded.length||changed.length)
     throw new Error(`Routine release binding parity failed (missing: ${missing.length}; added: ${added.length}; changed: ${changed.length})`);
   return {bindingCount:a.size};
 }
