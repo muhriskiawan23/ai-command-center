@@ -156,6 +156,11 @@ test("owner, workspace, and exact session fences reject cross-account access", a
   assert.equal(await ownerStore.getDraft(makeRequest(tokenB), { workspaceId: "workspace", draftId: "draft-1" }), null);
   assert.equal(await ownerStore.confirmConsent(makeRequest(tokenB), { workspaceId: "workspace", consentId: "social", confirmed: true }), null);
   assert.equal(await ownerStore.getDraft(makeRequest(tokenA), { workspaceId: "other-workspace", draftId: "draft-1" }), null);
+  const otherPrincipal = await f.resolver(makeRequest(tokenB));
+  const otherStore = createD1SocialDraftStore(f.db, { expectedPrincipal: otherPrincipal, ownerUserId: "owner" });
+  await assert.rejects(otherStore.getDraft(makeRequest(tokenB), {
+    workspaceId: "workspace", draftId: "draft-1"
+  }), /social_owner_only/);
 });
 
 test("idempotency conflicts and stale revisions are rejected without extra writes", async t => {
