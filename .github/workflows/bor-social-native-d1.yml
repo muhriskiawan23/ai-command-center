@@ -41,7 +41,7 @@ jobs:
         run: npm ci
 
       - name: Run focused Social Agent regressions
-        run: node --test tests/social-agent.test.js tests/social-trend-intelligence.test.js tests/social-draft-store.test.js
+        run: node --test tests/social-agent.test.js tests/social-trend-intelligence.test.js tests/social-draft-store.test.js tests/social-owner-access.test.js
 
       - name: Install pinned local Wrangler in runner temporary directory
         run: npm install --prefix "$RUNNER_TEMP/bor-social-native" --no-save --no-package-lock --no-audit --no-fund wrangler@4.165.0
