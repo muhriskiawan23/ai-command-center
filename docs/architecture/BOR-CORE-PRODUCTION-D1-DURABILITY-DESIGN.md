@@ -356,3 +356,62 @@ The reviewed evaluation DDL does **not** provide a complete schema for every app
 - The outbox/inbox/projection files are evaluation-only prototypes. They do not establish production dispatch or retention semantics.
 
 **Required next design artifact:** before DDL, create a table-by-table matrix with (1) every production SQL consumer and feature-flag/route reachability, (2) authoritative CREATE TABLE source or explicit missing definition, (3) primary/unique/composite-FK/index constraints, (4) delete/update behavior, (5) retention class and unresolved-operation hold, and (6) migration owner/order. Do not infer cascade behavior from application cleanup code.
+
+
+### 7.3 Live production D1 inventory — read-only, 2026-12-23
+
+A live read-only inventory was completed against the Cloudflare D1 database selected by the production Wrangler binding, `bor-ai-chat`. The Cloudflare account and database were resolved from the authenticated Cloudflare connection and exact database name. All SQL was SELECT/metadata-only. The D1 query responses reported `rows_written: 0` and `changed_db: false`; no customer rows were selected.
+
+**Database identity and inventory**
+- Database name: `bor-ai-chat`.
+- Database UUID: `d71231a9-9a04-471c-b904-d1bc843940aa`.
+- Cloudflare D1 database version: `production`.
+- Metadata reported 46 tables/views in the initial inventory; 24 names begin with `core_` (including support/cleanup tables).
+- The live `d1_migrations` table contains 18 rows.
+- `PRAGMA foreign_key_check` returned zero violations at the time of inspection.
+- The live primary-region query response was served by D1 production infrastructure in WNAM/LAX. This identifies the serving location, not a claim about data residency or replication configuration.
+
+**Important correction to §7.1:** the earlier repository-only statement that production D1 did not contain the workspace/task/journal/artifact foundations is superseded by live evidence. The live database does contain `core_workspaces`, `core_tasks`, `core_task_journals`, `core_task_events`, `core_artifacts`, and `core_artifact_versions`. The repository tree on `main` did not explain these live objects through root migrations; the exact historical creation/provisioning path remains unresolved.
+
+**Observed live Core table families**
+- Workspace/task/journal/artifacts: `core_workspaces`, `core_tasks`, `core_task_journals`, `core_task_events`, `core_artifacts`, `core_artifact_versions`, `core_task_outbox`.
+- Research and Studio: `core_chat_research`, `core_research_evidence`, `core_studio_reports`, `core_studio_cleanup_pending`.
+- Chat memory: `core_chat_workspace_memory_settings`, `core_chat_workspace_memories`.
+- Forge: `core_action_approvals`, `core_forge_draft_admissions`, `core_forge_reviewed_patches`, `core_forge_dispatch_tickets`.
+- Automation: `core_automation_schedules`, `core_automation_consents`, `core_automation_occurrences`, `core_automation_consent_receipts`, `core_automation_consent_proposals`, `core_automation_tick_state`, `core_automation_retention_cursor`.
+
+**Live migration history**
+The 18 recorded names, in the database's applied order, are:
+`0001_auth_and_chat.sql`, `0002_daily_usage.sql`, `0003_user_memory.sql`, `0004_conversation_pinning.sql`, `0005_conversation_archive.sql`, `0006_chat_request_idempotency.sql`, `0007_answer_feedback.sql`, `0008_message_link_sources.sql`, `0009_public_api_keys.sql`, `0010_github_connections.sql`, `0011_search_provider_usage.sql`, `0017_web_search_v2_usage.sql`, `0018_web_search_v2_user_usage.sql`, `0019_account_recovery_codes.sql`, `0030_exa_search_provider_usage.sql`, `0012_image_jobs.sql`, `0016_image_chat_history.sql`, and `0040_image_commercial_jobs.sql`.
+
+The applied order is not numeric filename order. Do not infer the next migration number from the final row ID. Notably, `0041_chat_journal_message_identity.sql` is not in this live history snapshot. The presence of live Core objects despite their absence from root migration history must be investigated; do not create duplicate tables or assume a clean migration chain.
+
+**Critical missing dispatcher durability family**
+The live schema lookup found no matching table for:
+- `core_task_budget_reservations`;
+- `core_task_budget_account_pins`;
+- `core_task_budget_settlements`;
+- `core_task_budget_response_guard`;
+- `core_task_budget_completions`;
+- `core_task_budget_cancellation_releases`;
+- `core_local_openai_dispatches`;
+- `core_model_context_grants`;
+- `core_managed_agent_session_pins`;
+- `core_usage_cleanup_cursor`;
+- a durable operation registry, dispatch-claim table, task-wide active-operation fence, and reconciliation fence.
+
+This means the current live database has useful Core domain persistence but does **not** have the complete durable technical budget/operation/claim/recovery layer required by the dispatcher contract. The absence statement is limited to the inspected live `sqlite_master` table inventory at the recorded time.
+
+**Live schema/relationship observations**
+- The live DDL for workspace/task/journal/artifact, Forge, approval, Research, Studio, chat memory and automation tables was inspected from `sqlite_master`.
+- Composite owner/workspace/task foreign keys and uniqueness constraints exist in several of these objects; exact definitions are in the live database, not in an approved root migration chain.
+- A live trigger inventory found workspace cleanup, chat-research cleanup, Studio-report cleanup, event-to-outbox enqueue, and G10 cleanup witness triggers. Cleanup logic checks multiple dependent families and must be preserved.
+- `core_task_events` has primary-key revision uniqueness and per-task event-ID uniqueness. The inspected DDL alone does not establish immutability: no event update/delete prevention trigger was found in the live trigger inventory. Do not call the event log immutable until enforcement is added or independently proven.
+- `core_task_outbox` is populated by an AFTER INSERT trigger on `core_task_events`; it is not evidence of a dispatcher operation claim or provider receipt ledger.
+- The inspected live `core_studio_cleanup_pending` has a primary key but no declared foreign key in its DDL. Cleanup witness triggers are additional behavior that must be included in deletion rehearsal.
+- The live `core_automation_tick_state` has a singleton row shape and lease columns, but this is an automation tick coordination record, not a generic task dispatch claim.
+
+**Safety and scope**
+This inventory did not select rows from user-owned Core/business tables, did not read customer content, and did not call any D1 write, migration, import, export, restore, or deployment endpoint. It does not prove backup recoverability, historical provenance, data correctness, or the full runtime query compatibility of every module.
+
+**Updated Gate A result:** read-only live inventory is complete for database identity, table names, migration history, selected live DDL, triggers, indexes and FK check. Gate A remains partially open until the live objects are reconciled with their authoritative source/provisioning history and the full route/feature-flag consumer matrix is completed. Gate B schema approval, isolated migration rehearsal, adapter proof, and independent release approval remain not started/not passed.
