@@ -178,3 +178,15 @@ test("approval reference is retained in reconciliation after an ambiguous provid
  assert.equal(result.reason,"reconciliation_required");
  assert.equal(observedApproval,approvalRef);
 });
+
+test("settlement acknowledgement with a mismatched receipt is quarantined as possibly settled",async()=>{
+ let uncertainty=null;
+ const f=fixture({
+  settleBudget:async()=>({settled:true,settlementRef:"settlement1",receiptRef:"different-receipt"}),
+  markUncertain:async args=>{uncertainty=args;}
+ });
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.reason,"reconciliation_required");
+ assert.equal(uncertainty?.settled,true);
+ assert.equal(f.calls.includes("finishTask"),false);
+});
