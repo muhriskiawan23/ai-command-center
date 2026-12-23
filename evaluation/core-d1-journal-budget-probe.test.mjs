@@ -161,3 +161,48 @@ test("D1 budget refuses release after dispatch claim",async t=>{const f=await fi
 test("D1 budget settlement pins exact observed receipt and replays without double debit",async t=>{const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);await f.budget.claim(x.operationKey,x.reservationRef);const receipt={receiptRef:"receipt-a",operationKey:x.operationKey,provider:x.provider,model:x.model,pricingVersion:x.pricingVersion,usageDigest:"e".repeat(64),actualCost:250};await f.budget.observeReceipt(receipt);const a={operationKey:x.operationKey,reservationRef:x.reservationRef,receiptRef:receipt.receiptRef,settlementRef:"settle-a",usageDigest:receipt.usageDigest,actualCost:250,pricingVersion:x.pricingVersion};assert.equal((await f.budget.settle(a)).settled,true);assert.equal((await f.budget.settle(a)).settled,true);const b=await f.budget.account(scope.ownerId,scope.workspaceId);assert.equal(b.available_micro_usd,750);assert.equal(b.held_micro_usd,0);assert.equal(b.spent_micro_usd,250);assert.equal((await f.db.prepare("SELECT count(*) n FROM eval_budget_settlements").first()).n,1);});
 test("D1 budget quarantines actual cost above hold and retains the hold",async t=>{const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);await f.budget.claim(x.operationKey,x.reservationRef);const q={receiptRef:"receipt-over",operationKey:x.operationKey,provider:x.provider,model:x.model,pricingVersion:x.pricingVersion,usageDigest:"f".repeat(64),actualCost:650};await f.budget.observeReceipt(q);assert.deepEqual(await f.budget.settle({operationKey:x.operationKey,reservationRef:x.reservationRef,receiptRef:q.receiptRef,settlementRef:"settle-over",usageDigest:q.usageDigest,actualCost:650,pricingVersion:x.pricingVersion}),{settled:false,reason:"cost_quarantined_reconciliation_required"});const a=await f.budget.account(scope.ownerId,scope.workspaceId);assert.equal(a.held_micro_usd,400);assert.equal(a.spent_micro_usd,0);assert.equal((await f.db.prepare("SELECT state FROM eval_budget_reservations").first()).state,"uncertain");});
 test("D1 budget refuses receipt with wrong pricing evidence",async t=>{const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);await f.budget.claim(x.operationKey,x.reservationRef);await f.budget.observeReceipt({receiptRef:"receipt-bad",operationKey:x.operationKey,provider:x.provider,model:x.model,pricingVersion:"other-price",usageDigest:"e".repeat(64),actualCost:250});assert.deepEqual(await f.budget.settle({operationKey:x.operationKey,reservationRef:x.reservationRef,receiptRef:"receipt-bad",settlementRef:"settle-bad",usageDigest:"e".repeat(64),actualCost:250,pricingVersion:x.pricingVersion}),{settled:false,reason:"receipt_or_settlement_binding_conflict"});assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).held_micro_usd,400);});
+
+test("D1 journal retries a create with a different event id without duplicating history",async t=>{
+ const f=await fixture(t),plan={steps:[]};
+ assert.deepEqual(await f.journal.create({...scope,plan,eventId:"evt-first"}),{created:true,replayed:false,revision:0});
+ assert.deepEqual(await f.journal.create({...scope,plan,eventId:"evt-retry"}),{created:true,replayed:true,revision:0});
+ assert.equal((await f.journal.read(scope.ownerId,scope.workspaceId,scope.taskId)).events.length,1);
+});
+test("D1 journal refuses a terminal task transition without appending an orphan event",async t=>{
+ const f=await fixture(t);await f.journal.create({...scope,plan:{steps:[]}});
+ await f.journal.append({...scope,expectedRevision:0,eventId:"evt-start",eventType:"task.started",payload:{},nextStatus:"running"});
+ await f.journal.append({...scope,expectedRevision:1,eventId:"evt-done",eventType:"task.succeeded",payload:{},nextStatus:"succeeded"});
+ const result=await f.journal.append({...scope,expectedRevision:2,eventId:"evt-after-terminal",eventType:"task.started",payload:{},nextStatus:"running"});
+ assert.equal(result.appended,false);
+ const snap=await f.journal.read(scope.ownerId,scope.workspaceId,scope.taskId);
+ assert.equal(snap.revision,2);assert.equal(snap.events.length,3);
+});
+test("D1 budget refuses a second reservation binding for the same operation key",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);
+ assert.deepEqual(await f.budget.reserve({...x,reservationRef:"resv-substitute",bindingDigest:"9".repeat(64)}),{reserved:false,reason:"reservation_binding_conflict"});
+ assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).held_micro_usd,400);
+});
+test("D1 budget refuses settlement without a committed dispatch claim",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);
+ await f.budget.observeReceipt({receiptRef:"receipt-no-claim",operationKey:x.operationKey,provider:x.provider,model:x.model,pricingVersion:x.pricingVersion,usageDigest:"e".repeat(64),actualCost:250});
+ const result=await f.budget.settle({operationKey:x.operationKey,reservationRef:x.reservationRef,receiptRef:"receipt-no-claim",settlementRef:"settle-no-claim",usageDigest:"e".repeat(64),actualCost:250,pricingVersion:x.pricingVersion});
+ assert.deepEqual(result,{settled:false,reason:"receipt_or_settlement_binding_conflict"});
+ assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).held_micro_usd,400);
+});
+test("D1 budget competing operations cannot over-reserve a workspace balance",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,500);
+ const a=reserveInput({amount:400,maxCost:500});
+ const b=reserveInput({operationKey:"op_v1_"+"9".repeat(64),identityDigest:"8".repeat(64),bindingDigest:"7".repeat(64),reservationRef:"resv-b",stepId:"step-b",amount:400,maxCost:500});
+ const rs=await Promise.all([f.budget.reserve(a),f.budget.reserve(b)]);
+ assert.equal(rs.filter(x=>x.reserved).length,1);
+ const account=await f.budget.account(scope.ownerId,scope.workspaceId);
+ assert.equal(account.available_micro_usd,100);assert.equal(account.held_micro_usd,400);
+});
+test("D1 budget rejects a conflicting settlement reference on replay",async t=>{
+ const f=await fixture(t);await f.budget.seedAccount(scope.ownerId,scope.workspaceId,1000);const x=reserveInput();await f.budget.reserve(x);await f.budget.claim(x.operationKey,x.reservationRef);
+ const q={receiptRef:"receipt-ref",operationKey:x.operationKey,provider:x.provider,model:x.model,pricingVersion:x.pricingVersion,usageDigest:"e".repeat(64),actualCost:250};await f.budget.observeReceipt(q);
+ const a={operationKey:x.operationKey,reservationRef:x.reservationRef,receiptRef:q.receiptRef,settlementRef:"settle-original",usageDigest:q.usageDigest,actualCost:250,pricingVersion:x.pricingVersion};
+ await f.budget.settle(a);
+ assert.deepEqual(await f.budget.settle({...a,settlementRef:"settle-substitute"}),{settled:false,reason:"receipt_or_settlement_binding_conflict"});
+ assert.equal((await f.budget.account(scope.ownerId,scope.workspaceId)).spent_micro_usd,250);
+});
