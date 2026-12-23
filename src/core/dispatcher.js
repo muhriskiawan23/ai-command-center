@@ -35,7 +35,49 @@ function validTaskSteps(steps) {
   }
   return steps.every(step => step.dependsOn.every(dep => ids.has(dep)));
 }
-export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
+// Read-only observations share the Dispatcher authorization boundary, but
+// deliberately expose no execution method, provider call, claim or write port.
+// Only server-registered read adapters may be selected; HTTP input cannot
+// register a handler. Effectful actions continue through the durable path.
+function createWorkspaceObserver(ports) {
+  if (typeof ports?.authenticate !== "function" ||
+      typeof ports?.authorizeWorkspace !== "function" ||
+      !ports.observations || Object.getPrototypeOf(ports.observations) !== Object.prototype)
+    throw new TypeError("core_observation_ports_incomplete");
+  const entries = Object.entries(ports.observations);
+  if (!entries.length || entries.length > 64 || entries.some(([action,handler]) =>
+    !id(action) || !capabilities.has(action.split(".")[0]) ||
+    !/^[a-z]+\.read[A-Z][A-Za-z0-9]*$/.test(action) || typeof handler !== "function"))
+    throw new TypeError("invalid_core_observation");
+  const handlers = new Map(entries);
+  return Object.freeze({
+    async observeWorkspace(request) {
+      if (!request || !id(request.workspaceId) || !id(request.taskId) ||
+          !handlers.has(request.action))
+        throw new TypeError("invalid_core_observation_request");
+      // Pin only the server-declared action and opaque resource scope.
+      const scope = Object.freeze({workspaceId:request.workspaceId,taskId:request.taskId,action:request.action});
+      const principal = await ports.authenticate();
+      if (!principal || principal.kind !== "user" || !id(principal.subjectId))
+        return blocked("authentication_required");
+      if (await ports.authorizeWorkspace({principal,workspaceId:scope.workspaceId}) !== true)
+        return blocked("workspace_forbidden");
+      const value = await handlers.get(scope.action)({principal,...scope});
+      const current = await ports.authenticate();
+      if (!current || current.kind !== "user" || current.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      if (await ports.authorizeWorkspace({principal:current,workspaceId:scope.workspaceId}) !== true)
+        return blocked("workspace_forbidden");
+      const final = await ports.authenticate();
+      if (!final || final.kind !== "user" || final.subjectId !== principal.subjectId)
+        return blocked("authentication_required");
+      return Object.freeze({status:"observed",value});
+    }
+  });
+}
+export function createCoreDispatcher({ports, now = () => Date.now(), mode = "durable"} = {}) {
+  if (mode === "observation") return createWorkspaceObserver(ports);
+  if (mode !== "durable") throw new TypeError("invalid_core_dispatch_mode");
   assertPorts(ports);
   if (typeof now !== "function") throw new TypeError("invalid_dispatch_clock");
   return Object.freeze({
@@ -167,4 +209,3 @@ export function createCoreDispatcher({ports, now = () => Date.now()} = {}) {
     }
   });
 }
-

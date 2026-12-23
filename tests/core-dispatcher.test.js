@@ -271,3 +271,39 @@ test("lost dispatch-intent acknowledgement is reconciled without releasing the r
  assert.equal(f.calls.includes("claimDispatch"),false);
  assert.equal(f.calls.includes("dispatchOnce"),false);
 });
+
+test("shared Dispatcher observation is read-only, server-registered and workspace-scoped",async()=>{
+ const calls=[];
+ const principal=Object.freeze({kind:"user",subjectId:"owner"});
+ const ports={
+  authenticate:async()=>{calls.push("auth");return principal;},
+  authorizeWorkspace:async({principal:p,workspaceId})=>{calls.push("workspace");return p===principal&&workspaceId==="w1";},
+  observations:{"studio.readResearchEvidence":async({principal:p,workspaceId,taskId,action})=>{
+    calls.push("observe");assert.equal(p,principal);assert.equal(workspaceId,"w1");assert.equal(taskId,"t1");
+    assert.equal(action,"studio.readResearchEvidence");
+    return Object.freeze({artifactId:"a1",producerTaskId:"research1"});
+  }}
+ };
+ const d=createCoreDispatcher({mode:"observation",ports});
+ assert.equal(d.dispatch,undefined);
+ const scope={workspaceId:"w1",taskId:"t1",action:"studio.readResearchEvidence",userId:"attacker"};
+ assert.deepEqual(await d.observeWorkspace(scope),{status:"observed",value:{artifactId:"a1",producerTaskId:"research1"}});
+ assert.deepEqual(calls,["auth","workspace","observe","auth","workspace","auth"]);
+ calls.length=0;
+ assert.equal((await d.observeWorkspace({...scope,workspaceId:"w2"})).reason,"workspace_forbidden");
+ assert.deepEqual(calls,["auth","workspace"]);
+ await assert.rejects(d.observeWorkspace({...scope,action:"forge.merge"}),/invalid_core_observation_request/);
+ assert.throws(()=>createCoreDispatcher({mode:"observation",ports:{...ports,observations:{"forge.merge":async()=>{}}}}),/invalid_core_observation/);
+});
+test("workspace observation hides result when session or scope changes mid-read",async()=>{
+ for(const revoked of ["session","workspace"]){
+  let active=true,observed=0;
+  const d=createCoreDispatcher({mode:"observation",ports:{
+   authenticate:async()=>revoked==="session"&&!active?null:{kind:"user",subjectId:"owner"},
+   authorizeWorkspace:async()=>revoked!=="workspace"||active,
+   observations:{"studio.readResearchEvidence":async()=>{observed++;active=false;return {secret:"not-to-be-disclosed"};}}
+  }});
+  const result=await d.observeWorkspace({workspaceId:"w1",taskId:"t1",action:"studio.readResearchEvidence"});
+  assert.equal(result.status,"blocked");assert.equal(observed,1);assert.equal(Object.hasOwn(result,"value"),false);
+ }
+});
