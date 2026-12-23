@@ -307,3 +307,18 @@ test("workspace observation hides result when session or scope changes mid-read"
   assert.equal(result.status,"blocked");assert.equal(observed,1);assert.equal(Object.hasOwn(result,"value"),false);
  }
 });
+
+test("workspace-scoped observation requires no fabricated task and never relaxes task-scoped reads",async()=>{
+ const d=createCoreDispatcher({mode:"observation",ports:{
+  authenticate:async()=>({kind:"user",subjectId:"u1"}),
+  authorizeWorkspace:async({workspaceId})=>workspaceId==="w1",
+  observations:{
+   "memory.readWorkspaceContext":{scope:"workspace",read:async({taskId})=>{assert.equal(taskId,null);return "approved";}},
+   "studio.readResearchEvidence":async()=>"evidence"
+  }
+ }});
+ assert.deepEqual(await d.observeWorkspace({workspaceId:"w1",action:"memory.readWorkspaceContext"}),{status:"observed",value:"approved"});
+ await assert.rejects(d.observeWorkspace({workspaceId:"w1",action:"memory.readWorkspaceContext",taskId:"t1"}));
+ await assert.rejects(d.observeWorkspace({workspaceId:"w1",action:"studio.readResearchEvidence"}));
+ assert.equal((await d.observeWorkspace({workspaceId:"w2",action:"memory.readWorkspaceContext"})).reason,"workspace_forbidden");
+});

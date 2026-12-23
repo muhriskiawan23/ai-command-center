@@ -47,22 +47,24 @@ function createWorkspaceObserver(ports) {
   const entries = Object.entries(ports.observations);
   if (!entries.length || entries.length > 64 || entries.some(([action,handler]) =>
     !id(action) || !capabilities.has(action.split(".")[0]) ||
-    !/^[a-z]+\.read[A-Z][A-Za-z0-9]*$/.test(action) || typeof handler !== "function"))
+    !/^[a-z]+\.read[A-Z][A-Za-z0-9]*$/.test(action) || (typeof handler !== "function" && !(handler?.scope === "workspace" && typeof handler.read === "function"))))
     throw new TypeError("invalid_core_observation");
-  const handlers = new Map(entries);
+  const handlers = new Map(entries.map(([action,handler]) => [action,typeof handler === "function"
+    ? {taskScoped:true,read:handler} : {taskScoped:false,read:handler.read}]));
   return Object.freeze({
     async observeWorkspace(request) {
-      if (!request || !id(request.workspaceId) || !id(request.taskId) ||
-          !handlers.has(request.action))
+      const handler = handlers.get(request?.action);
+      if (!request || !id(request.workspaceId) || !handler ||
+          (handler.taskScoped ? !id(request.taskId) : request.taskId != null))
         throw new TypeError("invalid_core_observation_request");
       // Pin only the server-declared action and opaque resource scope.
-      const scope = Object.freeze({workspaceId:request.workspaceId,taskId:request.taskId,action:request.action});
+      const scope = Object.freeze({workspaceId:request.workspaceId,taskId:request.taskId??null,action:request.action});
       const principal = await ports.authenticate();
       if (!principal || principal.kind !== "user" || !id(principal.subjectId))
         return blocked("authentication_required");
       if (await ports.authorizeWorkspace({principal,workspaceId:scope.workspaceId}) !== true)
         return blocked("workspace_forbidden");
-      const value = await handlers.get(scope.action)({principal,...scope});
+      const value = await handler.read({principal,...scope});
       const current = await ports.authenticate();
       if (!current || current.kind !== "user" || current.subjectId !== principal.subjectId)
         return blocked("authentication_required");

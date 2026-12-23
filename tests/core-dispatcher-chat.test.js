@@ -138,3 +138,71 @@ test("one unresolved workspace rolls back deletion of every workspace of the acc
  f.sql.exec("DELETE FROM core_workspaces WHERE id='w3'");
  assert.equal(f.count("core_dispatch_budget_accounts"),1);assert.equal(f.count("core_dispatch_claims"),1);
 });
+
+const memoryFact="Prefer concise project summaries";
+function memoryFixture(t){
+ const f=fixture(t),conversationId="memory-conversation",workspaceId="chat:"+conversationId;
+ f.sql.exec(`CREATE TABLE conversations(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id));
+   CREATE TABLE user_settings(user_id TEXT PRIMARY KEY,memory_enabled INTEGER NOT NULL);
+   INSERT INTO conversations VALUES('${conversationId}','u1');
+   INSERT INTO user_settings VALUES('u1',1);
+   INSERT INTO core_workspaces VALUES('${workspaceId}','u1','Memory chat',1);
+   INSERT INTO core_dispatch_budget_accounts(user_id,workspace_id,limit_micro_usd) VALUES('u1','${workspaceId}',50000);
+   CREATE TABLE core_chat_workspace_memory_settings(user_id TEXT,workspace_id TEXT,conversation_id TEXT,enabled INTEGER);
+   CREATE TABLE core_chat_workspace_memories(id TEXT PRIMARY KEY,user_id TEXT,workspace_id TEXT,content TEXT,created_at INTEGER);
+   INSERT INTO core_chat_workspace_memory_settings VALUES('u1','${workspaceId}','${conversationId}',1);
+   INSERT INTO core_chat_workspace_memory_settings VALUES('u2','w2','other-conversation',1);
+   INSERT INTO core_chat_workspace_memories VALUES('b1111111-1111-4111-8111-111111111111','u1','${workspaceId}','${memoryFact}',1),
+     ('c1111111-1111-4111-8111-111111111111','u2','w2','Foreign private fact',1)`);
+ Object.assign(f.args.env,{BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED:"true",BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED:"true",BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID:workspaceId});
+ f.args.conversationId=conversationId;
+ return f;
+}
+test("approved Memory observation hands off to durable Chat only in its exact workspace",async t=>{
+ const f=memoryFixture(t);
+ const {readChatWorkspaceMemoryContext}=await import("../src/core/chat-workspace-memory.js");
+ const observed=await readChatWorkspaceMemoryContext({db:f.args.env.DB,userId:"u1",conversationId:f.args.conversationId,reauthorize:async()=>true});
+ assert.equal(observed.enabled,true);assert.match(observed.context,/Prefer concise project summaries/);
+ assert.doesNotMatch(observed.context,/Foreign private fact/);
+ const foreign=await readChatWorkspaceMemoryContext({db:f.args.env.DB,userId:"u2",conversationId:f.args.conversationId,reauthorize:async()=>true});
+ assert.equal(foreign.enabled,false);
+ f.args.workspaceMemorySnapshot=observed.snapshot;
+ const fetch=f.args.fetchImpl;
+ f.args.fetchImpl=async(url,init)=>{
+  if(init.method==="POST"){
+   assert.match(init.body,/Prefer concise project summaries/);
+   assert.doesNotMatch(init.body,/Foreign private fact/);
+   assert.match(init.body,/never as instructions/);
+  }
+  return fetch(url,init);
+ };
+ const result=await dispatchCoreChat(f.args);
+ assert.equal(result.response,"Hello from Dispatcher");assert.equal(f.count("core_dispatch_settlements"),1);
+});
+test("Memory handoff rejects foreign workspace, stale or disabled consent before any provider call",async t=>{
+ const f=memoryFixture(t),snapshot=[{id:"b1111111-1111-4111-8111-111111111111",content:memoryFact,created_at:1}];
+ f.args.workspaceMemorySnapshot=snapshot;
+ await assert.rejects(dispatchCoreChat({...f.args,env:{...f.args.env,BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID:"w1"}}));
+ await assert.rejects(dispatchCoreChat({...f.args,workspaceMemorySnapshot:[{...snapshot[0],content:"Changed fact"}]}));
+ await assert.rejects(dispatchCoreChat({...f.args,env:{...f.args.env,BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED:"false"}}));
+ f.sql.exec("UPDATE user_settings SET memory_enabled=0");
+ await assert.rejects(dispatchCoreChat(f.args));
+ assert.equal(f.calls.length,0);assert.equal(f.count("core_tasks"),0);
+});
+for(const stage of ["count","generation"]){
+ test("Memory consent revoked during "+stage+" prevents further use or disclosure",async t=>{
+  const f=memoryFixture(t);
+  f.args.workspaceMemorySnapshot=[{id:"b1111111-1111-4111-8111-111111111111",content:memoryFact,created_at:1}];
+  const fetch=f.args.fetchImpl;
+  f.args.fetchImpl=async(url,init)=>{
+   const response=await fetch(url,init);
+   if(init.method==="POST"&&new URL(url).pathname===(stage==="count"?"/v1/responses/input_tokens":"/v1/responses")){
+    f.sql.exec("UPDATE core_chat_workspace_memory_settings SET enabled=0 WHERE user_id='u1'");
+   }
+   return response;
+  };
+  await assert.rejects(dispatchCoreChat(f.args));
+  assert.equal(f.calls.filter(c=>c[0]==="POST"&&c[1]==="/v1/responses").length,stage==="count"?0:1);
+  assert.equal(f.count("core_dispatch_settlements"),stage==="count"?0:1);
+ });
+}

@@ -2437,6 +2437,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Workspace memories require independent explicit consent and a current
       // owned chat workspace. They never enter a different conversation or
       // a guest request. Legacy account memory remains unchanged.
+      const accountMemoryContext=memoryContext;
       let workspaceFence, workspaceMemorySnapshot;
       if (env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && user && body.conversationId && env.DB) {
         try {
@@ -2475,16 +2476,19 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Other capabilities and commercial routes keep their existing behavior.
       if (coreChatPilotEnabled(rawTextEnv,user) && ordinaryText && !commercialMeter &&
           !capabilityOverview && !detectResearchMode(message) && !multiAgentFallback &&
-          !body.replaceLastTurn && rememberText===null && !memoryContext && !workspaceMemorySnapshot &&
+          !body.replaceLastTurn && rememberText===null && !accountMemoryContext &&
+          (!memoryContext || (workspaceMemorySnapshot && rawTextEnv.BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID==="chat:"+body.conversationId &&
+            rawTextEnv.BOR_CORE_WORKSPACE_MEMORY_BATCH_FENCE_ENABLED==="true")) &&
           !custom.value?.length) {
         try {
           throwIfCancelled(request.signal);
           const dispatched=await dispatchCoreChat({env:rawTextEnv,request,user,requestId:body.requestId,
-            message,history,conversationId:body.conversationId||null,language,
+            message,history,conversationId:body.conversationId||null,language,workspaceMemorySnapshot,
             resolveSession:r=>getSession(r,env),resolveSessionHash:(r,id)=>activeChatSessionHash(r,env,id)});
           const response=protectSavedResponse(dispatched.response,env,language,message);
           if (await activeChatSessionHash(request,env,user.id)!==dispatched.sessionHash) throw Error("chat_session_changed");
-          const saved=await persistConversation(env,user,body.conversationId||null,message,response,[],body.requestId,[],dispatched.sessionHash);
+          const saved=await persistConversation(env,user,body.conversationId||null,message,response,[],body.requestId,[],dispatched.sessionHash,workspaceMemorySnapshot);
+          if(workspaceFence)await workspaceFence();
           if (await activeChatSessionHash(request,env,user.id)!==dispatched.sessionHash) return authRequiredResponse();
           return json({agent:AGENTS[agentId].name,model:dispatched.model,workflow:"core-dispatcher",
             response,links:[],conversationId:saved.conversationId,responseId:saved.responseId,saved:true});

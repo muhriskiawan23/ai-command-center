@@ -396,3 +396,43 @@ test('memory edit cannot commit after exact session revocation',async t=>{
  assert.equal((await f.memory(a,{action:'edit',id:old.id,expectedContent:old.content,content:'Unauthorized correction'})).status,401);
  assert.equal(f.DB.sqlite.prepare('SELECT content FROM core_chat_workspace_memories WHERE id=?').get(old.id).content,old.content);
 });
+
+test('HTTP Chat hands approved workspace Memory to the durable Dispatcher and saves the reply',async t=>{
+ const f=fixture(t);
+ await f.enable();assert.equal((await f.add()).status,201);
+ assert.equal((await f.memory(b,{action:'enable'})).status,200);
+ assert.equal((await f.add('Another isolated project preference',b)).status,201);
+ for(const path of ['staging/core-chat-attempt-claims.sql','evaluation/core-dispatcher-registry-candidate.sql'])
+  f.DB.sqlite.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
+ f.DB.sqlite.prepare('INSERT INTO core_dispatch_budget_accounts(user_id,workspace_id,limit_micro_usd) VALUES(?,?,50000)').run(owner,'chat:'+a);
+ Object.assign(f.env,{
+  BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:4,enabled:['BOR_CORE_DISPATCH_CHAT_ENABLED','BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED']}),
+  BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'dispatcher-chat-v1',
+  BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID:'chat:'+a,
+  BOR_CORE_DISPATCH_CHAT_HMAC_KEY:'ab'.repeat(32),BOR_CORE_DISPATCH_CHAT_MODEL:'model-1',
+  BOR_CORE_DISPATCH_CHAT_API_KEY:'test-key',BOR_CORE_DISPATCH_CHAT_PROJECT:'proj_test',
+  BOR_CORE_DISPATCH_CHAT_INPUT_MICRO_USD_PER_MILLION:'1000000',BOR_CORE_DISPATCH_CHAT_OUTPUT_MICRO_USD_PER_MILLION:'2000000'
+ });
+ const previous=globalThis.fetch;let generation=0,metadata;
+ globalThis.fetch=async(url,init)=>{
+  const parsed=new URL(url);
+  assert.equal(parsed.origin,'https://api.openai.com');
+  if(init.method==='POST'){
+   assert.match(init.body,new RegExp(marker));
+   assert.doesNotMatch(init.body,/Another isolated project preference/);
+   if(parsed.pathname.endsWith('/input_tokens'))return Response.json({object:'response.input_tokens',input_tokens:10});
+   generation++;metadata=JSON.parse(init.body).metadata;
+  }
+  return Response.json({object:'response',id:'resp_memory',model:'model-1',service_tier:'default',status:'completed',metadata,tools:[],
+   output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'Dispatcher memory reply'}]}],
+   usage:{input_tokens:10,output_tokens:5,total_tokens:15}});
+ };
+ try{
+  const r=await f.request('/api/chat',{body:{message:'Write a short greeting.',language:'en',conversationId:a,requestId:crypto.randomUUID()}});
+  assert.equal(r.status,200,await r.clone().text());
+  const body=await r.json();assert.equal(body.workflow,'core-dispatcher');assert.equal(body.saved,true);
+  assert.equal(generation,1);assert.equal(f.calls.length,0);
+  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) n FROM core_dispatch_settlements').get().n,1);
+  assert.equal(f.DB.sqlite.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role='assistant' AND content=?").get(a,'Dispatcher memory reply').n,1);
+ }finally{globalThis.fetch=previous;}
+});
