@@ -142,3 +142,23 @@ test("awaiting-approval steps must first be journaled as approved before dispatc
  assert.equal(f.calls.includes("verifyApproval"),false);
  assert.equal(f.calls.includes("reserveBudget"),false);
 });
+
+test("verified approval evidence is carried into every durable dispatch boundary",async()=>{
+ const seen={};
+ const approvalRef="approval-immutable-1";
+ const capture=name=>async args=>{seen[name]=args.approval?.approvalRef;};
+ const f=fixture({
+  authorizeStep:async()=>({allowed:true,admissionRef:"admit1",maxCostMicroUsd:100,requiresApproval:true}),
+  verifyApproval:async()=>({verified:true,approvalRef}),
+  reserveBudget:async args=>{await capture("reserve")(args);return {reserved:true,reservationRef:"reserve1",reservedMicroUsd:100};},
+  persistDispatchIntent:async args=>{await capture("intent")(args);return {persisted:true,intentRef:"intent1"};},
+  claimDispatch:async args=>{await capture("claim")(args);return {claimed:true,claimRef:"claim1"};},
+  dispatchOnce:async args=>{await capture("dispatch")(args);return {accepted:true,executionRef:"exec1"};},
+  observeOutcome:async args=>{await capture("observe")(args);return {authoritative:true,receiptRef:"provider-receipt1",actualCostMicroUsd:42};},
+  settleBudget:async args=>{await capture("settle")(args);return {settled:true,settlementRef:"settlement1"};},
+  finishTask:async args=>{await capture("finish")(args);return {finished:true,receiptRef:"finish1"};}
+ });
+ const result=await f.dispatcher.dispatch(request);
+ assert.equal(result.status,"completed");
+ assert.deepEqual(seen,{reserve:approvalRef,intent:approvalRef,claim:approvalRef,dispatch:approvalRef,observe:approvalRef,settle:approvalRef,finish:approvalRef});
+});
