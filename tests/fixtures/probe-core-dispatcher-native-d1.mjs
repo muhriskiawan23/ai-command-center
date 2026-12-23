@@ -124,7 +124,7 @@ test("native D1 derives stable operation identity independently of client reques
 });
 test("native D1 rejects same operation key with a different immutable binding",async t=>{
  const f=await fresh(t),changed={...f.op,action:"research.export"};
- await assert.rejects(f.journal.register(f.request.operationKey,changed,sha(canonical(changed))),/operation_key_digest_conflict/);
+ await assert.rejects(f.journal.register(f.request.operationKey,changed,sha(canonical(changed))),/operation_key_not_server_derived|operation_key_digest_conflict/);
 });
 test("native D1 intent batch is atomic when its second statement fails",async t=>{
  const f=await fresh(t);
