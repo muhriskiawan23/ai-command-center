@@ -249,9 +249,9 @@ test("PDF no-text response exposes a stable OCR fallback code and refunds usage"
 });
 import { extractPdfLocally, ocrScannedPdf } from "../public/pdf-ocr.js";
 
-test("browser OCR extracts page text locally and terminates the worker", async () => {
+test("browser OCR extracts scanned PDFs locally and reuses one worker", async () => {
   const events = [];
-  let terminated = false;
+  let terminated = false,workerStarts = 0,recognitions = 0;
   const pdfjs = {
     getDocument: () => ({ promise: Promise.resolve({
       numPages: 1,
@@ -264,19 +264,28 @@ test("browser OCR extracts page text locally and terminates the worker", async (
     }) })
   };
   const fakeCanvas = { width: 0, height: 0, getContext: () => ({}) };
-  const result = await ocrScannedPdf({ name: "scan.pdf", arrayBuffer: async () => new ArrayBuffer(8) }, {
+  const options = {
     pdfjs,
-    createWorker: async () => ({
-      recognize: async () => ({ data: { text: "Hasil scan terbaca" } }),
-      terminate: async () => { terminated = true; }
-    }),
+    createWorker: async () => {
+      workerStarts++;
+      return {
+        recognize: async () => {recognitions++;return { data: { text: "Hasil scan terbaca" } };},
+        terminate: async () => { terminated = true; }
+      };
+    },
     onProgress: event => events.push(event),
     createCanvas: () => fakeCanvas,
-  });
-  assert.match(result.content, /### Page 1/);
-  assert.match(result.content, /Hasil scan terbaca/);
-  assert.equal(result.ocr, true);
-  assert.equal(terminated, true);
+  };
+  const first = await ocrScannedPdf({ name: "scan-a.pdf", arrayBuffer: async () => new ArrayBuffer(8) }, options);
+  const second = await ocrScannedPdf({ name: "scan-b.pdf", arrayBuffer: async () => new ArrayBuffer(8) }, options);
+  for(const result of [first,second]){
+    assert.match(result.content, /### Page 1/);
+    assert.match(result.content, /Hasil scan terbaca/);
+    assert.equal(result.ocr, true);
+  }
+  assert.equal(workerStarts, 1);
+  assert.equal(recognitions, 2);
+  assert.equal(terminated, false);
   assert.ok(events.some(event => event.status === "recognizing"));
 });
 
