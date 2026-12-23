@@ -70,7 +70,8 @@ class D1TaskJournal{
  }
 }
 class D1BudgetLedger{
- constructor(db,secret){this.db=db;this.secret=secret}(owner,workspace,available){if(!id(owner)||!id(workspace)||!Number.isSafeInteger(available)||available<0)throw Error("invalid_budget_account");await this.db.prepare("INSERT INTO eval_budget_accounts(owner_id,workspace_id,available_micro_usd) VALUES(?,?,?)").bind(owner,workspace,available).run()}
+ constructor(db,secret){this.db=db;this.secret=secret}
+ async seedAccount(owner,workspace,available){if(!id(owner)||!id(workspace)||!Number.isSafeInteger(available)||available<0)throw Error("invalid_budget_account");await this.db.prepare("INSERT INTO eval_budget_accounts(owner_id,workspace_id,available_micro_usd) VALUES(?,?,?)").bind(owner,workspace,available).run()}
  async reserve(x){
   const {operationKey,identityDigest,bindingDigest,reservationRef,ownerId,workspaceId,taskId,stepId,action,expectedRevision,admissionDigest,approvalDigest=null,provider,model,pricingVersion,amount,maxCost,now=10}=x;
   if(!/^op_v[1-9][0-9]{0,2}_[a-f0-9]{64}$/.test(operationKey)||![reservationRef,ownerId,workspaceId,taskId,stepId,action,provider,model,pricingVersion].every(id)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||!/^[a-f0-9]{64}$/.test(admissionDigest)||!(approvalDigest===null||/^[a-f0-9]{64}$/.test(approvalDigest))||!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(maxCost)||maxCost<=0||amount>maxCost)throw Error("invalid_reservation_binding");
