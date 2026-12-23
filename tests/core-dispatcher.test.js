@@ -135,3 +135,10 @@ test("an existing step approval reference must match the verified immutable appr
  assert.equal((await f.dispatcher.dispatch(request)).reason,"approval_required");
  assert.equal(f.calls.includes("reserveBudget"),false);
 });
+
+test("awaiting-approval steps must first be journaled as approved before dispatch",async()=>{
+ const f=fixture({loadTask:async()=>({version:1,taskId:"t1",revision:2,stopping:false,status:"awaiting_approval",steps:[{id:"s1",capability:"research",action:"research.collect",status:"awaiting_approval",approvalRef:null,dependsOn:[]}]})});
+ assert.equal((await f.dispatcher.dispatch(request)).reason,"step_not_dispatchable");
+ assert.equal(f.calls.includes("verifyApproval"),false);
+ assert.equal(f.calls.includes("reserveBudget"),false);
+});
