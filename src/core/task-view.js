@@ -47,6 +47,15 @@ export async function listSavedStudioReportTasks(db, ownerId, includeDetail = fa
       AND h.artifact_id=r.source_artifact_id AND h.digest=r.source_digest
     JOIN core_research_evidence source ON source.user_id=h.user_id AND source.workspace_id=h.workspace_id
       AND source.artifact_id=h.artifact_id AND source.version=r.source_version
+    JOIN core_task_journals source_j ON source_j.user_id=h.user_id AND source_j.workspace_id=h.workspace_id
+      AND source_j.task_id=h.producer_task_id AND source_j.revision=2
+      AND source_j.plan_json='[{"id":"record-evidence","capability":"research","action":"research.record_evidence","dependsOn":[]}]'
+    JOIN core_task_events source_e1 ON source_e1.user_id=source_j.user_id AND source_e1.workspace_id=source_j.workspace_id
+      AND source_e1.task_id=source_j.task_id AND source_e1.revision=1 AND source_e1.event_id='start'
+      AND source_e1.event_json='{"taskId":"' || h.producer_task_id || '","type":"start","expectedRevision":0,"stepId":"record-evidence","runId":"record:" || r.response_id || '","admissionRef":"chat-response:' || r.response_id || '"}'
+    JOIN core_task_events source_e2 ON source_e2.user_id=source_j.user_id AND source_e2.workspace_id=source_j.workspace_id
+      AND source_e2.task_id=source_j.task_id AND source_e2.revision=2 AND source_e2.event_id='finish'
+      AND source_e2.event_json='{"taskId":"' || h.producer_task_id || '","type":"finish","expectedRevision":1,"stepId":"record-evidence","runId":"record:" || r.response_id || '","receiptRef":"chat-response:' || r.response_id || '","outcome":"succeeded"}'
     JOIN core_artifacts source_artifact ON source_artifact.id=h.artifact_id AND source_artifact.user_id=h.user_id
       AND source_artifact.workspace_id=h.workspace_id AND source_artifact.task_id=h.producer_task_id
       AND source_artifact.kind='research'
