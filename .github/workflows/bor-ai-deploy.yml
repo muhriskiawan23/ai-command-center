@@ -311,14 +311,14 @@ jobs:
           const publicAction=process.env.EXA_PUBLIC_ROLLOUT;
           const freeAction=process.env.FREE_FEATURE_QUOTAS;
           if(!["unchanged","enable","disable"].includes(freeAction))throw Error("Invalid Free quota release choice");
-          if(!preserveReader&&(freeAction!=="unchanged"||bindings.some(b=>b.name==="BOR_FREE_FEATURE_ISOLATION")))
-            throw Error("Free quota activation or preservation requires standalone Reader-preserving release");
+          if(!preserveReader&&freeAction!=="unchanged")
+            throw Error("Free quota changes require standalone Reader-preserving release; unchanged preserves the attested active snapshot.");
           if(!["unchanged","enable","disable"].includes(publicAction))throw Error("Invalid public rollout choice");
-          if(!preserveReader&&(publicAction!=="unchanged"||bindings.some(b=>b.name==="BOR_TIERED_SEARCH_ENABLED")))
-            throw Error("Public Exa rollout and preservation require standalone Reader-preserving release");
+          if(!preserveReader&&publicAction!=="unchanged")
+            throw Error("Public Exa changes require standalone Reader-preserving release; unchanged preserves the attested active snapshot.");
           if(!["unchanged","enable","disable"].includes(smokeAction))throw Error("Invalid Exa smoke release choice");
-          if(!preserveReader && (smokeAction!=="unchanged" || bindings.some(x=>x.name==="BOR_EXA_OWNER_SMOKE_ENABLED")))
-            throw Error("Exa owner smoke change or preservation requires the standalone Reader-preserving release");
+          if(!preserveReader && smokeAction!=="unchanged")
+            throw Error("Exa owner smoke changes require the standalone Reader-preserving release; unchanged preserves the attested active snapshot.");
           const lunaPrimary=process.env.BOR_TEXT_LUNA_PRIMARY==="true";
           const allowCombined=process.env.ALLOW_LUNA_WITH_PRESERVED_READER==="true";
           const streamAction=process.env.LUNA_OWNER_STREAM_ACTION;
