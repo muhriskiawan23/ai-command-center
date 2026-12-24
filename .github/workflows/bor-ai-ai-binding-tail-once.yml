@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   capture-synthetic-ai-binding-error:
-    if: "${{ startsWith(github.event.head_commit.message, 'diagnostic(logs): one-time BOR AI provider error capture 2026-12-25') }}"
+    if: "${{ startsWith(github.event.head_commit.message, 'diagnostic(logs): one-time BOR AI provider error capture 2026-12-25 retry') }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     environment: production
