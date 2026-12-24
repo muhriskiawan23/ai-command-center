@@ -24,7 +24,7 @@ jobs:
   smoke-test:
     name: Verify live Worker endpoints
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - name: Check live health endpoint
         shell: bash
@@ -43,7 +43,7 @@ jobs:
           NODE
           rm -f "$response_file"
 
-      - name: Check production CSP and top-level script SRI
+      - name: Check production CSP and script integrity
         if: ${{ github.event_name == 'workflow_dispatch' }}
         shell: bash
         run: |
@@ -79,17 +79,33 @@ jobs:
             if (!csp.includes(required)) throw new Error("Required CSP directive missing: " + required);
           }
           const html = fs.readFileSync(process.argv[3], "utf8");
-          for (const [label, pattern] of [
-            ["PDF.js", /<script\b[^>]*src=["'][^"']*pdfjs-dist[^"']*pdf\.min\.js["'][^>]*>/i],
-            ["Tesseract.js", /<script\b[^>]*src=["'][^"']*tesseract\.js[^"']*tesseract\.min\.js["'][^>]*>/i]
-          ]) {
-            const match = html.match(pattern)?.[0];
-            if (!match || !/integrity=["']sha384-[^"']+["']/i.test(match) || !/crossorigin=["']anonymous["']/i.test(match)) {
-              throw new Error(label + " production script is missing SHA-384 SRI or anonymous CORS.");
-            }
+          if (!/<script\b[^>]*src=["']\/pdfjs-loader\.js["'][^>]*>/i.test(html)) {
+            throw new Error("Self-hosted PDF.js loader missing.");
           }
-          console.log("Production CSP directives and PDF.js/Tesseract SHA-384 SRI verified.");
+          const match = html.match(/<script\b[^>]*src=["'][^"']*tesseract\.js[^"']*tesseract\.min\.js["'][^>]*>/i)?.[0];
+          if (!match || !/integrity=["']sha384-[^"']+["']/i.test(match) || !/crossorigin=["']anonymous["']/i.test(match)) {
+            throw new Error("Tesseract.js production script is missing SHA-384 SRI or anonymous CORS.");
+          }
+          console.log("Production CSP and Tesseract SHA-384 SRI verified.");
           NODE
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp" "$headers_file" "$html_file"' EXIT
+          origin='https://ai-command-center.muhriskiawan23.workers.dev'
+          version='6.5.438'
+          expected='vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA=='
+          npm pack "pdfjs-dist@$version" --ignore-scripts --pack-destination "$temp" --registry=https://registry.npmjs.org
+          archive="$temp/pdfjs-dist-$version.tgz"
+          test "$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" = "$expected"
+          curl --fail --silent --show-error --max-time 15 "$origin/pdfjs-loader.js" -o "$temp/loader.js"
+          grep -Fq 'const version = "6.5.438";' "$temp/loader.js"
+          grep -Fq '/legacy/build/pdf.min.mjs' "$temp/loader.js"
+          grep -Fq '/legacy/build/pdf.worker.min.mjs' "$temp/loader.js"
+          for asset in pdf.min.mjs pdf.worker.min.mjs; do
+            tar -xOf "$archive" "package/legacy/build/$asset" > "$temp/expected-$asset"
+            curl --fail --silent --show-error --max-time 30 "$origin/vendor/pdfjs/$version/legacy/build/$asset" -o "$temp/live-$asset"
+            cmp "$temp/expected-$asset" "$temp/live-$asset"
+          done
+          echo "Production PDF.js module and worker match SHA-512 verified package bytes."
           rm -f "$headers_file" "$html_file"
 
       - name: Check live agents endpoint
