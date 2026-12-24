@@ -32,7 +32,8 @@ Current official signature formula: SHA512 of order_id + status_code + gross_amo
 - [x] Restore isolated Midtrans sandbox source and tests from prior work; DANA source unchanged.
 - [x] Server-side fail-closed selector and provider-specific unverified return paths; test no automatic fallback and no DANA callback disruption.
 - [x] Read-only Midtrans commercial contract candidate for locked official Basic/Pro pricing, signed notification and matched paid status. It does not call production Snap, store an order or grant entitlements.
-- [ ] Exact-head CI, isolated Worker provisioning and renewed provider Sandbox UAT; no production DB writes.
+- [x] Restore historical local D1 smoke runner with pinned Wrangler and fresh isolated migration/entry point; CI workflow uses disposable local D1 and synthetic payment replies only.
+- [ ] Exact-head CI (including local D1 smoke), isolated Worker provisioning and renewed provider Sandbox UAT; no production DB writes.
 - [ ] Midtrans merchant review and selected payment channel approval; separately confirm DANA legal status. Dashboard on 24 Dec 2026 reported Midtrans Business Review in progress and eight channels activation in progress; no readiness claim.
 - [ ] Implement production Midtrans-specific durable invoice/attempt journal, trusted status transport, authoritative paid-time evidence, atomic provider-pinned commercial grant/receipt, metering, recovery, refund and dispute paths. Reconcile into one entitlement ledger without double grants or mixing sandbox credits. The existing DANA commercial implementation must not be bypassed or renamed.
 - [ ] Merchant-specific fees, digital product rate, tax/FX, margin, legal/privacy and refund policies; no automatic commercial plan/top-up enablement.
