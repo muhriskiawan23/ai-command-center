@@ -47,6 +47,13 @@ export async function listSavedStudioReportTasks(db, ownerId, includeDetail = fa
       AND h.artifact_id=r.source_artifact_id AND h.digest=r.source_digest
     JOIN core_research_evidence source ON source.user_id=h.user_id AND source.workspace_id=h.workspace_id
       AND source.artifact_id=h.artifact_id AND source.version=r.source_version
+    JOIN core_artifacts source_artifact ON source_artifact.id=h.artifact_id AND source_artifact.user_id=h.user_id
+      AND source_artifact.workspace_id=h.workspace_id AND source_artifact.task_id=h.producer_task_id
+      AND source_artifact.kind='research'
+    JOIN core_artifact_versions source_version ON source_version.user_id=source_artifact.user_id
+      AND source_version.workspace_id=source_artifact.workspace_id AND source_version.artifact_id=source_artifact.id
+      AND source_version.version=r.source_version AND source_version.producer_task_id=h.producer_task_id
+      AND source_version.producer_revision=2 AND source_version.digest=h.digest
     JOIN core_artifacts a ON a.id=r.artifact_id AND a.user_id=r.user_id
       AND a.workspace_id=r.workspace_id AND a.task_id=r.report_task_id AND a.kind='document'
     JOIN core_artifact_versions v ON v.user_id=a.user_id AND v.workspace_id=a.workspace_id
