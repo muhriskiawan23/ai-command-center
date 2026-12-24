@@ -178,8 +178,22 @@ jobs:
         run: |
           set -euo pipefail
           response_file="$(mktemp)"
+          cookie_jar="$(mktemp)"
+          session_file="$(mktemp)"
+          trap 'rm -f "$response_file" "$cookie_jar" "$session_file"' EXIT
+          origin='https://ai-command-center.muhriskiawan23.workers.dev'
+          session_status="$(curl --silent --show-error --max-time 15 --request POST --header "Origin: $origin" --cookie-jar "$cookie_jar" --output "$session_file" --write-out '%{http_code}' "$origin/api/guest/session")"
+          test "$session_status" = "200"
+          node --input-type=module - "$session_file" <<'NODE'
+          import fs from "node:fs";
+          const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          if (data.ok !== true || data.enabled !== true) throw new Error("Signed guest session not available");
+          NODE
+          grep -q '__Host-borai_guest' "$cookie_jar"
           status="$(curl --silent --show-error --max-time 60 \
             --request POST \
+            --cookie "$cookie_jar" \
+            --header "Origin: $origin" \
             --header 'Content-Type: application/json' \
             --data '{"message":"Jelaskan manajemen risiko dalam tepat 3 poin singkat.","agent":"coordinator"}' \
             --output "$response_file" \
