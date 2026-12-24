@@ -9,7 +9,7 @@ function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
  for(const path of schemas)db.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
  for(const [owner,n] of [['u1',1],['u2',2]]){
-  const chat='c'+n,work='w'+n,research='r'+n,studio='s'+n,artifact='a'+n,digest='a'.repeat(64);
+  const chat='c'+n,work='chat:'+chat,research='r'+n,studio='s'+n,artifact='a'+n,digest='a'.repeat(64);
   db.prepare('INSERT INTO users(id,email,created_at,updated_at) VALUES(?,?,1,1)').run(owner,owner+'@example.invalid');
   db.prepare('INSERT INTO conversations(id,user_id,created_at,updated_at) VALUES(?,?,1,1)').run(chat,owner);
   db.prepare("INSERT INTO messages(id,conversation_id,user_id,role,content,created_at) VALUES(?,?,?,'assistant','private answer',10)").run(n,chat,owner);
