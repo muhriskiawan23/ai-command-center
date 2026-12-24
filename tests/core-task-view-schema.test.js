@@ -40,7 +40,7 @@ function putReport(db,n,owner='u'+n){
  db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,workspace,task,2,'report-finish',finish);
  db.prepare('INSERT INTO core_artifacts VALUES(?,?,?,?,?,1)').run(artifact,owner,workspace,task,'document');
  db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,?,?,?,?)').run(owner,workspace,artifact,1,task,2,digest);
- db.prepare('INSERT INTO core_studio_reports VALUES(?,?,?,1,?,?,?,?,?,?)').run(owner,workspace,artifact,task,n,source,1,'a'.repeat(64),'Synthetic coverage report');
+ db.prepare('INSERT INTO core_studio_reports VALUES(?,?,?,1,?,?,?,1,?,?)').run(owner,workspace,artifact,task,n,source,'a'.repeat(64),'Synthetic coverage report');
 }
 test('actual schema joins owner-scoped research and image jobs without changing credit ledger',async t=>{
  const {db,read}=fixture(t);
