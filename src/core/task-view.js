@@ -50,7 +50,7 @@ export async function listSavedStudioReportTasks(db, ownerId, includeDetail = fa
     JOIN core_artifacts a ON a.id=r.artifact_id AND a.user_id=r.user_id
       AND a.workspace_id=r.workspace_id AND a.task_id=r.report_task_id AND a.kind='document'
     JOIN core_artifact_versions v ON v.user_id=a.user_id AND v.workspace_id=a.workspace_id
-      AND v.artifact_id=a.id AND v.version=r.version AND v.producer_task_id=r.report_task_id
+      AND v.artifact_id=a.id AND v.version=r.version AND v.producer_task_id=r.report_task_id AND v.producer_revision=2
     JOIN core_tasks t ON t.id=r.report_task_id AND t.user_id=r.user_id
       AND t.workspace_id=r.workspace_id AND t.request_id=t.id
     JOIN core_task_journals j ON j.user_id=t.user_id AND j.workspace_id=t.workspace_id AND j.task_id=t.id
