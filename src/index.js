@@ -1874,7 +1874,7 @@ async function handleFeedbackRoute(request, env, url) {
   const sessionCookie = (request.headers.get("Cookie") || "").split(";").map((part) => part.trim())
     .find((part) => part.startsWith("__Host-borai_session="));
   const sessionToken = sessionCookie?.slice("__Host-borai_session=".length) || "";
-  if (!/^[A-Za-z0-9_-]{43}$/.test(sessionToken)) return authRequiredResponse();
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(sessionToken)) return authRequiredResponse();
   let sessionHash;
   try { sessionHash = await sha256Hex(sessionToken); }
   catch (error) {
