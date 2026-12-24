@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   capture-synthetic-ai-binding-error:
-    if: "${{ startsWith(github.event.head_commit.message, 'diagnostic(logs): one-time BOR AI provider error capture 2026-11-19') }}"
+    if: "${{ startsWith(github.event.head_commit.message, 'diagnostic(logs): one-time BOR AI provider error capture 2026-12-25') }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     environment: production
@@ -43,11 +43,16 @@ jobs:
             echo "::error::Could not establish Workers tail with repository token. No production changes were made."
             exit 1
           fi
+          BASE="https://ai-command-center.muhriskiawan23.workers.dev"
+          COOKIE="$(mktemp)"
+          trap 'kill "$TAIL_PID" 2>/dev/null || true; rm -f "$COOKIE" "$TAIL_OUT" "$TAIL_STDERR"' EXIT
+          curl --fail --silent --show-error --max-time 15 -X POST -H "Origin: $BASE" --cookie-jar "$COOKIE" "$BASE/api/guest/session" >/dev/null
+          grep -q '__Host-borai_guest' "$COOKIE"
           RESPONSE="$RUNNER_TEMP/bor-ai-binding-synthetic-response.json"
           STATUS="$(curl --silent --show-error --max-time 60 \
             --output "$RESPONSE" --write-out '%{http_code}' \
-            -H 'Content-Type: application/json' \
-            --data '{"message":"hi bor","agent":"coordinator","language":"id"}' \
+            --cookie "$COOKIE" -H "Origin: $BASE" -H 'Content-Type: application/json' \
+            --data '{"message":"Jelaskan manajemen risiko dalam tepat 3 poin singkat.","agent":"coordinator","language":"id"}' \
             "https://ai-command-center.muhriskiawan23.workers.dev/api/chat")"
           echo "Synthetic chat HTTP status: $STATUS"
           sleep 8
@@ -66,6 +71,7 @@ jobs:
           ]);
           const codes=new Set([5007,5004,3003,5018,5016,3023,3041,5035,5019,5005,3042,5028,3006,3007,3008,3036,3040]);
           const found=[];
+          let genericFailure=false;
           function scan(value,depth=0) {
             if(depth>8 || !value || typeof value!=="object") return;
             if(typeof value.category==="string" && categories.has(value.category)) {
@@ -80,10 +86,12 @@ jobs:
             for(const child of Object.values(value)) scan(child,depth+1);
           }
           for(const line of input.split(/\r?\n/)) {
+            if(line.includes("AI request failed:")) genericFailure=true;
             if(!line.includes("BOR_AI_AI_BINDING_FAILURE")) continue;
             try { scan(JSON.parse(line)); } catch {}
           }
           const unique=[...new Map(found.map(v=>[JSON.stringify(v),v])).values()];
+          console.log("Generic AI request failure observed:",genericFailure);
           if(!unique.length) {
             console.log("No structured BOR_AI_AI_BINDING_FAILURE captured; check token tail permission, event timing, or output structure.");
             process.exitCode=1;
