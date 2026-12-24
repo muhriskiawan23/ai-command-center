@@ -15,8 +15,12 @@ function fixture(t){
   db.prepare("INSERT INTO messages(id,conversation_id,user_id,role,content,created_at) VALUES(?,?,?,'assistant','private answer',10)").run(n,chat,owner);
   db.prepare('INSERT INTO core_workspaces VALUES(?,?,?,1)').run(work,owner,'Private workspace');
   for(const task of [research,studio])db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,1)').run(task,owner,work,'request-'+task);
-  db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,2)').run(owner,work,research,'[]');
-  db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,work,research,2,'finish','{}');
+  const researchPlan=JSON.stringify([{id:'record-evidence',capability:'research',action:'research.record_evidence',dependsOn:[]}]);
+  const researchStart=JSON.stringify({taskId:research,type:'start',expectedRevision:0,stepId:'record-evidence',runId:'record:'+n,admissionRef:'chat-response:'+n});
+  const researchFinish=JSON.stringify({taskId:research,type:'finish',expectedRevision:1,stepId:'record-evidence',runId:'record:'+n,receiptRef:'chat-response:'+n,outcome:'succeeded'});
+  db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,2)').run(owner,work,research,researchPlan);
+  db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,work,research,1,'start',researchStart);
+  db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,work,research,2,'finish',researchFinish);
   db.prepare('INSERT INTO core_artifacts VALUES(?,?,?,?,?,1)').run(artifact,owner,work,research,'research');
   db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,?,?,?,?)').run(owner,work,artifact,1,research,2,digest);
   db.prepare('INSERT INTO core_research_evidence VALUES(?,?,?,?,?)').run(owner,work,artifact,1,'{"fixture":true}');
@@ -66,6 +70,8 @@ test('saved Studio report tasks appear only when enabled and only with exact own
  db.prepare("UPDATE core_artifact_versions SET digest=? WHERE artifact_id='a1'").run('a'.repeat(64));
  const other=await list('u2');assert.ok(other.some(task=>task.id==='chat-report:2'));
  db.prepare("UPDATE core_task_events SET event_json='{}' WHERE task_id='chat-report:1' AND revision=2").run();
+ assert.equal((await list('u1')).some(task=>task.id==='chat-report:1'),false);
+ db.prepare("UPDATE core_task_events SET event_json='{}' WHERE task_id='r1' AND revision=2").run();
  assert.equal((await list('u1')).some(task=>task.id==='chat-report:1'),false);
  const disabled={...env,BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'false'};
  const off=await handleCoreTasksRequest(request,disabled,{getSession:async()=>({id:'u1'}),now:()=>100});
