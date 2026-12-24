@@ -154,8 +154,11 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.deepEqual(r.migrationSourceSummary,{
     'root-migrations-source-only':19,
     'separate-commercial-candidate':1,
-    'isolated-candidate':94
+    'isolated-candidate':96
   });
+  // The restored Midtrans database must remain isolated, never a root migration.
+  assert.equal(r.schema.find(x=>x.table==='bor_midtrans_sandbox_identity')?.migrationFamily,'isolated-candidate');
+  assert.equal(r.schema.find(x=>x.table==='midtrans_review_identity')?.migrationFamily,'isolated-candidate');
   // Registry schema is an isolated candidate, not an approved root migration.
   for(const name of ['core_dispatch_operations','core_dispatch_claims','core_dispatch_budget_accounts','core_dispatch_budget_holds','core_dispatch_settlements','core_dispatch_reconciliation','core_dispatch_chat_executions','core_dispatch_retired_workspaces']){
     const table=r.schema.find(x=>x.table===name);

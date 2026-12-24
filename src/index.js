@@ -4,6 +4,8 @@ import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
 import { resolveCompactReleaseEnv, scopeDispatcherChatAdmission, DISPATCH_CHAT_OWNER_DURABLE } from './core/compact-release-config.js';
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
 import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
+import {routePaymentCheckout} from './payment-provider-switch.js';
+import {danaCommercialOrigin} from './dana-commercial-origin.js';
 import {handleDanaCommercialPages} from './dana-commercial-pages.js';
 import {danaCommercialMeteringEnabled,getDanaCommercialTextMeter} from './dana-commercial-metering.js';
 import {handleDanaCommercialNotify} from './dana-commercial-notify-runtime.js';
@@ -1947,8 +1949,12 @@ export default {
       const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
       if (danaCommercialNotify) return danaCommercialNotify;
     }
-    const danaCheckout = await handleDanaCommercialCheckout(request, env, {getSession,sameOrigin,readJsonRequest});
-    if (danaCheckout) return danaCheckout;
+    const paymentCheckout = await routePaymentCheckout(request, env, {
+      danaOrigin: danaCommercialOrigin(env),
+      danaCheckout: (req,routeEnv) => handleDanaCommercialCheckout(req,routeEnv,{getSession,sameOrigin,readJsonRequest}),
+      danaPage: (req,routeEnv) => handleDanaCommercialPages(req,routeEnv,{getSession})
+    });
+    if (paymentCheckout) return paymentCheckout;
     const danaPage = await handleDanaCommercialPages(request, env, {getSession});
     if (danaPage) return danaPage;
     const danaReviewStatus = await handleDanaReviewReturn(request, env, {getSession});

@@ -1,0 +1,106 @@
+name: BOR Midtrans sandbox disabled deployment
+on:
+  push:
+    branches: [feat/dual-payment-provider-midtrans-20261224]
+    paths: [.github/workflows/bor-midtrans-sandbox-disabled-deploy.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-midtrans-sandbox-disabled-deployment
+  cancel-in-progress: false
+jobs:
+  isolated-deployment:
+    if: github.repository == 'muhriskiawan23/ai-command-center' && github.ref == 'refs/heads/feat/dual-payment-provider-midtrans-20261224'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+      - name: Prepare exactly the isolated disabled configuration
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const base='tools/midtrans-sandbox/';
+          const t=JSON.parse(fs.readFileSync(base+'wrangler.example.json','utf8'));
+          assert.equal(t.name,'bor-ai-midtrans-sandbox');
+          assert.equal(t.main,'../../src/midtrans-isolated-entry.js');
+          assert.equal(t.workers_dev,false);
+          assert.equal(t.preview_urls,false);
+          assert.deepEqual(t.vars,{PAYMENT_SANDBOX_ENABLED:'false'});
+          assert.equal(t.d1_databases.length,1);
+          assert.equal(t.d1_databases[0].binding,'SANDBOX_DB');
+          assert.equal(t.d1_databases[0].database_name,t.name);
+          assert.equal(t.d1_databases[0].database_id,'00000000-0000-4000-8000-000000000001');
+          assert.deepEqual(Object.keys(t).sort(),['compatibility_date','d1_databases','main','name','preview_urls','vars','workers_dev'].sort());
+          t.d1_databases[0].database_id='43faa878-2009-453c-a643-60c361b47a4b';
+          t.keep_vars=false;
+          t.triggers={crons:[]};
+          fs.writeFileSync(base+'wrangler.deploy-reviewed.json',JSON.stringify(t));
+          JS
+          echo '580a73d3fdd5db6ce44e7cfe113554cb881a99a58401663359e0ef039e3dfee4  sandbox/midtrans/migrations/0001_isolated_sandbox.sql' | sha256sum --check
+          npx --yes wrangler@4.172.1 deploy --config tools/midtrans-sandbox/wrangler.deploy-reviewed.json --dry-run --outdir /tmp/bor-midtrans-disabled
+      - name: Verify isolated resource then deploy with checks before and after
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.request
+          account=os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          assert account=='1698b70193eb133044e9fb07e39b7740' and token, 'Wrong or unavailable Cloudflare account'
+          name='bor-ai-midtrans-sandbox'
+          old='1393239b-0c2e-431c-9f64-da8b8e96114b'
+          target='43faa878-2009-453c-a643-60c361b47a4b'
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          script='/workers/scripts/'+name
+          required={'MIDTRANS_SANDBOX_MERCHANT_ID','MIDTRANS_SANDBOX_SERVER_KEY','MIDTRANS_SANDBOX_SIGNATURE_SECRET_KEY','SANDBOX_OPERATOR_TOKEN'}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def api(path,body=None):
+              request=urllib.request.Request(base+path,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with opener.open(request,timeout=20) as response: payload=json.load(response)
+              assert payload['success'] is True, 'Cloudflare API request unsuccessful'
+              return payload['result']
+          def read_db(sql):
+              result=api('/d1/database/'+target+'/query',{'sql':sql})
+              assert len(result)==1 and result[0]['success'] is True
+              return result[0]['results']
+          def bindings(expected_db,flag):
+              result=api(script+'/settings')
+              b=result['bindings']
+              by={x['name']:x for x in b}
+              assert len(b)==len(by)==6
+              assert set(by)==required|{'SANDBOX_DB','PAYMENT_SANDBOX_ENABLED'}
+              assert {k for k in required if by[k]['type']=='secret_text'}==required
+              db=by['SANDBOX_DB']
+              assert db['type']=='d1' and (db.get('id') or db.get('database_id'))==expected_db
+              assert by['PAYMENT_SANDBOX_ENABLED']['type']=='plain_text' and by['PAYMENT_SANDBOX_ENABLED']['text']==flag
+          def ingress_off():
+              assert api(script+'/subdomain')=={'enabled':False,'previews_enabled':False},'Ingress must be off'
+              schedules=api(script+'/schedules')
+              assert schedules['schedules']==[],'Unexpected scheduled trigger'
+          assert api('/d1/database/'+target)['name']==name
+          assert read_db('SELECT service,schema_version FROM bor_midtrans_sandbox_identity WHERE id=1')==[{'service':'bor-midtrans-sandbox-v1','schema_version':1}]
+          rows=read_db("SELECT type,count(*) AS n FROM sqlite_schema WHERE sql IS NOT NULL AND name!='_cf_KV' GROUP BY type")
+          assert {r['type']:r['n'] for r in rows}=={'table':7,'index':2,'trigger':14}
+          assert read_db('SELECT count(*) AS n FROM payment_orders')==[{'n':0}]
+          ingress_off()
+          bindings(old,'true')
+          print('Preflight passed: exact isolated D1, expected disabled ingress, four existing secret names, old binding.',flush=True)
+          # The only mutation. No route, test checkout, migration, secret update,
+          # production worker deployment or payment provider call.
+          subprocess.run(['npx','--offline','--yes','wrangler@4.172.1','deploy','--config','tools/midtrans-sandbox/wrangler.deploy-reviewed.json'],check=True)
+          ingress_off()
+          bindings(target,'false')
+          print('Verified disabled isolated Worker deployment with new Midtrans D1 and retained secret names.',flush=True)
+          PY
