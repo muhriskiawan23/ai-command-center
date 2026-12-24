@@ -1857,6 +1857,16 @@ async function handleFeedbackRoute(request, env, url) {
     "WHERE m.id = ? AND m.conversation_id = ? AND m.user_id = ? AND m.role = 'assistant'"
   ).bind(responseId, conversationId, user.id).first();
   if (!owned) return json({ error: "Jawaban tidak ditemukan." }, 404);
+  // Revalidate the exact authenticated principal after the ownership read and
+  // immediately before the write. A session revoked during the DB lookup must
+  // not retain a stale authorization window for this mutation.
+  let currentUser;
+  try { currentUser = await getSession(request, env); }
+  catch (error) {
+    console.error("Feedback session revalidation failed:", safeError(error));
+    return json({ error: "Status login tidak dapat diperiksa." }, 503);
+  }
+  if (!currentUser || currentUser.id !== user.id) return authRequiredResponse();
   const now = Math.floor(Date.now() / 1000);
   try {
     await env.DB.prepare(
