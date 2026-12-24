@@ -29,7 +29,7 @@ function fixture(t){
  return {db,read};
 }
 function putReport(db,n,owner='u'+n){
- const chat='c'+n,workspace='w'+n,task='chat-report:'+n,artifact='studio-report:'+n,source='a'+n,digest='b'.repeat(64);
+ const chat='c'+n,workspace='chat:'+chat,task='chat-report:'+n,artifact='studio-report:'+n,source='a'+n,digest='b'.repeat(64);
  const plan=JSON.stringify([{id:'save-report',capability:'studio',action:'studio.save_research_report',dependsOn:[]}]);
  const receipt='saved-report:'+artifact.slice(14);
  const start=JSON.stringify({taskId:task,type:'start',expectedRevision:0,stepId:'save-report',runId:'save:'+n,admissionRef:receipt});
