@@ -1868,11 +1868,27 @@ async function handleFeedbackRoute(request, env, url) {
   }
   if (!currentUser || currentUser.id !== user.id) return authRequiredResponse();
   const now = Math.floor(Date.now() / 1000);
+  // Bind the mutation itself to the same live session. The preceding
+  // getSession() check is useful for a clear response, but cannot close the
+  // race between that check and this write.
+  const sessionCookie = (request.headers.get("Cookie") || "").split(";").map((part) => part.trim())
+    .find((part) => part.startsWith("__Host-borai_session="));
+  const sessionToken = sessionCookie?.slice("__Host-borai_session=".length) || "";
+  if (!/^[A-Za-z0-9_-]{43}$/.test(sessionToken)) return authRequiredResponse();
+  let sessionHash;
+  try { sessionHash = await sha256Hex(sessionToken); }
+  catch (error) {
+    console.error("Feedback session fence failed:", safeError(error));
+    return json({ error: "Status login tidak dapat diperiksa." }, 503);
+  }
   try {
-    await env.DB.prepare(
+    const saved = await env.DB.prepare(
       "INSERT INTO answer_feedback (user_id, conversation_id, message_id, rating, reason, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, message_id) DO UPDATE SET rating = excluded.rating, reason = excluded.reason, updated_at = excluded.updated_at"
-    ).bind(user.id, conversationId, responseId, rating, reason, now, now).run();
+      "SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (" +
+      "SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?) " +
+      "ON CONFLICT(user_id, message_id) DO UPDATE SET rating = excluded.rating, reason = excluded.reason, updated_at = excluded.updated_at"
+    ).bind(user.id, conversationId, responseId, rating, reason, now, now, sessionHash, user.id, now).run();
+    if (!saved?.meta?.changes) return authRequiredResponse();
     return json({ saved: true, responseId, rating, reason });
   } catch (error) {
     if (/no such table/i.test(String(error?.message))) return json({ error: "Fitur feedback belum tersedia. Migrasi database perlu diterapkan.", code: "feedback_unavailable" }, 503);
