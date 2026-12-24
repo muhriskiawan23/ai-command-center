@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {handleCoreTasksRequest} from '../src/core/task-view.js';
+import {handleCoreTasksRequest,listSavedStudioReportTasks} from '../src/core/task-view.js';
 const request=new Request('https://example.test/api/core/tasks');
 const schemas=['migrations/0001_auth_and_chat.sql','migrations/0012_image_jobs.sql','migrations/0016_image_chat_history.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-artifact-handoff.sql','evaluation/core-research-evidence.sql','evaluation/core-chat-research.sql','evaluation/core-studio-reports.sql'];
 function fixture(t){
@@ -55,6 +55,8 @@ test('actual schema joins owner-scoped research and image jobs without changing 
 test('saved Studio report tasks appear only when enabled and only with exact owner-scoped journal receipts',async t=>{
  const {db,read}=fixture(t);
  putReport(db,1,'u1');putReport(db,2,'u2');
+ // Exercise the projection directly so SQL/runtime failures are visible instead of being masked as HTTP 503.
+ await listSavedStudioReportTasks({prepare(sql){return {bind(...args){return {all:async()=>({success:true,results:db.prepare(sql).all(...args)})};}};}},'u1');
  const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',
   BOR_IMAGE_CHAT_HISTORY_ENABLED:'false',CHAT_LIMITER:{limit:async()=>({success:true})},
   DB:{prepare(sql){assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({success:true,results:db.prepare(sql).all(...args)})};}};}}};
