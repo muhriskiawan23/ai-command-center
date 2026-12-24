@@ -60,6 +60,10 @@ test('saved Studio report tasks appear only when enabled and only with exact own
  assert.ok(own.some(task=>task.id==='chat-report:1'&&task.capability==='studio'&&task.kind==='saved_report'&&task.status==='succeeded'));
  assert.equal(own.some(task=>task.id==='chat-report:2'),false);
  assert.equal(own.some(task=>task.id==='chat-report:1'&&Object.hasOwn(task,'workspaceId')),false);
+ // A saved report must still point to the exact source artifact version and digest.
+ db.prepare("UPDATE core_artifact_versions SET digest=? WHERE artifact_id='a1'").run('c'.repeat(64));
+ assert.equal((await list('u1')).some(task=>task.id==='chat-report:1'),false);
+ db.prepare("UPDATE core_artifact_versions SET digest=? WHERE artifact_id='a1'").run('a'.repeat(64));
  const other=await list('u2');assert.ok(other.some(task=>task.id==='chat-report:2'));
  db.prepare("UPDATE core_task_events SET event_json='{}' WHERE task_id='chat-report:1' AND revision=2").run();
  assert.equal((await list('u1')).some(task=>task.id==='chat-report:1'),false);
