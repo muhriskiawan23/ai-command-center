@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {handleCoreTasksRequest} from '../src/core/task-view.js';
 const request=new Request('https://example.test/api/core/tasks');
-const schemas=['migrations/0001_auth_and_chat.sql','migrations/0012_image_jobs.sql','migrations/0016_image_chat_history.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-artifact-handoff.sql','evaluation/core-research-evidence.sql','evaluation/core-chat-research.sql'];
+const schemas=['migrations/0001_auth_and_chat.sql','migrations/0012_image_jobs.sql','migrations/0016_image_chat_history.sql','evaluation/core-workspace-schema.sql','evaluation/core-task-journal.sql','evaluation/core-artifact-handoff.sql','evaluation/core-research-evidence.sql','evaluation/core-chat-research.sql','evaluation/core-studio-reports.sql'];
 function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec('PRAGMA foreign_keys=ON');
  for(const path of schemas)db.exec(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
@@ -28,11 +28,44 @@ function fixture(t){
  const read=async owner=>{const response=await handleCoreTasksRequest(request,env,{getSession:async()=>({id:owner}),now:()=>100});assert.equal(response.status,200);return response.json();};
  return {db,read};
 }
+function putReport(db,n,owner='u'+n){
+ const chat='c'+n,workspace='w'+n,task='chat-report:'+n,artifact='studio-report:'+n,source='a'+n,digest='b'.repeat(64);
+ const plan=JSON.stringify([{id:'save-report',capability:'studio',action:'studio.save_research_report',dependsOn:[]}]);
+ const receipt='saved-report:'+artifact.slice(14);
+ const start=JSON.stringify({taskId:task,type:'start',expectedRevision:0,stepId:'save-report',runId:'save:'+n,admissionRef:receipt});
+ const finish=JSON.stringify({taskId:task,type:'finish',expectedRevision:1,stepId:'save-report',runId:'save:'+n,receiptRef:receipt,outcome:'succeeded'});
+ db.prepare('INSERT INTO core_tasks VALUES(?,?,?,?,1)').run(task,owner,workspace,task);
+ db.prepare('INSERT INTO core_task_journals VALUES(?,?,?,?,2)').run(owner,workspace,task,plan);
+ db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,workspace,task,1,'report-start',start);
+ db.prepare('INSERT INTO core_task_events VALUES(?,?,?,?,?,?)').run(owner,workspace,task,2,'report-finish',finish);
+ db.prepare('INSERT INTO core_artifacts VALUES(?,?,?,?,?,1)').run(artifact,owner,workspace,task,'document');
+ db.prepare('INSERT INTO core_artifact_versions VALUES(?,?,?,?,?,?,?)').run(owner,workspace,artifact,1,task,2,digest);
+ db.prepare('INSERT INTO core_studio_reports VALUES(?,?,?,1,?,?,?,?,?,?)').run(owner,workspace,artifact,task,n,source,1,'a'.repeat(64),'Synthetic coverage report');
+}
 test('actual schema joins owner-scoped research and image jobs without changing credit ledger',async t=>{
  const {db,read}=fixture(t);
  const snapshot=()=>JSON.stringify(['image_wallets','image_credit_ledger','image_pilot_meter'].map(table=>db.prepare('SELECT * FROM '+table).all()));
  const before=snapshot();for(const [owner,n] of [['u1',1],['u2',2]]){const data=await read(owner);assert.deepEqual(data.tasks.map(x=>x.id),['i'+n,'r'+n]);assert.doesNotMatch(JSON.stringify(data),/private|fixture|user_id/);}
  assert.equal(snapshot(),before);assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+test('saved Studio report tasks appear only when enabled and only with exact owner-scoped journal receipts',async t=>{
+ const {db,read}=fixture(t);
+ putReport(db,1,'u1');putReport(db,2,'u2');
+ const env={BOR_CORE_TASKS_READ_ENABLED:'true',BOR_CORE_RESEARCH_HANDOFF_ENABLED:'true',BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'true',
+  BOR_IMAGE_CHAT_HISTORY_ENABLED:'false',CHAT_LIMITER:{limit:async()=>({success:true})},
+  DB:{prepare(sql){assert.match(sql,/^SELECT /);return {bind(...args){return {all:async()=>({success:true,results:db.prepare(sql).all(...args)})};}};}}};
+ const request=new Request('https://example.test/api/core/tasks');
+ const list=async owner=>(await (await handleCoreTasksRequest(request,env,{getSession:async()=>({id:owner}),now:()=>100})).json()).tasks;
+ const own=await list('u1');
+ assert.ok(own.some(task=>task.id==='chat-report:1'&&task.capability==='studio'&&task.kind==='saved_report'&&task.status==='succeeded'));
+ assert.equal(own.some(task=>task.id==='chat-report:2'),false);
+ assert.equal(own.some(task=>task.id==='chat-report:1'&&Object.hasOwn(task,'workspaceId')),false);
+ const other=await list('u2');assert.ok(other.some(task=>task.id==='chat-report:2'));
+ db.prepare("UPDATE core_task_events SET event_json='{}' WHERE task_id='chat-report:1' AND revision=2").run();
+ assert.equal((await list('u1')).some(task=>task.id==='chat-report:1'),false);
+ const disabled={...env,BOR_CORE_STUDIO_REPORT_STORE_ENABLED:'false'};
+ const off=await handleCoreTasksRequest(request,disabled,{getSession:async()=>({id:'u1'}),now:()=>100});
+ assert.equal(off.status,200);assert.equal((await off.json()).tasks.some(task=>task.id==='chat-report:1'),false);
 });
 test('conversation deletion removes research evidence but preserves independent image job and other owner',async t=>{
  const {db,read}=fixture(t);db.exec("DELETE FROM conversations WHERE id='c1'");
