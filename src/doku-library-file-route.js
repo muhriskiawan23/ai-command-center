@@ -1,5 +1,5 @@
 // Requires trusted quota synchronization, rate limiting and isolated storage before activation.
-export function createLibraryFileRoute({service,getSession,enabled=false,storageAttested=false}={}){
+export function createLibraryFileRoute({service,getSession,syncQuota,mutationLimiter,enabled=false,storageAttested=false}={}){
  return async function route(request,env){
   const url=new URL(request.url),base='/api/account/library/files';
   const match=url.pathname.match(/^\/api\/account\/library\/files\/([a-f0-9]{32})$/);
@@ -20,6 +20,10 @@ export function createLibraryFileRoute({service,getSession,enabled=false,storage
    const owner=user.id;
    if(typeof owner!=='string'||!/^\d{6,255}$/.test(owner))return fail(503);
    const stillOwner=async()=>(await getSession(request,env))?.id===owner;
+   if((upload||remove)&&mutationLimiter){
+    const result=await mutationLimiter.limit({key:'library:'+owner});
+    if(result?.success!==true)return fail(429);
+   }
    if(upload){
     const name=request.headers.get('X-Library-Filename');
     const declared=request.headers.get('Content-Length');
@@ -30,6 +34,8 @@ export function createLibraryFileRoute({service,getSession,enabled=false,storage
     try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return fail(413)}chunks.push(value)}}finally{reader.releaseLock()}
     if(!size||(declared!==null&&Number(declared)!==size))return fail(400);
     const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}
+    if(!await stillOwner())return fail(401);
+    if(typeof syncQuota==='function')await syncQuota(owner);
     if(!await stillOwner())return fail(401);
     return reply(201,await service.upload(owner,name,bytes));
    }
