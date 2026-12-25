@@ -2831,6 +2831,7 @@ async function prepareImageRequest(text,mode,attachment,sourceJobId=null){
     const amount=formatImageCredits(config.credits[mode],config.creditSource);
     $('imageQuote').textContent=config.creditSource==='commercial'
       ? 'Reservasi maksimum '+amount+'. Biaya akhir mengikuti penggunaan yang terverifikasi.'
+      : config.creditSource==='daily_budget' ? 'Gratis untuk akun masuk, selama kuota harian BOR AI masih tersedia.'
       : 'Biaya: '+amount+' · tarif '+config.tariffVersion+'. Kredit dikembalikan jika job gagal.';
     $('imageSourceNotice').textContent=mode==='edit'?'Sumber: '+(attachment?.name||'hasil gambar sebelumnya'):'';
     $('imageGallery').replaceChildren();$('imageConfirm').hidden=false;$('imageConfirm').disabled=false;
@@ -2842,7 +2843,8 @@ function imageResultCard(job){
   const title=document.createElement('p');title.textContent=job.prompt;card.append(title);
   const status=document.createElement('p');status.setAttribute('role','status');
   const statuses={queued:'Mengantre…',processing:'Membuat gambar…',completed:'Selesai',failed:'Gagal · kredit dikembalikan',expired:'File sudah kedaluwarsa'};
-  status.textContent=job.status==='failed' && job.creditSource==='commercial'
+  status.textContent=job.status==='failed' && job.creditSource==='daily_budget' ? 'Gagal'
+    : job.status==='failed' && job.creditSource==='commercial'
     ? (job.errorCode==='image_provider_billing_unverified' ? 'Gagal · biaya sedang diperiksa' : 'Gagal')
     : statuses[job.status]||job.status;
   card.append(status);
@@ -2933,7 +2935,7 @@ $('imageConfirm').addEventListener('click',async()=>{
 async function openImageGallery(){
   if(state!==AppState.AUTH){toast('Masuk untuk membuka gambar Anda.');return;}
   $('imageConfirm').hidden=true;$('imageQuote').textContent='Memuat gambar…';$('imageGallery').replaceChildren();$('imageDialog').showModal();$('attachmentMenu').open=false;
-  try{const data=await api('/api/images/jobs');$('imageQuote').textContent=data.creditSource==='commercial'
+  try{const data=await api('/api/images/jobs');$('imageQuote').textContent=data.creditSource!=='image_wallet'
     ? data.jobs.length+' job terbaru' : 'Saldo: '+data.balance+' kredit gambar · '+data.jobs.length+' job terbaru';for(const job of data.jobs){$('imageGallery').append(imageResultCard(job));watchImageJob(job);}}
   catch(error){$('imageQuote').textContent=error.message;}
 }
