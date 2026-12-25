@@ -38,7 +38,37 @@ if(!summary)return;
           const link=document.createElement("a");link.href="/api/account/library/files/"+f.fileId;link.textContent="Download";
           const del=document.createElement("button");del.type="button";del.textContent="Hapus";
           del.addEventListener("click",async()=>{if(busy||!window.confirm("Hapus file ini?"))return;busy=true;del.disabled=true;try{await request(link.href,{method:"DELETE"});busy=false;await load();}catch{status.textContent="Penghapusan belum terkonfirmasi.";}finally{busy=false;del.disabled=false;}});
-          li.append(label,link,del);list.append(li);
+          li.append(label,link);
+          if(/\.(png|jpe?g|webp|gif)$/i.test(f.displayName)&&f.sizeBytes<=20000000){
+            const preview=document.createElement("button");preview.type="button";preview.textContent="Preview";
+            preview.addEventListener("click",async()=>{
+              preview.disabled=true;let objectUrl;
+              try{
+                const response=await fetch(link.href,{credentials:"same-origin",cache:"no-store"});
+                if(!response.ok)throw Error("unavailable");
+                const bytes=new Uint8Array(await response.arrayBuffer());
+                if(bytes.length!==f.sizeBytes)throw Error("size mismatch");
+                const ascii=(start,end)=>String.fromCharCode(...bytes.slice(start,end));
+                let type;
+                if(bytes.length>=8&&[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v))type="image/png";
+                else if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)type="image/jpeg";
+                else if(["GIF87a","GIF89a"].includes(ascii(0,6)))type="image/gif";
+                else if(ascii(0,4)==="RIFF"&&ascii(8,12)==="WEBP")type="image/webp";
+                else throw Error("unsupported image");
+                if(!li.isConnected)return;
+                objectUrl=URL.createObjectURL(new Blob([bytes],{type}));
+                const dialog=document.createElement("dialog"),img=document.createElement("img"),close=document.createElement("button");
+                img.src=objectUrl;img.alt=f.displayName;close.type="button";close.textContent="Tutup";
+                dialog.append(img,close);document.body.append(dialog);
+                const cleanup=()=>{URL.revokeObjectURL(objectUrl);dialog.remove();window.removeEventListener("pagehide",cleanup)};
+                close.addEventListener("click",()=>dialog.close());dialog.addEventListener("close",cleanup,{once:true});window.addEventListener("pagehide",cleanup,{once:true});
+                dialog.showModal();
+              }catch{if(objectUrl)URL.revokeObjectURL(objectUrl);status.textContent="Preview gambar tidak tersedia.";}
+              finally{preview.disabled=false;}
+            });
+            li.append(preview);
+          }
+          li.append(del);list.append(li);
         }
         offset=data.nextOffset;more.hidden=offset===null;controls.hidden=false;
         status.textContent=data.usedBytes>data.quotaBytes?"Storage melebihi kuota. Hapus file sebelum upload baru.":list.children.length?"":"Tidak ada file.";
