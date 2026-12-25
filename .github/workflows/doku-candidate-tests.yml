@@ -7,6 +7,11 @@ on:
       - 'src/doku-**'
       - 'sql/doku-**'
       - 'tests/doku-**'
+      - 'public/library*'
+      - 'public/app.js'
+      - 'public/billing-account-status.js'
+      - 'public/index.html'
+      - 'src/index.js'
       - '.github/workflows/doku-candidate-tests.yml'
 permissions:
   contents: read
@@ -21,7 +26,7 @@ jobs:
           node-version: '22'
       - name: Syntax checks
         run: |
-          for file in src/doku-*.js tests/doku-*.js tests/doku-*.mjs; do
+          for file in src/doku-*.js tests/doku-*.js tests/doku-*.mjs src/index.js public/app.js public/library.js public/library-navigation.js public/billing-account-status.js; do
             node --check "$file" || exit 1
           done
       - name: Isolated DOKU tests
