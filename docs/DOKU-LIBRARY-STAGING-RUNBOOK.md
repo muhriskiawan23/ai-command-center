@@ -47,3 +47,6 @@ The disabled production activation candidate does not implement this policy yet.
 
 ## One-command staging deploy
 Run `bash scripts/deploy-doku-staging.sh` from a machine where wrangler is logged in. It asks for DOKU sandbox secrets through wrangler's hidden prompt.
+
+## Shared staging database (Free plan)
+Set BOR_STAGING_SHARED_AUTH_D1=true, BOR_STAGING_AUTH_D1_NAME=bor-ai-commercial-billing-staging and BOR_STAGING_AUTH_D1_ID=802872fb-25a6-4275-a9c7-08c1a2a744e2. Login tables then share that staging database. Production must use separate databases.

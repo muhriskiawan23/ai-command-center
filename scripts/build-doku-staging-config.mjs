@@ -2,10 +2,14 @@ import {writeFileSync} from 'node:fs';
 const commercial=process.env.BOR_STAGING_COMMERCIAL_D1_ID;
 const auth=process.env.BOR_STAGING_AUTH_D1_ID;
 const authName=process.env.BOR_STAGING_AUTH_D1_NAME;
-if(!/^bor-ai-[a-z0-9-]+-staging$/.test(authName??'')||['bor-ai-billing-staging','bor-ai-commercial-billing-staging'].includes(authName))throw Error('Dedicated isolated authentication staging database required; shared billing staging is prohibited');
+// Opt-in for accounts at the D1 database limit: login tables live in the commercial staging database. Never for production.
+const shared=process.env.BOR_STAGING_SHARED_AUTH_D1==='true';
+const sharedId='802872fb-25a6-4275-a9c7-08c1a2a744e2';
+if(shared&&(authName!=='bor-ai-commercial-billing-staging'||auth!==sharedId||commercial!==sharedId))throw Error('Shared mode allows only the commercial staging database');
+if(!shared&&(!/^bor-ai-[a-z0-9-]+-staging$/.test(authName??'')||['bor-ai-billing-staging','bor-ai-commercial-billing-staging'].includes(authName)))throw Error('Dedicated isolated authentication staging database required; shared billing staging is prohibited');
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const production='d71231a9-9a04-471c-b904-d1bc843940aa';
-if(!uuid.test(commercial??'')||!uuid.test(auth??'')||commercial.toLowerCase()===auth.toLowerCase()||[commercial,auth].some(id=>id.toLowerCase()===production))throw Error('Distinct verified staging D1 identifiers required');
+if(!uuid.test(commercial??'')||!uuid.test(auth??'')||(!shared&&commercial.toLowerCase()===auth.toLowerCase())||[commercial,auth].some(id=>id.toLowerCase()===production))throw Error('Distinct verified staging D1 identifiers required');
 const limiterNamespace=process.env.BOR_STAGING_LIBRARY_LIMITER_NAMESPACE;
 if(!/^\d{1,20}$/.test(limiterNamespace??'')||limiterNamespace==='947231001')throw Error('Dedicated staging limiter namespace required');
 const checkoutNamespace=process.env.BOR_STAGING_CHECKOUT_LIMITER_NAMESPACE;
