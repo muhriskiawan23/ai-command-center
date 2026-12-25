@@ -35,5 +35,6 @@ export function createLibraryService({db,storage,withExclusiveObject,enabled=fal
    await run("DELETE FROM library_object WHERE account_id=? AND file_id=? AND state='deleting'",account,id);
    return true;
    });
+  }
  };
 }
