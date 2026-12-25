@@ -14,5 +14,7 @@ export function accountPlanView({accountId,subscription,nowMs}){
  if(subscription&&(!authenticated||subscription.accountId!==accountId))throw new Error('subscription owner mismatch');
  const e=libraryEntitlement({authenticated,subscription,nowMs});
  const paid=e.plan==='basic'||e.plan==='pro';
- return {authenticated,plan:e.plan,library:e.library,quotaBytes:e.quotaBytes,expiresAtMs:paid?subscription.expiresAtMs:null,creditsRemaining:null,checkoutEnabled:false,catalogVersion:DOKU_CATALOG_VERSION};
+ const remaining=paid?subscription.creditsRemaining:null;
+ if(remaining!=null&&(!Number.isSafeInteger(remaining)||remaining<0||remaining>DOKU_PLAN_CATALOG[e.plan].credits))throw new Error('invalid credit balance');
+ return {authenticated,plan:e.plan,library:e.library,quotaBytes:e.quotaBytes,expiresAtMs:paid?subscription.expiresAtMs:null,creditsRemaining:remaining??null,checkoutEnabled:false,catalogVersion:DOKU_CATALOG_VERSION};
 }
