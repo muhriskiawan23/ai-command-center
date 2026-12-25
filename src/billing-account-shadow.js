@@ -1,3 +1,4 @@
+import {publicPlanCatalog} from './doku-account-view.js';
 // BOR AI Google-session-bound billing account READ-ONLY SHADOW.
 // Not a commercial wallet and NEVER returns usable paid entitlements.
 // Deliberately OFF by default. No Duitku calls, DB writes or credit grants.
@@ -94,6 +95,7 @@ export async function handleBillingShadowAccountRequest(request,env,{getSession}
     // real balance, plan, order, Google ID/email, subject hash or paid status.
     return respond(200,{
       accountStatus:status,source:'read_only_isolated_shadow',
+      planCatalog:publicPlanCatalog(),
       billingReady:false,commercialEntitlement:false,credits:null,
       productionCheckoutEnabled:false,realCreditsGranted:false,
       realSubscriptionEnabled:false
