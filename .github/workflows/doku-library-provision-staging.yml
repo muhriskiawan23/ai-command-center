@@ -16,7 +16,7 @@ jobs:
     steps:
       - name: Ensure dedicated staging bucket exists
         env:
-          CF_TOKEN: ${{ secrets.CLOUDFLARE_R2_BACKUP_PROVISION_TOKEN }}
+          CF_TOKEN: ${{ secrets.BOR_LIBRARY_R2_PROVISION_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
