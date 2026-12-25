@@ -75,7 +75,7 @@
           }
         }
       }
-      if (response.ok) await appendMyPlan();
+      if (response.ok) { await appendMyPlan(); appendPaymentHistory(); }
       loaded = response.ok;
     } catch {
       summary.textContent = "Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.";
@@ -115,6 +115,39 @@
         if(known){const meter=document.createElement("progress");meter.max=values[0];meter.value=values[1]+values[2];meter.setAttribute("aria-label","Kredit terpakai dan dicadangkan");section.append(meter);}
       }
     } catch { note.textContent = "Data paket aktif belum dapat diverifikasi."; }
+  }
+
+  function appendPaymentHistory() {
+    const section=document.createElement("section");
+    const title=document.createElement("h3"); title.textContent="Payment History";
+    const status=document.createElement("p");
+    const list=document.createElement("ul");
+    const more=document.createElement("button"); more.type="button"; more.textContent="Muat transaksi berikutnya";
+    more.hidden=true;
+    section.append(title,status,list,more); summary.append(section);
+    let cursor=null, busy=false;
+    async function load(){
+      if(busy)return;
+      busy=true;more.disabled=true;status.textContent="Memuat riwayat pembayaran…";
+      try{
+        const q=new URLSearchParams({limit:"20"});
+        if(cursor){q.set("beforeMs",String(cursor.beforeMs));q.set("beforeInvoice",cursor.beforeInvoice);}
+        const response=await fetch("/api/account/payments?"+q,{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+        if(!response.ok)throw Error("unavailable");
+        const body=await response.json();
+        if(!Array.isArray(body.items)||body.items.length>20||!body.items.every(p=>p&&/^[A-Za-z0-9]{16,30}$/.test(p.invoiceId)&&["basic","pro"].includes(p.sku)&&Number.isSafeInteger(p.amountIdr)&&p.amountIdr>0&&p.currency==="IDR"&&p.status==="payment_verified"&&Number.isSafeInteger(p.verifiedAtMs)&&p.verifiedAtMs>=0&&p.verifiedAtMs<=8640000000000000))throw Error("invalid history");
+        if(body.next!==null&&(!body.next||!Number.isSafeInteger(body.next.beforeMs)||body.next.beforeMs<0||!/^[A-Za-z0-9]{16,30}$/.test(body.next.beforeInvoice)||!body.items.length||body.next.beforeMs!==body.items.at(-1).verifiedAtMs||body.next.beforeInvoice!==body.items.at(-1).invoiceId))throw Error("invalid cursor");
+        for(const p of body.items){
+          const li=document.createElement("li");
+          li.textContent=p.invoiceId+" · "+p.sku.toUpperCase()+" · Rp"+p.amountIdr.toLocaleString("id-ID")+" · "+new Date(p.verifiedAtMs).toLocaleString("id-ID")+" · Pembayaran terverifikasi";
+          list.append(li);
+        }
+        cursor=body.next;more.hidden=!cursor;
+        status.textContent=list.children.length?"Riwayat pembelian terverifikasi.":"Belum ada pembelian terverifikasi.";
+      }catch{status.textContent="Riwayat pembayaran belum dapat dimuat.";more.hidden=true;}
+      finally{busy=false;more.disabled=false;}
+    }
+    more.addEventListener("click",load);void load();
   }
 
   function toggle(force) {
