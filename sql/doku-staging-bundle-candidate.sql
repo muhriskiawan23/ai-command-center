@@ -359,3 +359,10 @@ BEGIN
  ),100000000) THEN RAISE(ABORT,'live library entitlement exceeded') END;
 END;
 
+-- A refunded future purchase must not remain scheduled or block later renewals.
+CREATE TRIGGER doku_schedule_refund_cancel AFTER INSERT ON doku_revocation
+BEGIN
+ UPDATE doku_subscription_schedule SET status='cancelled'
+ WHERE target_invoice_id=NEW.invoice_id AND status='scheduled';
+END;
+

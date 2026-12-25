@@ -139,3 +139,10 @@ BEGIN
    AND NOT EXISTS(SELECT 1 FROM doku_subscription_transition x WHERE x.old_invoice_id=t.invoice_id AND x.effective_at_ms<=CAST(unixepoch('subsec')*1000 AS INTEGER))
  ),100000000) THEN RAISE(ABORT,'live library entitlement exceeded') END;
 END;
+
+-- A refunded future purchase must not remain scheduled or block later renewals.
+CREATE TRIGGER doku_schedule_refund_cancel AFTER INSERT ON doku_revocation
+BEGIN
+ UPDATE doku_subscription_schedule SET status='cancelled'
+ WHERE target_invoice_id=NEW.invoice_id AND status='scheduled';
+END;

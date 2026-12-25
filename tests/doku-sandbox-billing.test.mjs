@@ -222,6 +222,16 @@ test('refunding the superseded Basic term does not revoke the immediate Pro upgr
  const active=await s.stage.readSubscription(account);
  assert.deepEqual([active.sku,active.creditsRemaining,s.quota()],['pro',2500,5e9]);
 });
+test('refund of a scheduled renewal cancels only that future term',async()=>{
+ const s=setup(),first=await s.buy('basic');s.provider.status='SUCCESS';await s.notify(first);
+ const renewal=await s.buy('basic');await s.notify(renewal);
+ assert.equal(s.db.raw.prepare("SELECT status FROM doku_subscription_schedule WHERE target_invoice_id=?").get(renewal).status,'scheduled');
+ s.provider.status='REFUNDED';await s.notify(renewal);
+ assert.equal(s.db.raw.prepare("SELECT status FROM doku_subscription_schedule WHERE target_invoice_id=?").get(renewal).status,'cancelled');
+ const active=await s.stage.readSubscription(account);
+ assert.deepEqual([active.sku,active.creditsRemaining,active.scheduledPlan,s.quota()],['basic',1000,null,2e9]);
+ assert.equal((await s.buy('basic')).length>0,true);
+});
 test('upgrade transition is immutable and cannot be reused',async()=>{
  const s=setup(),basic=await s.buy('basic');s.provider.status='SUCCESS';await s.notify(basic);
  const pro=await s.buy('pro');await s.notify(pro);
