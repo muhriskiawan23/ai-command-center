@@ -42,7 +42,7 @@ export async function handleCreativeVoice(request, env, {getSession, sameOrigin,
       // A configured flag is not proof of a usable commercial ledger.
       // This checks only identity and merchant configuration; never dispatches
       // a provider request or exposes a secret, credit balance or DB metadata.
-      if (features.speech || features.transcribe) {
+      if ((features.speech || features.transcribe) && env.DANA_COMMERCIAL_MODE === 'production-authorized-v1') {
         try { await getDanaCommercialAccountContext(env); }
         catch { return json({speech:false,transcribe:false}); }
         if ((await getSession(request,env))?.id !== user.id) return json({error:'voice_auth_required'},401);
