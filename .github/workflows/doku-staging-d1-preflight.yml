@@ -1,0 +1,29 @@
+name: DOKU staging D1 preflight
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact staging database and read-only query
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CF_TOKEN"
+          [[ "$CF_ACCOUNT" =~ ^[a-fA-F0-9]{32}$ ]]
+          base="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/d1/database"
+          inventory=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CF_TOKEN" "$base")
+          id=$(jq -er '[.result[]|select(.name=="bor-ai-commercial-billing-staging")]|if length==1 then .[0].uuid else error("target not unique") end' <<< "$inventory")
+          [[ "$id" =~ ^[a-f0-9-]{36}$ ]]
+          [[ "$id" != "d71231a9-9a04-471c-b904-d1bc843940aa" ]]
+          result=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" --data '{"sql":"SELECT name,type FROM sqlite_schema WHERE type IN (\"table\",\"trigger\",\"index\",\"view\") ORDER BY name"}' "$base/$id/query")
+          jq -e '.success == true and .result[0].success == true' <<< "$result" >/dev/null
+          jq '{schema_objects:(.result[0].results|length),candidate_name_conflicts:([.result[0].results[]|select(.name|test("^(doku_|library_)"))]|length)}' <<< "$result"
+          jq -e '[.result[0].results[]|select(.name|test("^(doku_|library_)"))]|length==0' <<< "$result" >/dev/null
+          echo "Read-only staging preflight passed; write permission and recovery remain unverified."
