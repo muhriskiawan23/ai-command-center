@@ -2,7 +2,7 @@ import {DOKU_CATALOG_VERSION,dokuPlan} from './doku-plan-catalog.js';
 // Offline domain helpers only. Caller must authenticate account and independently verify provider evidence.
 export function createDokuOrderSnapshot({accountId,invoiceId,sku,nowMs}) {
  if(typeof accountId!=='string'||!accountId.trim()) throw new TypeError('invalid account');
- if(typeof invoiceId!=='string'||!/^[A-Za-z0-9_-]{16,64}$/.test(invoiceId)) throw new TypeError('invalid invoice');
+ if(typeof invoiceId!=='string'||!/^[A-Za-z0-9]{16,30}$/.test(invoiceId)) throw new TypeError('invalid invoice');
  if(!Number.isSafeInteger(nowMs)||nowMs<0) throw new TypeError('invalid time');
  const plan=dokuPlan(sku);
  return Object.freeze({accountId,invoiceId,sku,catalogVersion:DOKU_CATALOG_VERSION,amountIdr:plan.amountIdr,currency:'IDR',credits:plan.credits,periodDays:plan.periodDays,createdAtMs:nowMs,status:'pending'});
