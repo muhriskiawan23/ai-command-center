@@ -198,7 +198,7 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    if(current.length>1||future.length)return reply(409,{error:'plan_change_pending'});
    const cancellation=await db.prepare("SELECT schedule_id FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).first();
    if(cancellation)return reply(409,{error:'cancellation_scheduled',action:'resume'});
-   const open=await db.prepare("SELECT invoice_id FROM doku_sandbox_orders WHERE account_id=? AND status='pending' AND created_at_ms>?").bind(accountId,clock()-3600000).first();
+   const open=await db.prepare("SELECT invoice_id FROM doku_sandbox_orders WHERE account_id=? AND status='pending'").bind(accountId).first();
    if(open)return reply(409,{error:'payment_pending',invoiceId:open.invoice_id});
    return reply(201,await createSandboxCheckout({db,client,enabled:true,clock})(accountId,sku));
   }catch(error){

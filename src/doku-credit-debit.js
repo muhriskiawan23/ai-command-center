@@ -11,11 +11,8 @@ export function createCreditDebit({db,enabled=false,clock=Date.now}={}){
   const prior=await existing();if(prior)return replay(prior);
   try{
    const result=await db.prepare(`INSERT INTO doku_credit_usage(operation_id,invoice_id,account_id,credits,used_at_ms)
-    SELECT ?,t.invoice_id,t.account_id,?,? FROM doku_subscription_term t
-    WHERE t.account_id=? AND t.starts_at_ms<=? AND t.expires_at_ms>?
-     AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id)
-     AND NOT EXISTS(SELECT 1 FROM doku_subscription_transition z WHERE z.old_invoice_id=t.invoice_id AND z.effective_at_ms<=?)
-   `).bind(operationId,credits,now,accountId,now,now,now).run();
+    SELECT ?,invoice_id,account_id,?,? FROM doku_subscription_term
+    WHERE account_id=? AND starts_at_ms<=? AND expires_at_ms>?`).bind(operationId,credits,now,accountId,now,now).run();
    if(result.success!==true)throw Error('debit unconfirmed');
    if(result.meta?.changes===1)return {status:'recorded'};
    if(result.meta?.changes===0)return {status:'no_active_term'};

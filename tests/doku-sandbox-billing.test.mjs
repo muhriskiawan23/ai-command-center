@@ -103,9 +103,8 @@ test('quota failure after commit is repaired by the webhook retry',async()=>{
 });
 test('a second paid same-plan order becomes a period-end renewal',async()=>{
  const s=setup(),first=await s.buy('pro');
- s.db.raw.prepare('UPDATE doku_sandbox_orders SET created_at_ms=0').run();
- const second=await s.buy('pro');
- s.provider.status='SUCCESS';await s.notify(first);await s.notify(second);
+ s.provider.status='SUCCESS';await s.notify(first);
+ const second=await s.buy('pro');await s.notify(second);
  const firstTerm=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(first);
  const secondTerm=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(second);
  assert.equal(s.status(second),'paid');assert.equal(s.count('doku_sandbox_grants'),2);
