@@ -4,7 +4,7 @@ on:
 permissions: {}
 jobs:
   inventory:
-    if: github.ref == 'refs/heads/feat/doku-pricing-849'
+    if: github.ref == 'refs/heads/main'
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 5
