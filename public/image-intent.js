@@ -15,8 +15,9 @@ export function referencesEarlierImage(prompt) {
   return /\b(?:gambar|foto|poster|hasil|image|picture)\s+(?:yang\s+)?(?:tadi|sebelumnya|terakhir)\b|\b(?:versi lain|versi berikutnya|buat ulang|edit lagi|ubah lagi|ganti lagi|lebih terang|lebih gelap|lebih cerah|make another version|same image)\b/.test(text);
 }
 
-export function imageIntent(prompt, hasSource = false, mode = 'auto') {
+export function imageIntent(prompt, hasSource = false, mode = 'auto', hasUploadedSource = false) {
   if (mode === 'chat' || mode === 'analyze') return null;
+  if (mode === 'generate' && hasSource && hasUploadedSource) return 'edit';
   if (mode === 'generate' || mode === 'edit') return mode;
   const text = String(prompt || '').trim().toLowerCase();
   if (!text || ASK.test(text) || /^(?:jangan|tolong jangan|don't|do not)\b/.test(text)) return null;
