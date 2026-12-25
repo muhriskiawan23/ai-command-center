@@ -1,5 +1,5 @@
 import {createLibraryReader} from './doku-library-read.js';
-export function createLibraryRoute({db,getSession,enabled=false,storageAttested=false}={}){
+export function createLibraryRoute({db,getSession,syncQuota,enabled=false,storageAttested=false}={}){
  return async function route(request,env){
   const url=new URL(request.url);
   if(url.pathname!=='/api/account/library')return null;
@@ -23,6 +23,7 @@ export function createLibraryRoute({db,getSession,enabled=false,storageAttested=
    const user=await getSession(request,env);
    if(!user)return fail(401);
    if(typeof user.id!=='string'||!/^\d{6,255}$/.test(user.id))return fail(503);
+   if(typeof syncQuota==='function')await syncQuota(user.id);
    const read=createLibraryReader({db,enabled:true});
    const data=await read(user.id,options);
    if((await getSession(request,env))?.id!==user.id)return fail(401);
