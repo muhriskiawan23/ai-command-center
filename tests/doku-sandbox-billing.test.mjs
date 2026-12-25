@@ -101,12 +101,16 @@ test('quota failure after commit is repaired by the webhook retry',async()=>{
  s.db.raw.exec('DROP TRIGGER fail_quota');
  assert.equal((await s.notify(id)).status,200);assert.equal(s.quota(),2e9);
 });
-test('a second payment that would overlap goes to review without a grant',async()=>{
+test('a second paid same-plan order becomes a period-end renewal',async()=>{
  const s=setup(),first=await s.buy('pro');
  s.db.raw.prepare('UPDATE doku_sandbox_orders SET created_at_ms=0').run();
  const second=await s.buy('pro');
  s.provider.status='SUCCESS';await s.notify(first);await s.notify(second);
- assert.equal(s.status(second),'review');assert.equal(s.count('doku_sandbox_grants'),1);
+ const firstTerm=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(first);
+ const secondTerm=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(second);
+ assert.equal(s.status(second),'paid');assert.equal(s.count('doku_sandbox_grants'),2);
+ assert.equal(secondTerm.starts_at_ms,firstTerm.expires_at_ms);
+ assert.equal(s.db.raw.prepare('SELECT kind FROM doku_subscription_schedule WHERE target_invoice_id=?').get(second).kind,'renewal');
 });
 test('checkout guards: origin, login, duplicate, active plan and feature flags',async()=>{
  const s=setup();
@@ -115,7 +119,7 @@ test('checkout guards: origin, login, duplicate, active plan and feature flags',
  const id=await s.buy();
  assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'})).status,409);
  s.provider.status='SUCCESS';await s.notify(id);
- assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'})).status,409);
+ assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'})).status,201);
  s.session.user=null;
  assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'})).status,401);
  assert.equal((await setup({BOR_DOKU_CHECKOUT:'false'}).post(DOKU_CHECKOUT_PATH,{sku:'basic'})).status,404);
@@ -151,72 +155,77 @@ test('activation and checkout stop on a database holding non-sandbox purchases',
  assert.equal(s.count('doku_sandbox_orders'),0);
 });
 
-test('Pro bought during Basic is scheduled, then takes over with 2500 credits and 5 GB',async()=>{
+test('Basic -> Pro upgrade is immediate and replaces the package credit balance',async()=>{
  const s=setup(),basic=await s.buy('basic');
  s.provider.status='SUCCESS';await s.notify(basic);
- s.provider.status='PENDING';
- const pro=await s.buy('pro');assert.ok(pro);
- s.provider.status='SUCCESS';await s.notify(pro);
- const body=await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:pro})).json();
- const term=id=>s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(id);
- assert.equal(term(pro).starts_at_ms,term(basic).expires_at_ms);
- assert.equal(body.startsAtMs,term(pro).starts_at_ms);
- const before=await s.stage.readSubscription(account);
- assert.deepEqual([before.sku,before.creditsRemaining,s.quota()],['basic',1000,2e9]);
- const later=createCommercialSubscriptionReader({db:s.db,attested:true,clock:()=>term(pro).starts_at_ms});
- const after=await later(account);
- assert.deepEqual([after.sku,after.creditsRemaining],['pro',2500]);
- await createLibraryQuotaSync({db:s.db,readSubscription:later,enabled:true,storageAttested:true,clock:()=>term(pro).starts_at_ms})(account);
- assert.equal(s.quota(),5e9);
- for(const sku of ['basic','pro'])assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku})).status,409);
- // Refunding the scheduled Pro leaves the running Basic intact.
- s.provider.status='REFUNDED';await s.notify(pro);
- assert.equal((await s.stage.readSubscription(account)).sku,'basic');assert.equal(s.quota(),2e9);
-});
-test('renewing Basic or downgrading from Pro is rejected',async()=>{
- for(const [first,next] of [['basic','basic'],['pro','basic'],['pro','pro']]){
-  const s=setup(),id=await s.buy(first);s.provider.status='SUCCESS';await s.notify(id);
-  assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:next})).status,409);
- }
-});
-
-test('refunding Basic starts the paid, scheduled Pro immediately for 30 full days',async()=>{
- const s=setup(),basic=await s.buy('basic');
- s.provider.status='SUCCESS';await s.notify(basic);
- s.provider.status='PENDING';const pro=await s.buy('pro');
- s.provider.status='SUCCESS';await s.notify(pro);
- const term=()=>s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(pro);
- const scheduled=term();
- // Any other edit stays forbidden.
- assert.throws(()=>s.db.raw.prepare('UPDATE doku_subscription_term SET starts_at_ms=1,expires_at_ms=2592000001 WHERE invoice_id=?').run(pro),/immutable term/);
- s.provider.status='REFUNDED';await s.notify(basic);
- const moved=term(),revokedAt=s.db.raw.prepare('SELECT revoked_at_ms t FROM doku_revocation').get().t;
- assert.ok(moved.starts_at_ms<scheduled.starts_at_ms);
- assert.deepEqual([moved.starts_at_ms,moved.expires_at_ms-moved.starts_at_ms],[revokedAt,2592000000]);
+ const oldTerm=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(basic);
+ const pro=await s.buy('pro');s.provider.status='SUCCESS';await s.notify(pro);
+ const next=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(pro);
+ const purchase=s.db.raw.prepare('SELECT verified_at_ms,amount_idr,credits FROM doku_verified_purchase WHERE invoice_id=?').get(pro);
+ assert.equal(purchase.amount_idr,220508);assert.equal(purchase.credits,2500);
+ assert.equal(next.starts_at_ms,purchase.verified_at_ms);
+ assert.equal(s.db.raw.prepare('SELECT count(*) n FROM doku_subscription_transition WHERE old_invoice_id=? AND new_invoice_id=?').get(basic,pro).n,1);
  const active=await s.stage.readSubscription(account);
  assert.deepEqual([active.sku,active.creditsRemaining,s.quota()],['pro',2500,5e9]);
- await s.notify(basic);
- assert.deepEqual(term(),moved);
+ assert.equal(oldTerm.expires_at_ms>next.starts_at_ms,true);
+ assert.throws(()=>s.db.raw.prepare('INSERT INTO doku_credit_reservation VALUES(?,?,?,?,?)').run('oldbasicreservation001',basic,account,1,Date.now()),/reservation unavailable/);
 });
-test('after a downgrade, stored files are kept and only new uploads are refused',async()=>{
- const s=setup(),pro=await s.buy('pro');
- s.provider.status='SUCCESS';await s.notify(pro);
+test('same-plan early renewal starts at period end and resets the package credits',async()=>{
+ const s=setup(),first=await s.buy('basic');s.provider.status='SUCCESS';await s.notify(first);
+ const old=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(first);
+ const second=await s.buy('basic');await s.notify(second);
+ const next=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(second);
+ const active=await s.stage.readSubscription(account);
+ assert.equal(next.starts_at_ms,old.expires_at_ms);
+ assert.equal(s.db.raw.prepare('SELECT kind FROM doku_subscription_schedule WHERE target_invoice_id=?').get(second).kind,'renewal');
+ assert.deepEqual([active.sku,active.creditsRemaining,active.scheduledPlan,s.quota()],['basic',1000,'basic',2e9]);
+});
+test('Pro -> Basic downgrade is paid now and scheduled at the Pro period end',async()=>{
+ const s=setup(),pro=await s.buy('pro');s.provider.status='SUCCESS';await s.notify(pro);
+ const current=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(pro);
+ const basic=await s.buy('basic');await s.notify(basic);
+ const next=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(basic);
+ const active=await s.stage.readSubscription(account);
+ assert.equal(next.starts_at_ms,current.expires_at_ms);
+ assert.equal(s.db.raw.prepare('SELECT kind FROM doku_subscription_schedule WHERE target_invoice_id=?').get(basic).kind,'downgrade');
+ assert.deepEqual([active.sku,active.creditsRemaining,active.scheduledPlan,s.quota()],['pro',2500,'basic',5e9]);
+});
+test('cancellation keeps the active term through expiry and can be resumed',async()=>{
+ const s=setup(),pro=await s.buy('pro');s.provider.status='SUCCESS';await s.notify(pro);
+ const term=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(pro);
+ const cancelled=await s.post('/api/billing/doku/subscription',{action:'cancel'});
+ assert.equal(cancelled.status,200);
+ const active=await s.stage.readSubscription(account);
+ assert.deepEqual([active.sku,active.scheduledPlan,active.scheduledKind,active.scheduledAtMs],['pro','free','cancel',term.expires_at_ms]);
+ const resumed=await s.post('/api/billing/doku/subscription',{action:'resume'});
+ assert.equal(resumed.status,200);
+ assert.equal((await s.stage.readSubscription(account)).scheduledPlan,null);
+});
+test('downgrade preserves old files and blocks new uploads after the lower quota takes effect',async()=>{
+ const s=setup(),pro=await s.buy('pro');s.provider.status='SUCCESS';await s.notify(pro);
  const add=(id,size)=>s.db.raw.prepare('INSERT INTO library_object VALUES(?,?,?,?,?,?,?)').run(id,account,'k'+id,'n',size,Date.now(),'reserved');
- add('big',3e8);
- s.provider.status='REFUNDED';await s.notify(pro);
- assert.equal(s.quota(),1e8);assert.equal(s.count('library_object'),1);
+ add('big',3e9);
+ const basic=await s.buy('basic');await s.notify(basic);
+ const next=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(basic);
+ assert.equal((await s.stage.readSubscription(account)).sku,'pro');
+ assert.equal(s.db.raw.prepare('SELECT count(*) n FROM library_object').get().n,1);
+ const futureReader=createCommercialSubscriptionReader({db:s.db,attested:true,clock:()=>next.starts_at_ms});
+ const sync=createLibraryQuotaSync({db:s.db,readSubscription:futureReader,enabled:true,storageAttested:true,clock:()=>next.starts_at_ms});
+ await sync(account);
+ assert.equal(s.quota(),2e9);
+ assert.equal(s.db.raw.prepare('SELECT count(*) n FROM library_object').get().n,1);
  assert.throws(()=>add('more',1),/quota exceeded|entitlement exceeded/);
 });
-
-test('only a refunded Basic can move a scheduled Pro',()=>{
- const s=setup(),now=Date.now(),month=2592000000;
- const add=(id,sku,amount,credits,start)=>{
-  s.db.raw.prepare('INSERT INTO doku_verified_purchase VALUES(?,?,?,?,?,?,?,?)').run(id,account,'sandbox:'+id,'doku-20261225-v1',sku,amount,credits,now);
-  s.db.raw.prepare('INSERT INTO doku_subscription_term VALUES(?,?,?,?)').run(id,account,start,start+month);
- };
- add('firstpro0000000001','pro',220508,2500,now);
- add('secondpro000000001','pro',220508,2500,now+month);
- s.db.raw.prepare("INSERT INTO doku_revocation VALUES(?,?,'refund',?)").run('firstpro0000000001',account,now+1);
- assert.equal(s.db.raw.prepare('SELECT starts_at_ms s FROM doku_subscription_term WHERE invoice_id=?').get('secondpro000000001').s,now+month);
- assert.throws(()=>s.db.raw.prepare('UPDATE doku_subscription_term SET starts_at_ms=?,expires_at_ms=? WHERE invoice_id=?').run(now+1,now+1+month,'secondpro000000001'),/immutable term/);
+test('refunding the superseded Basic term does not revoke the immediate Pro upgrade',async()=>{
+ const s=setup(),basic=await s.buy('basic');s.provider.status='SUCCESS';await s.notify(basic);
+ const pro=await s.buy('pro');await s.notify(pro);
+ s.provider.status='REFUNDED';await s.notify(basic);
+ const active=await s.stage.readSubscription(account);
+ assert.deepEqual([active.sku,active.creditsRemaining,s.quota()],['pro',2500,5e9]);
+});
+test('upgrade transition is immutable and cannot be reused',async()=>{
+ const s=setup(),basic=await s.buy('basic');s.provider.status='SUCCESS';await s.notify(basic);
+ const pro=await s.buy('pro');await s.notify(pro);
+ assert.throws(()=>s.db.raw.prepare('UPDATE doku_subscription_transition SET effective_at_ms=0').run(),/immutable transition/);
+ assert.throws(()=>s.db.raw.prepare('DELETE FROM doku_subscription_transition').run(),/immutable transition/);
 });

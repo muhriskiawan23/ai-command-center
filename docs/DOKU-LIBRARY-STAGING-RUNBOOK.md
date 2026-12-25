@@ -40,10 +40,20 @@ Orders in status 'review' were paid but not activated. Find them with `SELECT in
 
 The staging commercial database is sandbox-only for its whole life. Activation and checkout stop if it holds any purchase whose provider_reference does not start with "sandbox:". Production needs a new database.
 
-## Upgrade policy (first release)
-Pro bought during an active Basic starts when Basic ends. Basic time and credits are untouched, Pro credits and 5 GB apply from the start time, files are kept, no proration. Renewal, downgrade and a second scheduled plan are rejected.
-If Basic is refunded while Pro is scheduled, Pro starts at the moment the refund is verified, for a full 30 days. Refunding a scheduled Pro cancels it and leaves Basic running.
-The disabled production activation candidate does not implement this policy yet.
+## Subscription lifecycle policy (approved 2026-12-26)
+- Free -> Basic: activate immediately after independently verified DOKU sandbox payment; 1,000 package credits and 2 GB Library for 30 days.
+- Free -> Pro: activate immediately after independently verified payment; 2,500 package credits and 5 GB Library for 30 days.
+- Basic -> Pro: charge the full Pro price Rp220.508; activate Pro immediately for a new 30-day term and replace the Basic package balance with 2,500 credits. The unused Basic package balance expires; no proration.
+- Pro -> Basic: charge Basic Rp91.771 now, but start its 30-day term and 1,000 credits at the current Pro expiry.
+- Basic -> Basic and Pro -> Pro: early renewal is charged at the full plan price; the new 30-day term and full package credits start at the current expiry.
+- Basic/Pro -> Free or cancellation: schedule Free at the current expiry. The current paid term remains usable through expiry.
+- Failed or unconfirmed payments do not change plan, term, credits, or quota. Duplicate webhook delivery must not duplicate grants.
+- Package credits reset at each paid term and never accumulate. Purchased top-up credits are not implemented; do not display or grant them.
+- Downgrade reduces the Library quota at the effective time, but existing files are retained. Uploads that exceed the new quota are refused; downloads and deletion remain available.
+- Auto-renewal is not enabled. Renewal is manual until the payment method and provider agreement support recurring charges.
+- A verified refund/reversal revokes the affected paid term and synchronizes quota. Unresolved or mismatched provider status remains in review and grants nothing.
+
+The only implemented checkout in this candidate is DOKU sandbox on an isolated staging Worker. It is not production billing, and the staging activation flag must remain disabled until the recovery, binding, privacy, quota, and provider evidence gates below are satisfied.
 
 ## One-command staging deploy
 Run `bash scripts/deploy-doku-staging.sh` from a machine where wrangler is logged in. It asks for DOKU sandbox secrets through wrangler's hidden prompt.

@@ -40,3 +40,13 @@ test('credit breakdown conserves the paid term allocation',()=>{
  const expired=accountPlanView({accountId:'a',subscription,nowMs:20});
  for(const key of ['creditsTotal','creditsUsed','creditsReserved','creditsRemaining'])assert.equal(expired[key],null);
 });
+
+test('scheduled downgrade and cancellation are visible without changing the current plan',()=>{
+ const base={accountId:'a',sku:'pro',status:'active',startsAtMs:1,expiresAtMs:100,
+  creditsTotal:2500,creditsUsed:100,creditsReserved:50,creditsRemaining:2350};
+ const downgrade=accountPlanView({accountId:'a',subscription:{...base,scheduledPlan:'basic',scheduledAtMs:100,scheduledKind:'downgrade'},nowMs:10});
+ assert.equal(downgrade.plan,'pro');
+ assert.deepEqual([downgrade.scheduledPlan,downgrade.scheduledAtMs,downgrade.scheduledKind],['basic',100,'downgrade']);
+ const cancel=accountPlanView({accountId:'a',subscription:{...base,scheduledPlan:'free',scheduledAtMs:100,scheduledKind:'cancel'},nowMs:10});
+ assert.equal(cancel.plan,'pro');assert.equal(cancel.cancellationScheduled,true);
+});

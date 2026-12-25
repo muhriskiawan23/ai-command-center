@@ -1,164 +1,167 @@
 (() => {
   "use strict";
-
-  const button = document.getElementById("openBillingStatus");
-  const panel = document.getElementById("billingStatusPanel");
-  const summary = document.getElementById("billingStatusSummary");
-  const refresh = document.getElementById("refreshBillingStatus");
-  if (!button || !panel || !summary || !refresh) return;
-
-  const labels = {
-    not_enrolled: "Akun ini belum terdaftar untuk layanan billing.",
-    under_review: "Status akun sedang ditinjau.",
-    blocked: "Layanan billing untuk akun ini belum tersedia."
+  const button=document.getElementById("openBillingStatus");
+  const panel=document.getElementById("billingStatusPanel");
+  const summary=document.getElementById("billingStatusSummary");
+  const refresh=document.getElementById("refreshBillingStatus");
+  if(!button||!panel||!summary||!refresh)return;
+  const labels={
+    not_enrolled:"Akun ini belum terdaftar untuk layanan billing.",
+    under_review:"Status akun sedang ditinjau.",
+    blocked:"Layanan billing untuk akun ini belum tersedia."
   };
-
-  let pending = false;
-  let loaded = false;
-
-  async function loadStatus(force = false) {
-    if (pending) return;
-    pending = true;
-    refresh.disabled = true;
-    summary.textContent = "Memeriksa status akun…";
-
-    try {
-      const response = await fetch("/api/billing/account", {
-        method: "GET",
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-        cache: "no-store"
-      });
-
-      let body = null;
-      try { body = await response.json(); } catch {}
-
-      if (response.status === 401) {
-        summary.textContent = "Sesi Google tidak aktif. Masuk kembali untuk memeriksa status akun.";
-      } else if (response.status === 404) {
-        summary.textContent = "Pemeriksaan status akun belum tersedia di server.";
-      } else if (!response.ok) {
-        summary.textContent = "Status akun belum dapat dimuat. Coba lagi sebentar.";
-      } else if (!body || typeof body.accountStatus !== "string" ||
-                 !Object.hasOwn(labels, body.accountStatus) ||
-                 body.billingReady !== false ||
-                 body.commercialEntitlement !== false ||
-                 body.credits !== null ||
-                 body.productionCheckoutEnabled !== false ||
-                 body.realCreditsGranted !== false ||
-                 body.realSubscriptionEnabled !== false) {
-        summary.textContent = "Respons status akun tidak valid. Data billing tidak ditampilkan.";
-      } else {
-        summary.textContent = labels[body.accountStatus];
-
+  let pending=false;
+  async function appendMyPlan(onRefresh){
+    const section=document.createElement("section"),title=document.createElement("h3"),note=document.createElement("p");
+    title.textContent="Subscription";section.append(title,note);summary.append(section);
+    try{
+      const response=await fetch("/api/account/plan",{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+      if(!response.ok)throw Error("unavailable");
+      const body=await response.json(),p=body.account||body,catalog=body.planCatalog||body.catalog;
+      const quotas={free:100000000,basic:2000000000,pro:5000000000};
+      if(p.authenticated!==true||!Object.hasOwn(quotas,p.plan)||p.quotaBytes!==quotas[p.plan])throw Error("invalid plan");
+      if(catalog?.checkoutEnabled===false&&Array.isArray(catalog.plans)){
+        const list=document.createElement("ul");
+        for(const item of catalog.plans){
+          if(!item||!["free","basic","pro"].includes(item.sku))continue;
+          const li=document.createElement("li");
+          li.textContent=item.sku.toUpperCase()+" · Rp"+Number(item.amountIdr).toLocaleString("id-ID")+
+            (item.credits===null?"":" · "+Number(item.credits).toLocaleString("id-ID")+" kredit / 30 hari")+
+            " · Library "+(item.quotaBytes>=1000000000?item.quotaBytes/1000000000+" GB":item.quotaBytes/1000000+" MB");
+          list.append(li);
+        }
+        section.append(list);
       }
-      if (!document.getElementById('userProfile')?.hidden) { await appendMyPlan(); appendPaymentHistory(); }
-      loaded = response.ok;
-    } catch {
-      summary.textContent = "Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.";
-    } finally {
-      pending = false;
-      refresh.disabled = false;
-    }
-  }
-
-  async function appendMyPlan() {
-    const section = document.createElement("section");
-    const title = document.createElement("h3");
-    title.textContent = "My Plan";
-    section.append(title);
-    const note = document.createElement("p");
-    section.append(note);
-    summary.append(section);
-    try {
-      const response = await fetch("/api/account/plan", {credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
-      if (!response.ok) { note.textContent = "Data paket aktif belum tersedia."; return; }
-      const body = await response.json();
-      const p = body.account || body;
-        const catalog = body.planCatalog || body.catalog;
-        if (catalog?.checkoutEnabled === false && Array.isArray(catalog.plans)) {
-          const plans = catalog.plans;
-          const valid = plans.length === 3 && plans.every((p,i) =>
-            p?.sku === ["free","basic","pro"][i] &&
-            typeof p.priceUsd === "string" && /^\d+(\.\d{2})?$/.test(p.priceUsd) &&
-            Number.isSafeInteger(p.amountIdr) && p.amountIdr >= 0 &&
-            (p.credits === null || (Number.isSafeInteger(p.credits) && p.credits > 0)) &&
-            Number.isSafeInteger(p.quotaBytes) && p.quotaBytes > 0);
-          if (valid) {
-            const list = document.createElement("ul");
-            for (const p of plans) {
-              const item = document.createElement("li");
-              const name = p.sku[0].toUpperCase() + p.sku.slice(1);
-              const storage = p.quotaBytes >= 1000000000 ? p.quotaBytes / 1000000000 + " GB" : p.quotaBytes / 1000000 + " MB";
-              item.textContent = name + " · US$" + p.priceUsd + " · Rp" + p.amountIdr.toLocaleString("id-ID") + (p.credits === null ? "" : " · " + p.credits.toLocaleString("id-ID") + " kredit / 30 hari") + " · Library (rencana): " + storage;
-              list.append(item);
-            }
-            section.append(list);
-            const note = document.createElement("p");
-            note.textContent = "Katalog paket, bukan status langganan aktif. Pembelian belum tersedia.";
-            section.append(note);
+      const storage=p.quotaBytes>=1000000000?p.quotaBytes/1000000000+" GB":p.quotaBytes/1000000+" MB";
+      note.textContent="Paket aktif: "+p.plan.toUpperCase()+" · Kapasitas Library: "+storage;
+      if(p.plan!=="free"){
+        if(!Number.isSafeInteger(p.expiresAtMs))throw Error("invalid expiry");
+        const expiry=document.createElement("p");
+        expiry.textContent="Berakhir: "+new Date(p.expiresAtMs).toLocaleString("id-ID");section.append(expiry);
+        const values=[p.creditsTotal,p.creditsUsed,p.creditsReserved,p.creditsRemaining];
+        const total=p.plan==="basic"?1000:2500;
+        if(!values.every(v=>Number.isSafeInteger(v)&&v>=0)||values[0]!==total||values[0]!==values[1]+values[2]+values[3])throw Error("invalid credits");
+        const balance=document.createElement("p");
+        balance.textContent="Kredit: "+values[3].toLocaleString("id-ID")+" tersedia dari "+total.toLocaleString("id-ID")+
+          " · Terpakai "+values[1].toLocaleString("id-ID")+" · Dicadangkan "+values[2].toLocaleString("id-ID");
+        section.append(balance);
+        const meter=document.createElement("progress");meter.max=total;meter.value=values[1]+values[2];
+        meter.setAttribute("aria-label","Kredit terpakai dan dicadangkan");section.append(meter);
+      }
+      if(p.scheduledPlan){
+        const scheduled=document.createElement("p");
+        scheduled.textContent=p.scheduledKind==="cancel"
+          ?"Pembatalan dijadwalkan pada "+new Date(p.scheduledAtMs).toLocaleString("id-ID")+". Paket tetap aktif sampai tanggal tersebut."
+          :"Paket berikutnya: "+p.scheduledPlan.toUpperCase()+" mulai "+new Date(p.scheduledAtMs).toLocaleString("id-ID")+".";
+        section.append(scheduled);
+      }
+      let capability=null;
+      try{
+        const r=await fetch("/api/billing/doku/checkout",{credentials:"same-origin",cache:"no-store"});
+        if(r.ok){const value=await r.json();if(value.enabled===true&&value.sandbox===true)capability=value;}
+      }catch{}
+      if(capability){
+        const label=document.createElement("p");label.textContent="Mode DOKU Sandbox staging. Pembayaran di sini bukan transaksi production.";section.append(label);
+        if(p.scheduledKind==="cancel"){
+          const resume=document.createElement("button");resume.type="button";resume.textContent="Batalkan pembatalan";
+          resume.addEventListener("click",()=>manageSubscription("resume",resume,onRefresh));section.append(resume);
+        }else if(!p.scheduledPlan){
+          if(p.plan!=="free"){
+            const cancel=document.createElement("button");cancel.type="button";cancel.textContent="Batalkan pada akhir periode";
+            cancel.addEventListener("click",()=>manageSubscription("cancel",cancel,onRefresh));section.append(cancel);
+          }
+          const choices=p.plan==="free"?["basic","pro"]:p.plan==="basic"?["pro","basic"]:["basic","pro"];
+          for(const sku of choices){
+            const buy=document.createElement("button");buy.type="button";
+            const price=sku==="basic"?91771:220508;
+            const action=p.plan==="basic"&&sku==="pro"?"Upgrade ke Pro":p.plan==="pro"&&sku==="basic"?"Jadwalkan downgrade ke Basic":sku===p.plan?"Perpanjang "+sku.toUpperCase():"Pilih "+sku.toUpperCase();
+            buy.textContent=action+" · Rp"+price.toLocaleString("id-ID");
+            buy.addEventListener("click",()=>startCheckout(sku,buy,section,onRefresh));section.append(buy);
           }
         }
-      const quotas = {free:100000000,basic:2000000000,pro:5000000000};
-      if (p.authenticated !== true || !Object.hasOwn(quotas,p.plan) || p.quotaBytes !== quotas[p.plan]) throw Error("invalid plan");
-      const paid = p.plan !== "free";
-      const values = [p.creditsTotal,p.creditsUsed,p.creditsReserved,p.creditsRemaining];
-      const known = paid && values.every(v=>Number.isSafeInteger(v)&&v>=0) && values[0]===(p.plan==="basic"?1000:2500) && values[0]===values[1]+values[2]+values[3];
-      if (paid && !Number.isSafeInteger(p.expiresAtMs)) throw Error("invalid expiry");
-      note.textContent = "Paket: "+p.plan.toUpperCase()+" · Kuota Library: "+(p.quotaBytes>=1000000000?p.quotaBytes/1000000000+" GB":p.quotaBytes/1000000+" MB");
-      if(paid){
-        const expiry=document.createElement("p");
-        expiry.textContent="Berakhir: "+new Date(p.expiresAtMs).toLocaleString("id-ID");
-        section.append(expiry);
-        const balance=document.createElement("p");
-        balance.textContent=known?"Total: "+values[0]+" · Terpakai: "+values[1]+" · Dicadangkan: "+values[2]+" · Tersedia: "+values[3]:"Rincian saldo belum tersedia.";
-        section.append(balance);
-        if(known){const meter=document.createElement("progress");meter.max=values[0];meter.value=values[1]+values[2];meter.setAttribute("aria-label","Kredit terpakai dan dicadangkan");section.append(meter);}
+        const manual=document.createElement("p");manual.textContent="Perpanjangan dilakukan manual. Auto-renewal belum tersedia.";section.append(manual);
+      }else{
+        const unavailable=document.createElement("p");unavailable.textContent="Pengelolaan pembayaran belum tersedia pada environment ini.";section.append(unavailable);
       }
-    } catch { note.textContent = "Data paket aktif belum dapat diverifikasi."; }
+    }catch{note.textContent="Data paket aktif belum dapat diverifikasi.";}
   }
-
-  function appendPaymentHistory() {
-    const section=document.createElement("section");
-    const title=document.createElement("h3"); title.textContent="Payment History";
-    const status=document.createElement("p");
-    const list=document.createElement("ul");
-    const more=document.createElement("button"); more.type="button"; more.textContent="Muat transaksi berikutnya";
-    more.hidden=true;
-    section.append(title,status,list,more); summary.append(section);
-    let cursor=null, busy=false;
+  async function startCheckout(sku,control,section,onRefresh){
+    control.disabled=true;
+    try{
+      const response=await fetch("/api/billing/doku/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({sku})});
+      const data=await response.json();
+      if(!response.ok||data.sandbox!==true||!/^[A-Za-z0-9]{16,30}$/.test(data.invoiceId))throw Error(data.error||"checkout gagal");
+      const url=new URL(data.checkoutUrl);
+      if(url.protocol!=="https:"||url.hostname!=="sandbox.doku.com"||!url.pathname.startsWith("/checkout-link-v2/"))throw Error("tautan pembayaran tidak valid");
+      const link=document.createElement("a");link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";
+      link.textContent="Lanjutkan pembayaran DOKU Sandbox · "+data.invoiceId;section.append(link);
+      const verify=document.createElement("button");verify.type="button";verify.textContent="Periksa status pembayaran";
+      verify.addEventListener("click",async()=>{
+        verify.disabled=true;
+        try{
+          const result=await fetch("/api/billing/doku/reconcile",{method:"POST",credentials:"same-origin",cache:"no-store",
+            headers:{"Content-Type":"application/json"},body:JSON.stringify({invoiceId:data.invoiceId})});
+          const state=await result.json();verify.textContent="Status: "+String(state.status||"tidak diketahui");
+          if(result.ok&&["paid","already_paid"].includes(state.status))await onRefresh();
+        }catch{verify.textContent="Status belum dapat diverifikasi.";}
+        finally{verify.disabled=false;}
+      });
+      section.append(verify);
+    }catch(error){const msg=document.createElement("p");msg.textContent=error.message||"Checkout tidak tersedia.";section.append(msg);}
+    finally{control.disabled=false;}
+  }
+  async function manageSubscription(action,control,onRefresh){
+    control.disabled=true;
+    try{
+      const response=await fetch("/api/billing/doku/subscription",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
+      const data=await response.json();if(!response.ok)throw Error(data.error||"perubahan gagal");
+      await onRefresh();
+    }catch(error){control.textContent=error.message||"Perubahan belum terkonfirmasi.";}
+    finally{control.disabled=false;}
+  }
+  function appendPaymentHistory(){
+    const section=document.createElement("section"),title=document.createElement("h3"),status=document.createElement("p");
+    const list=document.createElement("ul"),more=document.createElement("button");
+    title.textContent="Riwayat pembayaran";more.type="button";more.textContent="Muat transaksi berikutnya";more.hidden=true;
+    section.append(title,status,list,more);summary.append(section);
+    let cursor=null,busy=false;
     async function load(){
-      if(busy)return;
-      busy=true;more.disabled=true;status.textContent="Memuat riwayat pembayaran…";
+      if(busy)return;busy=true;more.disabled=true;status.textContent="Memuat riwayat pembayaran…";
       try{
-        const q=new URLSearchParams({limit:"20"});
-        if(cursor){q.set("beforeMs",String(cursor.beforeMs));q.set("beforeInvoice",cursor.beforeInvoice);}
+        const q=new URLSearchParams({limit:"20"});if(cursor){q.set("beforeMs",String(cursor.beforeMs));q.set("beforeInvoice",cursor.beforeInvoice);}
         const response=await fetch("/api/account/payments?"+q,{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
         if(!response.ok)throw Error("unavailable");
         const body=await response.json();
         if(!Array.isArray(body.items)||body.items.length>20||!body.items.every(p=>p&&/^[A-Za-z0-9]{16,30}$/.test(p.invoiceId)&&["basic","pro"].includes(p.sku)&&Number.isSafeInteger(p.amountIdr)&&p.amountIdr>0&&p.currency==="IDR"&&["payment_verified","refunded"].includes(p.status)&&Number.isSafeInteger(p.verifiedAtMs)&&p.verifiedAtMs>=0&&p.verifiedAtMs<=8640000000000000))throw Error("invalid history");
         if(body.next!==null&&(!body.next||!Number.isSafeInteger(body.next.beforeMs)||body.next.beforeMs<0||!/^[A-Za-z0-9]{16,30}$/.test(body.next.beforeInvoice)||!body.items.length||body.next.beforeMs!==body.items.at(-1).verifiedAtMs||body.next.beforeInvoice!==body.items.at(-1).invoiceId))throw Error("invalid cursor");
-        for(const p of body.items){
-          const li=document.createElement("li");
-          li.textContent=p.invoiceId+" · "+p.sku.toUpperCase()+" · Rp"+p.amountIdr.toLocaleString("id-ID")+" · "+new Date(p.verifiedAtMs).toLocaleString("id-ID")+(p.status==="refunded"?" · Dana dikembalikan":" · Pembayaran terverifikasi");
-          list.append(li);
-        }
-        cursor=body.next;more.hidden=!cursor;
-        status.textContent=list.children.length?"Riwayat pembelian terverifikasi.":"Belum ada pembelian terverifikasi.";
+        for(const p of body.items){const li=document.createElement("li");li.textContent=p.invoiceId+" · "+p.sku.toUpperCase()+" · Rp"+p.amountIdr.toLocaleString("id-ID")+" · "+new Date(p.verifiedAtMs).toLocaleString("id-ID")+(p.status==="refunded"?" · Dana dikembalikan":" · Pembayaran terverifikasi");list.append(li);}
+        cursor=body.next;more.hidden=!cursor;status.textContent=list.children.length?"Riwayat pembelian terverifikasi.":"Belum ada pembelian terverifikasi.";
       }catch{status.textContent="Riwayat pembayaran belum dapat dimuat.";more.hidden=true;}
       finally{busy=false;more.disabled=false;}
     }
     more.addEventListener("click",load);void load();
   }
-
-  function toggle(force) {
-    const open = typeof force === "boolean" ? force : panel.hidden;
-    panel.hidden = !open;
-    button.setAttribute("aria-expanded", String(open));
-    if (open) loadStatus(true);
-    else summary.replaceChildren();
+  async function loadStatus(){
+    if(pending)return;pending=true;refresh.disabled=true;summary.textContent="Memeriksa status akun…";
+    try{
+      const response=await fetch("/api/billing/account",{method:"GET",credentials:"same-origin",headers:{Accept:"application/json"},cache:"no-store"});
+      let body=null;try{body=await response.json();}catch{}
+      if(response.status===401)summary.textContent="Sesi Google tidak aktif. Masuk kembali untuk memeriksa status akun.";
+      else if(response.status===404)summary.textContent="Pemeriksaan status akun belum tersedia di server.";
+      else if(!response.ok)summary.textContent="Status akun belum dapat dimuat. Coba lagi sebentar.";
+      else if(!body||typeof body.accountStatus!=="string"||!Object.hasOwn(labels,body.accountStatus)||body.billingReady!==false||body.commercialEntitlement!==false||body.credits!==null||body.productionCheckoutEnabled!==false||body.realCreditsGranted!==false||body.realSubscriptionEnabled!==false)summary.textContent="Respons status akun tidak valid. Data billing tidak ditampilkan.";
+      else summary.textContent=labels[body.accountStatus];
+      if(!document.getElementById("userProfile")?.hidden){
+        await appendMyPlan(()=>loadStatus());appendPaymentHistory();
+      }
+    }catch{summary.textContent="Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.";}
+    finally{pending=false;refresh.disabled=false;}
   }
-
-  button.addEventListener("click", () => toggle());
-  refresh.addEventListener("click", () => loadStatus(true));
+  function toggle(force){
+    const open=typeof force==="boolean"?force:panel.hidden;panel.hidden=!open;button.setAttribute("aria-expanded",String(open));
+    if(open)loadStatus();else summary.replaceChildren();
+  }
+  button.addEventListener("click",()=>toggle());refresh.addEventListener("click",loadStatus);
 })();

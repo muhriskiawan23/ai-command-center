@@ -22,5 +22,15 @@ export function accountPlanView({accountId,subscription,nowMs}){
  if([total,used,reserved].some(v=>v!=null)){
   if(![total,used,reserved,remaining].every(v=>Number.isSafeInteger(v)&&v>=0)||total!==DOKU_PLAN_CATALOG[e.plan].credits||used+reserved+remaining!==total)throw Error('inconsistent credit breakdown');
  }
- return {authenticated,plan:e.plan,library:e.library,quotaBytes:e.quotaBytes,expiresAtMs:paid?subscription.expiresAtMs:null,creditsRemaining:remaining??null,creditsTotal:total??null,creditsUsed:used??null,creditsReserved:reserved??null,checkoutEnabled:false,catalogVersion:DOKU_CATALOG_VERSION};
+ const scheduledPlan=paid?subscription.scheduledPlan??null:null;
+ const scheduledAtMs=paid?subscription.scheduledAtMs??null:null;
+ const scheduledKind=paid?subscription.scheduledKind??null:null;
+ if(scheduledPlan!==null&&!['free','basic','pro'].includes(scheduledPlan))throw Error('invalid scheduled plan');
+ if(scheduledAtMs!==null&&(!Number.isSafeInteger(scheduledAtMs)||scheduledAtMs<nowMs))throw Error('invalid scheduled date');
+ if(scheduledKind!==null&&!['renewal','downgrade','cancel'].includes(scheduledKind))throw Error('invalid scheduled change');
+ return {authenticated,plan:e.plan,library:e.library,quotaBytes:e.quotaBytes,
+  expiresAtMs:paid?subscription.expiresAtMs:null,
+  creditsRemaining:remaining??null,creditsTotal:total??null,creditsUsed:used??null,creditsReserved:reserved??null,
+  scheduledPlan,scheduledAtMs,scheduledKind,cancellationScheduled:scheduledKind==='cancel',
+  checkoutEnabled:false,catalogVersion:DOKU_CATALOG_VERSION};
 }

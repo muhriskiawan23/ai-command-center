@@ -47,23 +47,60 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
 
  async function grant(row){
   if(activation)await assertSandboxOnly();
-  const now=clock();
-  const reference='sandbox:'+row.invoice_id;
+  const now=clock(),reference='sandbox:'+row.invoice_id;
   const statements=[
-   // Money confirmed after an earlier failed/expired attempt: reopen inside the same transaction.
+   db.prepare("UPDATE doku_subscription_schedule SET status='applied' WHERE account_id=? AND status='scheduled' AND effective_at_ms<=?").bind(row.account_id,now),
    db.prepare("UPDATE doku_sandbox_orders SET status='pending' WHERE invoice_id=? AND status='expired'").bind(row.invoice_id),
    db.prepare('INSERT INTO doku_sandbox_grants(invoice_id,account_id,credits,period_days,verified_at_ms) VALUES(?,?,?,?,?)').bind(row.invoice_id,row.account_id,row.credits,row.period_days,now)
   ];
   if(activation)statements.push(
    db.prepare('INSERT INTO doku_verified_purchase(invoice_id,account_id,provider_reference,catalog_version,sku,amount_idr,credits,verified_at_ms) VALUES(?,?,?,?,?,?,?,?)').bind(row.invoice_id,row.account_id,reference,DOKU_CATALOG_VERSION,row.sku,row.amount_idr,row.credits,now),
-   // A Pro bought during Basic starts when Basic ends; computed inside the same transaction.
-   db.prepare("INSERT INTO doku_subscription_term(invoice_id,account_id,starts_at_ms,expires_at_ms) SELECT ?,?,s,s+? FROM (SELECT COALESCE((SELECT MAX(t.expires_at_ms) FROM doku_subscription_term t JOIN doku_verified_purchase p ON p.invoice_id=t.invoice_id WHERE t.account_id=? AND p.sku='basic' AND ?='pro' AND t.expires_at_ms>? AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id)),?) AS s)").bind(row.invoice_id,row.account_id,TERM_MS,row.account_id,row.sku,now,now)
+   // Basic -> Pro is an immediate full-price upgrade. The old Basic term is
+   // superseded at this verified timestamp; its unused package credits expire.
+   db.prepare(`INSERT INTO doku_subscription_transition(old_invoice_id,new_invoice_id,account_id,effective_at_ms,kind)
+    SELECT t.invoice_id,?,t.account_id,?,'upgrade' FROM doku_subscription_term t
+    JOIN doku_verified_purchase p USING(invoice_id,account_id)
+    WHERE t.account_id=? AND p.sku='basic' AND t.starts_at_ms<=? AND t.expires_at_ms>?
+     AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id)
+     AND NOT EXISTS(SELECT 1 FROM doku_subscription_transition x WHERE x.old_invoice_id=t.invoice_id)
+     AND ?='pro' LIMIT 1`).bind(row.invoice_id,now,row.account_id,now,now,row.sku),
+   // Renewal and Pro -> Basic downgrade start at the current term's expiry.
+   // D1's term-overlap trigger is the final concurrency fence.
+   db.prepare(`INSERT INTO doku_subscription_term(invoice_id,account_id,starts_at_ms,expires_at_ms)
+    SELECT ?,?,s,s+? FROM (
+     SELECT COALESCE((SELECT MAX(t.expires_at_ms) FROM doku_subscription_term t
+      WHERE t.account_id=? AND t.expires_at_ms>?
+       AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id)
+       AND NOT EXISTS(SELECT 1 FROM doku_subscription_transition x WHERE x.old_invoice_id=t.invoice_id AND x.effective_at_ms<=?)
+     ),?) AS s
+    )`).bind(row.invoice_id,row.account_id,TERM_MS,row.account_id,now,now,now),
+   db.prepare(`INSERT INTO doku_subscription_schedule(schedule_id,account_id,source_invoice_id,target_invoice_id,target_sku,effective_at_ms,kind,status,created_at_ms)
+    SELECT 'schedule:'||target.invoice_id,target.account_id,source.invoice_id,target.invoice_id,tp.sku,target.starts_at_ms,
+     CASE WHEN sp.sku=tp.sku THEN 'renewal' ELSE 'downgrade' END,'scheduled',?
+    FROM doku_subscription_term target
+    JOIN doku_verified_purchase tp ON tp.invoice_id=target.invoice_id AND tp.account_id=target.account_id
+    JOIN doku_subscription_term source ON source.account_id=target.account_id AND source.expires_at_ms=target.starts_at_ms
+    JOIN doku_verified_purchase sp ON sp.invoice_id=source.invoice_id AND sp.account_id=source.account_id
+    WHERE target.invoice_id=? AND target.starts_at_ms>?
+     AND NOT EXISTS(SELECT 1 FROM doku_subscription_transition x WHERE x.new_invoice_id=target.invoice_id)
+    ORDER BY source.starts_at_ms DESC LIMIT 1`).bind(now,row.invoice_id,now)
   );
-  await db.batch(statements);
+  const results=await db.batch(statements);
+  if(!Array.isArray(results)||results.some(r=>r?.success!==true))throw Error('atomic grant not confirmed');
  }
-
  // Unrevoked terms that are running or scheduled, oldest first.
- const openTerms=async accountId=>(await db.prepare('SELECT t.invoice_id,t.starts_at_ms,p.sku FROM doku_subscription_term t JOIN doku_verified_purchase p ON p.invoice_id=t.invoice_id WHERE t.account_id=? AND t.expires_at_ms>? AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id) ORDER BY t.starts_at_ms').bind(accountId,clock()).all()).results;
+ const openTerms=async accountId=>{
+  const now=clock();
+  await db.prepare("UPDATE doku_subscription_schedule SET status='applied' WHERE account_id=? AND status='scheduled' AND effective_at_ms<=?").bind(accountId,now).run();
+  const result=await db.prepare(`SELECT t.invoice_id,t.starts_at_ms,t.expires_at_ms,p.sku FROM doku_subscription_term t
+   JOIN doku_verified_purchase p ON p.invoice_id=t.invoice_id AND p.account_id=t.account_id
+   WHERE t.account_id=? AND t.expires_at_ms>?
+    AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id)
+    AND NOT EXISTS(SELECT 1 FROM doku_subscription_transition x WHERE x.old_invoice_id=t.invoice_id AND x.effective_at_ms<=?)
+   ORDER BY t.starts_at_ms`).bind(accountId,now,now).all();
+  if(result.success!==true||!Array.isArray(result.results))throw Error('subscription state unavailable');
+  return result.results;
+ };
 
  // The only settlement path. Evidence is always DOKU's status API, never the caller's body.
  async function settle(invoiceId){
@@ -95,9 +132,10 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    catch(error){
     row=await order(invoiceId);
     if(row.status!=='paid'){
-     if(!/overlapping term/.test(String(error?.message)))throw error;
+     const message=String(error?.message);
+     if(!/overlapping term|UNIQUE constraint failed: doku_subscription_schedule\.account_id/.test(message))throw error;
      await db.prepare("UPDATE doku_sandbox_orders SET status='review' WHERE invoice_id=?").bind(invoiceId).run();
-     log('doku_review',{invoiceId,reason:'overlapping_term'});
+     log('doku_review',{invoiceId,reason:'subscription_conflict'});
      return 'review';
     }
    }
@@ -146,16 +184,20 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
 
  async function checkout(request){
   if(env.BOR_DOKU_CHECKOUT!=='true'||typeof getSession!=='function')return reply(404,{error:'not_found'});
-  if(request.method==='GET')return reply(200,{enabled:true,sandbox:true});
+  if(request.method==='GET')return reply(200,{enabled:activation,sandbox:true});
   try{
    const {error,accountId,input}=await ownerPost(request);
    if(error)return error;
    const sku=input?.sku;
    if(!Object.hasOwn(DOKU_PLAN_CATALOG,sku??''))return reply(400,{error:'unknown_plan'});
    if(activation)await assertSandboxOnly();
-   // Never take money that could not be activated. The one allowed stack is Pro after a running Basic.
-   const terms=await openTerms(accountId);
-   if(terms.length&&!(sku==='pro'&&terms.length===1&&terms[0].sku==='basic'))return reply(409,{error:terms.length>1?'upgrade_scheduled':'subscription_active'});
+   // All paid changes use full catalog price. Basic -> Pro starts now; same-plan
+   // renewal and Pro -> Basic are recorded for the current term's end.
+   const terms=await openTerms(accountId),now=clock();
+   const current=terms.filter(t=>t.starts_at_ms<=now),future=terms.filter(t=>t.starts_at_ms>now);
+   if(current.length>1||future.length)return reply(409,{error:'plan_change_pending'});
+   const cancellation=await db.prepare("SELECT schedule_id FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).first();
+   if(cancellation)return reply(409,{error:'cancellation_scheduled',action:'resume'});
    const open=await db.prepare("SELECT invoice_id FROM doku_sandbox_orders WHERE account_id=? AND status='pending' AND created_at_ms>?").bind(accountId,clock()-3600000).first();
    if(open)return reply(409,{error:'payment_pending',invoiceId:open.invoice_id});
    return reply(201,await createSandboxCheckout({db,client,enabled:true,clock})(accountId,sku));
@@ -179,6 +221,34 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
   }catch{return reply(503,{error:'reconciliation_unavailable'});}
  }
 
+ async function manageSubscription(request){
+  if(activation!==true||typeof getSession!=='function')return reply(404,{error:'not_found'});
+  try{
+   await assertSandboxOnly();
+   const {error,accountId,input}=await ownerPost(request);
+   if(error)return error;
+   const action=input?.action,now=clock();
+   if(action==='cancel'){
+    const terms=await openTerms(accountId),current=terms.find(t=>t.starts_at_ms<=now),future=terms.some(t=>t.starts_at_ms>now);
+    if(!current)return reply(409,{error:'no_active_subscription'});
+    if(future)return reply(409,{error:'paid_plan_already_scheduled'});
+    const prior=await db.prepare("SELECT effective_at_ms FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).first();
+    if(prior)return reply(200,{status:'cancellation_scheduled',effectiveAtMs:prior.effective_at_ms});
+    const scheduleId='cancel:'+crypto.randomUUID().replaceAll('-','');
+    const result=await db.prepare(`INSERT INTO doku_subscription_schedule(schedule_id,account_id,source_invoice_id,target_invoice_id,target_sku,effective_at_ms,kind,status,created_at_ms)
+     VALUES(?,?,?,NULL,'free',?,'cancel','scheduled',?)`).bind(scheduleId,accountId,current.invoice_id,current.expires_at_ms,now).run();
+    if(result.success!==true||result.meta?.changes!==1)throw Error('cancellation not recorded');
+    return reply(200,{status:'cancellation_scheduled',effectiveAtMs:current.expires_at_ms});
+   }
+   if(action==='resume'){
+    const result=await db.prepare("UPDATE doku_subscription_schedule SET status='cancelled' WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).run();
+    if(result.success!==true)throw Error('cancellation update unavailable');
+    return reply(200,{status:result.meta?.changes===1?'cancellation_removed':'no_cancellation'});
+   }
+   return reply(400,{error:'unknown_subscription_action'});
+  }catch{return reply(503,{error:'subscription_change_unavailable'});}
+ }
+
  async function reconcilePending(limit=20){
   const now=clock();
   const {results}=await db.prepare("SELECT invoice_id FROM doku_sandbox_orders WHERE status IN ('pending','review') OR (status='expired' AND created_at_ms>?) OR (status='paid' AND created_at_ms>?) ORDER BY random() LIMIT ?").bind(now-86400000,now-2*TERM_MS,limit).all();
@@ -199,6 +269,7 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    if(pathname===DOKU_WEBHOOK_PATH)return webhook(request);
    if(pathname===DOKU_CHECKOUT_PATH)return checkout(request);
    if(pathname===DOKU_RECONCILE_PATH)return ownerReconcile(request);
+   if(pathname==='/api/billing/doku/subscription')return manageSubscription(request);
    return null;
   }
  });
