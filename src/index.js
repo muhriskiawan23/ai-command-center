@@ -1992,7 +1992,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       return handleCreativeVoice(request, env, { getSession, sameOrigin, readJsonRequest, readRequestBytesWithinLimit });
     }
     if (url.pathname === "/api/account/library/files" || /^\/api\/account\/library\/files\/[a-f0-9]{32}$/.test(url.pathname)) {
-      return createLibraryFileRoute({getSession,enabled:false})(request,env);
+      const stage=createDokuStagingRuntime(env);
+      // Read-only file access first; mutations remain gated pending admission controls.
+      const enabled=!!stage && request.method==='GET';
+      return createLibraryFileRoute({getSession,service:stage?.library.service,storageAttested:!!stage,enabled})(request,env);
     }
     if (url.pathname === "/api/account/library") {
       const stage=createDokuStagingRuntime(env);
