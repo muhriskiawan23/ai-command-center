@@ -1,3 +1,4 @@
+import {createPaymentHistoryRoute} from './doku-payment-history-route.js';
 import {createDokuAccountRoute} from './doku-account-route.js';
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
 import {handleWorkspaceModules} from './core/workspace-modules.js';
@@ -1986,6 +1987,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname.startsWith('/api/voice/creative/')) {
       return handleCreativeVoice(request, env, { getSession, sameOrigin, readJsonRequest, readRequestBytesWithinLimit });
+    }
+    if (url.pathname === "/api/account/payments") {
+      // No commercial database binding or release authorization yet.
+      return createPaymentHistoryRoute({getSession,enabled:false})(request,env);
     }
     if (url.pathname === "/api/account/plan") {
       // Registered but deliberately disabled until isolated storage attestation,
