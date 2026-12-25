@@ -14,7 +14,26 @@ const models = { speech: SPEECH_MODEL, transcribe: TRANSCRIBE_MODEL };
 // Preserve one legacy reservation within the original account-wide pilot budget.
 const legacyReserve = VOICE_POLICY.reserveMicrousd;
 
+// Daily-budget mode: signed-in users share the UTC-day USD cap with images and
+// each has a small per-kind request limit. Reservations are never released.
+export const DAILY_VOICE_RESERVE_MICRO_USD = Object.freeze({ speech: 50000, transcribe: 10000 });
+const DAILY_SUBJECT = 'paid:openai:global';
+const DAILY_USER_LIMIT = 10;
+function dailyVoice(env) {
+  const usd = Number(env.BOR_PAID_DAILY_USD_LIMIT);
+  if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' || !(usd > 0 && usd <= 100)) return 0;
+  return Math.floor(usd * 1e6);
+}
+
 export function voiceFeatures(env) {
+  if (dailyVoice(env)) {
+    const ready = env.BOR_CREATIVE_VOICE_ENABLED === 'true' && Boolean(env.DB &&
+      typeof env.BOR_VOICE_OPENAI_API_KEY === 'string' && env.BOR_VOICE_OPENAI_API_KEY.trim());
+    return {
+      speech: ready && env.BOR_OPENAI_SPEECH_ENABLED === 'true',
+      transcribe: ready && env.BOR_OPENAI_TRANSCRIBE_ENABLED === 'true',
+    };
+  }
   const enabled = env.BOR_CREATIVE_VOICE_ENABLED === 'true' &&
     env.BOR_VOICE_LEGACY_RECONCILED === 'true' &&
     env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' &&
@@ -30,6 +49,7 @@ export { measuredVoiceCost } from './creative-usage-cost.js';
 export async function createVoiceMeter(env, ownerId, kind, requestId, clock = Date.now) {
   if (!Object.hasOwn(models,kind) || !voiceFeatures(env)[kind] || typeof ownerId !== 'string' || !ownerIdPattern.test(ownerId) ||
       !requestPattern.test(requestId)) return null;
+  if (dailyVoice(env)) return createDailyVoiceMeter(env, ownerId, kind, requestId, clock);
   const { db } = await getDanaCommercialAccountContext(env);
   const operationId = await sha256Hex(JSON.stringify(['bor-creative-voice', ownerId, kind, requestId.toLowerCase()]));
   const model = models[kind];
@@ -80,5 +100,32 @@ export async function createVoiceMeter(env, ownerId, kind, requestId, clock = Da
       // The existing SQL trigger commits the debit in the same write.
       return write?.success === true && write.meta?.changes >= 1;
     },
+  };
+}
+
+async function createDailyVoiceMeter(env, ownerId, kind, requestId, clock) {
+  const operationId = await sha256Hex(JSON.stringify(['bor-creative-voice', ownerId, kind, requestId.toLowerCase()]));
+  const subject = `paid:voice:${kind}:` + await sha256Hex(ownerId);
+  const reserve = DAILY_VOICE_RESERVE_MICRO_USD[kind];
+  return {
+    operationId,
+    async claim({operationId: candidate, model}) {
+      if (candidate !== operationId || model !== models[kind]) return false;
+      const now = clock(), day = new Date(now).toISOString().slice(0,10), at = Math.floor(now / 1000);
+      // One D1 transaction: the shared budget moves only if the user slot was taken.
+      const results = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO daily_usage(day,subject,units,updated_at) SELECT ?1,?2,1,?3
+          WHERE COALESCE((SELECT units FROM daily_usage WHERE day=?1 AND subject=?4),0)+?5<=?6
+          ON CONFLICT(day,subject) DO UPDATE SET units=daily_usage.units+1, updated_at=excluded.updated_at
+          WHERE daily_usage.units<?7`)
+          .bind(day,subject,at,DAILY_SUBJECT,reserve,dailyVoice(env),DAILY_USER_LIMIT),
+        env.DB.prepare(`INSERT INTO daily_usage(day,subject,units,updated_at) SELECT ?,?,?,? WHERE changes()=1
+          ON CONFLICT(day,subject) DO UPDATE SET units=daily_usage.units+excluded.units, updated_at=excluded.updated_at`)
+          .bind(day,DAILY_SUBJECT,reserve,at),
+      ]);
+      return results[1]?.meta?.changes === 1;
+    },
+    // The hold is the charge, so there is nothing to release or re-price.
+    async settle() { return true; },
   };
 }
