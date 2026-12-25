@@ -1,5 +1,6 @@
 name: DOKU candidate tests
 on:
+  workflow_dispatch:
   push:
     branches: [feat/doku-pricing-849]
   pull_request:
