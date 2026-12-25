@@ -2917,6 +2917,29 @@ function imageResultCard(job){
     const img=document.createElement('img');img.src='/api/files/'+job.id+'/preview';img.alt=job.prompt.slice(0,180);img.loading='lazy';card.append(img);
     const info=document.createElement('p');info.textContent=file.mimeType+' · '+Math.ceil(file.size/1024)+' KB · '+formatImageCredits(job.billedCredits??job.credits,job.creditSource)+' · tersedia sampai '+new Date(job.expiresAt*1000).toLocaleDateString();card.append(info);
     const download=document.createElement('a');download.href='/api/files/'+job.id+'/download';download.textContent='Download';download.className='message-action';download.download=file.name;card.append(download);
+    if(job.status==='completed'&&$("sidebarLibrary")?.hidden===false&&state===AppState.AUTH&&currentUser?.id&&/^[A-Za-z0-9_-]{1,128}$/.test(job.id)){
+      const owner=currentUser.id,save=document.createElement('button');
+      save.type='button';save.className='message-action';save.textContent='Simpan ke Library';
+      save.addEventListener('click',async()=>{
+        if(state!==AppState.AUTH||currentUser?.id!==owner||$("sidebarLibrary")?.hidden!==false)return;
+        save.disabled=true;
+        try{
+          if(!Number.isSafeInteger(file.size)||file.size<1||file.size>20000000)throw Error('Ukuran gambar tidak didukung.');
+          const response=await fetch('/api/files/'+job.id+'/download',{credentials:'same-origin',cache:'no-store'});
+          if(!response.ok)throw Error('Gambar tidak tersedia.');
+          const blob=await response.blob();
+          if(blob.size!==file.size||state!==AppState.AUTH||currentUser?.id!==owner)throw Error('Gambar atau sesi berubah.');
+          const ext=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'})[file.mimeType];
+          if(!ext)throw Error('Format gambar tidak didukung.');
+          const saved=await fetch('/api/account/library/files',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Library-Filename':'BOR-'+job.id+'.'+ext,'Content-Type':'application/octet-stream'},body:blob});
+          if(!saved.ok)throw Error('Penyimpanan belum terkonfirmasi.');
+          const data=await saved.json();
+          if(!/^[a-f0-9]{32}$/.test(data.fileId)||data.sizeBytes!==blob.size)throw Error('Penyimpanan belum terkonfirmasi.');
+          save.textContent='Tersimpan di Library';
+        }catch(error){toast(error.message+' Periksa Library sebelum mencoba lagi.');save.textContent='Periksa Library';}
+      });
+      card.append(save);
+    }
     for(const [label,mode,prompt] of [['Edit lagi','edit',''],['Buat variasi','edit','Buat variasi dari gambar ini. '+job.prompt],['Buat ulang','generate',job.prompt]]){
       const button=document.createElement('button');button.type='button';button.className='message-action';button.textContent=label;
       button.addEventListener('click',()=>{$('imageDialog').close();imageFollowupSource=mode==='edit'?job.id:null;imageFollowupChatId=activeId;setComposerImageMode(mode);promptEl.value=prompt;resizePrompt();promptEl.focus();toast('Tulis instruksi, lalu kirim untuk melihat biaya.');});card.append(button);
