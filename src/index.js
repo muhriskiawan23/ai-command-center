@@ -1995,7 +1995,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       return createLibraryFileRoute({getSession,enabled:false})(request,env);
     }
     if (url.pathname === "/api/account/library") {
-      return createLibraryRoute({getSession,enabled:false})(request,env);
+      const stage=createDokuStagingRuntime(env);
+      return createLibraryRoute({getSession,db:stage?.db,syncQuota:stage?.syncQuota,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname === "/api/account/payments") {
       // No commercial database binding or release authorization yet.
