@@ -1,3 +1,4 @@
+import {createLibraryFileRoute} from './doku-library-file-route.js';
 import {createLibraryRoute} from './doku-library-route.js';
 import {createPaymentHistoryRoute} from './doku-payment-history-route.js';
 import {createDokuAccountRoute} from './doku-account-route.js';
@@ -1988,6 +1989,9 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname.startsWith('/api/voice/creative/')) {
       return handleCreativeVoice(request, env, { getSession, sameOrigin, readJsonRequest, readRequestBytesWithinLimit });
+    }
+    if (url.pathname === "/api/account/library/files" || /^\/api\/account\/library\/files\/[a-f0-9]{32}$/.test(url.pathname)) {
+      return createLibraryFileRoute({getSession,enabled:false})(request,env);
     }
     if (url.pathname === "/api/account/library") {
       return createLibraryRoute({getSession,enabled:false})(request,env);
