@@ -1,9 +1,12 @@
-import {dokuPlan,DOKU_PLAN_CATALOG,DOKU_CATALOG_VERSION} from './doku-plan-catalog.js';
+import {DOKU_CATALOG_VERSION,DOKU_PLAN_CATALOG,dokuPlan} from './doku-plan-catalog.js';
 // Pure, OFFLINE BOR AI billing quote preview. Never accepts payments or grants real credits.
 import { parseUsdMicro } from './credit-metering.js';
 import {BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_PLAN_PRICES,BOR_TOPUP_PRICE_CANDIDATE,officialPlan} from './official-plan-catalog.js';
 export const BOR_BILLING_STATUS = 'proposal_only_no_live_checkout_or_grants';
-export const BOR_PLAN_PRICES = DOKU_PLAN_CATALOG;
+export const BOR_PLAN_PRICES = Object.freeze({
+  basic: Object.freeze({priceUsd:'1.99',period:'monthly'}),
+  pro: Object.freeze({priceUsd:'6.99',period:'monthly'})
+});
 const MILLION = 1_000_000n, FX_DIVISOR = MILLION*MILLION;
 const ceilDiv=(a,b)=>(a+b-1n)/b;
 function whole(v,name) {
@@ -16,14 +19,33 @@ function named(v,name) {
 }
 function idrForUsd(microUsd,rateMicroIdrPerUsd){return ceilDiv(microUsd*rateMicroIdrPerUsd,FX_DIVISOR)}
 // Server-provided assumptions, NEVER customer-controlled and never a live or persisted FX lock.
-export function previewBillingQuote(inputs){return inputs?.sku==='topup'?previewWithCatalog(inputs,BOR_PLAN_PRICES):previewDokuSubscriptionQuote(inputs);}
+export function previewBillingQuote(inputs){return previewWithCatalog(inputs,BOR_PLAN_PRICES);}
 
 // Candidate only. Keep the legacy quote contract unchanged until explicit release.
-export const BOR_CANDIDATE_PLAN_PRICES=DOKU_PLAN_CATALOG;
-export function previewCandidateSubscriptionQuote(inputs){return previewDokuSubscriptionQuote(inputs);}
+export const BOR_CANDIDATE_PLAN_PRICES=Object.freeze({
+  basic:Object.freeze({priceUsd:'3.99',period:'30_days',credits:500,providerBudgetUsd:'0.50'}),
+  pro:Object.freeze({priceUsd:'9.99',period:'30_days',credits:2000,providerBudgetUsd:'2.00'})
+});
+export function previewCandidateSubscriptionQuote(inputs){
+  const plan=Object.hasOwn(BOR_CANDIDATE_PLAN_PRICES,inputs?.sku)?BOR_CANDIDATE_PLAN_PRICES[inputs.sku]:null;
+  if(!plan)throw new TypeError('unknown candidate subscription');
+  if(inputs.topupPriceUsd!==undefined)throw new TypeError('candidate price cannot be overridden');
+  // Full-redemption stress: two times the draft provider allowance.
+  const stressBudget=(parseUsdMicro(plan.providerBudgetUsd)*2n);
+  const budget=String(stressBudget/1000000n)+'.'+String(stressBudget%1000000n).padStart(6,'0');
+  const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:'candidate-20261209-v1',providerBudgetUsd:budget},BOR_CANDIDATE_PLAN_PRICES);
+  return Object.freeze({...q,periodDays:30,candidateOnly:true,baseProviderBudgetUsd:plan.providerBudgetUsd,creditPolicy:'flexible_term_pool'});
+}
 // New-order offline preview uses approved fixed IDR list revenue, not fluctuating FX revenue.
 // Cost FX remains a separately supplied server assumption; legacy synthetic fixtures stay historical.
-export function previewOfficialSubscriptionQuote(inputs){return previewDokuSubscriptionQuote(inputs);}
+export function previewOfficialSubscriptionQuote(inputs){
+  const plan=officialPlan(inputs?.sku);
+  if(inputs.topupPriceUsd!==undefined)throw new TypeError('official subscription price cannot be overridden');
+  const stress=parseUsdMicro(plan.providerBudgetUsd)*2n;
+  const budget=String(stress/1000000n)+'.'+String(stress%1000000n).padStart(6,'0');
+  const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:BOR_OFFICIAL_CATALOG_VERSION,providerBudgetUsd:budget},BOR_OFFICIAL_PLAN_PRICES,BigInt(plan.priceIdr));
+  return Object.freeze({...q,catalogVersion:BOR_OFFICIAL_CATALOG_VERSION,listPriceIdr:plan.priceIdr,periodDays:30,creditPolicy:'flexible_term_pool',baseProviderBudgetUsd:plan.providerBudgetUsd,priceApproved:true,commercialActivation:false});
+}
 export function previewCommercialTopupQuote(inputs){
  const pack=BOR_TOPUP_PRICE_CANDIDATE;
  return previewWithCatalog({...inputs,sku:'topup',topupPriceUsd:pack.priceUsd,proposedCredits:pack.credits,
@@ -87,7 +109,7 @@ function previewWithCatalog({
   });
 }
 
-// Owner-approved DOKU new-order preview; legacy invoice and quote contracts remain unchanged.
+// New offers use this explicit DOKU quote; historical ledger contracts remain unchanged.
 export function previewDokuSubscriptionQuote(inputs){
  const plan=dokuPlan(inputs?.sku);
  if(inputs.topupPriceUsd!==undefined)throw new TypeError('DOKU price cannot be overridden');
