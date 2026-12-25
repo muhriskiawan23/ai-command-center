@@ -14,3 +14,6 @@ Candidate CI run 51793603078 passed, including the representative legacy migrati
 7. Keep all public routes and commercial activation disabled until end-to-end tests pass.
 ## Outstanding
 No backup, remote migration or staging deployment has been performed. Staging bucket creation was accepted in successful run 51795788966 using BOR_LIBRARY_R2_PROVISION_TOKEN after PR #852. Independent privacy, inventory and storage attestation remain required. R2 audit run 51793433334 verified read access only. Existing environment protection must not be bypassed.
+
+## Privacy verification
+PR #853 added the protected read-only privacy audit. Run 51796872662 succeeded: bor-ai-library-staging exists, managed public URL disabled, no custom domains. Worker-mediated access, cross-account authorization and object operations remain untested. No remote D1 migration or application deployment performed.
