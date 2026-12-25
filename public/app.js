@@ -2613,6 +2613,47 @@ $("attachPdf").addEventListener("keydown",event=>{
   event.preventDefault();
   if(!busy&&!loadingChat&&!attachmentPending)$("pdfFile").click();
 });
+// Library picker reuses the existing validated attachment pipeline.
+async function openLibraryAttachmentPicker(){
+ if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
+ const dialog=document.createElement("dialog"),title=document.createElement("h2"),status=document.createElement("p"),list=document.createElement("ul"),close=document.createElement("button");
+ title.textContent="Ambil dari Library";status.textContent="Memuat file…";close.type="button";close.textContent="Tutup";
+ dialog.append(title,status,list,close);document.body.append(dialog);
+ const controller=new AbortController();
+ close.addEventListener("click",()=>dialog.close());
+ dialog.addEventListener("close",()=>{controller.abort();dialog.remove()},{once:true});
+ dialog.showModal();
+ try{
+  const response=await fetch("/api/account/library?limit=100",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+  if(!response.ok)throw Error("Library belum tersedia.");
+  const data=await response.json();
+  if(!Array.isArray(data.files)||data.files.length>100)throw Error("Respons Library tidak valid.");
+  for(const f of data.files){
+   if(!f||!/^[a-f0-9]{32}$/.test(f.fileId)||typeof f.displayName!=="string"||!Number.isSafeInteger(f.sizeBytes)||f.sizeBytes<1||! /\.(pdf|jpe?g|png|webp|csv|xlsx|pptx|docx)$/i.test(f.displayName)||f.sizeBytes>(/\.pdf$/i.test(f.displayName)?8:5)*1024*1024)continue;
+   const li=document.createElement("li"),button=document.createElement("button");button.type="button";button.textContent=f.displayName;
+   button.addEventListener("click",async()=>{
+    if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
+    for(const b of list.querySelectorAll("button"))b.disabled=true;
+    try{
+     const res=await fetch("/api/account/library/files/"+f.fileId,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+     if(!res.ok)throw Error("File tidak tersedia.");
+     const blob=await res.blob();
+     if(blob.size!==f.sizeBytes||controller.signal.aborted||$("userProfile").hidden)throw Error("File atau sesi berubah.");
+     dialog.close();await uploadAnyFile([new File([blob],f.displayName)]);
+    }catch(error){status.textContent=error.message;for(const b of list.querySelectorAll("button"))b.disabled=false;}
+   });li.append(button);list.append(li);
+  }
+  status.textContent=list.children.length?"Pilih file yang akan dilampirkan.":"Tidak ada file yang kompatibel.";
+ }catch(error){status.textContent=error.message;}
+}
+const libraryPickerButton=document.createElement("button");
+libraryPickerButton.type="button";libraryPickerButton.textContent="Ambil dari Library";libraryPickerButton.hidden=true;
+$("attachmentMenu").append(libraryPickerButton);
+libraryPickerButton.addEventListener("click",openLibraryAttachmentPicker);
+const syncLibraryPicker=()=>{libraryPickerButton.hidden=$("sidebarLibrary")?.hidden!==false||$("userProfile").hidden;};
+if($("sidebarLibrary"))new MutationObserver(syncLibraryPicker).observe($("sidebarLibrary"),{attributes:true,attributeFilter:["hidden"]});
+new MutationObserver(syncLibraryPicker).observe($("userProfile"),{attributes:true,attributeFilter:["hidden"]});
+syncLibraryPicker();
 $("pdfFile").addEventListener("change",event=>{const files=Array.from(event.target.files||[]);event.target.value="";uploadAnyFile(files)});
 $("attachmentChips").addEventListener("click",event=>{const button=event.target.closest("[data-remove-attachment]");if(!button)return;const index=Number(button.dataset.removeAttachment),file=activeAttachments[index];if(!file)return;if(file.previewUrl){URL.revokeObjectURL(file.previewUrl);sentImageUrls=sentImageUrls.filter(url=>url!==file.previewUrl);}activeAttachments.splice(index,1);activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;attachmentThumbnailUrl=activeAttachments.find(item=>item.previewUrl)?.previewUrl||null;renderAttachmentPreview();lockComposer();});
 $("stopGeneration").addEventListener("click",()=>{if(busy)activeChatController?.abort()});
