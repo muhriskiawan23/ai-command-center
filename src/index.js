@@ -1,3 +1,4 @@
+import {createDokuStagingRuntime} from './doku-staging-runtime.js';
 import {createLibraryFileRoute} from './doku-library-file-route.js';
 import {createLibraryRoute} from './doku-library-route.js';
 import {createPaymentHistoryRoute} from './doku-payment-history-route.js';
@@ -1998,12 +1999,14 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname === "/api/account/payments") {
       // No commercial database binding or release authorization yet.
-      return createPaymentHistoryRoute({getSession,enabled:false})(request,env);
+      const stage=createDokuStagingRuntime(env);
+      return createPaymentHistoryRoute({getSession,db:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname === "/api/account/plan") {
       // Registered but deliberately disabled until isolated storage attestation,
       // rate limiting and commercial release gates are independently verified.
-      return createDokuAccountRoute({getSession,enabled:false})(request,env);
+      const stage=createDokuStagingRuntime(env);
+      return createDokuAccountRoute({getSession,commercialDb:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname === "/api/billing/account") {
       // Read-only readiness shadow. OFF unless separately enabled and a
