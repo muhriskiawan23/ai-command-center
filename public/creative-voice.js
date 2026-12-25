@@ -9,6 +9,14 @@
   const player = byId('Player');
   const download = byId('Download');
   const status = message => { byId('Status').textContent = message; };
+  let activeRead, readAudio, readUrl, readVersion = 0;
+  function stopRead() {
+    readVersion++;
+    if (readAudio) { readAudio.pause(); readAudio.removeAttribute("src"); }
+    if (readUrl) URL.revokeObjectURL(readUrl);
+    if (activeRead) { activeRead.removeAttribute("aria-pressed"); activeRead.title = "Bacakan"; activeRead.setAttribute("aria-label","Bacakan"); }
+    activeRead = readAudio = readUrl = null;
+  }
   let user, authVersion = 0, view = 0, availability, audioUrl, recorder, stream, recording, timer, busy = false;
 
   function stopRecording() {
@@ -51,8 +59,8 @@
     byId('Speech').hidden = !speech;
     byId('Record').hidden = speech;
     byId('Disclosure').textContent = speech
-      ? 'Teks ini dikirim ke OpenAI untuk dibuat menjadi suara AI. Reservasi maksimum setara US$0,10.'
-      : 'Rekam hingga 59 detik. Audio dikirim ke OpenAI saat kamu memilih Transkripsikan. Reservasi maksimum setara US$0,10.';
+      ? 'Teks ini dikirim ke OpenAI untuk dibuat menjadi suara AI. '
+      : 'Rekam hingga 59 detik. Audio dikirim ke OpenAI saat kamu memilih Transkripsikan. ';
     byId('Text').value = text.slice(0,800);
     dialog.showModal();
     if (speech && text.length > 800) status('800 karakter pertama dipilih. Kamu bisa mengedit teks sebelum membuat audio.');
@@ -62,6 +70,7 @@
     if ((next ?? null) === user) return;
     user = next ?? null;
     const auth = ++authVersion;
+    stopRead();
     if (dialog.open) dialog.close();
     reset();
     availability = null;
@@ -96,6 +105,7 @@
   byId('Dictate').addEventListener('click', () => {
     document.getElementById('attachmentMenu').open = false;
     open('transcribe');
+    if (dialog.open) byId('Start').click();
   });
   byId('Make').addEventListener('click', async () => {
     const text = byId('Text').value.trim();
@@ -222,5 +232,30 @@
     }
   });
 
-  window.BORCreativeVoice = {setUser, read: text => open('speech',text)};
+  async function read(text, button) {
+    if (!availability?.speech || !button || !text.trim()) return;
+    if (activeRead === button) { stopRead(); return; }
+    stopRead();
+    if (text.length > 800) { open('speech', text); return; }
+    const current = readVersion;
+    activeRead = button;
+    button.setAttribute('aria-pressed','true');
+    button.title = 'Hentikan bacaan';
+    button.setAttribute('aria-label','Hentikan bacaan');
+    try {
+      const response = await post('speech',JSON.stringify({text,voice:byId('Style').value}),'application/json');
+      const blob = await response.blob();
+      if (current !== readVersion) return;
+      readUrl = URL.createObjectURL(blob);
+      readAudio = new Audio(readUrl);
+      readAudio.addEventListener('ended', () => { if (current === readVersion) stopRead(); }, {once:true});
+      await readAudio.play();
+    } catch (error) {
+      if (current !== readVersion) return;
+      stopRead();
+      open('speech',text);
+      if (dialog.open) status(error.message);
+    }
+  }
+  window.BORCreativeVoice = {setUser, read};
 })();

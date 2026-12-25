@@ -2,7 +2,7 @@ import {test,expect,loginAs} from './fixtures.js';
 import {seedConversation} from './harness.js';
 import {pcmToWav} from '../../src/core/openai-transcribe.js';
 
-test('voice stays hidden when disabled and plays downloadable AI audio after explicit submission',async({page,context,app})=>{
+test('voice stays hidden when disabled and requests audio after clicking read aloud',async({page,context,app})=>{
  const id='111111';
  await loginAs(context,app,{id,email:'voice-owner@example.test'});
  seedConversation(app.db,{id:'voice-chat-00001',userId:id,title:'Voice fixture',updatedAt:1720000000,
@@ -20,16 +20,8 @@ test('voice stays hidden when disabled and plays downloadable AI audio after exp
  await page.goto(app.url+'#/c/voice-chat-00001');
  await page.reload();
  await page.getByRole('button',{name:'Bacakan',exact:true}).click();
- await expect(page.locator('#creativeVoiceText')).toHaveValue('Halo dari BOR AI.');
- expect(calls).toHaveLength(0);
- await page.locator('#creativeVoiceStyle').selectOption('cedar');
- await page.locator('#creativeVoiceMake').click();
- await expect(page.locator('#creativeVoicePlayer')).toBeVisible();
- const pending=page.waitForEvent('download');
- await page.locator('#creativeVoiceDownload').click();
- expect((await pending).suggestedFilename()).toBe('bor-ai-voice.wav');
- expect(calls).toEqual([{text:'Halo dari BOR AI.',voice:'cedar'}]);
- await page.locator('#creativeVoiceClose').click();
+ await expect.poll(()=>calls.length).toBe(1);
+ expect(calls[0]).toEqual({text:'Halo dari BOR AI.',voice:'marin'});
  await expect(page.locator('#creativeVoice')).not.toBeVisible();
  await expect(page.locator('#prompt')).toBeVisible();
 });
@@ -70,9 +62,7 @@ test('dictation asks for an explicit upload and inserts the transcript into the 
   return route.fulfill({json:{text:'Teks hasil dikte.'}});
  });
  await page.goto(app.url);
- await page.locator('#attachmentMenu > summary').click();
  await page.locator('#creativeVoiceDictate').click();
- await page.locator('#creativeVoiceStart').click();
  await expect(page.locator('#creativeVoiceStatus')).toContainText('Sedang merekam');
  await expect(page.locator('body')).toHaveAttribute('data-test-voice-packet','true');
  await page.locator('#creativeVoiceStop').click();
