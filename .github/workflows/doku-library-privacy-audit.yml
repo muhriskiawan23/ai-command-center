@@ -1,0 +1,28 @@
+name: DOKU Library privacy audit
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify staging bucket public access configuration
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_R2_AUDIT_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$CF_ACCOUNT" =~ ^[a-fA-F0-9]{32}$ ]]
+          base="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/r2/buckets/bor-ai-library-staging"
+          get() { curl -fsS --max-time 30 -H "Authorization: Bearer $CF_TOKEN" "$base$1"; }
+          bucket=$(get "")
+          jq -e '.success == true and .result.name == "bor-ai-library-staging"' <<< "$bucket" >/dev/null
+          managed=$(get /domains/managed)
+          custom=$(get /domains/custom)
+          jq -e '.success == true and .result.enabled == false' <<< "$managed" >/dev/null
+          jq -e '.success == true and (.result.domains|type) == "array" and (.result.domains|length) == 0' <<< "$custom" >/dev/null
+          echo "Staging bucket exists; managed public URL disabled; no custom domains."
+          echo "Worker access paths and object authorization require separate tests."
