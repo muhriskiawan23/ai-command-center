@@ -16,5 +16,11 @@ export function accountPlanView({accountId,subscription,nowMs}){
  const paid=e.plan==='basic'||e.plan==='pro';
  const remaining=paid?subscription.creditsRemaining:null;
  if(remaining!=null&&(!Number.isSafeInteger(remaining)||remaining<0||remaining>DOKU_PLAN_CATALOG[e.plan].credits))throw new Error('invalid credit balance');
- return {authenticated,plan:e.plan,library:e.library,quotaBytes:e.quotaBytes,expiresAtMs:paid?subscription.expiresAtMs:null,creditsRemaining:remaining??null,checkoutEnabled:false,catalogVersion:DOKU_CATALOG_VERSION};
+ const total=paid?subscription.creditsTotal:null;
+ const used=paid?subscription.creditsUsed:null;
+ const reserved=paid?subscription.creditsReserved:null;
+ if([total,used,reserved].some(v=>v!=null)){
+  if(![total,used,reserved,remaining].every(v=>Number.isSafeInteger(v)&&v>=0)||total!==DOKU_PLAN_CATALOG[e.plan].credits||used+reserved+remaining!==total)throw Error('inconsistent credit breakdown');
+ }
+ return {authenticated,plan:e.plan,library:e.library,quotaBytes:e.quotaBytes,expiresAtMs:paid?subscription.expiresAtMs:null,creditsRemaining:remaining??null,creditsTotal:total??null,creditsUsed:used??null,creditsReserved:reserved??null,checkoutEnabled:false,catalogVersion:DOKU_CATALOG_VERSION};
 }
