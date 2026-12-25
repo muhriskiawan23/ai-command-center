@@ -1,3 +1,4 @@
+import {DOKU_PLAN_CATALOG} from '../src/doku-plan-catalog.js';
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -39,8 +40,8 @@ test("Free quotas are accurately described as units, not credits or tokens", () 
 
 
 test('official price cards and comparison show consistent IDR and flexible credits without enabling checkout', () => {
-  assert.equal(Math.ceil(499 * 18391 / 100), 91771);
-  assert.equal(Math.ceil(1199 * 18391 / 100), 220508);
+  assert.equal(DOKU_PLAN_CATALOG.basic.amountIdr, 91771);
+  assert.equal(DOKU_PLAN_CATALOG.pro.amountIdr, 220508);
   for (const amount of ['Rp91.771', 'Rp220.508']) assert.equal(pricing.split(amount).length - 1, 2);
   assert.match(pricing, /1\.000 kredit AI fleksibel per 30 hari/);
   assert.match(pricing, /2\.500 kredit AI fleksibel per 30 hari/);
