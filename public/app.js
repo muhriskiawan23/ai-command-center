@@ -2398,7 +2398,7 @@ async function submit(options={}){
       const priorJob=mostRecentCompletedChatImageId();
       const implicitPrior=priorJob&&(referencesEarlierImage(text)||imageIntent(text,false,composeImageMode)==="edit")?priorJob:null;
       const sourceJobId=selectedSource?null:(chosenJob||implicitPrior);
-      const mode=imageIntent(text,Boolean(selectedSource||sourceJobId),composeImageMode);
+      const mode=imageIntent(text,Boolean(selectedSource||sourceJobId),composeImageMode,selectedSource);
       // Image generation/editing is a separate workflow. Reject unsupported
       // attachment combinations before the chat API can silently ignore the files.
       if((mode==="generate"&&selectedAttachments.length>0)||
