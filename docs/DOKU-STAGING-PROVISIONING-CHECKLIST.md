@@ -13,4 +13,4 @@ Candidate CI run 51793603078 passed, including the representative legacy migrati
 6. Verify schema, foreign keys, quota admission, conditional R2 writes, object deletion and recovery using synthetic accounts and files.
 7. Keep all public routes and commercial activation disabled until end-to-end tests pass.
 ## Outstanding
-No backup, bucket creation, remote migration or staging deployment has been performed. R2 audit run 51793433334 verified read access only. Existing environment protection must not be bypassed.
+No backup, remote migration or staging deployment has been performed. Staging bucket creation was accepted in successful run 51795788966 using BOR_LIBRARY_R2_PROVISION_TOKEN after PR #852. Independent privacy, inventory and storage attestation remain required. R2 audit run 51793433334 verified read access only. Existing environment protection must not be bypassed.
