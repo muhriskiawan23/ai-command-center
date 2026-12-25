@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createCreditDebit} from '../src/doku-credit-debit.js';
+test('debit uses active owner term and handles duplicate operations',async t=>{
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
+ raw.exec(readFileSync(new URL('../sql/doku-commercial-candidate.sql',import.meta.url),'utf8'));
+ raw.prepare('INSERT INTO doku_verified_purchase VALUES(?,?,?,?,?,?,?,?)').run('i1','123456','ref','doku-20261225-v1','basic',91771,1000,100);
+ raw.prepare('INSERT INTO doku_subscription_term VALUES(?,?,?,?)').run('i1','123456',100,2592000100);
+ const db={prepare(sql){return {bind(...args){return {async first(){return raw.prepare(sql).get(...args)},async run(){return {success:true,meta:{changes:Number(raw.prepare(sql).run(...args).changes)}}}}}}}};
+ const debit=createCreditDebit({db,enabled:true,clock:()=>101});
+ const input={accountId:'123456',operationId:'operation-000001',credits:999};
+ assert.equal((await debit(input)).status,'recorded');
+ assert.equal((await debit(input)).status,'already_recorded');
+ await assert.rejects(()=>debit({...input,credits:1}),/conflict/);
+ await assert.rejects(()=>debit({...input,accountId:'654321'}),/conflict/);
+ await assert.rejects(()=>debit({...input,operationId:'operation-000002',credits:2}),/unavailable/);
+ assert.equal((await debit({...input,operationId:'operation-000003',credits:1})).status,'recorded');
+ assert.equal((await debit({...input,operationId:'operation-000004',accountId:'654321'})).status,'no_active_term');
+ assert.equal(raw.prepare('SELECT SUM(credits) AS n FROM doku_credit_usage').get().n,1000);
+ await assert.rejects(()=>createCreditDebit({db})(input),/disabled/);
+});
