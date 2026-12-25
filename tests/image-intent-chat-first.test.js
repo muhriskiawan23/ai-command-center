@@ -55,3 +55,10 @@ test('references to a previous generated image resolve to edits only with a sour
  assert.equal(referencesEarlierImage('Apa isi gambar tadi?'),false);
  assert.equal(imageIntent('Apa isi gambar tadi?',true),null);
 });
+
+test('Create image with an uploaded source routes to edit instead of rejecting the attachment',()=>{
+ assert.equal(imageIntent('Ubah warna baju hitam jadi kuning',true,'generate',true),'edit');
+ assert.equal(imageIntent('Buat gambar kucing',false,'generate',false),'generate');
+ assert.equal(imageIntent('Buat gambar baru',true,'generate',false),'generate');
+ assert.equal(imageIntent('Jelaskan foto',true,'analyze',true),null);
+});
