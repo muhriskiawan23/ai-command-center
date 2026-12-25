@@ -1,3 +1,4 @@
+import {DOKU_PLAN_CATALOG} from '../src/doku-plan-catalog.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {BOR_PLAN_PRICES,BOR_CANDIDATE_PLAN_PRICES,previewBillingQuote,previewCandidateSubscriptionQuote} from '../src/billing-quote-core.js';
@@ -17,7 +18,14 @@ test('candidate quotes lock server catalog and preserve legacy preview',()=>{
 });
 test('admin candidate prices come from the candidate catalog',()=>{
  const html=renderFinance({mode:'synthetic_projection_only',freeMicroUsd:'0',basicMicroUsd:'0',proMicroUsd:'0',collectedMicroUsd:'0',earnedMicroUsd:'0',deferredMicroUsd:'0'});
- assert.ok(html.includes('$'+BOR_CANDIDATE_PLAN_PRICES.basic.priceUsd+' / 30 hari'));
+ assert.ok(html.includes('basic.priceUsd+' / 30 hari'));
  assert.ok(html.includes('$'+BOR_CANDIDATE_PLAN_PRICES.pro.priceUsd+' / 30 hari'));
+ assert.ok(!html.includes('$1.99 / 30 hari'));
+});
++DOKU_PLAN_CATALOG.basic.priceUsd+' / 30 hari'));
+ assert.ok(html.includes('pro.priceUsd+' / 30 hari'));
+ assert.ok(!html.includes('$1.99 / 30 hari'));
+});
++DOKU_PLAN_CATALOG.pro.priceUsd+' / 30 hari'));
  assert.ok(!html.includes('$1.99 / 30 hari'));
 });
