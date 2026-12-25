@@ -17,3 +17,6 @@ No backup, remote migration or staging deployment has been performed. Staging bu
 
 ## Privacy verification
 PR #853 added the protected read-only privacy audit. Run 51796872662 succeeded: bor-ai-library-staging exists, managed public URL disabled, no custom domains. Worker-mediated access, cross-account authorization and object operations remain untested. No remote D1 migration or application deployment performed.
+
+## Migration credential preflight
+PR #854, run 51798059984: read-only query succeeded using the protected migration credential on the exact named commercial billing staging target. 167 schema objects, zero doku_/library_ prefix conflicts. Write authorization, complete dependency analysis, backup and recovery are not established by this check. No migration applied.
