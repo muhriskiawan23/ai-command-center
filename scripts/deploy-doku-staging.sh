@@ -12,15 +12,18 @@ export BOR_STAGING_AUTH_LIMITER_NAMESPACE="${BOR_STAGING_AUTH_LIMITER_NAMESPACE:
 export BOR_STAGING_ENABLE_SANDBOX=true BOR_STAGING_WORKERS_DEV=true
 CONFIG=wrangler.doku-staging.generated.json
 WRANGLER="npx --yes wrangler@4.172.1"
+node -e 'const [a,b]=process.versions.node.split(".").map(Number);if(a<22||(a===22&&b<13)){console.error("Node 22.13+ required");process.exit(1)}'
 npm ci --ignore-scripts
 npm test
 npm run build:runtime-assets
 rm -f "$CONFIG"
 node scripts/build-doku-staging-config.mjs
-$WRANGLER d1 migrations apply "$BOR_STAGING_AUTH_D1_NAME" --remote --config "$CONFIG"
+# Backs up, rehearses, then runs all database migrations. No migration may run before this.
+node scripts/apply-doku-staging-schema.mjs
 $WRANGLER deploy --config "$CONFIG"
+existing="$($WRANGLER secret list --config "$CONFIG")"
 for name in DOKU_SANDBOX_CLIENT_ID DOKU_SANDBOX_SECRET_KEY; do
-  $WRANGLER secret put "$name" --config "$CONFIG"
+  grep -q "\"$name\"" <<<"$existing" || $WRANGLER secret put "$name" --config "$CONFIG"
 done
 # Stop loudly if a secret prompt was skipped or failed. Only names are listed, never values.
 secrets="$($WRANGLER secret list --config "$CONFIG")"
