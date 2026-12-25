@@ -12,8 +12,8 @@ test("pricing presents Free, Basic and Pro, Free costs $0 / Rp0", () => {
   assert.match(pricing, /id="plan-pro">Pro</);
   assert.match(pricing, /US\$0/);
   assert.match(pricing, /Rp0/);
-  assert.match(pricing, /US\$3,99/);
-  assert.match(pricing, /US\$9,99/);
+  assert.match(pricing, /US\$4,99/);
+  assert.match(pricing, /US\$11,99/);
   assert.match(pricing, /href="\/\?plan=free#\/"/);
   assert.match(pricing, /tidak perlu kartu/i);
   assert.match(pricing, /belum dapat dibeli/i);
@@ -39,12 +39,12 @@ test("Free quotas are accurately described as units, not credits or tokens", () 
 
 
 test('official price cards and comparison show consistent IDR and flexible credits without enabling checkout', () => {
-  assert.equal(Math.ceil(399 * 18391 / 100), 73381);
-  assert.equal(Math.ceil(999 * 18391 / 100), 183727);
-  for (const amount of ['Rp73.381', 'Rp183.727']) assert.equal(pricing.split(amount).length - 1, 2);
-  assert.match(pricing, /500 kredit AI fleksibel per 30 hari/);
-  assert.match(pricing, /2\.000 kredit AI fleksibel per 30 hari/);
-  assert.doesNotMatch(pricing, /US\$1,99|US\$6,99|Rp36\.622|Rp128\.637|harga sementara|estimasi rupiah|sekitar Rp/i);
+  assert.equal(Math.ceil(499 * 18391 / 100), 91771);
+  assert.equal(Math.ceil(1199 * 18391 / 100), 220508);
+  for (const amount of ['Rp91.771', 'Rp220.508']) assert.equal(pricing.split(amount).length - 1, 2);
+  assert.match(pricing, /1\.000 kredit AI fleksibel per 30 hari/);
+  assert.match(pricing, /2\.500 kredit AI fleksibel per 30 hari/);
+  assert.doesNotMatch(pricing, /US\$1,99|US\$6,99|US\$3,99|US\$9,99|Rp36\.622|Rp128\.637|harga sementara|estimasi rupiah|sekitar Rp/i);
   assert.match(pricing, /checkout belum aktif/i);
   assert.match(pricing, /belum tersedia untuk pembelian/i);
 });
