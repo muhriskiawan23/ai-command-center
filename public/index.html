@@ -73,6 +73,7 @@
 <button class="new-chat" id="newChat" type="button"><span class="new-chat-icon" aria-hidden="true"><svg class="ui-icon" width="18" height="18"><use href="/workspace-icons.svg#plus"></use></svg></span><span>Chat baru</span></button>
 <form class="history-search" id="historySearchForm" role="search"><label class="sr-only" for="historySearch">Cari percakapan</label><input id="historySearch" type="search" maxlength="100" placeholder="Cari percakapan" autocomplete="off"><button type="submit" aria-label="Cari percakapan"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#search"></use></svg></button></form>
 <nav class="unified-nav" aria-label="Workspace navigation">
+<button class="unified-nav-item" id="sidebarLibrary" type="button" hidden style="display:none"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg><span>Library</span></button>
 <button class="unified-nav-item" id="sidebarProjects" type="button" disabled title="Masuk untuk membuka modul"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#notebook"></use></svg><span>Projects</span></button>
 <button class="unified-nav-item" id="sidebarWorkspace" type="button" disabled title="Masuk untuk membuka modul"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg><span>Workspace</span></button>
 <button class="unified-nav-item" id="sidebarForge" type="button" disabled title="Masuk untuk membuka modul"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#code"></use></svg><span>BOR Forge</span></button>
@@ -425,5 +426,6 @@
 <script src="/app.js" defer></script>
 <script src="/billing-account-status.js" defer></script>
 <script src="/workspace.js" defer></script>
+<script src="/library-navigation.js" defer></script>
 </body>
 </html>

@@ -1,3 +1,8 @@
+import {createDokuStagingRuntime} from './doku-staging-runtime.js';
+import {createLibraryFileRoute} from './doku-library-file-route.js';
+import {createLibraryRoute} from './doku-library-route.js';
+import {createPaymentHistoryRoute} from './doku-payment-history-route.js';
+import {createDokuAccountRoute} from './doku-account-route.js';
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
 import {handleWorkspaceModules} from './core/workspace-modules.js';
 import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
@@ -1985,6 +1990,28 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname.startsWith('/api/voice/creative/')) {
       return handleCreativeVoice(request, env, { getSession, sameOrigin, readJsonRequest, readRequestBytesWithinLimit });
+    }
+    if (url.pathname === "/api/account/library/files" || /^\/api\/account\/library\/files\/[a-f0-9]{32}$/.test(url.pathname)) {
+      const stage=createDokuStagingRuntime(env);
+      // Mutations require a separate staging opt-in and a dedicated limiter.
+      const mutations=env.BOR_LIBRARY_MUTATIONS==='true' && typeof env.BOR_LIBRARY_LIMITER?.limit==='function';
+      const enabled=!!stage && (request.method==='GET'||mutations);
+      return createLibraryFileRoute({getSession,service:stage?.library.service,syncQuota:stage?.syncQuota,mutationLimiter:env.BOR_LIBRARY_LIMITER,storageAttested:!!stage,enabled})(request,env);
+    }
+    if (url.pathname === "/api/account/library") {
+      const stage=createDokuStagingRuntime(env);
+      return createLibraryRoute({getSession,db:stage?.db,syncQuota:stage?.syncQuota,storageAttested:!!stage,enabled:!!stage})(request,env);
+    }
+    if (url.pathname === "/api/account/payments") {
+      // No commercial database binding or release authorization yet.
+      const stage=createDokuStagingRuntime(env);
+      return createPaymentHistoryRoute({getSession,db:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
+    }
+    if (url.pathname === "/api/account/plan") {
+      // Registered but deliberately disabled until isolated storage attestation,
+      // rate limiting and commercial release gates are independently verified.
+      const stage=createDokuStagingRuntime(env);
+      return createDokuAccountRoute({getSession,commercialDb:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname === "/api/billing/account") {
       // Read-only readiness shadow. OFF unless separately enabled and a

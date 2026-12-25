@@ -1,0 +1,32 @@
+name: DOKU Worker binding audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/doku-pricing-849]
+    paths: ['.github/workflows/doku-worker-binding-audit.yml']
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect Worker binding references only
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$CF_ACCOUNT" =~ ^[a-fA-F0-9]{32}$ ]]
+          base="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT"
+          get() { curl -fsS --max-time 30 -H "Authorization: Bearer $CF_TOKEN" "$base/$1"; }
+          inventory=$(get d1/database)
+          targets=$(jq -c '[.result[]|select(.name=="bor-ai-commercial-billing-staging" or .name=="bor-ai-billing-staging")|{name,uuid}]' <<< "$inventory")
+          scripts=$(get workers/scripts)
+          jq -e '.success == true' <<< "$scripts" >/dev/null
+          jq -r '.result[].id' <<< "$scripts" | while IFS= read -r script; do
+            [[ "$script" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 1
+            settings=$(get "workers/scripts/$script/settings")
+            jq -e '.success == true' <<< "$settings" >/dev/null
+            jq -c --arg script "$script" --argjson targets "$targets" '[.result.bindings[]? | select(.type=="d1") | . as $b | $targets[] | select(.uuid==$b.id) | {worker:$script,database:.name,binding:$b.name}] | .[]' <<< "$settings"
+          done
+          echo "Binding scan completed for listed scripts; service environments require separate verification."
