@@ -17,3 +17,13 @@ test('guest, free, paid and expired views',()=>{
  assert.throws(()=>accountPlanView({accountId:'b',subscription,nowMs:10}),/owner mismatch/);
  assert.throws(()=>accountPlanView({subscription,nowMs:10}),/owner mismatch/);
 });
+
+test('active balance is validated and expired balance is not exposed',()=>{
+ const subscription={accountId:'a',sku:'basic',status:'active',startsAtMs:1,expiresAtMs:20,creditsRemaining:750};
+ const view=creditsRemaining=>accountPlanView({accountId:'a',subscription:{...subscription,creditsRemaining},nowMs:10});
+ assert.equal(view(750).creditsRemaining,750);
+ assert.equal(view(0).creditsRemaining,0);
+ assert.equal(view(undefined).creditsRemaining,null);
+ for(const invalid of [-1,1001,0.5,'750'])assert.throws(()=>view(invalid),/invalid credit balance/);
+ assert.equal(accountPlanView({accountId:'a',subscription,nowMs:20}).creditsRemaining,null);
+});
