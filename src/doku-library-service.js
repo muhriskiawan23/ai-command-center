@@ -1,3 +1,4 @@
+import {libraryContentIdentity} from './doku-library-content-id.js';
 // Candidate service. Trusted account identity and quota provisioning are prerequisites.
 export function createLibraryService({db,storage,withExclusiveObject,enabled=false,clock=Date.now}={}){
  const guard=account=>{if(enabled!==true||!db||!storage||typeof withExclusiveObject!=='function')throw Error('library disabled');if(typeof account!=='string'||!/^\d{6,255}$/.test(account))throw Error('invalid owner');};
@@ -8,8 +9,13 @@ export function createLibraryService({db,storage,withExclusiveObject,enabled=fal
   async upload(account,name,bytes){
    guard(account);
    if(typeof name!=='string'||name.length<1||name.length>255||/[\x00-\x1f\x7f]/.test(name)||!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>20000000)throw Error('invalid upload');
-   const id=hex(),key='library/'+hex()+'/'+id;
+   const {fileId:id}=await libraryContentIdentity(account,bytes),key='library/'+hex()+'/'+id;
    return withExclusiveObject(account,id,async()=>{
+   const existing=await read(account,id);
+   if(existing){
+    if(existing.state!=='ready'||existing.size_bytes!==bytes.byteLength)throw Error('content pending reconciliation');
+    return {fileId:id,displayName:existing.display_name,sizeBytes:existing.size_bytes};
+   }
    await run("INSERT INTO library_object(file_id,account_id,object_key,display_name,size_bytes,created_at_ms,state) VALUES(?,?,?,?,?,?,'reserved')",id,account,key,name,bytes.byteLength,clock());
    // On ambiguous storage/DB failure retain reservation for reconciliation.
    await storage.put(key,bytes,bytes.byteLength);
