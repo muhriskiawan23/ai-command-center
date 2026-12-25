@@ -1,0 +1,16 @@
+# DOKU and Library staging provisioning
+Candidate CI run 51793603078 passed, including the representative legacy migration fixture. This is not a remote migration test.
+## Proposed resources
+- Existing D1 candidate: bor-ai-commercial-billing-staging. Do not create an eleventh database.
+- New private R2 bucket: bor-ai-library-staging. No public access or custom domain.
+- Proposed staging-only bindings: BOR_COMMERCIAL_DB and BOR_LIBRARY_BUCKET.
+## Execution gates
+1. Verify staging environment bindings and all access paths; confirm no production traffic.
+2. Obtain an authorized D1 backup and verify recovery in an isolated environment before writing.
+3. Compare complete existing schema against candidate migration objects; abort on conflicts.
+4. Verify dedicated provisioning credential scope for R2. Use a protected manual workflow, exact bucket name, no deletion, no public access configuration.
+5. Apply ordered candidate SQL only to the verified staging database using a dedicated migration credential and explicit environment approval.
+6. Verify schema, foreign keys, quota admission, conditional R2 writes, object deletion and recovery using synthetic accounts and files.
+7. Keep all public routes and commercial activation disabled until end-to-end tests pass.
+## Outstanding
+No backup, bucket creation, remote migration or staging deployment has been performed. R2 audit run 51793433334 verified read access only. Existing environment protection must not be bypassed.
