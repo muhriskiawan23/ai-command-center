@@ -1993,9 +1993,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname === "/api/account/library/files" || /^\/api\/account\/library\/files\/[a-f0-9]{32}$/.test(url.pathname)) {
       const stage=createDokuStagingRuntime(env);
-      // Read-only file access first; mutations remain gated pending admission controls.
-      const enabled=!!stage && request.method==='GET';
-      return createLibraryFileRoute({getSession,service:stage?.library.service,storageAttested:!!stage,enabled})(request,env);
+      // Mutations require a separate staging opt-in and a dedicated limiter.
+      const mutations=env.BOR_LIBRARY_MUTATIONS==='true' && typeof env.BOR_LIBRARY_LIMITER?.limit==='function';
+      const enabled=!!stage && (request.method==='GET'||mutations);
+      return createLibraryFileRoute({getSession,service:stage?.library.service,syncQuota:stage?.syncQuota,mutationLimiter:env.BOR_LIBRARY_LIMITER,storageAttested:!!stage,enabled})(request,env);
     }
     if (url.pathname === "/api/account/library") {
       const stage=createDokuStagingRuntime(env);
