@@ -1016,7 +1016,8 @@ jobs:
           curl --fail --silent --show-error 'https://ai-command-center.muhriskiawan23.workers.dev/api/images/config' | node --input-type=module -e '
             let s=""; for await (const c of process.stdin) s+=c;
             const d=JSON.parse(s);
-            if(d.enabled !== (process.env.BOR_IMAGES_ENABLED === "true")) throw Error("Image feature deployment state does not match reviewed configuration.");
+            const preservedDaily=process.env.BOR_ACTIVE_SNAPSHOT_PRESERVE==="true" && d.creditSource==="daily_budget";
+            if(!preservedDaily && d.enabled !== (process.env.BOR_IMAGES_ENABLED === "true")) throw Error("Image feature deployment state does not match reviewed configuration.");
             console.log("Image generation enabled:",d.enabled);
           '
 

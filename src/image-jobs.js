@@ -11,10 +11,22 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 const uuid = /^[a-f0-9-]{36}$/i;
 const positive = value => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
 
+// Daily-budget mode: every signed-in user may use images; a shared UTC-day USD
+// cap replaces wallet credits and the pilot meter. Reservations are never
+// released, so failed or unknown provider outcomes cannot exceed the cap.
+export const DAILY_TARIFF = 'daily-budget-v1';
+export const DAILY_IMAGE_RESERVE_MICRO_USD = 100000; // conservative for one low 1024px image
+const DAILY_SUBJECT = 'paid:openai:global';
+export function dailyBudgetMicroUsd(env) {
+  const usd = Number(env.BOR_PAID_DAILY_USD_LIMIT);
+  return Number.isFinite(usd) && usd > 0 && usd <= 100 ? Math.floor(usd * 1e6) : 0;
+}
+
 export function imageConfig(env) {
-  const generate = positive(env.IMAGE_CREDITS_GENERATE);
-  const edit = positive(env.IMAGE_CREDITS_EDIT);
-  const version = typeof env.IMAGE_TARIFF_VERSION === 'string' ? env.IMAGE_TARIFF_VERSION.trim().slice(0,80) : '';
+  const daily = env.BOR_IMAGE_COMMERCIAL_LEDGER_ENABLED !== 'true' && dailyBudgetMicroUsd(env) >= DAILY_IMAGE_RESERVE_MICRO_USD;
+  const generate = daily ? DAILY_IMAGE_RESERVE_MICRO_USD : positive(env.IMAGE_CREDITS_GENERATE);
+  const edit = daily ? DAILY_IMAGE_RESERVE_MICRO_USD : positive(env.IMAGE_CREDITS_EDIT);
+  const version = daily ? DAILY_TARIFF : typeof env.IMAGE_TARIFF_VERSION === 'string' ? env.IMAGE_TARIFF_VERSION.trim().slice(0,80) : '';
   // Pilot requires a lifetime provider-attempt cap, not merely a per-day quota.
   // Failed/ambiguous upstream requests still consume the cap because they may be billed.
   const totalAttemptLimit = positive(env.IMAGE_PROVIDER_TOTAL_ATTEMPT_LIMIT);
@@ -22,9 +34,9 @@ export function imageConfig(env) {
   const model = commercial ? commercialImageConfigured(env) : env.OPENAI_IMAGE_MODEL === 'gpt-image-2';
   const safePilot = totalAttemptLimit && totalAttemptLimit <= 10 && model && env.IMAGE_PILOT_QUALITY === 'low';
   const quoteAllowed = !commercial || (generate <= 2000000 && edit <= 2000000);
-  const key = commercial ? env.BOR_IMAGE_OPENAI_API_KEY : env.OPENAI_API_KEY;
-  const enabled = env.BOR_IMAGES_ENABLED === 'true' && Boolean(key && env.DB && env.IMAGE_FILES && env.IMAGE_QUEUE && generate && edit && version && safePilot && quoteAllowed);
-  return { enabled, creditSource: commercial ? 'commercial' : 'image_wallet', pilotMaxAttempts: safePilot ? totalAttemptLimit : null, credits: { generate, edit }, tariffVersion: version || null, formats: Object.keys(MIME), sizes: ['1024x1024'], retentionDays: 7, provider: 'OpenAI', enhancement: 'generative' };
+  const key = commercial || daily ? env.BOR_IMAGE_OPENAI_API_KEY : env.OPENAI_API_KEY;
+  const enabled = env.BOR_IMAGES_ENABLED === 'true' && Boolean(key && env.DB && env.IMAGE_FILES && env.IMAGE_QUEUE && generate && edit && version && (daily ? model : safePilot) && quoteAllowed);
+  return { enabled, creditSource: commercial ? 'commercial' : daily ? 'daily_budget' : 'image_wallet', pilotMaxAttempts: !daily && safePilot ? totalAttemptLimit : null, credits: { generate, edit }, tariffVersion: version || null, formats: Object.keys(MIME), sizes: ['1024x1024'], retentionDays: 7, provider: 'OpenAI', enhancement: 'generative' };
 }
 
 // Validate complete, bounded image containers, not just magic-file headers.
@@ -41,7 +53,7 @@ function decodeImage(dataUrl) {
 function publicJob(row) {
   const completed = row.status === 'completed' && row.expires_at > nowSeconds();
   return { id: row.id, type: 'image_result', mode: row.mode, prompt: row.prompt, conversationId: row.conversation_id || null, status: row.status === 'completed' && !completed ? 'expired' : row.status,
-    jobStatus: row.status, credits: row.credits, creditSource: row.credit_source || 'image_wallet',
+    jobStatus: row.status, credits: row.credits, creditSource: row.tariff_version === DAILY_TARIFF ? 'daily_budget' : row.credit_source || 'image_wallet',
     billedCredits: row.credit_source === 'commercial' && completed ? JSON.parse(row.usage_json).chargedUnits : null,
     tariffVersion: row.tariff_version, createdAt: row.created_at, expiresAt: row.expires_at,
     errorCode: row.error_code || null,
@@ -89,8 +101,12 @@ async function holdPilotBilling(env) {
   ).bind(nowSeconds()).run();
   if (result.meta?.changes!==1) throw new Error('image_pilot_meter_unavailable');
 }
-async function failJob(env,id,code) {
-  await env.DB.prepare("UPDATE image_jobs SET status='failed', error_code=?, updated_at=? WHERE id=? AND status IN ('queued','processing')").bind(code,nowSeconds(),id).run();
+async function failJob(env,id,code,from="'queued','processing'") {
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE image_jobs SET status='failed', error_code=?, updated_at=? WHERE id=? AND status IN (${from})`).bind(code,nowSeconds(),id),
+    env.DB.prepare(`UPDATE image_wallets SET balance=balance-(SELECT credits FROM image_jobs WHERE id=?1)
+      WHERE changes()=1 AND user_id=(SELECT user_id FROM image_jobs WHERE id=?1 AND tariff_version=?2)`).bind(id,DAILY_TARIFF),
+  ]);
 }
 
 // All state-changing routes require a real session and a same-origin request.
@@ -99,7 +115,7 @@ export async function handleImageRoute(request, env, url, deps) {
     const config = imageConfig(env);
     if (!config.enabled) return json(config);
     try {
-      const unavailableReason = await pilotState(env);
+      const unavailableReason = config.creditSource === 'daily_budget' ? null : await pilotState(env);
       if (unavailableReason) return json({...config,enabled:false,unavailableReason});
       if (config.creditSource === 'commercial') await env.DB.prepare('SELECT credit_source FROM image_jobs LIMIT 1').first();
     } catch {
@@ -167,7 +183,7 @@ export async function handleImageRoute(request, env, url, deps) {
   }
   const config = imageConfig(env);
   if (!config.enabled) return json({error:'Fitur buat/edit gambar belum aktif di BOR AI saat ini.',code:'images_unavailable'},503);
-  if (await pilotBillingUnverified(env)) return json({error:'Pembuatan gambar dihentikan sementara untuk pemeriksaan biaya API. Riwayat gambar tetap tersedia.',code:'image_pilot_suspended'},503);
+  if (config.creditSource !== 'daily_budget' && await pilotBillingUnverified(env)) return json({error:'Pembuatan gambar dihentikan sementara untuk pemeriksaan biaya API. Riwayat gambar tetap tersedia.',code:'image_pilot_suspended'},503);
   if (!env.CHAT_LIMITER?.limit) return json({error:'Pembatasan gambar belum siap.'},503);
   const limited = await env.CHAT_LIMITER.limit({key:'images:'+user.id});
   if (!limited?.success) return json({error:'Terlalu banyak permintaan gambar.'},429,{'Retry-After':'60'});
@@ -230,14 +246,33 @@ export async function handleImageRoute(request, env, url, deps) {
   let inserted;
   try {
     // Atomic admission + triggers: per-account/global daily caps and credit reservation.
-    inserted = await env.DB.prepare(`INSERT INTO image_jobs
+    const day = new Date(now*1000).toISOString().slice(0,10), since = now-now%86400;
+    const userLimit = positive(env.IMAGE_DAILY_LIMIT_USER)||3, globalLimit = positive(env.IMAGE_DAILY_LIMIT_GLOBAL)||20;
+    const daily = config.creditSource === 'daily_budget';
+    const countGate = `(SELECT COUNT(*) FROM image_jobs WHERE created_at>=? AND user_id=?) < ?
+        AND (SELECT COUNT(*) FROM image_jobs WHERE created_at>=?) < ?`;
+    const counts = [since,user.id,userLimit,since,globalLimit];
+    const job = env.DB.prepare(`INSERT INTO image_jobs
       (id,user_id,request_id,request_hash,mode,prompt,model,output_format,size,status,source_key,source_mime,credits,tariff_version,created_at,updated_at,expires_at,conversation_id${commercial ? ',credit_source' : ''})
       SELECT ?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?${commercial ? ",'commercial'" : ''}
-      WHERE (SELECT COUNT(*) FROM image_jobs WHERE created_at>=? AND user_id=?) < ?
-        AND (SELECT COUNT(*) FROM image_jobs WHERE created_at>=?) < ?
-        AND (SELECT admitted_count FROM image_pilot_meter WHERE singleton=1) < ?`)
+      WHERE ${daily ? 'changes()=1' : `${countGate}
+        AND (SELECT admitted_count FROM image_pilot_meter WHERE singleton=1) < ?`}`)
       .bind(id,user.id,requestId,fingerprint,mode,prompt,env.OPENAI_IMAGE_MODEL,format,size,key,source?.mime || null,config.credits[mode],config.tariffVersion,now,now,now+RETENTION,conversationId,
-        now-now%86400,user.id,positive(env.IMAGE_DAILY_LIMIT_USER)||3,now-now%86400,positive(env.IMAGE_DAILY_LIMIT_GLOBAL)||20,config.pilotMaxAttempts).run();
+        ...(daily ? [] : [...counts,config.pilotMaxAttempts]));
+    if (!daily) inserted = await job.run();
+    else {
+      // One D1 transaction: budget hold, then the wallet grant the reserve trigger consumes, then the job.
+      const results = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO daily_usage(day,subject,units,updated_at) SELECT ?,?,?,? WHERE ${countGate}
+          ON CONFLICT(day,subject) DO UPDATE SET units=daily_usage.units+excluded.units, updated_at=excluded.updated_at
+          WHERE daily_usage.units+excluded.units<=?`)
+          .bind(day,DAILY_SUBJECT,config.credits[mode],now,...counts,dailyBudgetMicroUsd(env)),
+        env.DB.prepare(`INSERT INTO image_credit_ledger(user_id,event,delta,reference,created_at)
+          SELECT ?,'grant',?,?,? WHERE changes()=1`).bind(user.id,config.credits[mode],'daily:'+id,now),
+        job,
+      ]);
+      inserted = results[2];
+    }
   } catch (error) {
     const replay = await env.DB.prepare('SELECT * FROM image_jobs WHERE user_id=? AND request_id=?').bind(user.id,requestId).first();
     if (key && replay?.id !== id) await env.IMAGE_FILES.delete(key);
@@ -259,7 +294,7 @@ export async function handleImageRoute(request, env, url, deps) {
   try { await env.IMAGE_QUEUE.send({id}); }
   catch {
     // Queue send errors may mean it was accepted; only fail if no consumer has claimed it.
-    await env.DB.prepare("UPDATE image_jobs SET status='failed', error_code='queue_unavailable', updated_at=? WHERE id=? AND status='queued'").bind(nowSeconds(),id).run();
+    await failJob(env,id,'queue_unavailable',"'queued'");
   }
   const created = await findJob(env,id,user.id);
   if (created.status === 'failed' && key) { await env.IMAGE_FILES.delete(key); await env.DB.prepare('UPDATE image_jobs SET source_key=NULL WHERE id=?').bind(id).run(); }
@@ -322,14 +357,16 @@ export async function processImageJob(env,id) {
   let providerAttempted = false;
   let pilotClaimed = false;
   const commercial = row.credit_source === 'commercial';
+  const daily = row.tariff_version === DAILY_TARIFF;
   let meter, providerReceipt;
   try {
     const config = imageConfig(env);
     if (!config.enabled || commercial !== (config.creditSource === 'commercial') || row.model !== env.OPENAI_IMAGE_MODEL || row.size !== '1024x1024' ||
         (commercial && (row.tariff_version !== config.tariffVersion || row.credits !== config.credits[row.mode]))) throw new Error('images_unavailable');
-    if (await pilotBillingUnverified(env)) throw new Error('image_pilot_suspended');
+    if (daily !== (config.creditSource === 'daily_budget')) throw new Error('images_unavailable');
+    if (!daily && await pilotBillingUnverified(env)) throw new Error('image_pilot_suspended');
     const options = {model:row.model,prompt:row.prompt,n:1,quality:'low',size:row.size,output_format:row.output_format,safety_identifier:await sha256Hex('bor-image:'+row.user_id)};
-    let body, headers = {Authorization:'Bearer '+(commercial ? env.BOR_IMAGE_OPENAI_API_KEY : env.OPENAI_API_KEY)};
+    let body, headers = {Authorization:'Bearer '+(commercial || daily ? env.BOR_IMAGE_OPENAI_API_KEY : env.OPENAI_API_KEY)};
     if (row.mode === 'edit') {
       const source = await env.IMAGE_FILES.get(row.source_key);
       if (!source) throw new Error('source_unavailable');
@@ -343,11 +380,13 @@ export async function processImageJob(env,id) {
     // Persist a global pending-provider-call marker BEFORE any network dispatch.
     // It survives Worker termination and account deletion. Only one call may be
     // unsettled at once; extra queue consumers cannot bypass this D1 guard.
-    const admitted = await env.DB.prepare(
-      'UPDATE image_pilot_meter SET unsettled_calls=1,updated_at=? WHERE singleton=1 AND provider_hold=0 AND unsettled_calls=0'
-    ).bind(nowSeconds()).run();
-    if (admitted.meta?.changes!==1) throw new Error('image_pilot_suspended');
-    pilotClaimed = true;
+    if (!daily) {
+      const admitted = await env.DB.prepare(
+        'UPDATE image_pilot_meter SET unsettled_calls=1,updated_at=? WHERE singleton=1 AND provider_hold=0 AND unsettled_calls=0'
+      ).bind(nowSeconds()).run();
+      if (admitted.meta?.changes!==1) throw new Error('image_pilot_suspended');
+      pilotClaimed = true;
+    }
     if (commercial) {
       meter = await getCommercialImageMeter(env,row);
       if (!await meter.claim()) throw new Error('image_insufficient_credits');
@@ -379,7 +418,7 @@ export async function processImageJob(env,id) {
       await env.IMAGE_FILES.delete(outputKey);
       throw new Error('image_completion_unverifiable');
     }
-    await settlePilotCall(env);
+    if (pilotClaimed) await settlePilotCall(env);
   } catch (error) {
     const persisted = await env.DB.prepare('SELECT status,output_key FROM image_jobs WHERE id=?').bind(id).first();
     if (persisted?.status === 'completed') return; // successful output exists; leftover unsettled marker safely pauses further calls

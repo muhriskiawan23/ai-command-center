@@ -135,8 +135,14 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
   if (!hasAi || !hasAssets || d1Databases.length !== 1 || services.length !== 1 || ratelimits.length !== 1) {
     throw new Error('Required core infrastructure bindings missing from active version');
   }
-  if (vars.BOR_IMAGES_ENABLED !== 'false') {
-    throw new Error('Active production image flag must remain false during routine release');
+  // Routine releases may preserve, never introduce, an already-active image
+  // feature, and only in the capped daily-budget mode.
+  const dailyLimit = Number(vars.BOR_PAID_DAILY_USD_LIMIT);
+  const dailyImages = vars.BOR_IMAGES_ENABLED === 'true' && vars.OPENAI_IMAGE_MODEL === 'gpt-image-2' &&
+    dailyLimit >= 0.1 && dailyLimit <= 5 && vars.BOR_IMAGE_COMMERCIAL_LEDGER_ENABLED !== 'true' &&
+    secretNames.includes('BOR_IMAGE_OPENAI_API_KEY') && r2Buckets.length === 1 && queueProducers.length === 1;
+  if (vars.BOR_IMAGES_ENABLED !== 'false' && !dailyImages) {
+    throw new Error('Active production image flag must be false or a capped daily-budget configuration');
   }
 
   const activeReader = vars.URL_READER_ENABLED;
