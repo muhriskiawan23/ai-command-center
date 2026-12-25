@@ -31,3 +31,13 @@ jobs:
           done
       - name: Isolated DOKU tests
         run: node --test tests/doku-*.test.js tests/doku-*.test.mjs
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm test
