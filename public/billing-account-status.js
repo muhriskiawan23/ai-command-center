@@ -75,6 +75,7 @@
           }
         }
       }
+      if (response.ok) await appendMyPlan();
       loaded = response.ok;
     } catch {
       summary.textContent = "Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.";
@@ -82,6 +83,38 @@
       pending = false;
       refresh.disabled = false;
     }
+  }
+
+  async function appendMyPlan() {
+    const section = document.createElement("section");
+    const title = document.createElement("h3");
+    title.textContent = "My Plan";
+    section.append(title);
+    const note = document.createElement("p");
+    section.append(note);
+    summary.append(section);
+    try {
+      const response = await fetch("/api/account/plan", {credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+      if (!response.ok) { note.textContent = "Data paket aktif belum tersedia."; return; }
+      const body = await response.json();
+      const p = body.account || body;
+      const quotas = {free:100000000,basic:2000000000,pro:5000000000};
+      if (p.authenticated !== true || !Object.hasOwn(quotas,p.plan) || p.quotaBytes !== quotas[p.plan]) throw Error("invalid plan");
+      const paid = p.plan !== "free";
+      const values = [p.creditsTotal,p.creditsUsed,p.creditsReserved,p.creditsRemaining];
+      const known = paid && values.every(v=>Number.isSafeInteger(v)&&v>=0) && values[0]===(p.plan==="basic"?1000:2500) && values[0]===values[1]+values[2]+values[3];
+      if (paid && !Number.isSafeInteger(p.expiresAtMs)) throw Error("invalid expiry");
+      note.textContent = "Paket: "+p.plan.toUpperCase()+" · Kuota Library: "+(p.quotaBytes>=1000000000?p.quotaBytes/1000000000+" GB":p.quotaBytes/1000000+" MB");
+      if(paid){
+        const expiry=document.createElement("p");
+        expiry.textContent="Berakhir: "+new Date(p.expiresAtMs).toLocaleString("id-ID");
+        section.append(expiry);
+        const balance=document.createElement("p");
+        balance.textContent=known?"Total: "+values[0]+" · Terpakai: "+values[1]+" · Dicadangkan: "+values[2]+" · Tersedia: "+values[3]:"Rincian saldo belum tersedia.";
+        section.append(balance);
+        if(known){const meter=document.createElement("progress");meter.max=values[0];meter.value=values[1]+values[2];meter.setAttribute("aria-label","Kredit terpakai dan dicadangkan");section.append(meter);}
+      }
+    } catch { note.textContent = "Data paket aktif belum dapat diverifikasi."; }
   }
 
   function toggle(force) {
