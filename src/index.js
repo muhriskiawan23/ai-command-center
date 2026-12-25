@@ -785,7 +785,16 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
     // receive an unusably short answer.
     const compactRequested = agentId === "coordinator" &&
       (answerDepth(userMessage) === "compact" || ((completionEligible || env.BOR_ANSWER_QUALITY_PROFILE === "enhanced") && answerDepth(userMessage, env.BOR_CUSTOMIZATION?.length) === "compact"));
-    if (!options.reviewDraft && !options.searchFallback && (!cleaned || (!greeting && !compactRequested && !isOutputTokenLimited(result) && (countWords(cleaned).length < 8 || cleaned.length < 35)))) {
+    // Use the same specialist quality gate for retry admission and final validation.
+    const shortAnswersAllowed = agentId === "coordinator" || agentId === "translator";
+    const specialistOutputInvalid = (value) => {
+      const meaningfulLines = value.split("\n").filter((line) => {
+        const text = line.trim().replace(/^#{1,6}\s*/, "").replace(/^[-*+>\d.)\s]+/, "").replace(/[\*_\x60]/g, "").trim();
+        return text.length >= 12 && countWords(text).length >= 3;
+      });
+      return countWords(value).length < 20 || value.length < 100 || meaningfulLines.length < 2;
+    };
+    if (!options.reviewDraft && !options.searchFallback && (!cleaned || (!shortAnswersAllowed && specialistOutputInvalid(cleaned)) || (!greeting && !compactRequested && !isOutputTokenLimited(result) && (countWords(cleaned).length < 8 || cleaned.length < 35)))) {
       result = await generate(
         "RETRY REQUIRED: Your previous answer contained empty Markdown headings or bullets and was unusable. Return substantive content in plain text or simple numbered points. Do not output empty headings, empty bullets, or Markdown-only lines. Include at least 3 concrete findings when appropriate. Every bullet must contain a complete sentence. Answer in the user's language."
       );
@@ -794,15 +803,7 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
       cleaned = cleanOutput(response);
     }
 
-    // Reject responses that contain lots of Markdown structure but little actual content.
-    const meaningfulLines = cleaned.split("\n").filter((line) => {
-      const text = line.trim().replace(/^#{1,6}\s*/, "").replace(/^[-*+>\d.)\s]+/, "").replace(/[\*_\x60]/g, "").trim();
-      return text.length >= 12 && countWords(text).length >= 3;
-    });
-
-    // Coordinator answers and translations may legitimately be very short ("Selamat pagi"); specialists must be substantial.
-    const shortAnswersAllowed = agentId === "coordinator" || agentId === "translator";
-    if (typeof response !== "string" || (shortAnswersAllowed && !cleaned) || (!shortAnswersAllowed && (countWords(cleaned).length < 20 || cleaned.length < 100 || meaningfulLines.length < 2))) {
+    if (typeof response !== "string" || (shortAnswersAllowed && !cleaned) || (!shortAnswersAllowed && specialistOutputInvalid(cleaned))) {
       // Do not mark a generic placeholder as a successful agent result.
       // Let the request boundary return a sanitized error after the retry fails.
       throw new Error(`Agent ${agentId} returned unusable output after retry`);
