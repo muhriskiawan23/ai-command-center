@@ -50,6 +50,30 @@
         summary.textContent = "Respons status akun tidak valid. Data billing tidak ditampilkan.";
       } else {
         summary.textContent = labels[body.accountStatus];
+        const catalog = body.planCatalog;
+        if (catalog?.checkoutEnabled === false && Array.isArray(catalog.plans)) {
+          const plans = catalog.plans;
+          const valid = plans.length === 3 && plans.every((p,i) =>
+            p?.sku === ["free","basic","pro"][i] &&
+            typeof p.priceUsd === "string" && /^\d+(\.\d{2})?$/.test(p.priceUsd) &&
+            Number.isSafeInteger(p.amountIdr) && p.amountIdr >= 0 &&
+            (p.credits === null || (Number.isSafeInteger(p.credits) && p.credits > 0)) &&
+            Number.isSafeInteger(p.quotaBytes) && p.quotaBytes > 0);
+          if (valid) {
+            const list = document.createElement("ul");
+            for (const p of plans) {
+              const item = document.createElement("li");
+              const name = p.sku[0].toUpperCase() + p.sku.slice(1);
+              const storage = p.quotaBytes >= 1000000000 ? p.quotaBytes / 1000000000 + " GB" : p.quotaBytes / 1000000 + " MB";
+              item.textContent = name + " · US$" + p.priceUsd + " · Rp" + p.amountIdr.toLocaleString("id-ID") + (p.credits === null ? "" : " · " + p.credits.toLocaleString("id-ID") + " kredit / 30 hari") + " · Library (rencana): " + storage;
+              list.append(item);
+            }
+            summary.append(list);
+            const note = document.createElement("p");
+            note.textContent = "Katalog paket, bukan status langganan aktif. Pembelian belum tersedia.";
+            summary.append(note);
+          }
+        }
       }
       loaded = response.ok;
     } catch {
