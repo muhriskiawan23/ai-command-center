@@ -147,7 +147,29 @@ test('fails closed on missing reader approval, conflicting quota profile, paid i
   badImages.version.resources.bindings.find((b) => b.name === 'BOR_IMAGES_ENABLED').text = 'true';
   assert.throws(
     () => buildActiveProductionWranglerConfig(SOURCE, badImages, { preserveReader: true }),
-    /image flag must remain false/
+    /image flag must be false or a capped daily-budget/
+  );
+  // The capped daily-budget configuration is preserved; an oversized cap is not.
+  const daily = make62BindingSnapshot();
+  const set = (name, text, type = 'plain_text') => {
+    const list = daily.version.resources.bindings;
+    const found = list.find((b) => b.name === name);
+    if (found) Object.assign(found, { text });
+    else list.push({ name, type, ...(type === 'plain_text' ? { text } : {}) });
+  };
+  set('BOR_IMAGES_ENABLED', 'true');
+  set('OPENAI_IMAGE_MODEL', 'gpt-image-2');
+  set('BOR_PAID_DAILY_USD_LIMIT', '5');
+  set('BOR_IMAGE_OPENAI_API_KEY', undefined, 'secret_text');
+  const list = daily.version.resources.bindings;
+  if (!list.some((b) => b.type === 'r2_bucket')) list.push({ name: 'IMAGE_FILES', type: 'r2_bucket', bucket_name: 'test-images' });
+  if (!list.some((b) => b.type === 'queue')) list.push({ name: 'IMAGE_QUEUE', type: 'queue', queue_name: 'test-queue' });
+  const built = buildActiveProductionWranglerConfig(SOURCE, daily, { preserveReader: true });
+  assert.equal(built.config.vars.BOR_IMAGES_ENABLED, 'true');
+  set('BOR_PAID_DAILY_USD_LIMIT', '50');
+  assert.throws(
+    () => buildActiveProductionWranglerConfig(SOURCE, daily, { preserveReader: true }),
+    /image flag must be false/
   );
   const unknownBinding = make62BindingSnapshot();
   unknownBinding.version.resources.bindings.push({ name: 'UNREVIEWED_KV', type: 'kv_namespace' });
