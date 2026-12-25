@@ -1,0 +1,35 @@
+name: DOKU Library staging provisioning
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type bor-ai-library-staging to authorize creation'
+        required: true
+        type: string
+permissions: {}
+jobs:
+  provision:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'bor-ai-library-staging'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ensure dedicated staging bucket exists
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_R2_BACKUP_PROVISION_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CF_TOKEN"
+          [[ "$CF_ACCOUNT" =~ ^[a-fA-F0-9]{32}$ ]]
+          base="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/r2/buckets"
+          inventory=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CF_TOKEN" "$base")
+          jq -e '.success == true' <<< "$inventory" >/dev/null
+          if jq -e '.result.buckets[] | select(.name=="bor-ai-library-staging")' <<< "$inventory" >/dev/null; then
+            echo "Bucket already exists; no mutation performed."
+          else
+            result=$(curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" --data '{"name":"bor-ai-library-staging"}' "$base")
+            jq -e '.success == true' <<< "$result" >/dev/null
+            echo "Staging bucket creation accepted."
+          fi
+          echo "Separate privacy and storage attestation required before binding."
