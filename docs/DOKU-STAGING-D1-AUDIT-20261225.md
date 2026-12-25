@@ -13,3 +13,6 @@ R2 inventory remains blocked by HTTP 403 with both repository credentials. The d
 
 ## Worker binding audit
 Run 51792212789 completed successfully. Listed Worker scripts reference bor-ai-billing-staging through bor-ai-billing-staging/BILLING_DB and bor-ai-dana-pilot-private/DANA_PILOT_DB. No reference to bor-ai-commercial-billing-staging was returned by this scan. This is not proof of exclusive isolation: service environments, other access paths and inventory completeness remain unverified. Do not migrate yet. Candidate CI run 51792212682 succeeded.
+
+## Dedicated R2 audit
+PR #850 merged the manual audit workflow only. Run 51793433334 succeeded using the dedicated environment audit credential. Two buckets were returned; zero matched the Library naming pattern. Existing bucket suitability, write permissions, isolation and provisioning remain unverified. Earlier R2 HTTP 403 findings apply to the repository credentials, not the dedicated audit credential. No resource mutation performed.
