@@ -1,0 +1,77 @@
+name: DOKU sandbox staging deploy
+# Staging only. Runs when the deploy/doku-staging branch is pushed.
+on:
+  push:
+    branches: [deploy/doku-staging]
+permissions:
+  contents: read
+concurrency:
+  group: doku-staging-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/deploy/doku-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BOR_STAGING_SHARED_AUTH_D1: 'true'
+      BOR_STAGING_AUTH_D1_NAME: bor-ai-commercial-billing-staging
+      BOR_STAGING_AUTH_D1_ID: 802872fb-25a6-4275-a9c7-08c1a2a744e2
+      BOR_STAGING_COMMERCIAL_D1_ID: 802872fb-25a6-4275-a9c7-08c1a2a744e2
+      BOR_STAGING_GOOGLE_CLIENT_ID: 973158254146-6l6bv0cj3q5sj8573ug5sdomist5f7rh.apps.googleusercontent.com
+      BOR_STAGING_LIBRARY_LIMITER_NAMESPACE: '849001'
+      BOR_STAGING_CHECKOUT_LIMITER_NAMESPACE: '849002'
+      BOR_STAGING_AUTH_LIMITER_NAMESPACE: '849003'
+      BOR_STAGING_ENABLE_SANDBOX: 'true'
+      BOR_STAGING_WORKERS_DEV: 'true'
+      CONFIG: wrangler.doku-staging.generated.json
+      WRANGLER: npx --yes wrangler@4.172.1
+      URL: https://bor-ai-doku-library-staging.muhriskiawan23.workers.dev
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Build assets and staging config
+        run: |
+          npm run build:runtime-assets
+          node scripts/build-doku-staging-config.mjs
+      - name: Apply migrations to the staging database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CI: 'true'
+        run: |
+          $WRANGLER d1 time-travel info "$BOR_STAGING_AUTH_D1_NAME" --config "$CONFIG"
+          $WRANGLER d1 migrations apply "$BOR_STAGING_AUTH_D1_NAME" --remote --config "$CONFIG"
+      - name: Deploy the staging Worker and set sandbox secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DOKU_SANDBOX_CLIENT_ID: ${{ secrets.DOKU_SANDBOX_CLIENT_ID }}
+          DOKU_SANDBOX_SECRET_KEY: ${{ secrets.DOKU_SANDBOX_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$DOKU_SANDBOX_CLIENT_ID"
+          test -n "$DOKU_SANDBOX_SECRET_KEY"
+          $WRANGLER deploy --config "$CONFIG"
+          for name in DOKU_SANDBOX_CLIENT_ID DOKU_SANDBOX_SECRET_KEY; do
+            printf '%s' "${!name}" | $WRANGLER secret put "$name" --config "$CONFIG"
+          done
+      - name: Smoke test without any transaction
+        run: |
+          check() {
+            for attempt in $(seq 12); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X "$1" \
+                -H "Origin: $URL" -H 'Content-Type: application/json' ${3:+--data "$3"} "$URL$2" || true)
+              [ "$code" = "$4" ] && { echo "OK $1 $2 $code"; return 0; }
+              sleep 10
+            done
+            echo "FAIL $1 $2: got $code, expected $4"; return 1
+          }
+          check GET /api/auth/me '' 200
+          check POST /api/billing/doku/checkout '{"sku":"basic"}' 401
+          check POST /api/billing/doku/webhook '{}' 401
+          
