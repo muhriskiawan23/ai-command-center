@@ -27,3 +27,16 @@ test('active balance is validated and expired balance is not exposed',()=>{
  for(const invalid of [-1,1001,0.5,'750'])assert.throws(()=>view(invalid),/invalid credit balance/);
  assert.equal(accountPlanView({accountId:'a',subscription,nowMs:20}).creditsRemaining,null);
 });
+
+test('credit breakdown conserves the paid term allocation',()=>{
+ const subscription={accountId:'a',sku:'basic',status:'active',startsAtMs:1,expiresAtMs:20,creditsTotal:1000,creditsUsed:200,creditsReserved:50,creditsRemaining:750};
+ const view=overrides=>accountPlanView({accountId:'a',subscription:{...subscription,...overrides},nowMs:10});
+ const result=view({});
+ assert.equal(result.creditsTotal,1000);
+ assert.equal(result.creditsUsed,200);
+ assert.equal(result.creditsReserved,50);
+ assert.equal(result.creditsRemaining,750);
+ for(const overrides of [{creditsRemaining:800},{creditsReserved:-1},{creditsTotal:2500},{creditsUsed:undefined}])assert.throws(()=>view(overrides),/inconsistent credit breakdown/);
+ const expired=accountPlanView({accountId:'a',subscription,nowMs:20});
+ for(const key of ['creditsTotal','creditsUsed','creditsReserved','creditsRemaining'])assert.equal(expired[key],null);
+});
