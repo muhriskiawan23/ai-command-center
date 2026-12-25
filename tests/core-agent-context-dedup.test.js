@@ -33,3 +33,12 @@ test('distinct reviewer correction is passed verbatim and no calls are skipped',
  assert.ok(a.calls[3].messages.at(-1).content.includes(correction));
  assert.equal(a.body.steps[2].output,correction);
 });
+
+ test('specialist output above generic retry threshold but below final quality gate gets one bounded retry',async()=>{
+ const short='Identifikasi risiko utama dan tentukan langkah mitigasi berdasarkan dampak serta kemungkinan.';
+ const a=await run(false,[shared,short,shared,shared,shared]);
+ assert.equal(a.calls.length,5);
+ assert.equal(a.body.workflow,'multi-agent');
+ assert.equal(a.body.steps[1].output,shared);
+ assert.match(JSON.stringify(a.calls[2].messages),/RETRY REQUIRED/);
+ });
