@@ -7,6 +7,11 @@ export function createDokuOrderSnapshot({accountId,invoiceId,sku,nowMs}) {
  const plan=dokuPlan(sku);
  return Object.freeze({accountId,invoiceId,sku,catalogVersion:DOKU_CATALOG_VERSION,amountIdr:plan.amountIdr,currency:'IDR',credits:plan.credits,periodDays:plan.periodDays,createdAtMs:nowMs,status:'pending'});
 }
+// Whole rupiah only: a positive safe integer or its plain decimal string (optionally .0 / .00).
+export function parseIdrAmount(value){
+ if(typeof value==='string'&&/^[1-9]\d{0,14}(\.0{1,2})?$/.test(value))value=Number(value);
+ return Number.isSafeInteger(value)&&value>0?value:null;
+}
 // Normalized evidence, not raw DOKU payload. This does not authenticate evidence or grant entitlements.
 export function matchesDokuPayment(order,evidence) {
  return Boolean(order&&evidence&&order.status==='pending'&&evidence.invoiceId===order.invoiceId&&Number.isSafeInteger(evidence.amountIdr)&&evidence.amountIdr===order.amountIdr&&evidence.currency===order.currency&&evidence.status==='paid');

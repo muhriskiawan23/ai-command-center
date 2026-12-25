@@ -1,3 +1,4 @@
+import {parseIdrAmount} from './doku-order-core.js';
 import {signDokuRequest} from './doku-signature.js';
 import {dokuPlan,DOKU_CATALOG_VERSION} from './doku-plan-catalog.js';
 const origin='https://api-sandbox.doku.com';
@@ -19,7 +20,7 @@ export function createDokuSandboxClient({clientId,secret,enabled=false,transport
    const id=invoice(order.invoiceId);
    const result=await request('POST','/checkout/v1/payment',{order:{amount:plan.amountIdr,invoice_number:id,currency:'IDR',auto_redirect:false},payment:{payment_due_date:60,payment_method_types:['VIRTUAL_ACCOUNT_BRI']}});
    const data=result?.response;
-   if(data?.order?.invoice_number!==id||data?.order?.amount!==plan.amountIdr) throw new Error('checkout mismatch');
+   if(data?.order?.invoice_number!==id||parseIdrAmount(data?.order?.amount)!==plan.amountIdr) throw new Error('checkout mismatch');
    const url=new URL(data.payment.url);
    if(url.origin!=='https://sandbox.doku.com'||url.username||url.password||!url.pathname.startsWith('/checkout-link-v2/')) throw new Error('unexpected checkout URL');
    return {url:url.href,expiredDate:data.payment.expired_date};

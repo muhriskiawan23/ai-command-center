@@ -11,6 +11,7 @@ export function createCommercialSubscriptionReader({db,attested=false,clock=Date
  COALESCE((SELECT SUM(r.credits) FROM doku_credit_reservation r LEFT JOIN doku_credit_resolution x USING(operation_id) WHERE r.invoice_id=t.invoice_id AND x.operation_id IS NULL),0) AS reserved
  FROM doku_subscription_term t JOIN doku_verified_purchase p USING(invoice_id,account_id)
  WHERE t.account_id=? AND t.starts_at_ms<=? AND t.expires_at_ms>?
+ AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id)
  LIMIT 1`).bind(accountId,now,now).first();
   if(!row)return null;
   const remaining=row.total-row.used-row.reserved;

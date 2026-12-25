@@ -136,11 +136,11 @@
         const response=await fetch("/api/account/payments?"+q,{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
         if(!response.ok)throw Error("unavailable");
         const body=await response.json();
-        if(!Array.isArray(body.items)||body.items.length>20||!body.items.every(p=>p&&/^[A-Za-z0-9]{16,30}$/.test(p.invoiceId)&&["basic","pro"].includes(p.sku)&&Number.isSafeInteger(p.amountIdr)&&p.amountIdr>0&&p.currency==="IDR"&&p.status==="payment_verified"&&Number.isSafeInteger(p.verifiedAtMs)&&p.verifiedAtMs>=0&&p.verifiedAtMs<=8640000000000000))throw Error("invalid history");
+        if(!Array.isArray(body.items)||body.items.length>20||!body.items.every(p=>p&&/^[A-Za-z0-9]{16,30}$/.test(p.invoiceId)&&["basic","pro"].includes(p.sku)&&Number.isSafeInteger(p.amountIdr)&&p.amountIdr>0&&p.currency==="IDR"&&["payment_verified","refunded"].includes(p.status)&&Number.isSafeInteger(p.verifiedAtMs)&&p.verifiedAtMs>=0&&p.verifiedAtMs<=8640000000000000))throw Error("invalid history");
         if(body.next!==null&&(!body.next||!Number.isSafeInteger(body.next.beforeMs)||body.next.beforeMs<0||!/^[A-Za-z0-9]{16,30}$/.test(body.next.beforeInvoice)||!body.items.length||body.next.beforeMs!==body.items.at(-1).verifiedAtMs||body.next.beforeInvoice!==body.items.at(-1).invoiceId))throw Error("invalid cursor");
         for(const p of body.items){
           const li=document.createElement("li");
-          li.textContent=p.invoiceId+" · "+p.sku.toUpperCase()+" · Rp"+p.amountIdr.toLocaleString("id-ID")+" · "+new Date(p.verifiedAtMs).toLocaleString("id-ID")+" · Pembayaran terverifikasi";
+          li.textContent=p.invoiceId+" · "+p.sku.toUpperCase()+" · Rp"+p.amountIdr.toLocaleString("id-ID")+" · "+new Date(p.verifiedAtMs).toLocaleString("id-ID")+(p.status==="refunded"?" · Dana dikembalikan":" · Pembayaran terverifikasi");
           list.append(li);
         }
         cursor=body.next;more.hidden=!cursor;

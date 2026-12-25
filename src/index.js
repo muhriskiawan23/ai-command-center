@@ -1,4 +1,5 @@
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
+import {createDokuSandboxBilling,DOKU_RECONCILE_CRON} from './doku-sandbox-billing.js';
 import {createLibraryFileRoute} from './doku-library-file-route.js';
 import {createLibraryRoute} from './doku-library-route.js';
 import {createPaymentHistoryRoute} from './doku-payment-history-route.js';
@@ -1942,6 +1943,8 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
     env = resolveCompactReleaseEnv(env);
+    const dokuBilling = event.cron === DOKU_RECONCILE_CRON ? createDokuSandboxBilling(env) : null;
+    if (dokuBilling) { ctx.waitUntil(dokuBilling.reconcilePending()); return; }
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
     if (maybeHandleCompanyFinanceMonthlyScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
@@ -2001,6 +2004,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     if (url.pathname === "/api/account/library") {
       const stage=createDokuStagingRuntime(env);
       return createLibraryRoute({getSession,db:stage?.db,syncQuota:stage?.syncQuota,storageAttested:!!stage,enabled:!!stage})(request,env);
+    }
+    if (url.pathname.startsWith("/api/billing/doku/")) {
+      // Isolated staging sandbox only; null unless stage, storage and sandbox secrets are all present.
+      const response = await createDokuSandboxBilling(env,{getSession})?.route(request);
+      if (response) return response;
     }
     if (url.pathname === "/api/account/payments") {
       // No commercial database binding or release authorization yet.

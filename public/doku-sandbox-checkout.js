@@ -1,0 +1,94 @@
+(() => {
+  "use strict";
+  const CHECKOUT = "/api/billing/doku/checkout";
+  const KEY = "borDokuSandboxInvoice";
+  const $ = id => document.getElementById(id);
+  const root = $("dokuSandbox");
+  if (!root) return;
+  const link = $("dokuPayLink"), check = $("dokuCheck"), status = $("dokuStatus"), plan = $("dokuPlan");
+  const buttons = [...root.querySelectorAll("[data-doku-sku]")];
+  const store = {
+    get() { try { return localStorage.getItem(KEY); } catch { return null; } },
+    set(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch {} }
+  };
+  let invoice = store.get();
+
+  const post = (url, body) => fetch(url, { method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+
+  async function refreshPlan() {
+    try {
+      const response = await fetch("/api/account/plan", { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) { plan.textContent = ""; return; }
+      const body = await response.json();
+      const p = body.account || body;
+      plan.textContent = "Paket akun: " + String(p.plan).toUpperCase() +
+        (Number.isSafeInteger(p.creditsRemaining) && p.plan !== "free" ? " · Sisa kredit: " + p.creditsRemaining : "");
+    } catch { plan.textContent = ""; }
+  }
+
+  const errors = {
+    login_required: "Masuk dengan akun Google di halaman utama terlebih dahulu.",
+    subscription_active: "Akun ini masih memiliki paket aktif.",
+    upgrade_scheduled: "Upgrade ke Pro sudah dijadwalkan.",
+    payment_pending: "Masih ada tagihan yang belum selesai. Selesaikan atau tunggu sampai kedaluwarsa.",
+    rate_limited: "Terlalu banyak permintaan. Coba lagi sebentar."
+  };
+
+  async function buy(sku) {
+    buttons.forEach(b => { b.disabled = true; });
+    link.hidden = true;
+    status.textContent = "Membuat tagihan uji…";
+    try {
+      const response = await post(CHECKOUT, { sku });
+      const body = await response.json();
+      if (body.invoiceId) { invoice = body.invoiceId; store.set(invoice); check.hidden = false; }
+      if (!response.ok) { status.textContent = errors[body.error] || "Tagihan belum dapat dibuat."; return; }
+      const url = new URL(body.checkoutUrl);
+      if (url.origin !== "https://sandbox.doku.com") throw Error("unexpected origin");
+      link.href = url.href;
+      link.hidden = false;
+      status.textContent = "Tagihan dibuat. Bayar di halaman DOKU, lalu cek status.";
+    } catch { status.textContent = "Tagihan belum dapat dibuat."; }
+    finally { buttons.forEach(b => { b.disabled = false; }); }
+  }
+
+  const results = {
+    paid: "Pembayaran terverifikasi.", already_paid: "Pembayaran terverifikasi.",
+    pending: "Pembayaran belum diterima.", unconfirmed: "Status belum dapat dipastikan. Coba lagi.",
+    not_paid: "Pembayaran gagal atau kedaluwarsa.", refunded: "Dana dikembalikan.",
+    review: "Pembayaran perlu ditinjau. Hubungi support@getborai.com."
+  };
+
+  async function checkStatus() {
+    if (!invoice) return;
+    check.disabled = true;
+    try {
+      const response = await post("/api/billing/doku/reconcile", { invoiceId: invoice });
+      const body = await response.json();
+      if (!response.ok) { status.textContent = errors[body.error] || "Status belum dapat dimuat."; return; }
+      status.textContent = Number.isSafeInteger(body.startsAtMs)
+        ? "Pembayaran terverifikasi. Pro aktif mulai " + new Date(body.startsAtMs).toLocaleString("id-ID") + "."
+        : results[body.status] || "Status belum dapat dipastikan.";
+      if (["paid", "already_paid", "not_paid", "refunded"].includes(body.status)) {
+        link.hidden = true; check.hidden = true; invoice = null; store.set(null);
+        await refreshPlan();
+      }
+    } catch { status.textContent = "Status belum dapat dimuat."; }
+    finally { check.disabled = false; }
+  }
+
+  (async () => {
+    try {
+      const response = await fetch(CHECKOUT, { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) return;
+      const body = await response.json();
+      if (body.enabled !== true || body.sandbox !== true) return;
+    } catch { return; }
+    root.hidden = false;
+    buttons.forEach(b => b.addEventListener("click", () => buy(b.getAttribute("data-doku-sku"))));
+    check.addEventListener("click", checkStatus);
+    check.hidden = !invoice;
+    await refreshPlan();
+  })();
+})();

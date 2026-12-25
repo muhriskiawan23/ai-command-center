@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 const read=name=>readFileSync(new URL('../sql/'+name,import.meta.url),'utf8');
 test('assembled staging bundle matches ordered source migrations and executes',()=>{
- const names=['doku-commercial-candidate.sql','doku-credit-reservation-candidate.sql','doku-library-candidate.sql','doku-library-lock-candidate.sql','doku-library-entitlement-fence-candidate.sql'];
+ const names=['doku-commercial-candidate.sql','doku-credit-reservation-candidate.sql','doku-library-candidate.sql','doku-library-lock-candidate.sql','doku-library-entitlement-fence-candidate.sql','doku-revocation-candidate.sql','doku-refund-promotion-candidate.sql'];
  const expected='-- Staging candidate only. Do not execute against production.\n'+names.map(name=>'\n-- '+name+'\n'+read(name)+'\n').join('');
  const bundle=read('doku-staging-bundle-candidate.sql');
  assert.equal(bundle,expected);

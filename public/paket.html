@@ -18,6 +18,16 @@
     <p class="intro">BOR AI adalah ruang kerja AI berbasis web untuk percakapan, riset, analisis, menulis, pemrograman, dan perencanaan. Akses Guest dan akun Google tersedia. Pembelian paket berlangganan belum tersedia.</p>
     <p class="notice" role="status"><strong>Status layanan:</strong> Free dapat digunakan sekarang tanpa pembayaran. Basic dan Pro memiliki harga resmi per 30 hari sebagaimana tercantum di bawah. Pembelian paket berbayar belum tersedia.</p>
   </section>
+  <section class="details" id="dokuSandbox" aria-labelledby="dokuSandboxTitle" hidden>
+    <h2 id="dokuSandboxTitle">Uji pembayaran DOKU Sandbox</h2>
+    <p class="notice">Lingkungan uji. Jangan bayar dengan uang asli.</p>
+    <p>Membeli Pro saat Basic masih aktif: Pro mulai setelah Basic berakhir. Tanpa prorata.</p>
+    <p><button type="button" data-doku-sku="basic">Uji beli Basic</button> <button type="button" data-doku-sku="pro">Uji beli Pro</button></p>
+    <p><a id="dokuPayLink" target="_blank" rel="noopener noreferrer" hidden>Buka halaman pembayaran DOKU</a> <button type="button" id="dokuCheck" hidden>Cek status pembayaran</button></p>
+    <p id="dokuStatus" role="status"></p>
+    <p id="dokuPlan"></p>
+  </section>
+  <script src="/doku-sandbox-checkout.js" defer></script>
   <section class="products" aria-labelledby="packages">
     <div class="section-title"><h2 id="packages">Pilih paket BOR AI</h2><p>Free tersedia tanpa pembayaran. Harga Basic dan Pro berlaku untuk masa langganan 30 hari. Checkout belum aktif.</p></div>
     <div class="grid">
