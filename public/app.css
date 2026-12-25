@@ -499,3 +499,16 @@ body:not([data-creative-speech="true"]) .creative-voice-read{display:none}
 .creative-voice-dialog button:not(.about-close),.creative-voice-dialog select{margin:4px 4px 4px 0}
 
 .attachment-chips{display:flex;flex-wrap:wrap;gap:7px;max-height:150px;overflow:auto;padding:2px}.attachment-chips .pdf-attachment{max-width:min(220px,100%);min-width:0}.attachment-chips .attachment-thumbnail{width:28px;height:28px;object-fit:cover;border-radius:5px;flex:0 0 28px}.attachment-progress{margin:6px 3px 2px;color:var(--muted);font-size:11px}.attachment-progress[data-error="true"]{color:var(--danger)}
+
+/* Compact creative voice controls, using the existing theme tokens. */
+.creative-voice-mic,.message-action.creative-voice-read{display:inline-flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--text);border-radius:50%;flex-shrink:0}
+.creative-voice-mic{width:40px;height:40px;margin-inline:4px}
+.creative-voice-mic[hidden]{display:none!important}
+.message-action.creative-voice-read{width:32px;height:32px;padding:0;color:var(--muted)}
+.creative-voice-mic:hover,.message-action.creative-voice-read:hover,.creative-voice-read[aria-pressed="true"]{background:var(--panel2);color:var(--text)}
+.creative-voice-read[aria-pressed="true"] svg{opacity:.45}
+.creative-voice-dialog{width:min(420px,calc(100vw - 32px));color:var(--text)}
+.creative-voice-dialog button:not(.about-close),.creative-voice-dialog select,.creative-voice-dialog textarea{border:1px solid var(--line);border-radius:12px;background:var(--panel2);color:var(--text);padding:10px 14px}
+.creative-voice-dialog button:not(.about-close){min-height:44px}
+.creative-voice-dialog button:disabled{opacity:.4}
+#creativeVoiceStatus{min-height:1.5em;color:var(--muted)}
