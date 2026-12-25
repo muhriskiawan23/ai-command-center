@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDokuOrderSnapshot,matchesDokuPayment} from '../src/doku-order-core.js';
-const input={accountId:'account-test',invoiceId:'invoice-test-0001',sku:'basic',nowMs:1000};
+const input={accountId:'account-test',invoiceId:'invoicetest000001',sku:'basic',nowMs:1000};
 const order=createDokuOrderSnapshot({...input,amountIdr:1,credits:999999});
 const paid={invoiceId:order.invoiceId,amountIdr:91771,currency:'IDR',status:'paid'};
 test('order ignores untrusted price and credits',()=>{
