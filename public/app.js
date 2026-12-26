@@ -565,9 +565,10 @@ async function loadCoreTasks(){
     for(const task of data.tasks){
       const image=task?.capability==="studio"&&task.kind==="image";
       const research=task?.capability==="research"&&task.kind==="saved_evidence"&&task.status==="succeeded";
+      const savedReport=task?.capability==="studio"&&task.kind==="saved_report"&&task.status==="succeeded";
       const journal=task?.kind==="journal";
       const key=(journal?"journal":task?.capability)+":"+task?.id;
-      if(!task||(!image&&!research&&!journal)||(!journal&&!available.has(task.capability))||
+      if(!task||(!image&&!research&&!savedReport&&!journal)||(!journal&&!available.has(task.capability))||
          typeof task.id!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(task.id)||
          seen.has(key)||!Object.hasOwn(journal?coreJournalLabels:coreTaskLabels,task.status)||
          !Number.isSafeInteger(task.createdAt)||task.createdAt<0||task.createdAt>8640000000000)throw Error("invalid task");
@@ -577,10 +578,10 @@ async function loadCoreTasks(){
          !Number.isSafeInteger(task.revision)||task.revision<0||task.revision>512||["blocked","uncertain"].includes(task.status)))throw Error("invalid journal task");
       seen.add(key);
       const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
-      heading.textContent=journal?task.capabilities.map(cap=>coreCapabilityLabels[cap]).join(" → ")+" — "+coreJournalLabels[task.status]:research?"Research · Bukti tersimpan":"Studio · Gambar — "+coreTaskLabels[task.status];
+      heading.textContent=journal?task.capabilities.map(cap=>coreCapabilityLabels[cap]).join(" → ")+" — "+coreJournalLabels[task.status]:research?"Research · Bukti tersimpan":savedReport?"Studio · Laporan tersimpan":"Studio · Gambar — "+coreTaskLabels[task.status];
       detail.textContent=new Date(task.createdAt*1000).toLocaleString()+" · "+task.id;
       item.append(heading,detail);
-      if(journal||(research&&Object.hasOwn(task,"workspaceId"))){
+      if(journal||((research||savedReport)&&Object.hasOwn(task,"workspaceId"))){
         if(typeof task.workspaceId!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(task.workspaceId))throw Error("invalid task workspace");
         addCoreJournalDetail(item,task,active);
       }
