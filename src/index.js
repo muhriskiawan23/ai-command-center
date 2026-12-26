@@ -1806,7 +1806,8 @@ async function persistConversation(env, user, conversationId, message, response,
     statements.push(env.DB.prepare("INSERT INTO conversations (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
       .bind(id, user.id, title, now, now));
   } else {
-    statements.push(env.DB.prepare("UPDATE conversations SET updated_at = ? WHERE id = ? AND user_id = ?").bind(now, id, user.id));
+    // A new project chat is named after its first message, like any other chat.
+    statements.push(env.DB.prepare("UPDATE conversations SET updated_at = ?, title = CASE WHEN id LIKE 'pc-%' AND title = 'Chat baru' THEN ? ELSE title END WHERE id = ? AND user_id = ?").bind(now, title, id, user.id));
   }
   if (requestId) {
     statements.push(env.DB.prepare("INSERT INTO messages (conversation_id, user_id, role, content, created_at, idempotency_key) VALUES (?, ?, 'user', ?, ?, ?)").bind(id, user.id, message, now, requestId));
