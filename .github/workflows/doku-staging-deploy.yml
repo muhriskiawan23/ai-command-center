@@ -76,3 +76,5 @@ jobs:
 # Staging refresh: safe DOKU checkout URL variants and idempotent resume.
 
 # Staging refresh: observed exact DOKU origin, encrypted link recovery; temporary probe removed.
+
+# Staging refresh: Settings checkout and existing pending-link recovery.

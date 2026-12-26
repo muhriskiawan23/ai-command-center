@@ -10,7 +10,7 @@
     under_review:"Status akun sedang ditinjau.",
     blocked:"Layanan billing untuk akun ini belum tersedia."
   };
-  let pending=false;
+  let pending=false,checkoutBusy=false;
   async function appendMyPlan(onRefresh){
     const section=document.createElement("section"),title=document.createElement("h3"),note=document.createElement("p");
     title.textContent="Subscription";section.append(title,note);summary.append(section);
@@ -61,6 +61,8 @@
         if(r.ok){const value=await r.json();if(value.enabled===true&&value.sandbox===true)capability=value;}
       }catch{}
       if(capability){
+        const checkoutFeedback=document.createElement("div");
+        checkoutFeedback.setAttribute("aria-live","polite");
         const label=document.createElement("p");label.textContent="Mode DOKU Sandbox staging. Pembayaran di sini bukan transaksi production.";section.append(label);
         if(p.scheduledKind==="cancel"){
           const resume=document.createElement("button");resume.type="button";resume.textContent="Batalkan pembatalan";
@@ -76,40 +78,68 @@
             const price=sku==="basic"?91771:220508;
             const action=p.plan==="basic"&&sku==="pro"?"Upgrade ke Pro":p.plan==="pro"&&sku==="basic"?"Jadwalkan downgrade ke Basic":sku===p.plan?"Perpanjang "+sku.toUpperCase():"Pilih "+sku.toUpperCase();
             buy.textContent=action+" · Rp"+price.toLocaleString("id-ID");
-            buy.addEventListener("click",()=>startCheckout(sku,buy,section,onRefresh));section.append(buy);
+            buy.addEventListener("click",()=>startCheckout(sku,buy,checkoutFeedback,onRefresh));section.append(buy);
           }
         }
-        const manual=document.createElement("p");manual.textContent="Perpanjangan dilakukan manual. Auto-renewal belum tersedia.";section.append(manual);
+        const manual=document.createElement("p");manual.textContent="Perpanjangan dilakukan manual. Auto-renewal belum tersedia.";section.append(manual,checkoutFeedback);
       }else{
         const unavailable=document.createElement("p");unavailable.textContent="Pengelolaan pembayaran belum tersedia pada environment ini.";section.append(unavailable);
       }
-    }catch{note.textContent="Data paket aktif belum dapat diverifikasi.";}
+      return !!capability;
+    }catch{note.textContent="Data paket aktif belum dapat diverifikasi.";return false;}
   }
-  async function startCheckout(sku,control,section,onRefresh){
-    control.disabled=true;
+  function validatedCheckoutUrl(value){
+    const url=new URL(value);
+    if(!["https://sandbox.doku.com","https://staging.doku.com"].includes(url.origin)||url.username||url.password||url.search||url.hash||
+      !(url.origin==="https://staging.doku.com"?/^\/checkout-link-v2\/[A-Za-z0-9._~+=-]+\/?$/:/^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/).test(url.pathname))throw Error("Tautan pembayaran tidak valid.");
+    return url.href;
+  }
+  function showPayment(feedback,invoiceId,sku,checkoutUrl,onRefresh){
+    feedback.replaceChildren();
+    const message=document.createElement("p"),link=document.createElement("a"),verify=document.createElement("button");
+    message.textContent="Tagihan "+(sku==="pro"?"Pro":"Basic")+" menunggu pembayaran.";
+    link.target="_blank";link.rel="noopener noreferrer";link.textContent="Lanjutkan pembayaran DOKU Sandbox";link.hidden=true;
+    function setLink(value){if(value)try{link.href=validatedCheckoutUrl(value);link.hidden=false;}catch{link.hidden=true;message.textContent="Tautan pembayaran belum dapat digunakan. Periksa status tagihan.";} }
+    setLink(checkoutUrl);
+    verify.type="button";verify.textContent="Periksa status pembayaran";
+    async function reconcile(){
+      verify.disabled=true;
+      try{
+        const result=await fetch("/api/billing/doku/reconcile",{method:"POST",credentials:"same-origin",cache:"no-store",
+          headers:{"Content-Type":"application/json"},body:JSON.stringify({invoiceId})});
+        const state=await result.json();
+        if(!result.ok)throw Error("Status belum dapat diverifikasi.");
+        if(["paid","already_paid","not_paid","refunded"].includes(state.status)){await onRefresh();return;}
+        if(state.status==="pending"){
+          message.textContent="Tagihan belum dibayar.";
+          setLink(state.checkoutUrl);
+          if(link.hidden)message.textContent="Tagihan belum dibayar. Jika tautan belum tersedia, tunggu sampai kedaluwarsa.";
+        }else message.textContent="Status belum dapat dipastikan. Coba periksa lagi.";
+      }catch{message.textContent="Status belum dapat diverifikasi. Jangan buat tagihan lain.";}
+      finally{verify.disabled=false;}
+    }
+    verify.addEventListener("click",reconcile);
+    feedback.append(message,link,verify);
+    return reconcile;
+  }
+  async function startCheckout(sku,control,feedback,onRefresh){
+    if(checkoutBusy)return;
+    checkoutBusy=true;control.disabled=true;
+    feedback.textContent="Memeriksa tagihan…";
     try{
       const response=await fetch("/api/billing/doku/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json"},body:JSON.stringify({sku})});
       const data=await response.json();
-      if(!response.ok||data.sandbox!==true||!/^[A-Za-z0-9]{16,30}$/.test(data.invoiceId))throw Error(data.error||"checkout gagal");
-      const url=new URL(data.checkoutUrl);
-      if(url.protocol!=="https:"||url.hostname!=="sandbox.doku.com"||!url.pathname.startsWith("/checkout-link-v2/"))throw Error("tautan pembayaran tidak valid");
-      const link=document.createElement("a");link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";
-      link.textContent="Lanjutkan pembayaran DOKU Sandbox · "+data.invoiceId;section.append(link);
-      const verify=document.createElement("button");verify.type="button";verify.textContent="Periksa status pembayaran";
-      verify.addEventListener("click",async()=>{
-        verify.disabled=true;
-        try{
-          const result=await fetch("/api/billing/doku/reconcile",{method:"POST",credentials:"same-origin",cache:"no-store",
-            headers:{"Content-Type":"application/json"},body:JSON.stringify({invoiceId:data.invoiceId})});
-          const state=await result.json();verify.textContent="Status: "+String(state.status||"tidak diketahui");
-          if(result.ok&&["paid","already_paid"].includes(state.status))await onRefresh();
-        }catch{verify.textContent="Status belum dapat diverifikasi.";}
-        finally{verify.disabled=false;}
-      });
-      section.append(verify);
-    }catch(error){const msg=document.createElement("p");msg.textContent=error.message||"Checkout tidak tersedia.";section.append(msg);}
-    finally{control.disabled=false;}
+      if(!/^[A-Za-z0-9]{16,30}$/.test(data.invoiceId??""))throw Error("Tagihan belum dapat dimuat. Coba periksa lagi.");
+      if(response.ok&&data.sandbox===true){showPayment(feedback,data.invoiceId,sku,data.checkoutUrl,onRefresh);return;}
+      if(["payment_pending","checkout_unconfirmed"].includes(data.error)&&["basic","pro"].includes(data.sku)){
+        // Never repeat creation: reconcile the existing invoice and recover its encrypted URL.
+        const reconcile=showPayment(feedback,data.invoiceId,data.sku,null,onRefresh);
+        await reconcile();return;
+      }
+      throw Error("Checkout belum terkonfirmasi. Periksa kembali status tagihan.");
+    }catch(error){feedback.textContent=error.message||"Checkout tidak tersedia.";}
+    finally{checkoutBusy=false;control.disabled=false;}
   }
   async function manageSubscription(action,control,onRefresh){
     control.disabled=true;
@@ -154,7 +184,10 @@
       else if(!body||typeof body.accountStatus!=="string"||!Object.hasOwn(labels,body.accountStatus)||body.billingReady!==false||body.commercialEntitlement!==false||body.credits!==null||body.productionCheckoutEnabled!==false||body.realCreditsGranted!==false||body.realSubscriptionEnabled!==false)summary.textContent="Respons status akun tidak valid. Data billing tidak ditampilkan.";
       else summary.textContent=labels[body.accountStatus];
       if(!document.getElementById("userProfile")?.hidden){
-        await appendMyPlan(()=>loadStatus());appendPaymentHistory();
+        const statusText=summary.firstChild;
+        const sandbox=await appendMyPlan(()=>loadStatus());
+        if(response.status===404&&sandbox&&statusText?.nodeType===3)statusText.textContent="Status langganan DOKU Sandbox tersedia di bawah.";
+        appendPaymentHistory();
       }
     }catch{summary.textContent="Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.";}
     finally{pending=false;refresh.disabled=false;}
