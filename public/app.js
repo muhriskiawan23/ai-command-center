@@ -609,7 +609,7 @@ async function loadWorkspaceModules(){
   if(!workspaceModulesEnabled||!workspaceModuleMode||state!==AppState.AUTH||!currentUser?.id)return;
   const owner=currentUser.id,epoch=coreTasksEpoch,seq=++workspaceModuleSeq,mode=workspaceModuleMode;
   const active=()=>moduleActive(owner,epoch,seq),status=$("workspaceModulesStatus"),list=$("workspaceModulesList");
-  list.replaceChildren();$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
+  list.replaceChildren();resetProjectsView();$("workspaceModulesStatus").hidden=false;$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
   $("workspaceModulesRefresh").disabled=true;status.textContent="Memuat data…";
   try{
     const response=await fetch(API+"/api/core/workspaces",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
@@ -618,7 +618,8 @@ async function loadWorkspaceModules(){
     if(data.version!==1||!Array.isArray(data.projects)||!Array.isArray(data.workspaces)||!Array.isArray(data.reviews)||!Array.isArray(data.artifacts))throw Error("invalid");
     const entries=mode==="projects"?data.projects:mode==="workspace"?data.workspaces:data.reviews;
     if(entries.length>100)throw Error("limit");
-    for(const entry of entries){
+    if(mode==="projects")renderProjects(entries,owner,active);
+    else for(const entry of entries){
       const li=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
       if(mode==="forge"){
         if(!Object.hasOwn(coreJournalLabels,entry.status)||typeof entry.taskId!=="string")throw Error("review");
@@ -637,7 +638,7 @@ async function loadWorkspaceModules(){
       }
       list.append(li);
     }
-    $("projectCreateForm").hidden=mode!=="projects";
+    $("projectCreateForm").hidden=mode!=="projects"||!$("projectCreateForm").dataset.open;
     if(mode==="forge"){
       workspaceArtifacts=data.artifacts;
       $("forgeArtifact").replaceChildren();
@@ -651,10 +652,59 @@ async function loadWorkspaceModules(){
   }catch{if(active()){list.replaceChildren();status.textContent="Data tidak dapat dimuat. Coba lagi.";}}
   finally{if(active())$("workspaceModulesRefresh").disabled=false;}
 }
+async function openProjectChat(cid,owner,active,firstMessage=""){
+  if(!active())return;closeWorkspaceModules();const epoch=coreTasksEpoch;
+  if(await openRemoteChat(cid)&&epoch===coreTasksEpoch&&currentUser?.id===owner){
+    commitRoute({name:"chat",id:cid});
+    if(firstMessage){promptEl.value=firstMessage;void submit();}
+  }
+}
+// Projects screen: a searchable list, then one page per project with its chats.
+function projectRow(icon,title,note,onClick){
+  const li=document.createElement("li"),button=document.createElement("button"),text=document.createElement("span"),name=document.createElement("strong");
+  button.type="button";button.className="project-row";name.textContent=title;text.append(name);
+  if(note){const small=document.createElement("small");small.textContent=note;text.append(small);}
+  button.append(sidebarIcon(icon,22),text);button.addEventListener("click",onClick);li.append(button);return li;
+}
+function resetProjectsView(){
+  $("projectsBack").hidden=true;$("projectComposer").hidden=true;$("projectSearch").hidden=true;$("projectsNew").hidden=true;
+}
+function renderProjects(projects,owner,active){
+  const list=$("workspaceModulesList"),search=$("projectSearch");
+  const show=()=>{
+    const query=search.value.trim().toLocaleLowerCase();list.replaceChildren();
+    for(const project of projects){
+      if(typeof project.title!=="string"||!project.title.toLocaleLowerCase().includes(query))continue;
+      const count=1+(Array.isArray(project.chats)?project.chats.length:0);
+      list.append(projectRow("folder",project.title,count+" chat",()=>openProjectPage(project,owner,active)));
+    }
+  };
+  resetProjectsView();$("workspaceModulesTitle").textContent="Proyek";$("workspaceModulesStatus").hidden=false;
+  $("projectsNew").hidden=false;search.hidden=projects.length===0;$("projectCreateForm").dataset.open=projects.length?"":"1";
+  search.oninput=show;show();
+}
+function openProjectPage(project,owner,active){
+  if(!active())return;
+  const list=$("workspaceModulesList");list.replaceChildren();resetProjectsView();
+  $("workspaceModulesTitle").textContent=project.title;$("workspaceModulesStatus").hidden=true;$("projectCreateForm").hidden=true;
+  $("projectsBack").hidden=false;$("projectsBack").onclick=()=>void loadWorkspaceModules();
+  for(const chat of Array.isArray(project.chats)?project.chats:[])
+    list.append(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)));
+  list.append(projectRow("chat","Obrolan utama","",()=>void openProjectChat(project.conversationId,owner,active)));
+  const composer=$("projectComposer"),input=$("projectMessage"),send=$("projectSend");
+  composer.hidden=false;input.value="";send.disabled=false;
+  composer.onsubmit=async event=>{
+    event.preventDefault();const text=input.value.trim();if(!text||send.disabled||!active())return;send.disabled=true;
+    try{
+      const made=await postJson("/api/core/projects/chats",{projectId:project.conversationId,requestId:crypto.randomUUID()});
+      await openProjectChat(made.conversationId,owner,active,text);
+    }catch{if(active()){send.disabled=false;$("workspaceModulesStatus").hidden=false;$("workspaceModulesStatus").textContent="Chat belum dibuat. Coba lagi.";}}
+  };
+}
 function openWorkspaceModules(mode){
   if(!workspaceModulesEnabled||state!==AppState.AUTH||!currentUser||$("workspaceModulesDialog").open)return;
   if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
-  workspaceModuleMode=mode;$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
+  workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
   $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
 }
 async function submitWorkspaceModule(event,mode){
@@ -2462,6 +2512,7 @@ async function submit(options={}){
     }
     if(state===AppState.AUTH&&data.saved&&data.conversationId){
       chat.serverId=data.conversationId;chat.id=data.conversationId;chat.loaded=true;
+      if(chat.id.startsWith("pc-")&&chat.title==="Chat baru"){chat.title=text.replace(/\s+/g," ").slice(0,72);renderHistory();}
       if(stillActive()){activeId=chat.id;replaceRoute({name:"chat",id:chat.id})}
     }
     if(data.saveWarning)toast(data.saveWarning);
@@ -2640,6 +2691,7 @@ window.visualViewport?.addEventListener("resize",resizePrompt);
 $("newChat").addEventListener("click",newChat);
 $("topbarNewChat").addEventListener("click",newChat);
 $("sidebarProjects").addEventListener("click",()=>openWorkspaceModules("projects"));
+$("projectsNew").addEventListener("click",()=>{const form=$("projectCreateForm");form.hidden=!form.hidden;if(!form.hidden)$("projectTitle").focus();});
 $("sidebarWorkspace").addEventListener("click",()=>openWorkspaceModules("workspace"));
 $("sidebarForge").addEventListener("click",()=>openWorkspaceModules("forge"));
 $("workspaceModulesClose").addEventListener("click",closeWorkspaceModules);
