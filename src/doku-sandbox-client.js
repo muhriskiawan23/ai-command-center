@@ -21,8 +21,11 @@ export function createDokuSandboxClient({clientId,secret,enabled=false,transport
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
   try{
    let response;
-   try{response=await transport(origin+target,{method,redirect:'error',signal:controller.signal,headers:{'Client-Id':clientId,'Request-Id':requestId,'Request-Timestamp':timestamp,Signature:signature,'Content-Type':'application/json'},body});}
+   // Workers with compatibility dates before 2026-12-22 reject redirect:'error'
+   // before sending the request. Manual mode works on that runtime and never follows redirects.
+   try{response=await transport(origin+target,{method,redirect:'manual',signal:controller.signal,headers:{'Client-Id':clientId,'Request-Id':requestId,'Request-Timestamp':timestamp,Signature:signature,'Content-Type':'application/json'},body});}
    catch{throw new DokuSandboxPhaseError(controller.signal.aborted?'timeout':'transport');}
+   // Reject all non-2xx responses, including redirects; never follow Location with merchant headers.
    if(!response.ok) throw new DokuSandboxHttpError(response.status);
    try{return await response.json();}
    catch{throw new DokuSandboxPhaseError(controller.signal.aborted?'timeout':'response_format');}

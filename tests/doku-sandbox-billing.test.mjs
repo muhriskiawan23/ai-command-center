@@ -260,3 +260,23 @@ test('transport failure is diagnosed without releasing the pending invoice',asyn
  assert.equal(result.status,503);assert.deepEqual(await result.json(),{error:'reconciliation_unavailable',diagnosticCode:'transport'});
  assert.equal(s.status(id),'pending');assert.equal(s.count('doku_verified_purchase'),0);
 });
+
+test('staging transport incident release is single-row, bounded, and preserves the ledger',async()=>{
+ const s=setup(),id=await s.buy();
+ const recovery=readFileSync(new URL('../scripts/doku-staging-transport-recovery-20261226.sql',import.meta.url),'utf8');
+ s.db.raw.prepare('UPDATE doku_sandbox_orders SET created_at_ms=? WHERE invoice_id=?').run(1798245106000,id);
+ const later='laterinvoice0000001';
+ s.db.raw.prepare('INSERT INTO doku_sandbox_orders(invoice_id,account_id,sku,catalog_version,amount_idr,currency,credits,period_days,created_at_ms,status) VALUES(?,?,?,?,?,?,?,?,?,?)').run(later,'123456','basic','doku-20261225-v1',91771,'IDR',1000,30,1798246740000,'pending');
+ s.db.raw.exec(recovery);
+ assert.equal(s.status(id),'expired');assert.equal(s.status(later),'pending');assert.equal(s.count('doku_sandbox_orders'),2);assert.equal(s.count('doku_verified_purchase'),0);
+ s.db.raw.exec(recovery);assert.equal(s.count('doku_sandbox_orders'),2);
+ s.provider.status='SUCCESS';await s.notify(id);assert.equal(s.status(id),'paid');assert.equal(s.count('doku_verified_purchase'),1);
+});
+test('multiple eligible pending orders stop the one-time incident release',async()=>{
+ const s=setup(),id=await s.buy();
+ const recovery=readFileSync(new URL('../scripts/doku-staging-transport-recovery-20261226.sql',import.meta.url),'utf8');
+ s.db.raw.prepare('UPDATE doku_sandbox_orders SET created_at_ms=? WHERE invoice_id=?').run(1798245106000,id);
+ const other='otherinvoice0000001';
+ s.db.raw.prepare('INSERT INTO doku_sandbox_orders(invoice_id,account_id,sku,catalog_version,amount_idr,currency,credits,period_days,created_at_ms,status) VALUES(?,?,?,?,?,?,?,?,?,?)').run(other,'123456','basic','doku-20261225-v1',91771,'IDR',1000,30,1798245107000,'pending');
+ s.db.raw.exec(recovery);assert.equal(s.status(id),'pending');assert.equal(s.status(other),'pending');
+});

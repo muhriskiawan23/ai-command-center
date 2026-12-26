@@ -43,7 +43,7 @@
   function errorMessage(body, fallback) {
     const base = errors[body.error] || fallback;
     const code = body.providerHttpStatus;
-    if (Number.isInteger(code) && code >= 400 && code <= 599) return base + " (DOKU HTTP " + code + ").";
+    if (Number.isInteger(code) && code >= 300 && code <= 599) return base + " (DOKU HTTP " + code + ").";
     const diagnostic = body.diagnosticCode;
     const labels = {
       signing: "SIGNING", transport: "TRANSPORT", timeout: "TIMEOUT",

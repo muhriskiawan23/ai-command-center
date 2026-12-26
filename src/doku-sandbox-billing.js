@@ -16,7 +16,7 @@ const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'C
 const log=(event,fields)=>console.log(JSON.stringify({event,...fields}));
 const providerPhases=new Set(['signing','transport','timeout','response_format','checkout_mismatch','checkout_url']);
 const safeProviderStatus=error=>{
- if(error instanceof DokuSandboxHttpError&&Number.isInteger(error.status)&&error.status>=400&&error.status<=599)return {providerHttpStatus:error.status};
+ if(error instanceof DokuSandboxHttpError&&Number.isInteger(error.status)&&error.status>=300&&error.status<=599)return {providerHttpStatus:error.status};
  if(error instanceof DokuSandboxPhaseError&&providerPhases.has(error.code))return {diagnosticCode:error.code};
  return {};
 };

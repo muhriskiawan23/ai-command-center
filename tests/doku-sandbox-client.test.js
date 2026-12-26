@@ -7,7 +7,7 @@ const response=(url='https://sandbox.doku.com/checkout-link-v2/test',amount=9177
 test('sandbox client sends locked invoice to sandbox only',async()=>{
  const client=createDokuSandboxClient({clientId:'test',secret:'synthetic',enabled:true,transport:async(url,init)=>{
  assert.equal(url,'https://api-sandbox.doku.com/checkout/v1/payment');
- assert.equal(init.redirect,'error');
+ assert.equal(init.redirect,'manual');
  assert.equal(init.method,'POST');
  assert.match(init.headers.Signature,/^HMACSHA256=/);
  const payload=JSON.parse(new TextDecoder().decode(init.body));
@@ -36,4 +36,16 @@ test('non-HTTP failures are classified without disclosing provider body or crede
  await assert.rejects(malformed.checkStatus(order.invoiceId),e=>e.code==='response_format'&&!e.message.includes('private'));
  const signing=createDokuSandboxClient({...args,clientId:'test\n',transport:async()=>assert.fail('must not contact provider')});
  await assert.rejects(signing.checkStatus(order.invoiceId),e=>e.code==='signing');
+});
+
+test('older Workers can send the request without redirect:error and redirects are never followed',async()=>{
+ let attempts=0;
+ const client=createDokuSandboxClient({clientId:'test',secret:'synthetic',enabled:true,transport:async(url,init)=>{
+  attempts++;assert.equal(url,'https://api-sandbox.doku.com/orders/v1/status/'+order.invoiceId);
+  if(init.redirect==='error')throw TypeError('unsupported redirect mode');
+  assert.equal(init.redirect,'manual');
+  return new Response(null,{status:302,headers:{Location:'https://untrusted.example/path'}});
+ }});
+ await assert.rejects(client.checkStatus(order.invoiceId),e=>e.name==='DokuSandboxHttpError'&&e.status===302);
+ assert.equal(attempts,1);
 });
