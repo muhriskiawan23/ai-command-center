@@ -675,6 +675,10 @@ function withProjectMenu(li,title,actions){
   }
   menu.append(summary,panel);li.append(menu);return li;
 }
+// Only one ⋯ menu stays open: a tap anywhere outside a menu closes it.
+document.addEventListener("click",event=>{
+  for(const menu of document.querySelectorAll(".project-menu[open]"))if(!menu.contains(event.target))menu.open=false;
+});
 function projectError(message){$("workspaceModulesStatus").hidden=false;$("workspaceModulesStatus").textContent=message;}
 async function renameProjectChat(cid,oldTitle,active){
   const title=String(window.prompt("Nama baru (maks. 72 karakter):",oldTitle)||"").trim().slice(0,72);
