@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="id">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Library | BOR AI</title><link rel="stylesheet" href="/library.css"><script defer src="/library.js"></script></head>
+<body>
+<header><a href="/">BOR AI</a><a href="/">Kembali ke chat</a></header>
+<main>
+<h1>Library</h1>
+<p>Penyimpanan file akun Google: kuota 100 MB, maksimal 20 MB per file.</p>
+<p id="status" role="status"></p>
+<p id="usage"></p><progress id="meter" max="100000000" value="0" aria-label="Penggunaan penyimpanan"></progress>
+<form id="search"><input type="search" id="query" maxlength="255" placeholder="Cari file" aria-label="Cari file"><button>Cari</button></form>
+<input type="file" id="upload" aria-label="Upload file">
+<ul id="files"></ul>
+<button type="button" id="more" hidden>Muat lebih banyak</button>
+</main>
+</body>
+</html>
