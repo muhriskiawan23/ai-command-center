@@ -206,6 +206,22 @@ test('supports reviewed text budget transitions and rejects hidden drift in pari
   );
 });
 
+test('routine active snapshot preserves existing Free and Exa bindings when release choices are unchanged', () => {
+  assert.match(WORKFLOW, /if\(!preserveReader&&freeAction!=="unchanged"\)/);
+  assert.match(WORKFLOW, /if\(!preserveReader&&publicAction!=="unchanged"\)/);
+  assert.match(WORKFLOW, /if\(!preserveReader && smokeAction!=="unchanged"\)/);
+  assert.doesNotMatch(WORKFLOW, /bindings\.some\(b=>b\.name==="BOR_FREE_FEATURE_ISOLATION"\)/);
+  assert.doesNotMatch(WORKFLOW, /bindings\.some\(b=>b\.name==="BOR_TIERED_SEARCH_ENABLED"\)/);
+  assert.doesNotMatch(WORKFLOW, /bindings\.some\(x=>x\.name==="BOR_EXA_OWNER_SMOKE_ENABLED"\)/);
+
+  const snapshot = make62BindingSnapshot({ readerEnabled: 'false', previewsEnabled: false });
+  const built = buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: false });
+  assert.equal(built.readerEnabled, false);
+  assert.equal(built.config.vars.BOR_FREE_FEATURE_ISOLATION, 'true');
+  assert.equal(built.config.vars.BOR_TIERED_SEARCH_ENABLED, 'true');
+  assert.equal(built.config.vars.BOR_FREE_QUOTA_PROFILE, 'free-quota-v1');
+});
+
 test('bor-ai-deploy.yml wires active-snapshot preservation with --strict --keep-vars before promotion', () => {
   assert.match(WORKFLOW, /buildActiveProductionWranglerConfig/);
   assert.match(WORKFLOW, /assertActiveSnapshotRoutineParity/);
