@@ -46,13 +46,14 @@ export function createDokuSandboxClient({clientId,secret,enabled=false,transport
  }
  function invoice(value){if(typeof value!=='string'||!/^[A-Za-z0-9]{16,30}$/.test(value)) throw new TypeError('invalid sandbox invoice');return value;}
  return Object.freeze({
-  async checkout(order){
+  async checkout(order,{onMatchedResponse}={}){
    const plan=dokuPlan(order.sku);
    if(order.catalogVersion!==DOKU_CATALOG_VERSION||order.status!=='pending'||order.currency!=='IDR'||order.amountIdr!==plan.amountIdr) throw new Error('invalid order snapshot');
    const id=invoice(order.invoiceId);
-   const result=await request('POST','/checkout/v1/payment',{order:{amount:plan.amountIdr,invoice_number:id,currency:'IDR',auto_redirect:false},payment:{payment_due_date:60,payment_method_types:['VIRTUAL_ACCOUNT_BRI']}},isReplayableSandboxInvoice(id)?{requestKey:'bor-checkout-'+id}:undefined);
+   const result=await request('POST','/checkout/v1/payment',{order:{amount:plan.amountIdr,invoice_number:id,currency:'IDR',auto_redirect:false},payment:{payment_due_date:60,payment_method_types:['VIRTUAL_ACCOUNT_BRI']}},(isReplayableSandboxInvoice(id)||id==='bororiginprobe20261226')?{requestKey:'bor-checkout-'+id}:undefined);
    const data=result?.response;
    if(data?.order?.invoice_number!==id||parseIdrAmount(data?.order?.amount)!==plan.amountIdr) throw new DokuSandboxPhaseError('checkout_mismatch');
+   if(onMatchedResponse)await onMatchedResponse(data.payment?.url,data.payment?.expired_date);
    return {url:validateDokuSandboxCheckoutUrl(data.payment?.url),expiredDate:data.payment?.expired_date};
   },
   async checkStatus(invoiceId){

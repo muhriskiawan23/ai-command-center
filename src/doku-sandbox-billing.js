@@ -2,7 +2,7 @@
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
 import {createDokuSandboxClient,DokuSandboxHttpError,DokuSandboxPhaseError,validateDokuSandboxCheckoutUrl} from './doku-sandbox-client.js';
 import {createSandboxCheckout,canResumeSandboxCheckout,resumeSandboxCheckout} from './doku-sandbox-checkout.js';
-import {parseIdrAmount} from './doku-order-core.js';
+import {parseIdrAmount,createDokuOrderSnapshot} from './doku-order-core.js';
 import {verifyDokuNotification} from './doku-signature.js';
 import {DOKU_CATALOG_VERSION,DOKU_PLAN_CATALOG} from './doku-plan-catalog.js';
 
@@ -254,6 +254,32 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
   }
  }
 
+ // Temporary operator-only origin diagnostic, enabled by a short-lived hashed token on staging.
+ // It creates one fixed synthetic sandbox invoice, never a local order, credit grant or user charge.
+ async function checkoutOriginProbe(request){
+  const url=new URL(request.url),expires=Number(env.BOR_DOKU_PROBE_EXPIRES_MS),now=clock();
+  const expected=env.BOR_DOKU_PROBE_DIGEST,token=request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if(url.origin!=='https://bor-ai-doku-library-staging.muhriskiawan23.workers.dev'||request.method!=='POST'||env.BOR_DOKU_CHECKOUT!=='true'||!activation||
+   !/^[a-f0-9]{64}$/.test(expected??'')||!Number.isSafeInteger(expires)||expires<=now||expires-now>600000||!token)return reply(404,{error:'not_found'});
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),b=>b.toString(16).padStart(2,'0')).join('');
+  let difference=0;for(let i=0;i<64;i++)difference|=hash.charCodeAt(i)^expected.charCodeAt(i);
+  if(difference)return reply(404,{error:'not_found'});
+  let evidence;
+  try{
+   await assertSandboxOnly();
+   const probe=createDokuOrderSnapshot({accountId:'999999999999999999999998',invoiceId:'bororiginprobe20261226',sku:'basic',nowMs:now});
+   await client.checkout(probe,{onMatchedResponse:value=>{
+    if(typeof value!=='string')return;
+    let u;try{u=new URL(value);}catch{return;}
+    // Return only a DNS host, scheme and bounded route classification, not token, path, query or userinfo.
+    const host=/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(u.hostname)&&u.hostname.length<=100&&u.hostname.split('.').every(label=>label.length<=40)?u.hostname:'unclassified';
+    const route=u.pathname.match(/^\/(checkout(?:-link(?:-v[0-9]{1,2})?)?)(?:\/|$)/)?.[1]??'other';
+    evidence={host,scheme:u.protocol==='https:'?'https':u.protocol==='http:'?'http':'other',port:u.port||'default',route,hasQuery:!!u.search,hasUserInfo:!!(u.username||u.password)};
+   }});
+   return reply(200,{probe:'matched',...evidence});
+  }catch(error){return reply(evidence?200:503,{probe:evidence?'matched':'unconfirmed',...safeProviderStatus(error),...evidence});}
+ }
+
  async function manageSubscription(request){
   if(activation!==true||typeof getSession!=='function')return reply(404,{error:'not_found'});
   try{
@@ -303,6 +329,7 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    if(pathname===DOKU_CHECKOUT_PATH)return checkout(request);
    if(pathname===DOKU_RECONCILE_PATH)return ownerReconcile(request);
    if(pathname==='/api/billing/doku/subscription')return manageSubscription(request);
+   if(pathname==='/api/billing/doku/checkout-origin-probe')return checkoutOriginProbe(request);
    return null;
   }
  });

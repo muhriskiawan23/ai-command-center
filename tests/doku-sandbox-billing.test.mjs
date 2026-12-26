@@ -301,3 +301,14 @@ test('pending status can safely return the existing provider checkout URL to its
  s.provider.statusUrl='https://untrusted.example/checkout-link-v2/existing';assert.equal((await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).json()).checkoutUrl,undefined);
  s.session.user={id:'888888888888888888'};assert.equal((await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).status,404);
 });
+
+test('origin probe is opt-in, authenticated and reveals only safe host metadata without orders or grants',async()=>{
+ const token='a'.repeat(64),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),b=>b.toString(16).padStart(2,'0')).join('');
+ const s=setup({BOR_DOKU_PROBE_DIGEST:digest,BOR_DOKU_PROBE_EXPIRES_MS:String(Date.now()+120000)});
+ s.provider.checkoutUrl='https://checkout-sandbox.example/checkout/link/privateToken?opaque=secret';
+ const path='https://bor-ai-doku-library-staging.muhriskiawan23.workers.dev/api/billing/doku/checkout-origin-probe';
+ const call=auth=>s.billing.route(new Request(path,{method:'POST',headers:{Authorization:'Bearer '+auth}}));
+ assert.equal((await call('b'.repeat(64))).status,404);assert.equal(s.provider.attempts,undefined);
+ const res=await call(token);assert.equal(res.status,200);const output=await res.json();assert.equal(output.host,'checkout-sandbox.example');assert.equal(output.probe,'matched');assert.equal(output.hasQuery,true);assert.doesNotMatch(JSON.stringify(output),/privateToken|secret|opaque/);assert.equal(s.count('doku_sandbox_orders'),0);assert.equal(s.count('doku_verified_purchase'),0);
+ const off=setup();assert.equal((await off.billing.route(new Request(path,{method:'POST',headers:{Authorization:'Bearer '+token}}))).status,404);
+});
