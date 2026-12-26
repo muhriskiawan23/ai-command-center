@@ -78,3 +78,5 @@ jobs:
 # Staging refresh: observed exact DOKU origin, encrypted link recovery; temporary probe removed.
 
 # Staging refresh: Settings checkout and existing pending-link recovery.
+
+# Staging refresh: same-tab checkout redirect and preserved invoice reconciliation.

@@ -13,7 +13,9 @@
     get() { try { return localStorage.getItem(KEY); } catch { return null; } },
     set(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch {} }
   };
-  let invoice = store.get();
+  const validInvoice = value => typeof value === 'string' && /^[A-Za-z0-9]{16,30}$/.test(value);
+  let invoice = store.get(), buying = false;
+  if (!validInvoice(invoice)) invoice = null;
 
   const post = (url, body) => fetch(url, { method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
@@ -65,12 +67,21 @@
     if (!["https://sandbox.doku.com", "https://staging.doku.com"].includes(url.origin) || url.username || url.password || !(url.origin === "https://staging.doku.com" ? /^\/checkout-link-v2\/[A-Za-z0-9._~+=-]+\/?$/ : /^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/).test(url.pathname) || url.search || url.hash) throw Error("unexpected checkout URL");
     link.href = url.href;
     link.hidden = false;
+    return url.href;
+  }
+  function openCheckout(value) {
+    const url = showCheckoutLink(value);
+    status.textContent = 'Mengarahkan ke halaman pembayaran DOKU…';
+    try { window.location.assign(url); }
+    catch { status.textContent = 'Jika tidak dialihkan, buka tautan pembayaran DOKU.'; }
   }
   function setResume(body) {
     resumeSku = body.resumeAvailable === true && ["basic", "pro"].includes(body.sku) ? body.sku : null;
     if (resume) resume.hidden = !resumeSku;
   }
   async function buy(sku, retry = false) {
+    if (buying) return;
+    buying = true;
     buttons.forEach(b => { b.disabled = true; });
     if (resume) resume.disabled = true;
     if (!retry) link.hidden = true;
@@ -78,14 +89,18 @@
     try {
       const response = await post(CHECKOUT, retry ? { sku, resume: true, invoiceId: invoice } : { sku });
       const body = await response.json();
-      if (body.invoiceId) { invoice = body.invoiceId; store.set(invoice); check.hidden = false; }
+      if (validInvoice(body.invoiceId)) { invoice = body.invoiceId; store.set(invoice); check.hidden = false; }
       setResume(body);
-      if (!response.ok) { status.textContent = errorMessage(body, "Tagihan belum dapat dibuat."); return; }
-      showCheckoutLink(body.checkoutUrl);
+      if (!response.ok) {
+        status.textContent = errorMessage(body, "Tagihan belum dapat dibuat.");
+        if (response.status === 409 && body.error === "payment_pending" && validInvoice(body.invoiceId) && body.sku === sku && body.resumeAvailable === true) await checkStatus(true);
+        return;
+      }
+      if (body.sandbox !== true || !validInvoice(body.invoiceId)) throw Error("invalid checkout response");
       if (resume) resume.hidden = true;
-      status.textContent = "Tagihan dibuat. Bayar di halaman DOKU, lalu cek status.";
+      openCheckout(body.checkoutUrl);
     } catch { status.textContent = "Tagihan belum dapat dibuat."; }
-    finally { buttons.forEach(b => { b.disabled = false; }); if (resume) resume.disabled = false; }
+    finally { buying = false; buttons.forEach(b => { b.disabled = false; }); if (resume) resume.disabled = false; }
   }
 
   const results = {
@@ -95,7 +110,7 @@
     review: "Pembayaran perlu ditinjau. Hubungi support@getborai.com."
   };
 
-  async function checkStatus() {
+  async function checkStatus(redirect = false) {
     if (!invoice) return;
     check.disabled = true;
     try {
@@ -107,7 +122,7 @@
         : results[body.status] || "Status belum dapat dipastikan.";
       if (body.status === "pending") {
         setResume(body);
-        if (body.checkoutUrl) { showCheckoutLink(body.checkoutUrl); if (resume) resume.hidden = true; status.textContent = "Tagihan belum dibayar. Buka halaman pembayaran DOKU."; }
+        if (body.checkoutUrl) { showCheckoutLink(body.checkoutUrl); if (resume) resume.hidden = true; status.textContent = "Tagihan belum dibayar. Buka halaman pembayaran DOKU."; if (redirect === true) openCheckout(body.checkoutUrl); }
         else if (resumeSku) status.textContent = "Tagihan belum dibayar. Buka kembali tagihan untuk melanjutkan.";
         else if (link.hidden) status.textContent = "Pembayaran belum diterima. Jika link lama tidak tersedia, tunggu sampai tagihan kedaluwarsa.";
       }
@@ -128,7 +143,7 @@
     } catch { return; }
     root.hidden = false;
     buttons.forEach(b => b.addEventListener("click", () => buy(b.getAttribute("data-doku-sku"))));
-    check.addEventListener("click", checkStatus);
+    check.addEventListener("click", () => checkStatus());
     if (resume) resume.addEventListener("click", () => { if (resumeSku && invoice) buy(resumeSku, true); });
     check.hidden = !invoice;
     await refreshPlan();

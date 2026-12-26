@@ -11,6 +11,10 @@
     blocked:"Layanan billing untuk akun ini belum tersedia."
   };
   let pending=false,checkoutBusy=false;
+  const invoiceKey='borDokuSandboxInvoice';
+  const validInvoice=value=>typeof value==='string'&&/^[A-Za-z0-9]{16,30}$/.test(value);
+  const rememberedInvoice=()=>{try{const value=localStorage.getItem(invoiceKey);return validInvoice(value)?value:null;}catch{return null;}};
+  function rememberInvoice(value){try{if(validInvoice(value))localStorage.setItem(invoiceKey,value);else localStorage.removeItem(invoiceKey);}catch{}}
   async function appendMyPlan(onRefresh){
     const section=document.createElement("section"),title=document.createElement("h3"),note=document.createElement("p");
     title.textContent="Subscription";section.append(title,note);summary.append(section);
@@ -82,6 +86,8 @@
           }
         }
         const manual=document.createElement("p");manual.textContent="Perpanjangan dilakukan manual. Auto-renewal belum tersedia.";section.append(manual,checkoutFeedback);
+        const prior=rememberedInvoice();
+        if(prior)showPayment(checkoutFeedback,prior,null,null,onRefresh);
       }else{
         const unavailable=document.createElement("p");unavailable.textContent="Pengelolaan pembayaran belum tersedia pada environment ini.";section.append(unavailable);
       }
@@ -94,32 +100,40 @@
       !(url.origin==="https://staging.doku.com"?/^\/checkout-link-v2\/[A-Za-z0-9._~+=-]+\/?$/:/^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/).test(url.pathname))throw Error("Tautan pembayaran tidak valid.");
     return url.href;
   }
-  function showPayment(feedback,invoiceId,sku,checkoutUrl,onRefresh){
+  function showPayment(feedback,invoiceId,sku,checkoutUrl,onRefresh,{redirect=false}={}){
     feedback.replaceChildren();
     const message=document.createElement("p"),link=document.createElement("a"),verify=document.createElement("button");
-    message.textContent="Tagihan "+(sku==="pro"?"Pro":"Basic")+" menunggu pembayaran.";
-    link.target="_blank";link.rel="noopener noreferrer";link.textContent="Lanjutkan pembayaran DOKU Sandbox";link.hidden=true;
+    message.textContent=sku?"Tagihan "+(sku==="pro"?"Pro":"Basic")+" menunggu pembayaran.":"Periksa status tagihan terakhir.";
+    link.target="_self";link.rel="noopener noreferrer";link.textContent="Lanjutkan pembayaran DOKU Sandbox";link.hidden=true;
     function setLink(value){if(value)try{link.href=validatedCheckoutUrl(value);link.hidden=false;}catch{link.hidden=true;message.textContent="Tautan pembayaran belum dapat digunakan. Periksa status tagihan.";} }
+    function openLink(){
+      if(link.hidden)return;
+      message.textContent="Mengarahkan ke halaman pembayaran DOKU…";
+      try{window.location.assign(link.href);}catch{message.textContent="Jika tidak dialihkan, buka tautan pembayaran DOKU.";} 
+    }
     setLink(checkoutUrl);
     verify.type="button";verify.textContent="Periksa status pembayaran";
-    async function reconcile(){
+    async function reconcile(open=false){
       verify.disabled=true;
       try{
         const result=await fetch("/api/billing/doku/reconcile",{method:"POST",credentials:"same-origin",cache:"no-store",
           headers:{"Content-Type":"application/json"},body:JSON.stringify({invoiceId})});
         const state=await result.json();
+        if(result.status===404&&state.error==="unknown_invoice"){if(rememberedInvoice()===invoiceId)rememberInvoice(null);message.textContent="Tagihan tidak ditemukan pada akun ini.";link.hidden=true;return;}
         if(!result.ok)throw Error("Status belum dapat diverifikasi.");
-        if(["paid","already_paid","not_paid","refunded"].includes(state.status)){await onRefresh();return;}
+        if(["paid","already_paid","not_paid","refunded"].includes(state.status)){if(rememberedInvoice()===invoiceId)rememberInvoice(null);await onRefresh();return;}
         if(state.status==="pending"){
           message.textContent="Tagihan belum dibayar.";
           setLink(state.checkoutUrl);
           if(link.hidden)message.textContent="Tagihan belum dibayar. Jika tautan belum tersedia, tunggu sampai kedaluwarsa.";
+          else if(open===true)openLink();
         }else message.textContent="Status belum dapat dipastikan. Coba periksa lagi.";
       }catch{message.textContent="Status belum dapat diverifikasi. Jangan buat tagihan lain.";}
       finally{verify.disabled=false;}
     }
-    verify.addEventListener("click",reconcile);
+    verify.addEventListener("click",()=>reconcile());
     feedback.append(message,link,verify);
+    if(redirect)openLink();
     return reconcile;
   }
   async function startCheckout(sku,control,feedback,onRefresh){
@@ -130,12 +144,13 @@
       const response=await fetch("/api/billing/doku/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json"},body:JSON.stringify({sku})});
       const data=await response.json();
-      if(!/^[A-Za-z0-9]{16,30}$/.test(data.invoiceId??""))throw Error("Tagihan belum dapat dimuat. Coba periksa lagi.");
-      if(response.ok&&data.sandbox===true){showPayment(feedback,data.invoiceId,sku,data.checkoutUrl,onRefresh);return;}
+      if(!validInvoice(data.invoiceId))throw Error("Tagihan belum dapat dimuat. Coba periksa lagi.");
+      if(response.ok&&data.sandbox===true){rememberInvoice(data.invoiceId);showPayment(feedback,data.invoiceId,sku,data.checkoutUrl,onRefresh,{redirect:true});return;}
       if(["payment_pending","checkout_unconfirmed"].includes(data.error)&&["basic","pro"].includes(data.sku)){
         // Never repeat creation: reconcile the existing invoice and recover its encrypted URL.
+        rememberInvoice(data.invoiceId);
         const reconcile=showPayment(feedback,data.invoiceId,data.sku,null,onRefresh);
-        await reconcile();return;
+        await reconcile(data.sku===sku);return;
       }
       throw Error("Checkout belum terkonfirmasi. Periksa kembali status tagihan.");
     }catch(error){feedback.textContent=error.message||"Checkout tidak tersedia.";}
