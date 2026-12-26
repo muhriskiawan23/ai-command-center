@@ -50,3 +50,5 @@ jobs:
           path: backups.tar.gz.enc
           if-no-files-found: ignore
           retention-days: 7
+
+# Staging-only diagnostic refresh for checkout reconciliation (#855).
