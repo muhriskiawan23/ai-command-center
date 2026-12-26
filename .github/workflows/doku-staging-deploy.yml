@@ -72,3 +72,5 @@ jobs:
 # Staging refresh: classified non-HTTP provider failures (#855).
 
 # Compatibility-safe redirect fix and single bounded staging recovery.
+
+# Staging refresh: safe DOKU checkout URL variants and idempotent resume.
