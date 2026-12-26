@@ -1,0 +1,36 @@
+name: Library staging deploy
+# Runs only when the branch deploy/library-staging is pushed.
+on:
+  push:
+    branches: [deploy/library-staging]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CFG: wrangler.library-staging.jsonc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:pdfjs
+      - run: node --test tests/library.test.mjs
+      - name: Add Library tables to the staging database
+        run: npx --yes wrangler@4.172.1 d1 execute DB --remote --config "$CFG" --file staging/library.sql
+      - run: npx --yes wrangler@4.172.1 deploy --config "$CFG"
+      - name: Set Google client ID
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+        run: printf %s "$GOOGLE_CLIENT_ID" | npx --yes wrangler@4.172.1 secret put GOOGLE_CLIENT_ID --config "$CFG"
+      - name: Anonymous access must be refused
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --retry 6 --retry-delay 10 --retry-all-errors https://bor-ai-library-staging.muhriskiawan23.workers.dev/api/account/library)
+          test "$code" = 401
