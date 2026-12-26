@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('../public/doku-sandbox-checkout.js',import.meta.url),'utf8');
+const tick=()=>new Promise(r=>setTimeout(r,10));
+function page(routes,prior=null,blocked=false){
+ const element=(attrs={})=>({hidden:true,textContent:'',handlers:{},addEventListener(e,f){this.handlers[e]=f;},getAttribute:n=>attrs[n]});
+ const buy=element({'data-doku-sku':'basic'}),ids={};
+ for(const id of ['dokuSandbox','dokuPayLink','dokuCheck','dokuStatus','dokuPlan','dokuResume'])ids[id]=element();
+ ids.dokuSandbox.querySelectorAll=()=>[buy];
+ const navigations=[],calls=[];let stored=prior;
+ const fetch=async(url,init)=>{calls.push([init.method??'GET',url]);const [status,body]=routes[(init.method??'GET')+' '+url]??[404,{}];return Response.json(body,{status});};
+ vm.runInNewContext(source,{document:{getElementById:id=>ids[id]},fetch,URL,window:{location:{assign:url=>{if(blocked)throw Error('blocked');navigations.push(url);}}},localStorage:{getItem:()=>stored,setItem:(k,v)=>stored=v,removeItem:()=>stored=null}});
+ return {ids,buy,navigations,calls,stored:()=>stored};
+}
+test('stays hidden when the server does not offer sandbox checkout',async()=>{
+ const {ids}=page({});await tick();
+ assert.equal(ids.dokuSandbox.hidden,true);
+});
+test('buy redirects directly and verified status refreshes the plan',async()=>{
+ const routes={
+  'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}],
+  'GET /api/account/plan':[200,{plan:'free'}],
+  'POST /api/billing/doku/checkout':[201,{invoiceId:'invoice000000001',sandbox:true,sku:'basic',checkoutUrl:'https://staging.doku.com/checkout-link-v2/x'}],
+  'POST /api/billing/doku/reconcile':[200,{status:'paid'}]
+ };
+ const {ids,buy,navigations,stored}=page(routes);await tick();
+ assert.equal(ids.dokuSandbox.hidden,false);
+ buy.handlers.click();await tick();
+ assert.equal(ids.dokuPayLink.hidden,false);
+ assert.deepEqual(navigations,['https://staging.doku.com/checkout-link-v2/x']);assert.equal(stored(),'invoice000000001');
+ routes['GET /api/account/plan']=[200,{plan:'basic',creditsRemaining:1000}];
+ ids.dokuCheck.handlers.click();await tick();
+ assert.match(ids.dokuPlan.textContent,/BASIC · Sisa kredit: 1000/);
+});
+
+test('unconfirmed checkout exposes only safe diagnostic and keeps reconciliation available',async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'GET /api/account/plan':[200,{plan:'free'}], 'POST /api/billing/doku/checkout':[502,{error:'checkout_unconfirmed',providerHttpStatus:400,invoiceId:'invoice000000001'}], 'POST /api/billing/doku/reconcile':[503,{error:'reconciliation_unavailable',providerHttpStatus:404}]};
+ const {ids,buy}=page(routes);await tick();buy.handlers.click();await tick();
+ assert.match(ids.dokuStatus.textContent,/DOKU HTTP 400/);assert.equal(ids.dokuCheck.hidden,false);assert.equal(ids.dokuPayLink.hidden,true);
+ ids.dokuCheck.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/DOKU HTTP 404/);assert.equal(ids.dokuCheck.hidden,false);
+});
+
+test('safe non-HTTP diagnostic is visible without exposing arbitrary strings',async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/checkout':[502,{error:'checkout_unconfirmed',diagnosticCode:'transport',invoiceId:'invoice000000001'}], 'POST /api/billing/doku/reconcile':[503,{error:'reconciliation_unavailable',diagnosticCode:'signing'}]};
+ const {ids,buy}=page(routes);await tick();buy.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/TRANSPORT/);
+ ids.dokuCheck.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/SIGNING/);
+});
+
+test('pending replayable order can reopen checkout with an explicit button',async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/checkout':[409,{error:'payment_pending',invoiceId:'borsbx1'+ 'a'.repeat(23),sku:'basic',resumeAvailable:true}]};
+ const {ids,buy}=page(routes);await tick();buy.handlers.click();await tick();assert.equal(ids.dokuResume.hidden,false);
+ routes['POST /api/billing/doku/checkout']=[200,{invoiceId:'borsbx1'+ 'a'.repeat(23),sandbox:true,sku:'basic',checkoutUrl:'https://sandbox.doku.com/checkout/link/synthetic'}];
+ ids.dokuResume.handlers.click();await tick();assert.equal(ids.dokuPayLink.hidden,false);assert.equal(ids.dokuResume.hidden,true);
+});
+
+test('one click reopens matching pending invoice via status API without another checkout POST',async()=>{
+ const id='borsbx1'+'b'.repeat(23),url='https://staging.doku.com/checkout-link-v2/pending';
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/checkout':[409,{error:'payment_pending',invoiceId:id,sku:'basic',resumeAvailable:true}], 'POST /api/billing/doku/reconcile':[200,{status:'pending',sku:'basic',checkoutUrl:url}]};
+ const p=page(routes);await tick();p.buy.handlers.click();await tick();
+ assert.deepEqual(p.navigations,[url]);assert.equal(p.stored(),id);assert.equal(p.calls.filter(c=>c[0]==='POST'&&c[1]==='/api/billing/doku/checkout').length,1);
+ p.ids.dokuCheck.handlers.click();await tick();assert.deepEqual(p.navigations,[url]); // status clicks do not redirect
+});
+test('a pending invoice for another plan never redirects automatically',async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/checkout':[409,{error:'payment_pending',invoiceId:'borsbx1'+'b'.repeat(23),sku:'pro',resumeAvailable:true}]};
+ const p=page(routes);await tick();p.buy.handlers.click();await tick();assert.deepEqual(p.navigations,[]);
+});
+test('returning from checkout retains invoice for status check without a redirect',async()=>{
+ const id='borsbx1'+'b'.repeat(23),p=page({'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/reconcile':[200,{status:'paid'}]},id);
+ await tick();assert.equal(p.ids.dokuCheck.hidden,false);assert.deepEqual(p.navigations,[]);
+ p.ids.dokuCheck.handlers.click();await tick();assert.equal(p.stored(),null);
+});
+test('blocked navigation leaves visible fallback link; untrusted URL never redirects',async()=>{
+ for(const [url,blocked,hidden] of [['https://staging.doku.com/checkout-link-v2/x',true,false],['https://staging.doku.com.evil.test/checkout-link-v2/x',false,true]]){
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}],'POST /api/billing/doku/checkout':[201,{invoiceId:'invoice000000001',sandbox:true,sku:'basic',checkoutUrl:url}]};
+ const p=page(routes,null,blocked);await tick();p.buy.handlers.click();await tick();assert.deepEqual(p.navigations,[]);assert.equal(p.ids.dokuPayLink.hidden,hidden);
+ }
+});

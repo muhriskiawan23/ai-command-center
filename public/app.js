@@ -2271,7 +2271,26 @@ async function readImageFile(file,onProgress){
   prepared.originalFile=file;
   return prepared;
 }
-async function uploadAnyFile(files){
+// Save accepted local attachments only; Library-origin files are never re-uploaded.
+async function saveChatAttachmentsToLibrary(files,owner,sequence){
+ let saved=0,failed=0;
+ for(const file of files){
+  if(state!==AppState.AUTH||currentUser?.id!==owner||sequence!==attachmentSequence||$("sidebarLibrary")?.hidden!==false)break;
+  if(!file.name||file.name.length>255||/[^\x20-\x7e]/.test(file.name)){failed++;continue;}
+  try{
+   const response=await fetch("/api/account/library/files",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"X-Library-Filename":file.name,"Content-Type":"application/octet-stream"},body:file});
+   if(!response.ok)throw Error("save unavailable");
+   const result=await response.json();
+   if(!/^[a-f0-9]{32}$/.test(result.fileId)||result.sizeBytes!==file.size)throw Error("save unconfirmed");
+   saved++;
+  }catch{failed++;}
+ }
+ if(state===AppState.AUTH&&currentUser?.id===owner&&sequence===attachmentSequence){
+  if(failed)toast(saved+" file tersimpan; "+failed+" belum terkonfirmasi di Library. Lampiran chat tetap tersedia.");
+  else if(saved)toast(saved+" file tersimpan di Library.");
+ }
+}
+async function uploadAnyFile(files,{fromLibrary=false}={}){
   if(busy||loadingChat||attachmentPending)return;
   const selected=Array.from(files||[]);
   if(!selected.length)return;
@@ -2289,6 +2308,7 @@ async function uploadAnyFile(files){
       return {file,name,pdf,image};
     });
   }catch(error){toast(error.message||"Lampiran tidak valid.");return;}
+  const libraryOwner=state===AppState.AUTH?currentUser?.id:null;
   const request=++attachmentSequence,staged=new Array(prepared.length),createdUrls=[];
   const statuses=new Array(prepared.length).fill("Menunggu");
   let nextIndex=0,completed=0,firstError=null;
@@ -2339,6 +2359,7 @@ async function uploadAnyFile(files){
     if(!attachmentThumbnailUrl)attachmentThumbnailUrl=staged.find(item=>item.previewUrl)?.previewUrl||null;
     attachmentPending=null;renderAttachmentPreview();
     toast(selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
+    if(!fromLibrary&&libraryOwner&&$("sidebarLibrary")?.hidden===false)await saveChatAttachmentsToLibrary(selected,libraryOwner,request);
   }catch(error){
     for(const url of createdUrls)URL.revokeObjectURL(url);
     if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}
@@ -2613,6 +2634,47 @@ $("attachPdf").addEventListener("keydown",event=>{
   event.preventDefault();
   if(!busy&&!loadingChat&&!attachmentPending)$("pdfFile").click();
 });
+// Library picker reuses the existing validated attachment pipeline.
+async function openLibraryAttachmentPicker(){
+ if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
+ const dialog=document.createElement("dialog"),title=document.createElement("h2"),status=document.createElement("p"),list=document.createElement("ul"),close=document.createElement("button");
+ title.textContent="Ambil dari Library";status.textContent="Memuat file…";close.type="button";close.textContent="Tutup";
+ dialog.append(title,status,list,close);document.body.append(dialog);
+ const controller=new AbortController();
+ close.addEventListener("click",()=>dialog.close());
+ dialog.addEventListener("close",()=>{controller.abort();dialog.remove()},{once:true});
+ dialog.showModal();
+ try{
+  const response=await fetch("/api/account/library?limit=100",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+  if(!response.ok)throw Error("Library belum tersedia.");
+  const data=await response.json();
+  if(!Array.isArray(data.files)||data.files.length>100)throw Error("Respons Library tidak valid.");
+  for(const f of data.files){
+   if(!f||!/^[a-f0-9]{32}$/.test(f.fileId)||typeof f.displayName!=="string"||!Number.isSafeInteger(f.sizeBytes)||f.sizeBytes<1||! /\.(pdf|jpe?g|png|webp|csv|xlsx|pptx|docx)$/i.test(f.displayName)||f.sizeBytes>(/\.pdf$/i.test(f.displayName)?8:5)*1024*1024)continue;
+   const li=document.createElement("li"),button=document.createElement("button");button.type="button";button.textContent=f.displayName;
+   button.addEventListener("click",async()=>{
+    if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
+    for(const b of list.querySelectorAll("button"))b.disabled=true;
+    try{
+     const res=await fetch("/api/account/library/files/"+f.fileId,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+     if(!res.ok)throw Error("File tidak tersedia.");
+     const blob=await res.blob();
+     if(blob.size!==f.sizeBytes||controller.signal.aborted||$("userProfile").hidden)throw Error("File atau sesi berubah.");
+     dialog.close();await uploadAnyFile([new File([blob],f.displayName)],{fromLibrary:true});
+    }catch(error){status.textContent=error.message;for(const b of list.querySelectorAll("button"))b.disabled=false;}
+   });li.append(button);list.append(li);
+  }
+  status.textContent=list.children.length?"Pilih file yang akan dilampirkan.":"Tidak ada file yang kompatibel.";
+ }catch(error){status.textContent=error.message;}
+}
+const libraryPickerButton=document.createElement("button");
+libraryPickerButton.type="button";libraryPickerButton.textContent="Ambil dari Library";libraryPickerButton.hidden=true;
+$("attachmentMenu").append(libraryPickerButton);
+libraryPickerButton.addEventListener("click",openLibraryAttachmentPicker);
+const syncLibraryPicker=()=>{libraryPickerButton.hidden=$("sidebarLibrary")?.hidden!==false||$("userProfile").hidden;};
+if($("sidebarLibrary"))new MutationObserver(syncLibraryPicker).observe($("sidebarLibrary"),{attributes:true,attributeFilter:["hidden"]});
+new MutationObserver(syncLibraryPicker).observe($("userProfile"),{attributes:true,attributeFilter:["hidden"]});
+syncLibraryPicker();
 $("pdfFile").addEventListener("change",event=>{const files=Array.from(event.target.files||[]);event.target.value="";uploadAnyFile(files)});
 $("attachmentChips").addEventListener("click",event=>{const button=event.target.closest("[data-remove-attachment]");if(!button)return;const index=Number(button.dataset.removeAttachment),file=activeAttachments[index];if(!file)return;if(file.previewUrl){URL.revokeObjectURL(file.previewUrl);sentImageUrls=sentImageUrls.filter(url=>url!==file.previewUrl);}activeAttachments.splice(index,1);activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;attachmentThumbnailUrl=activeAttachments.find(item=>item.previewUrl)?.previewUrl||null;renderAttachmentPreview();lockComposer();});
 $("stopGeneration").addEventListener("click",()=>{if(busy)activeChatController?.abort()});
@@ -2855,6 +2917,29 @@ function imageResultCard(job){
     const img=document.createElement('img');img.src='/api/files/'+job.id+'/preview';img.alt=job.prompt.slice(0,180);img.loading='lazy';card.append(img);
     const info=document.createElement('p');info.textContent=file.mimeType+' · '+Math.ceil(file.size/1024)+' KB · '+formatImageCredits(job.billedCredits??job.credits,job.creditSource)+' · tersedia sampai '+new Date(job.expiresAt*1000).toLocaleDateString();card.append(info);
     const download=document.createElement('a');download.href='/api/files/'+job.id+'/download';download.textContent='Download';download.className='message-action';download.download=file.name;card.append(download);
+    if(job.status==='completed'&&$("sidebarLibrary")?.hidden===false&&state===AppState.AUTH&&currentUser?.id&&/^[A-Za-z0-9_-]{1,128}$/.test(job.id)){
+      const owner=currentUser.id,save=document.createElement('button');
+      save.type='button';save.className='message-action';save.textContent='Simpan ke Library';
+      save.addEventListener('click',async()=>{
+        if(state!==AppState.AUTH||currentUser?.id!==owner||$("sidebarLibrary")?.hidden!==false)return;
+        save.disabled=true;
+        try{
+          if(!Number.isSafeInteger(file.size)||file.size<1||file.size>20000000)throw Error('Ukuran gambar tidak didukung.');
+          const response=await fetch('/api/files/'+job.id+'/download',{credentials:'same-origin',cache:'no-store'});
+          if(!response.ok)throw Error('Gambar tidak tersedia.');
+          const blob=await response.blob();
+          if(blob.size!==file.size||state!==AppState.AUTH||currentUser?.id!==owner)throw Error('Gambar atau sesi berubah.');
+          const ext=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'})[file.mimeType];
+          if(!ext)throw Error('Format gambar tidak didukung.');
+          const saved=await fetch('/api/account/library/files',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'X-Library-Filename':'BOR-'+job.id+'.'+ext,'Content-Type':'application/octet-stream'},body:blob});
+          if(!saved.ok)throw Error('Penyimpanan belum terkonfirmasi.');
+          const data=await saved.json();
+          if(!/^[a-f0-9]{32}$/.test(data.fileId)||data.sizeBytes!==blob.size)throw Error('Penyimpanan belum terkonfirmasi.');
+          save.textContent='Tersimpan di Library';
+        }catch(error){toast(error.message+' Periksa Library sebelum mencoba lagi.');save.textContent='Periksa Library';}
+      });
+      card.append(save);
+    }
     for(const [label,mode,prompt] of [['Edit lagi','edit',''],['Buat variasi','edit','Buat variasi dari gambar ini. '+job.prompt],['Buat ulang','generate',job.prompt]]){
       const button=document.createElement('button');button.type='button';button.className='message-action';button.textContent=label;
       button.addEventListener('click',()=>{$('imageDialog').close();imageFollowupSource=mode==='edit'?job.id:null;imageFollowupChatId=activeId;setComposerImageMode(mode);promptEl.value=prompt;resizePrompt();promptEl.focus();toast('Tulis instruksi, lalu kirim untuk melihat biaya.');});card.append(button);

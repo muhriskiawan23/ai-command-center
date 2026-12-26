@@ -1,3 +1,4 @@
+import {DOKU_CATALOG_VERSION,DOKU_PLAN_CATALOG,dokuPlan} from './doku-plan-catalog.js';
 // Pure, OFFLINE BOR AI billing quote preview. Never accepts payments or grants real credits.
 import { parseUsdMicro } from './credit-metering.js';
 import {BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_PLAN_PRICES,BOR_TOPUP_PRICE_CANDIDATE,officialPlan} from './official-plan-catalog.js';
@@ -106,4 +107,14 @@ function previewWithCatalog({
     passesMarginScreen:contributionIdr>=requiredContributionIdr,
     warning:'Planning quote only. No persisted FX lock, live credit grants or production payments.'
   });
+}
+
+// New offers use this explicit DOKU quote; historical ledger contracts remain unchanged.
+export function previewDokuSubscriptionQuote(inputs){
+ const plan=dokuPlan(inputs?.sku);
+ if(inputs.topupPriceUsd!==undefined)throw new TypeError('DOKU price cannot be overridden');
+ const stress=parseUsdMicro(plan.providerBudgetUsd)*2n;
+ const budget=String(stress/1000000n)+'.'+String(stress%1000000n).padStart(6,'0');
+ const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:DOKU_CATALOG_VERSION,providerBudgetUsd:budget},DOKU_PLAN_CATALOG,BigInt(plan.amountIdr));
+ return Object.freeze({...q,catalogVersion:DOKU_CATALOG_VERSION,listPriceIdr:String(plan.amountIdr),periodDays:plan.periodDays,baseProviderBudgetUsd:plan.providerBudgetUsd,commercialActivation:false});
 }

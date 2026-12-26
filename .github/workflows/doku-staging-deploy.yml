@@ -1,0 +1,84 @@
+name: DOKU staging deploy (sandbox only)
+on:
+  push:
+    branches: [feat/doku-pricing-849]
+    paths: ['.github/workflows/doku-staging-deploy.yml']
+permissions:
+  contents: read
+concurrency:
+  group: doku-staging-deploy
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BOR_STAGING_SHARED_AUTH_D1: 'true'
+      BOR_STAGING_AUTH_D1_NAME: bor-ai-commercial-billing-staging
+      BOR_STAGING_AUTH_D1_ID: 802872fb-25a6-4275-a9c7-08c1a2a744e2
+      BOR_STAGING_GOOGLE_CLIENT_ID: ${{ vars.BOR_STAGING_GOOGLE_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Require settings before touching anything
+        env:
+          PASS: ${{ secrets.BOR_BACKUP_PASSPHRASE }}
+        run: |
+          test -n "$BOR_STAGING_GOOGLE_CLIENT_ID" || { echo "Missing variable BOR_STAGING_GOOGLE_CLIENT_ID"; exit 1; }
+          test ${#PASS} -ge 20 || { echo "Secret BOR_BACKUP_PASSPHRASE must be at least 20 characters"; exit 1; }
+      - name: Backup, migrate, deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.BOR_STAGING_CLOUDFLARE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -o pipefail
+          # Public log: hide signed download links.
+          bash scripts/deploy-doku-staging.sh </dev/null 2>&1 | sed -uE 's#https://[^ ]*(X-Amz|Signature=)[^ ]*#[hidden link]#g'
+      - name: Release single incident invoice (staging only, after verified backup)
+        if: ${{ success() && github.event.head_commit.message == 'Deploy DOKU transport fix and release incident invoice in staging only' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.BOR_STAGING_CLOUDFLARE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/feat/doku-pricing-849
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
+          db=802872fb-25a6-4275-a9c7-08c1a2a744e2
+          jq -e --arg db "$db" '.name == "bor-ai-doku-library-staging" and any(.d1_databases[]; .binding == "BOR_COMMERCIAL_DB" and .database_name == "bor-ai-commercial-billing-staging" and .database_id == $db)' wrangler.doku-staging.generated.json >/dev/null
+          payload=$(jq -Rs '{sql:.}' < scripts/doku-staging-transport-recovery-20261226.sql)
+          response=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data "$payload" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$db/query")
+          jq -e '.success == true and .result[0].success == true and (.result[0].meta.changes == 0 or .result[0].meta.changes == 1)' <<< "$response" >/dev/null
+          jq -r '"Incident pending invoices released: " + (.result[0].meta.changes|tostring)' <<< "$response"
+      - name: Encrypt backups
+        if: always()
+        env:
+          PASS: ${{ secrets.BOR_BACKUP_PASSPHRASE }}
+        run: |
+          test -d "$HOME/.bor-ai-backups" || exit 0
+          tar -C "$HOME/.bor-ai-backups" -cz . | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PASS -out backups.tar.gz.enc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: doku-staging-backup-encrypted
+          path: backups.tar.gz.enc
+          if-no-files-found: ignore
+          retention-days: 7
+
+# Staging-only diagnostic refresh for checkout reconciliation (#855).
+
+# Staging refresh: classified non-HTTP provider failures (#855).
+
+# Compatibility-safe redirect fix and single bounded staging recovery.
+
+# Staging refresh: safe DOKU checkout URL variants and idempotent resume.
+
+# Staging refresh: observed exact DOKU origin, encrypted link recovery; temporary probe removed.
+
+# Staging refresh: Settings checkout and existing pending-link recovery.
+
+# Staging refresh: same-tab checkout redirect and preserved invoice reconciliation.
+
+# Deploy subscription boundary and checkout safety follow-up to isolated staging only.

@@ -16,10 +16,20 @@
     <p class="eyebrow">LAYANAN DIGITAL BOR AI</p>
     <h1>Paket dan harga BOR AI</h1>
     <p class="intro">BOR AI adalah ruang kerja AI berbasis web untuk percakapan, riset, analisis, menulis, pemrograman, dan perencanaan. Akses Guest dan akun Google tersedia. Pembelian paket berlangganan belum tersedia.</p>
-    <p class="notice" role="status"><strong>Status layanan:</strong> Free dapat digunakan sekarang tanpa pembayaran. Basic dan Pro memiliki harga resmi per 30 hari sebagaimana tercantum di bawah. Pembelian paket berbayar belum tersedia.</p>
+    <p class="notice" role="status" id="dokuServiceNotice"><strong>Status layanan:</strong> Free dapat digunakan sekarang tanpa pembayaran. Basic dan Pro memiliki harga resmi per 30 hari sebagaimana tercantum di bawah. Pembelian paket berbayar belum tersedia.</p>
   </section>
+  <section class="details" id="dokuSandbox" aria-labelledby="dokuSandboxTitle" hidden>
+    <h2 id="dokuSandboxTitle">Uji pembayaran DOKU Sandbox</h2>
+    <p class="notice">Lingkungan uji. Jangan bayar dengan uang asli.</p>
+    <p>Upgrade Basic ke Pro langsung aktif setelah pembayaran terverifikasi, dengan harga penuh dan kredit Pro yang menggantikan kredit Basic. Perpanjangan atau turun paket berlaku di akhir periode.</p>
+    <p><button type="button" data-doku-sku="basic">Uji beli Basic · Rp91.771</button> <button type="button" data-doku-sku="pro">Uji beli Pro · Rp220.508</button></p>
+    <p><a id="dokuPayLink" target="_self" rel="noopener noreferrer" hidden>Buka halaman pembayaran DOKU</a> <button type="button" id="dokuCheck" hidden>Cek status pembayaran</button> <button type="button" id="dokuResume" hidden>Buka kembali tagihan</button></p>
+    <p id="dokuStatus" role="status"></p>
+    <p id="dokuPlan"></p>
+  </section>
+  <script src="/doku-sandbox-checkout.js" defer></script>
   <section class="products" aria-labelledby="packages">
-    <div class="section-title"><h2 id="packages">Pilih paket BOR AI</h2><p>Free tersedia tanpa pembayaran. Harga Basic dan Pro berlaku untuk masa langganan 30 hari. Checkout belum aktif.</p></div>
+    <div class="section-title"><h2 id="packages">Pilih paket BOR AI</h2><p id="dokuPackageCaption">Free tersedia tanpa pembayaran. Harga Basic dan Pro berlaku untuk masa langganan 30 hari. Checkout belum aktif.</p></div>
     <div class="grid">
       <article class="package package-free" aria-labelledby="plan-free">
         <p class="pill">FREE · TERSEDIA</p>
@@ -38,8 +48,8 @@
         <p class="package-summary">Kuota dapat disesuaikan oleh pengelola server. Percakapan Guest hanya di memori halaman dan hilang saat halaman dimuat ulang/ditutup. Unit harian bukan token dan bukan kredit berbayar.</p>
         <a class="plan-cta" href="/?plan=free#/">Mulai chat Free — tanpa bayar</a>
       </article>
-      <article class="package" aria-labelledby="plan-basic"><p class="pill">BASIC</p><h3 id="plan-basic">Basic</h3><p class="package-tagline">Untuk AI sehari-hari</p><p class="amount">Rp73.381 <span>/ 30 hari</span></p><p class="usd">US$3,99 / 30 hari</p><h4>Manfaat paket setelah diluncurkan</h4><ul class="benefits"><li>Semua kemampuan dasar chat AI yang sudah ada di Free</li><li>500 kredit AI fleksibel per 30 hari</li><li>Mode spesialis dan multi-agent yang tersedia, dihitung berdasarkan kredit</li><li>Riwayat chat dan ekspor melalui akun Google (fitur yang juga tersedia di akun gratis)</li><li>Top-up kredit mengikuti ketersediaan layanan</li></ul><p class="package-summary">Paket belum aktif: kredit berbayar belum dapat dibeli atau dipakai. Tidak ada klaim akses model premium atau prioritas respons.</p><a class="compare-link" href="#bandingkan">Lihat perbandingan</a><p class="unavailable">Belum tersedia untuk pembelian</p></article>
-      <article class="package package-pro" aria-labelledby="plan-pro"><p class="pill">PRO &middot; KAPASITAS LEBIH BESAR</p><h3 id="plan-pro">Pro</h3><p class="package-tagline">Untuk penggunaan AI lebih intensif</p><p class="amount">Rp183.727 <span>/ 30 hari</span></p><p class="usd">US$9,99 / 30 hari</p><h4>Manfaat paket setelah diluncurkan</h4><ul class="benefits"><li>Semua kemampuan inti Basic dan Free</li><li>2.000 kredit AI fleksibel per 30 hari</li><li>Lebih banyak kapasitas untuk chat dan tugas multi-agent berdasarkan pemakaian kredit</li><li>Riwayat chat dan ekspor melalui akun Google (fitur yang juga tersedia di akun gratis)</li><li>Top-up kredit mengikuti ketersediaan layanan</li></ul><p class="package-summary">Paket belum aktif. Kapasitas kredit lebih besar, tanpa janji model khusus, respons prioritas atau penggunaan tanpa batas.</p><a class="compare-link" href="#bandingkan">Lihat perbandingan</a><p class="unavailable">Belum tersedia untuk pembelian</p></article>
+      <article class="package" aria-labelledby="plan-basic"><p class="pill">BASIC</p><h3 id="plan-basic">Basic</h3><p class="package-tagline">Untuk AI sehari-hari</p><p class="amount">Rp91.771 <span>/ 30 hari</span></p><p class="usd">US$4,99 / 30 hari</p><h4>Manfaat paket setelah diluncurkan</h4><ul class="benefits"><li>Semua kemampuan dasar chat AI yang sudah ada di Free</li><li>1.000 kredit AI fleksibel per 30 hari</li><li>Mode spesialis dan multi-agent yang tersedia, dihitung berdasarkan kredit</li><li>Riwayat chat dan ekspor melalui akun Google (fitur yang juga tersedia di akun gratis)</li><li>Top-up kredit mengikuti ketersediaan layanan</li></ul><p class="package-summary">Paket belum aktif: kredit berbayar belum dapat dibeli atau dipakai. Tidak ada klaim akses model premium atau prioritas respons.</p><a class="compare-link" href="#bandingkan">Lihat perbandingan</a><p class="unavailable">Belum tersedia untuk pembelian</p></article>
+      <article class="package package-pro" aria-labelledby="plan-pro"><p class="pill">PRO &middot; KAPASITAS LEBIH BESAR</p><h3 id="plan-pro">Pro</h3><p class="package-tagline">Untuk penggunaan AI lebih intensif</p><p class="amount">Rp220.508 <span>/ 30 hari</span></p><p class="usd">US$11,99 / 30 hari</p><h4>Manfaat paket setelah diluncurkan</h4><ul class="benefits"><li>Semua kemampuan inti Basic dan Free</li><li>2.500 kredit AI fleksibel per 30 hari</li><li>Lebih banyak kapasitas untuk chat dan tugas multi-agent berdasarkan pemakaian kredit</li><li>Riwayat chat dan ekspor melalui akun Google (fitur yang juga tersedia di akun gratis)</li><li>Top-up kredit mengikuti ketersediaan layanan</li></ul><p class="package-summary">Paket belum aktif. Kapasitas kredit lebih besar, tanpa janji model khusus, respons prioritas atau penggunaan tanpa batas.</p><a class="compare-link" href="#bandingkan">Lihat perbandingan</a><p class="unavailable">Belum tersedia untuk pembelian</p></article>
     </div>
     <section class="compare" id="bandingkan" aria-labelledby="compare-heading">
       <h3 id="compare-heading">Perbandingan Free, Basic dan Pro</h3>
@@ -48,13 +58,14 @@
         <table>
           <thead><tr><th scope="col">Manfaat</th><th scope="col">Free</th><th scope="col">Basic</th><th scope="col">Pro</th></tr></thead>
           <tbody>
-            <tr><th scope="row">Harga USD per 30 hari</th><td>US$0</td><td>US$3,99</td><td>US$9,99</td></tr>
-            <tr><th scope="row">Harga IDR per 30 hari</th><td>Rp0</td><td>Rp73.381</td><td>Rp183.727</td></tr>
+            <tr><th scope="row">Harga USD per 30 hari</th><td>US$0</td><td>US$4,99</td><td>US$11,99</td></tr>
+            <tr><th scope="row">Harga IDR per 30 hari</th><td>Rp0</td><td>Rp91.771</td><td>Rp220.508</td></tr>
             <tr><th scope="row">Status</th><td>Aktif, gratis</td><td>Belum dapat dibeli</td><td>Belum dapat dibeli</td></tr>
             <tr><th scope="row">Chat AI, menulis, ringkasan dan bantuan coding</th><td>Tersedia</td><td>Termasuk</td><td>Termasuk</td></tr>
             <tr><th scope="row">Mode spesialis dan multi-agent</th><td>Tersedia, memakai unit harian</td><td>Direncanakan memakai kredit</td><td>Direncanakan memakai kredit</td></tr>
             <tr><th scope="row">Batas bawaan saat ini</th><td>Guest 15 unit/hari; akun login 150 unit/hari*</td><td>Belum aktif</td><td>Belum aktif</td></tr>
-            <tr><th scope="row">Kredit per 30 hari</th><td>Tidak ada</td><td>500 kredit</td><td>2.000 kredit</td></tr>
+            <tr><th scope="row">Library (rencana, wajib login Google)</th><td>100 MB</td><td>2 GB</td><td>5 GB</td></tr>
+            <tr><th scope="row">Kredit per 30 hari</th><td>Tidak ada</td><td>1.000 kredit</td><td>2.500 kredit</td></tr>
             <tr><th scope="row">Riwayat chat di server</th><td>Ada dengan akun Google; Guest tidak disimpan</td><td>Ada dengan akun</td><td>Ada dengan akun</td></tr>
             <tr><th scope="row">Perlu pembayaran</th><td>Tidak</td><td>Kelak saat checkout aktif</td><td>Kelak saat checkout aktif</td></tr>
           </tbody>

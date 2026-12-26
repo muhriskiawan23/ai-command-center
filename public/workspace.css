@@ -601,3 +601,11 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 #coreTasksList li span{font-size:.85rem;color:var(--muted)}
 
 #workspaceModulesDialog form:not([hidden]){display:grid;gap:.6rem;margin:1rem 0} #workspaceModulesDialog input:not([type=checkbox]),#workspaceModulesDialog select,#workspaceModulesDialog textarea{width:100%;max-width:100%;padding:.65rem;border:1px solid currentColor;border-radius:.5rem;background:transparent;color:inherit;font:inherit} #workspaceModulesDialog li{overflow-wrap:anywhere}
+
+/* Staging subscription controls, scoped to the verified sandbox capability. */
+.doku-sandbox-plan{border:1px solid var(--line);border-radius:14px;padding:14px;margin-block:12px;overflow-wrap:anywhere}
+.doku-sandbox-plan progress{display:block;width:100%;height:10px;accent-color:#1683b4;margin:8px 0 16px}
+.doku-sandbox-plan button,.doku-sandbox-plan .doku-checkout-feedback a:not([hidden]){font:inherit;border:1px solid var(--line);border-radius:9px;min-height:44px;padding:9px 12px;background:var(--surface);color:var(--text);margin:4px 5px 4px 0}
+.doku-sandbox-plan button.doku-paid-action{background:#116c89;color:#fff;border-color:#116c89;font-weight:650}
+.doku-sandbox-plan button:disabled{opacity:.55}
+@media(max-width:680px){.doku-sandbox-plan button,.doku-sandbox-plan .doku-checkout-feedback a:not([hidden]){display:block;width:100%;text-align:center;margin:6px 0}}
