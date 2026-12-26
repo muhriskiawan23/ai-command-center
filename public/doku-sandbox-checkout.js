@@ -7,6 +7,8 @@
   if (!root) return;
   const link = $("dokuPayLink"), check = $("dokuCheck"), status = $("dokuStatus"), plan = $("dokuPlan");
   const buttons = [...root.querySelectorAll("[data-doku-sku]")];
+  const resume = $("dokuResume");
+  let resumeSku;
   const store = {
     get() { try { return localStorage.getItem(KEY); } catch { return null; } },
     set(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch {} }
@@ -41,35 +43,49 @@
   };
 
   function errorMessage(body, fallback) {
-    const base = errors[body.error] || fallback;
+    const urlIssue = ["checkout_url", "checkout_url_missing", "checkout_url_syntax", "checkout_url_origin", "checkout_url_path"].includes(body.diagnosticCode);
+    const base = urlIssue && body.error === "checkout_unconfirmed"
+      ? "Tagihan terdaftar, tetapi alamat halaman pembayaran belum bisa digunakan. Jangan buat tagihan lain."
+      : errors[body.error] || fallback;
     const code = body.providerHttpStatus;
     if (Number.isInteger(code) && code >= 300 && code <= 599) return base + " (DOKU HTTP " + code + ").";
     const diagnostic = body.diagnosticCode;
     const labels = {
       signing: "SIGNING", transport: "TRANSPORT", timeout: "TIMEOUT",
       response_format: "RESPONSE_FORMAT", checkout_mismatch: "CHECKOUT_MISMATCH",
-      checkout_url: "CHECKOUT_URL", session: "SESSION", invoice_read: "INVOICE_READ",
+      checkout_url: "CHECKOUT_URL", checkout_url_missing: "CHECKOUT_URL_MISSING", checkout_url_syntax: "CHECKOUT_URL_SYNTAX",
+      checkout_url_origin: "CHECKOUT_URL_ORIGIN", checkout_url_path: "CHECKOUT_URL_PATH", session: "SESSION", invoice_read: "INVOICE_READ",
       settlement: "SETTLEMENT", subscription_read: "SUBSCRIPTION_READ"
     };
     return Object.hasOwn(labels, diagnostic) ? base + " (Kode: " + labels[diagnostic] + ")." : base;
   }
 
-  async function buy(sku) {
+  function showCheckoutLink(value) {
+    const url = new URL(value);
+    if (url.origin !== "https://sandbox.doku.com" || url.username || url.password || !/^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/.test(url.pathname) || url.search || url.hash) throw Error("unexpected checkout URL");
+    link.href = url.href;
+    link.hidden = false;
+  }
+  function setResume(body) {
+    resumeSku = body.resumeAvailable === true && ["basic", "pro"].includes(body.sku) ? body.sku : null;
+    if (resume) resume.hidden = !resumeSku;
+  }
+  async function buy(sku, retry = false) {
     buttons.forEach(b => { b.disabled = true; });
-    link.hidden = true;
-    status.textContent = "Membuat tagihan uji…";
+    if (resume) resume.disabled = true;
+    if (!retry) link.hidden = true;
+    status.textContent = retry ? "Membuka kembali tagihan uji…" : "Membuat tagihan uji…";
     try {
-      const response = await post(CHECKOUT, { sku });
+      const response = await post(CHECKOUT, retry ? { sku, resume: true, invoiceId: invoice } : { sku });
       const body = await response.json();
       if (body.invoiceId) { invoice = body.invoiceId; store.set(invoice); check.hidden = false; }
+      setResume(body);
       if (!response.ok) { status.textContent = errorMessage(body, "Tagihan belum dapat dibuat."); return; }
-      const url = new URL(body.checkoutUrl);
-      if (url.origin !== "https://sandbox.doku.com") throw Error("unexpected origin");
-      link.href = url.href;
-      link.hidden = false;
+      showCheckoutLink(body.checkoutUrl);
+      if (resume) resume.hidden = true;
       status.textContent = "Tagihan dibuat. Bayar di halaman DOKU, lalu cek status.";
     } catch { status.textContent = "Tagihan belum dapat dibuat."; }
-    finally { buttons.forEach(b => { b.disabled = false; }); }
+    finally { buttons.forEach(b => { b.disabled = false; }); if (resume) resume.disabled = false; }
   }
 
   const results = {
@@ -89,8 +105,14 @@
       status.textContent = Number.isSafeInteger(body.startsAtMs)
         ? "Pembayaran terverifikasi. Paket berikutnya aktif mulai " + new Date(body.startsAtMs).toLocaleString("id-ID") + "."
         : results[body.status] || "Status belum dapat dipastikan.";
+      if (body.status === "pending") {
+        setResume(body);
+        if (body.checkoutUrl) { showCheckoutLink(body.checkoutUrl); if (resume) resume.hidden = true; status.textContent = "Tagihan belum dibayar. Buka halaman pembayaran DOKU."; }
+        else if (resumeSku) status.textContent = "Tagihan belum dibayar. Buka kembali tagihan untuk melanjutkan.";
+        else if (link.hidden) status.textContent = "Pembayaran belum diterima. Jika link lama tidak tersedia, tunggu sampai tagihan kedaluwarsa.";
+      }
       if (["paid", "already_paid", "not_paid", "refunded"].includes(body.status)) {
-        link.hidden = true; check.hidden = true; invoice = null; store.set(null);
+        link.hidden = true; check.hidden = true; setResume({}); invoice = null; store.set(null);
         await refreshPlan();
       }
     } catch { status.textContent = "Status belum dapat dimuat."; }
@@ -107,6 +129,7 @@
     root.hidden = false;
     buttons.forEach(b => b.addEventListener("click", () => buy(b.getAttribute("data-doku-sku"))));
     check.addEventListener("click", checkStatus);
+    if (resume) resume.addEventListener("click", () => { if (resumeSku && invoice) buy(resumeSku, true); });
     check.hidden = !invoice;
     await refreshPlan();
   })();

@@ -7,7 +7,7 @@ const tick=()=>new Promise(r=>setTimeout(r,10));
 function page(routes){
  const element=(attrs={})=>({hidden:true,textContent:'',handlers:{},addEventListener(e,f){this.handlers[e]=f;},getAttribute:n=>attrs[n]});
  const buy=element({'data-doku-sku':'basic'}),ids={};
- for(const id of ['dokuSandbox','dokuPayLink','dokuCheck','dokuStatus','dokuPlan'])ids[id]=element();
+ for(const id of ['dokuSandbox','dokuPayLink','dokuCheck','dokuStatus','dokuPlan','dokuResume'])ids[id]=element();
  ids.dokuSandbox.querySelectorAll=()=>[buy];
  const fetch=async(url,init)=>{const [status,body]=routes[(init.method??'GET')+' '+url]??[404,{}];return Response.json(body,{status});};
  vm.runInNewContext(source,{document:{getElementById:id=>ids[id]},fetch,URL,localStorage:{getItem:()=>null,setItem(){},removeItem(){}}});
@@ -44,4 +44,11 @@ test('safe non-HTTP diagnostic is visible without exposing arbitrary strings',as
  const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/checkout':[502,{error:'checkout_unconfirmed',diagnosticCode:'transport',invoiceId:'invoice000000001'}], 'POST /api/billing/doku/reconcile':[503,{error:'reconciliation_unavailable',diagnosticCode:'signing'}]};
  const {ids,buy}=page(routes);await tick();buy.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/TRANSPORT/);
  ids.dokuCheck.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/SIGNING/);
+});
+
+test('pending replayable order can reopen checkout with an explicit button',async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/checkout':[409,{error:'payment_pending',invoiceId:'borsbx1'+ 'a'.repeat(23),sku:'basic',resumeAvailable:true}]};
+ const {ids,buy}=page(routes);await tick();buy.handlers.click();await tick();assert.equal(ids.dokuResume.hidden,false);
+ routes['POST /api/billing/doku/checkout']=[200,{invoiceId:'borsbx1'+ 'a'.repeat(23),checkoutUrl:'https://sandbox.doku.com/checkout/link/synthetic'}];
+ ids.dokuResume.handlers.click();await tick();assert.equal(ids.dokuPayLink.hidden,false);assert.equal(ids.dokuResume.hidden,true);
 });

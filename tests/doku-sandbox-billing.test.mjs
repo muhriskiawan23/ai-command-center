@@ -22,9 +22,13 @@ function setup(flags={}){
  const transport=async(url,init)=>{
   if(provider.networkFailure)throw Error('private connection data');
   if(provider.down)return new Response('sensitive provider body',{status:provider.httpStatus??500});
-  if(init.method==='POST'){const {order}=JSON.parse(new TextDecoder().decode(init.body));return Response.json({response:{order:{amount:String(order.amount),invoice_number:order.invoice_number},payment:{url:'https://sandbox.doku.com/checkout-link-v2/synthetic',expired_date:'20261226120000'}}});}
+  if(init.method==='POST'){
+   const body=new TextDecoder().decode(init.body),{order}=JSON.parse(body);
+   (provider.attempts??=[]).push([init.headers['Request-Id'],body]);
+   return Response.json({response:{order:{amount:String(order.amount),invoice_number:order.invoice_number},payment:{url:provider.checkoutUrl??'https://sandbox.doku.com/checkout-link-v2/synthetic',expired_date:'20261226120000'}}},{status:provider.checkoutStatus??200});
+  }
   const id=url.split('/').pop(),row=db.raw.prepare('SELECT amount_idr FROM doku_sandbox_orders WHERE invoice_id=?').get(id);
-  return Response.json({order:{invoice_number:id,amount:provider.amount??row.amount_idr},transaction:{status:provider.status}});
+  return Response.json({order:{invoice_number:id,amount:provider.amount??row.amount_idr},transaction:{status:provider.status},...(provider.statusUrl?{payment:{url:provider.statusUrl}}:{})});
  };
  const env={BOR_DOKU_STAGE:'isolated-staging',BOR_DOKU_STORAGE_ATTESTED:'true',BOR_COMMERCIAL_DB:db,BOR_LIBRARY_BUCKET:{},DOKU_SANDBOX_CLIENT_ID:clientId,DOKU_SANDBOX_SECRET_KEY:secret,BOR_DOKU_CHECKOUT:'true',BOR_DOKU_SANDBOX_ACTIVATION:'true',BOR_CHECKOUT_LIMITER:{limit:async()=>({success:true})},...flags};
  const session={user:{id:account}};
@@ -279,4 +283,21 @@ test('multiple eligible pending orders stop the one-time incident release',async
  const other='otherinvoice0000001';
  s.db.raw.prepare('INSERT INTO doku_sandbox_orders(invoice_id,account_id,sku,catalog_version,amount_idr,currency,credits,period_days,created_at_ms,status) VALUES(?,?,?,?,?,?,?,?,?,?)').run(other,'123456','basic','doku-20261225-v1',91771,'IDR',1000,30,1798245107000,'pending');
  s.db.raw.exec(recovery);assert.equal(s.status(id),'pending');assert.equal(s.status(other),'pending');
+});
+
+test('owner can resume new pending invoice using identical DOKU request, but not a legacy or foreign invoice',async()=>{
+ const s=setup(),id=await s.buy();s.provider.checkoutStatus=409;
+ const duplicate=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'});assert.equal(duplicate.status,409);assert.equal((await duplicate.json()).resumeAvailable,true);
+ const retry=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:id});assert.equal(retry.status,200);assert.equal((await retry.json()).invoiceId,id);assert.deepEqual(s.provider.attempts[0],s.provider.attempts[1]);assert.equal(s.count('doku_sandbox_orders'),1);
+ assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'pro',resume:true,invoiceId:id})).status,409);
+ s.session.user={id:'888888888888888888'};
+ assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:id})).status,409);assert.equal(s.count('doku_sandbox_orders'),1);
+ const legacy=setup();legacy.db.raw.prepare('INSERT INTO doku_sandbox_orders VALUES(?,?,?,?,?,?,?,?,?,?)').run('legacyinvoice000001',account,'basic','doku-20261225-v1',91771,'IDR',1000,30,Date.now(),'pending');
+ const noReplay=await legacy.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:'legacyinvoice000001'});assert.equal(noReplay.status,409);assert.equal((await noReplay.json()).resumeAvailable,false);assert.equal(legacy.provider.attempts,undefined);
+});
+test('pending status can safely return the existing provider checkout URL to its owner',async()=>{
+ const s=setup(),id=await s.buy();s.provider.statusUrl='https://sandbox.doku.com/checkout/link/existing';
+ const result=await s.post(DOKU_RECONCILE_PATH,{invoiceId:id});assert.equal(result.status,200);const body=await result.json();assert.equal(body.status,'pending');assert.equal(body.checkoutUrl,s.provider.statusUrl);
+ s.provider.statusUrl='https://untrusted.example/checkout-link-v2/existing';assert.equal((await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).json()).checkoutUrl,undefined);
+ s.session.user={id:'888888888888888888'};assert.equal((await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).status,404);
 });

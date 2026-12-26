@@ -1,7 +1,7 @@
 // Isolated-staging DOKU sandbox routes. There is no production host or production path here.
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
-import {createDokuSandboxClient,DokuSandboxHttpError,DokuSandboxPhaseError} from './doku-sandbox-client.js';
-import {createSandboxCheckout} from './doku-sandbox-checkout.js';
+import {createDokuSandboxClient,DokuSandboxHttpError,DokuSandboxPhaseError,validateDokuSandboxCheckoutUrl} from './doku-sandbox-client.js';
+import {createSandboxCheckout,canResumeSandboxCheckout,resumeSandboxCheckout} from './doku-sandbox-checkout.js';
 import {parseIdrAmount} from './doku-order-core.js';
 import {verifyDokuNotification} from './doku-signature.js';
 import {DOKU_CATALOG_VERSION,DOKU_PLAN_CATALOG} from './doku-plan-catalog.js';
@@ -14,7 +14,7 @@ const INVOICE=/^[A-Za-z0-9]{16,30}$/;
 const TERM_MS=2592000000;
 const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 const log=(event,fields)=>console.log(JSON.stringify({event,...fields}));
-const providerPhases=new Set(['signing','transport','timeout','response_format','checkout_mismatch','checkout_url']);
+const providerPhases=new Set(['signing','transport','timeout','response_format','checkout_mismatch','checkout_url','checkout_url_missing','checkout_url_syntax','checkout_url_origin','checkout_url_path']);
 const safeProviderStatus=error=>{
  if(error instanceof DokuSandboxHttpError&&Number.isInteger(error.status)&&error.status>=300&&error.status<=599)return {providerHttpStatus:error.status};
  if(error instanceof DokuSandboxPhaseError&&providerPhases.has(error.code))return {diagnosticCode:error.code};
@@ -109,7 +109,7 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
  };
 
  // The only settlement path. Evidence is always DOKU's status API, never the caller's body.
- async function settle(invoiceId){
+ async function settle(invoiceId,{onPendingEvidence}={}){
   if(typeof invoiceId!=='string'||!INVOICE.test(invoiceId))return 'unknown';
   let row=await order(invoiceId);
   if(!row)return 'unknown';
@@ -118,6 +118,7 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
   const raw=await client.checkStatus(invoiceId);
   if(raw?.order?.invoice_number!==invoiceId||parseIdrAmount(raw.order.amount)!==row.amount_idr)return 'unconfirmed';
   const provider=raw.transaction?.status;
+  if(row.status==='pending'&&provider==='PENDING'&&onPendingEvidence)onPendingEvidence(raw);
 
   if(provider==='REFUNDED'){
    await db.batch([
@@ -204,15 +205,21 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    if(current.length>1||future.length)return reply(409,{error:'plan_change_pending'});
    const cancellation=await db.prepare("SELECT schedule_id FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).first();
    if(cancellation)return reply(409,{error:'cancellation_scheduled',action:'resume'});
-   const open=await db.prepare("SELECT invoice_id FROM doku_sandbox_orders WHERE account_id=? AND status='pending'").bind(accountId).first();
-   if(open)return reply(409,{error:'payment_pending',invoiceId:open.invoice_id});
+   const open=await db.prepare("SELECT * FROM doku_sandbox_orders WHERE account_id=? AND status='pending'").bind(accountId).first();
+   if(open){
+    const resumeAvailable=canResumeSandboxCheckout(open,now);
+    if(input?.resume===true&&resumeAvailable&&input.invoiceId===open.invoice_id&&sku===open.sku)
+     return reply(200,await resumeSandboxCheckout({client,row:open,accountId,now}));
+    return reply(409,{error:'payment_pending',invoiceId:open.invoice_id,sku:open.sku,resumeAvailable});
+   }
+   if(input?.resume===true)return reply(409,{error:'unknown_invoice'});
    return reply(201,await createSandboxCheckout({db,client,enabled:true,clock})(accountId,sku));
   }catch(error){
    if(error?.code==='CHECKOUT_CONFLICT')return reply(409,{error:'payment_pending'});
    if(error?.code==='CHECKOUT_NOT_CONFIRMED'){
     const diagnostic=safeProviderStatus(error.cause);
     log('doku_checkout_unconfirmed',diagnostic);
-    return reply(502,{error:'checkout_unconfirmed',invoiceId:error.invoiceId,...diagnostic});
+    return reply(502,{error:'checkout_unconfirmed',invoiceId:error.invoiceId,sku:error.sku,resumeAvailable:true,...diagnostic});
    }
    log('doku_checkout_error',{});
    return reply(502,{error:'checkout_failed'});
@@ -229,10 +236,16 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    const row=INVOICE.test(input?.invoiceId??'')?await order(input.invoiceId):null;
    if(!row||row.account_id!==accountId)return reply(404,{error:'unknown_invoice'});
    phase='settlement';
-   const status=await settle(row.invoice_id);
+   let checkoutUrl;
+   const status=await settle(row.invoice_id,{onPendingEvidence:raw=>{
+    // Some provider responses may include a payment URL. Only reveal a validated sandbox link to the owner.
+    if(raw.payment?.url)try{checkoutUrl=validateDokuSandboxCheckoutUrl(raw.payment.url);}catch{}
+   }});
    phase='subscription_read';
    const term=(await openTerms(accountId)).find(t=>t.invoice_id===row.invoice_id);
-   return reply(200,term&&term.starts_at_ms>clock()?{status,startsAtMs:term.starts_at_ms}:{status});
+   const body=term&&term.starts_at_ms>clock()?{status,startsAtMs:term.starts_at_ms}:{status};
+   if(status==='pending'&&row.status==='pending')Object.assign(body,{sku:row.sku,resumeAvailable:canResumeSandboxCheckout(row,clock()),...(checkoutUrl?{checkoutUrl}:{})});
+   return reply(200,body);
   }catch(error){
    const provider=safeProviderStatus(error);
    const diagnostic=Object.keys(provider).length?provider:{diagnosticCode:phase};
