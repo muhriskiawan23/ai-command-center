@@ -29,7 +29,7 @@ jobs:
           test ${#PASS} -ge 20 || { echo "Secret BOR_BACKUP_PASSPHRASE must be at least 20 characters"; exit 1; }
       - name: Backup, migrate, deploy
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.BOR_STAGING_CLOUDFLARE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         shell: bash
         run: |
