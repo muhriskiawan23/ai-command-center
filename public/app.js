@@ -2271,6 +2271,21 @@ async function readImageFile(file,onProgress){
   prepared.originalFile=file;
   return prepared;
 }
+// Copies of sent attachments go to the signed-in user's Library. Never blocks chat.
+const attachmentOriginals=new WeakMap();
+async function saveToLibrary(items){
+  if(state!==AppState.AUTH||!currentUser)return;
+  let saved=0;
+  for(const item of items){
+    const file=attachmentOriginals.get(item);if(!file)continue;
+    try{
+      const response=await fetch("/api/account/library/files",{method:"POST",headers:{"X-Library-Filename":encodeURIComponent(item.name)},body:file});
+      if(response.ok){saved++;continue;}
+      if((await response.json().catch(()=>({}))).error==="quota"){toast("Library penuh: file tidak disimpan.");return;}
+    }catch{}
+  }
+  if(saved)toast(saved+" file disimpan ke Library.");
+}
 async function uploadAnyFile(files){
   if(busy||loadingChat||attachmentPending)return;
   const selected=Array.from(files||[]);
@@ -2322,6 +2337,7 @@ async function uploadAnyFile(files){
         const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
         if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
         staged[index]={...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl};
+        attachmentOriginals.set(staged[index],file);
         statuses[index]="Selesai";completed++;updateProgress();
       }catch(error){firstError=error;statuses[index]="Gagal";updateProgress();return;}
     }
@@ -2434,6 +2450,7 @@ async function submit(options={}){
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,researchEvidenceAvailable:data.researchEvidenceAvailable===true,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
     if(stillActive())await finishDraftAnimation(data.response,stillActive);
+    void saveToLibrary(selectedAttachments);
     if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null,researchEvidenceAvailable:data.researchEvidenceAvailable});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);const pdfFiles=selectedAttachments.filter(file=>file.kind==="pdf"),spreadsheets=selectedAttachments.filter(file=>file.kind==="spreadsheet"),presentations=selectedAttachments.filter(file=>file.kind==="presentation"),wordDocuments=selectedAttachments.filter(file=>file.kind==="word-document"),imageOcrFiles=selectedAttachments.filter(file=>file.kind==="image-ocr");if(pdfFiles.length)pdfFiles.forEach(appendPdfSource);else if(data.pdf)appendPdfSource(data.pdf);const spreadsheetMetadata=Array.isArray(data.spreadsheets)?data.spreadsheets:(data.spreadsheet?[data.spreadsheet]:[]);if(spreadsheets.length)spreadsheets.forEach((file,index)=>appendSpreadsheetSource(spreadsheetMetadata[index]||file));else spreadsheetMetadata.forEach(appendSpreadsheetSource);if(presentations.length)presentations.forEach(appendPresentationSource);else if(data.presentation)appendPresentationSource(data.presentation);if(wordDocuments.length)wordDocuments.forEach(appendWordDocumentSource);else if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(imageOcrFiles.length)imageOcrFiles.forEach(appendImageOcrSource);else if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
