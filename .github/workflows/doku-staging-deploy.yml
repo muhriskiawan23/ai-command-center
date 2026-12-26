@@ -52,3 +52,5 @@ jobs:
           retention-days: 7
 
 # Staging-only diagnostic refresh for checkout reconciliation (#855).
+
+# Staging refresh: classified non-HTTP provider failures (#855).
