@@ -705,6 +705,7 @@ async function deleteProject(project,active){
   try{
     // Chats first: if one fails the project is still listed and can be retried.
     for(const chat of chats)await removeProjectChat(chat.conversationId);
+    if(project.instructions)await postJson("/api/core/projects/instructions",{projectId:project.conversationId,content:""});
     await removeProjectChat(project.conversationId);
   }catch{if(active())projectError("Proyek belum terhapus seluruhnya. Coba lagi.");return;}
   if(active())await loadWorkspaceModules();
@@ -727,11 +728,30 @@ function renderProjects(projects,owner,active){
   $("projectsNew").hidden=false;search.hidden=projects.length===0;$("projectCreateForm").dataset.open=projects.length?"":"1";
   search.oninput=show;show();
 }
+function instructionEditor(project,active){
+  const li=document.createElement("li"),box=document.createElement("details"),title=document.createElement("summary"),
+    input=document.createElement("textarea"),save=document.createElement("button"),note=document.createElement("small");
+  box.className="project-instructions";title.textContent=project.instructions?"Instruksi proyek ✓":"Instruksi proyek";
+  input.maxLength=2000;input.rows=5;input.value=project.instructions||"";input.setAttribute("aria-label","Instruksi proyek");
+  input.placeholder="Contoh: Pakai bahasa Indonesia baku dan sitasi APA.";
+  save.type="button";save.textContent="Simpan instruksi";note.setAttribute("role","status");
+  save.addEventListener("click",async()=>{
+    if(!active()||save.disabled)return;save.disabled=true;note.textContent="";
+    const content=input.value.trim();
+    try{
+      await postJson("/api/core/projects/instructions",{projectId:project.conversationId,content});
+      project.instructions=content;title.textContent=content?"Instruksi proyek ✓":"Instruksi proyek";note.textContent="Tersimpan.";
+    }catch{note.textContent="Belum tersimpan. Coba lagi.";}
+    save.disabled=false;
+  });
+  box.append(title,input,save,note);li.append(box);return li;
+}
 function openProjectPage(project,owner,active){
   if(!active())return;
   const list=$("workspaceModulesList");list.replaceChildren();resetProjectsView();
   $("workspaceModulesTitle").textContent=project.title;$("workspaceModulesStatus").hidden=true;$("projectCreateForm").hidden=true;
   $("projectsBack").hidden=false;$("projectsBack").onclick=()=>void loadWorkspaceModules();
+  list.append(instructionEditor(project,active));
   for(const chat of Array.isArray(project.chats)?project.chats:[])
     list.append(withProjectMenu(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)),chat.title,[
       ["Ganti nama",async()=>{const title=await renameProjectChat(chat.conversationId,chat.title,active);if(title){chat.title=title;openProjectPage(project,owner,active);}}],

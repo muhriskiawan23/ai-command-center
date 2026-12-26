@@ -58,6 +58,7 @@ import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
 import { handleCoreChatAttemptStatus } from "./core/chat-attempt-status-route.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
 import { handleTelegramWebhook } from "./telegram.js";
+import { projectInstructionContext } from "./core/project-instructions.js";
 import { handleLibrary } from "./library/handler.js";
 import { createLibraryService } from "./library/service.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -2484,6 +2485,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             };
           }
         } catch(error) { console.error("Workspace memory unavailable:",safeError(error)); }
+      }
+      if (user && body.conversationId && env.DB) {
+        const instruction = await projectInstructionContext(env.DB, user.id, body.conversationId);
+        if (instruction) memoryContext = [memoryContext, instruction].filter(Boolean).join("\n\n");
       }
       const modelTrace = [];
       // Classification is derived from validated server-side route state, not
