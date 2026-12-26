@@ -1,0 +1,52 @@
+name: DOKU staging deploy (sandbox only)
+on:
+  push:
+    branches: [feat/doku-pricing-849]
+    paths: ['.github/workflows/doku-staging-deploy.yml']
+permissions:
+  contents: read
+concurrency:
+  group: doku-staging-deploy
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BOR_STAGING_SHARED_AUTH_D1: 'true'
+      BOR_STAGING_AUTH_D1_NAME: bor-ai-commercial-billing-staging
+      BOR_STAGING_AUTH_D1_ID: 802872fb-25a6-4275-a9c7-08c1a2a744e2
+      BOR_STAGING_GOOGLE_CLIENT_ID: ${{ vars.BOR_STAGING_GOOGLE_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Require settings before touching anything
+        env:
+          PASS: ${{ secrets.BOR_BACKUP_PASSPHRASE }}
+        run: |
+          test -n "$BOR_STAGING_GOOGLE_CLIENT_ID" || { echo "Missing variable BOR_STAGING_GOOGLE_CLIENT_ID"; exit 1; }
+          test ${#PASS} -ge 20 || { echo "Secret BOR_BACKUP_PASSPHRASE must be at least 20 characters"; exit 1; }
+      - name: Backup, migrate, deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -o pipefail
+          # Public log: hide signed download links.
+          bash scripts/deploy-doku-staging.sh </dev/null 2>&1 | sed -uE 's#https://[^ ]*(X-Amz|Signature=)[^ ]*#[hidden link]#g'
+      - name: Encrypt backups
+        if: always()
+        env:
+          PASS: ${{ secrets.BOR_BACKUP_PASSPHRASE }}
+        run: |
+          test -d "$HOME/.bor-ai-backups" || exit 0
+          tar -C "$HOME/.bor-ai-backups" -cz . | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PASS -out backups.tar.gz.enc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: doku-staging-backup-encrypted
+          path: backups.tar.gz.enc
+          if-no-files-found: ignore
+          retention-days: 7
