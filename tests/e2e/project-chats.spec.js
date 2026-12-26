@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { projectInstructionContext } from "../../src/core/project-instructions.js";
 import { test, expect, loginAs, drawerMode } from "./fixtures.js";
 import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
 
@@ -55,6 +57,27 @@ test("one project holds several chats, each named after its first message", asyn
   await act("Tesis", "Hapus");
   await expect(page.locator(".project-row")).toHaveCount(0);
   expect(app.db.sqlite.prepare("SELECT count(*) AS n FROM conversations").get().n).toBe(0);
+});
+
+test("project instructions are saved and only apply to that project's chats", async ({ page, context, app }) => {
+  await loginAs(context, app, { id: "123456789012", email: "a@example.com" });
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  app.db.sqlite.exec(readFileSync("staging/project-instructions.sql", "utf8"));
+  await page.goto(app.url);
+  await openProjects(page);
+  await page.locator("#projectTitle").fill("Skripsi");
+  await page.locator("#projectCreate").click();
+  await page.locator(".project-row").filter({ hasText: "Skripsi" }).click();
+  await page.getByText("Instruksi proyek", { exact: true }).click();
+  await page.getByRole("textbox", { name: "Instruksi proyek" }).fill("Sitasi APA.");
+  await page.getByRole("button", { name: "Simpan instruksi" }).click();
+  await expect(page.locator(".project-instructions")).toContainText("Tersimpan.");
+  const row = app.db.sqlite.prepare("SELECT project_id, content FROM project_instruction").get();
+  expect(row.content).toBe("Sitasi APA.");
+  const chat = "pc-" + row.project_id.slice(8).replaceAll("-", "") + "-" + "a".repeat(32);
+  expect(await projectInstructionContext(app.db, "123456789012", chat)).toContain("Sitasi APA.");
+  expect(await projectInstructionContext(app.db, "999999999999", chat)).toBe("");
+  expect(await projectInstructionContext(app.db, "123456789012", "chat-biasa-123")).toBe("");
 });
 
 test("a chat cannot be added to another user's project", async ({ context, app }) => {
