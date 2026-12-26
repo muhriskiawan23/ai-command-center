@@ -1,0 +1,45 @@
+import { test, expect, loginAs, drawerMode } from "./fixtures.js";
+import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
+
+test.use({ harnessOptions: { extraEnv: { BOR_CORE_TASKS_READ_ENABLED: "true", BOR_CORE_JOURNAL_READ_ENABLED: "true" } } });
+
+async function openProjects(page) {
+  if (drawerMode(page) && !(await page.locator("#sidebar").isVisible())) await page.locator("#menuBtn").click();
+  await page.locator("#sidebarProjects").click();
+}
+
+test("one project holds several chats, each named after its first message", async ({ page, context, app }) => {
+  await loginAs(context, app, { id: "123456789012", email: "a@example.com", name: "A" });
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  await page.goto(app.url);
+  await openProjects(page);
+  await page.locator("#projectTitle").fill("Skripsi");
+  await page.locator("#projectCreate").click();
+  const project = page.locator(".project-row").filter({ hasText: "Skripsi" });
+  for (const message of ["Bab satu", "Bab dua"]) {
+    if (!(await page.locator("#workspaceModulesDialog").isVisible())) await openProjects(page);
+    await project.click();
+    await page.locator("#projectMessage").fill(message);
+    await page.locator("#projectSend").click();
+    await expect(page.locator("#workspaceModulesDialog")).toBeHidden();
+    await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
+  }
+  await openProjects(page);
+  await expect(project).toContainText("3 chat");
+  await page.screenshot({ path: "/tmp/list-" + page.viewportSize().width + ".png" });
+  await project.click();
+  await page.screenshot({ path: "/tmp/page-" + page.viewportSize().width + ".png" });
+  await page.locator(".project-row").filter({ hasText: "Bab satu" }).click();
+  await expect(page.locator(".message.user")).toContainText("Bab satu");
+});
+
+test("a chat cannot be added to another user's project", async ({ context, app }) => {
+  app.db.sqlite.prepare("INSERT OR REPLACE INTO users (id,email,name,picture,created_at,updated_at) VALUES ('999999999999','b@example.com','B','',1,1)").run();
+  const projectId = "project-11111111-1111-1111-1111-111111111111";
+  app.db.sqlite.prepare("INSERT INTO conversations (id,user_id,title,created_at,updated_at) VALUES (?,'999999999999','x',1,1)").run(projectId);
+  await loginAs(context, app, { id: "123456789012", email: "a@example.com", name: "A" });
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  const response = await context.request.post(app.url + "/api/core/projects/chats", {
+    headers: { Origin: app.url }, data: { projectId, requestId: "22222222-2222-2222-2222-222222222222" } });
+  expect(response.status()).toBe(404);
+});
