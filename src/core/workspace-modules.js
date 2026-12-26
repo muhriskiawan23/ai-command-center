@@ -6,6 +6,7 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const projectId=/^project-[a-f0-9-]{36}$/;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const instructionOf=(list,id)=>{const found=list.find(i=>i.id===id);return found?{instructions:found.content}:{};};
+const sourcesOf=(list,id)=>{const found=list.filter(s=>s.id===id).map(s=>({sourceId:s.sourceId,name:s.name}));return found.length?{sources:found}:{};};
 const chatPrefix=project=>'pc-'+project.slice(8).replaceAll('-','')+'-';
 const guard=(db,sql,...args)=>db.prepare("SELECT CASE WHEN ("+sql+") THEN 1 ELSE abs(-9223372036854775808) END AS scope_guard").bind(...args);
 const rows=async stmt=>{const r=await stmt.all();if(r?.success!==true||!Array.isArray(r.results))throw Error('workspace_read_unconfirmed');return r.results;};
@@ -17,7 +18,7 @@ const bad=()=>json({error:'Request tidak valid.'},400);
 // authority. No new persistence schema, connector write, or external execution.
 export async function handleWorkspaceModules(request,env,{getSession,activeSessionHash,readJsonRequest,sameOrigin}){
  const url=new URL(request.url),path=url.pathname;
- if(!['/api/core/workspaces','/api/core/projects','/api/core/projects/chats','/api/core/projects/instructions','/api/core/forge/review'].includes(path))return null;
+ if(!['/api/core/workspaces','/api/core/projects','/api/core/projects/chats','/api/core/projects/instructions','/api/core/projects/sources','/api/core/forge/review'].includes(path))return null;
  const method=path==='/api/core/workspaces'?'GET':'POST';
  if(request.method!==method)return json({error:'Metode tidak didukung.'},405,{Allow:method});
  if(url.search)return bad();
@@ -45,6 +46,9 @@ export async function handleWorkspaceModules(request,env,{getSession,activeSessi
    let instructions=[];
    try{instructions=await rows(db.prepare('SELECT project_id AS id,content FROM project_instruction WHERE user_id=? LIMIT 100').bind(owner));}
    catch{console.error('project_instruction_unavailable');}
+   let sources=[];
+   try{sources=await rows(db.prepare('SELECT source_id AS sourceId,project_id AS id,name FROM project_source WHERE user_id=? ORDER BY created_at,source_id LIMIT 500').bind(owner));}
+   catch{console.error('project_source_unavailable');}
    const forgeRows=await rows(db.prepare(`SELECT t.id,t.workspace_id AS workspaceId FROM core_tasks t JOIN core_task_journals j
     ON j.user_id=t.user_id AND j.workspace_id=t.workspace_id AND j.task_id=t.id
     WHERE t.user_id=? AND EXISTS(SELECT 1 FROM json_each(j.plan_json) p WHERE json_extract(p.value,'$.capability')='forge')
@@ -66,7 +70,7 @@ export async function handleWorkspaceModules(request,env,{getSession,activeSessi
    }catch{/* A missing optional staging schema cannot masquerade as publication support. */}
    if(!await live())return json({error:'Sesi berakhir.'},401);
    return json({version:1,workspaces:workspaces.slice(0,100).map(w=>({id:w.id,title:w.displayTitle,conversationId:w.conversationId??null,taskCount:w.taskCount})),
-    projects:projects.slice(0,100).filter(p=>projectId.test(p.conversationId)).map(p=>({...instructionOf(instructions,p.conversationId),conversationId:p.conversationId,title:p.title,chats:chats.filter(c=>c.conversationId.startsWith(chatPrefix(p.conversationId))).map(c=>({conversationId:c.conversationId,title:c.title,snippet:c.snippet??''}))})),
+    projects:projects.slice(0,100).filter(p=>projectId.test(p.conversationId)).map(p=>({...instructionOf(instructions,p.conversationId),...sourcesOf(sources,p.conversationId),conversationId:p.conversationId,title:p.title,chats:chats.filter(c=>c.conversationId.startsWith(chatPrefix(p.conversationId))).map(c=>({conversationId:c.conversationId,title:c.title,snippet:c.snippet??''}))})),
     reviews,artifacts,reviewIntake,truncated:workspaces.length>100||projects.length>100||forgeRows.length>20});
   }
   const parsed=await readJsonRequest(request,path==='/api/core/projects'?4096:190000);
@@ -103,6 +107,21 @@ export async function handleWorkspaceModules(request,env,{getSession,activeSessi
    const result=await db.batch([fence(),write,fence()]);
    if(result?.length!==3||!result.every(r=>r.success===true))throw Error('project_instruction_unconfirmed');
    return json({version:1},200);
+  }
+  if(path==='/api/core/projects/sources'){
+   // {projectId,name,content} adds a file's text; {projectId,sourceId} removes it.
+   const keys=Object.keys(x).length,remove=keys===2&&typeof x.sourceId==='string'&&uuid.test(x.sourceId);
+   const add=keys===3&&typeof x.name==='string'&&x.name.trim()&&x.name.length<=120&&typeof x.content==='string'&&x.content.trim()&&x.content.length<=10000;
+   if(typeof x.projectId!=='string'||!projectId.test(x.projectId)||(!remove&&!add))return bad();
+   if(!await db.prepare('SELECT id FROM conversations WHERE id=? AND user_id=?').bind(x.projectId,owner).first())return missing();
+   const sourceId=remove?x.sourceId:crypto.randomUUID();
+   const write=remove
+    ?db.prepare('DELETE FROM project_source WHERE source_id=? AND project_id=? AND user_id=?').bind(sourceId,x.projectId,owner)
+    :db.prepare('INSERT INTO project_source(source_id,project_id,user_id,name,content,created_at) SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM project_source WHERE project_id=? AND user_id=?)<5').bind(sourceId,x.projectId,owner,x.name.trim(),x.content,at,x.projectId,owner);
+   const result=await db.batch([fence(),write,fence()]);
+   if(result?.length!==3||!result.every(r=>r.success===true))throw Error('project_source_unconfirmed');
+   if(add&&result[1].meta?.changes!==1)return json({error:'limit'},409);
+   return json({version:1,sourceId},add?201:200);
   }
   // Review intake accepts only bytes matching a pre-existing owned code
   // artifact and successful producer journal. It records awaiting approval,

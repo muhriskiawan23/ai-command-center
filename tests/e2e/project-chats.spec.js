@@ -71,13 +71,35 @@ test("project instructions are saved and only apply to that project's chats", as
   await page.getByText("Instruksi proyek", { exact: true }).click();
   await page.getByRole("textbox", { name: "Instruksi proyek" }).fill("Sitasi APA.");
   await page.getByRole("button", { name: "Simpan instruksi" }).click();
-  await expect(page.locator(".project-instructions")).toContainText("Tersimpan.");
+  await expect(page.locator(".project-instructions:not(.project-sources)")).toContainText("Tersimpan.");
   const row = app.db.sqlite.prepare("SELECT project_id, content FROM project_instruction").get();
   expect(row.content).toBe("Sitasi APA.");
   const chat = "pc-" + row.project_id.slice(8).replaceAll("-", "") + "-" + "a".repeat(32);
   expect(await projectInstructionContext(app.db, "123456789012", chat)).toContain("Sitasi APA.");
   expect(await projectInstructionContext(app.db, "999999999999", chat)).toBe("");
   expect(await projectInstructionContext(app.db, "123456789012", "chat-biasa-123")).toBe("");
+});
+
+test("a project keeps up to five source files that its chats can read", async ({ page, context, app }) => {
+  await loginAs(context, app, { id: "123456789012", email: "a@example.com" });
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  app.db.sqlite.exec(readFileSync("staging/project-sources.sql", "utf8"));
+  await page.route("**/api/account/library/files", route => route.fulfill({ status: 201, contentType: "application/json", body: "{}" }));
+  await page.goto(app.url);
+  await openProjects(page);
+  await page.locator("#projectTitle").fill("Skripsi");
+  await page.locator("#projectCreate").click();
+  await page.locator(".project-row").filter({ hasText: "Skripsi" }).click();
+  await page.getByText("Sumber (0/5)").click();
+  await page.getByLabel("Tambah file sumber").setInputFiles({ name: "pedoman.txt", mimeType: "text/plain", buffer: Buffer.from("Margin kiri 4 cm.") });
+  await expect(page.locator(".project-sources")).toContainText("Sumber (1/5)");
+  const row = app.db.sqlite.prepare("SELECT project_id FROM project_source").get();
+  const chat = "pc-" + row.project_id.slice(8).replaceAll("-", "") + "-" + "a".repeat(32);
+  expect(await projectInstructionContext(app.db, "123456789012", chat)).toContain("Margin kiri 4 cm.");
+  expect(await projectInstructionContext(app.db, "999999999999", chat)).toBe("");
+  await page.getByLabel("Hapus sumber pedoman.txt").click();
+  await expect(page.locator(".project-sources")).toContainText("Sumber (0/5)");
+  expect(await projectInstructionContext(app.db, "123456789012", chat)).toBe("");
 });
 
 test("a chat cannot be added to another user's project", async ({ context, app }) => {
