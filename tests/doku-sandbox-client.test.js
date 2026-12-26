@@ -65,3 +65,8 @@ test('replay-safe invoice sends identical request ID and body; accepts a matchin
  assert.equal((await client.checkout(stable)).url,'https://sandbox.doku.com/checkout/link/synthetic');
  assert.deepEqual(attempts[0],attempts[1]);
 });
+
+test('observed live sandbox checkout origin staging.doku.com is allowed only on exact checkout-link-v2 route',()=>{
+ assert.equal(validateDokuSandboxCheckoutUrl('https://staging.doku.com/checkout-link-v2/syntheticToken'),'https://staging.doku.com/checkout-link-v2/syntheticToken');
+ for(const url of ['https://staging.doku.com.evil.example/checkout-link-v2/token','http://staging.doku.com/checkout-link-v2/token','https://user@staging.doku.com/checkout-link-v2/token','https://staging.doku.com:444/checkout-link-v2/token','https://staging.doku.com/admin/token','https://staging.doku.com/checkout-link-v2/token?redirect=evil','https://jokul.doku.com/checkout-link-v2/token'])assert.throws(()=>validateDokuSandboxCheckoutUrl(url));
+});

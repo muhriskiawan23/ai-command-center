@@ -13,7 +13,7 @@ const sql=n=>readFileSync(new URL('../sql/'+n,import.meta.url),'utf8');
 const origin='https://staging.invalid',account='999999999999999999',secret='synthetic-secret',clientId='synthetic-client';
 function d1(){
  const raw=new DatabaseSync(':memory:');
- raw.exec('PRAGMA foreign_keys=ON;'+sql('doku-staging-bundle-candidate.sql')+sql('doku-sandbox-ledger.sql'));
+ raw.exec('PRAGMA foreign_keys=ON;'+sql('doku-staging-bundle-candidate.sql')+sql('doku-sandbox-ledger.sql')+sql('doku-sandbox-checkout-link.sql'));
  const prepare=q=>{const make=a=>({bind:(...x)=>make(x),first:async()=>raw.prepare(q).get(...a)??null,all:async()=>({success:true,results:raw.prepare(q).all(...a)}),sync:()=>({success:true,meta:{changes:Number(raw.prepare(q).run(...a).changes)}}),run:async function(){return this.sync();}});return make([]);};
  return {raw,prepare,batch:async list=>{raw.exec('BEGIN');try{const r=list.map(s=>s.sync());raw.exec('COMMIT');return r;}catch(e){raw.exec('ROLLBACK');throw e;}}};
 }
@@ -285,10 +285,10 @@ test('multiple eligible pending orders stop the one-time incident release',async
  s.db.raw.exec(recovery);assert.equal(s.status(id),'pending');assert.equal(s.status(other),'pending');
 });
 
-test('owner can resume new pending invoice using identical DOKU request, but not a legacy or foreign invoice',async()=>{
+test('owner can resume new pending invoice from encrypted link without another provider POST, but not a legacy or foreign invoice',async()=>{
  const s=setup(),id=await s.buy();s.provider.checkoutStatus=409;
  const duplicate=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'});assert.equal(duplicate.status,409);assert.equal((await duplicate.json()).resumeAvailable,true);
- const retry=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:id});assert.equal(retry.status,200);assert.equal((await retry.json()).invoiceId,id);assert.deepEqual(s.provider.attempts[0],s.provider.attempts[1]);assert.equal(s.count('doku_sandbox_orders'),1);
+ const retry=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:id});assert.equal(retry.status,200);assert.equal((await retry.json()).invoiceId,id);assert.equal(s.provider.attempts.length,1);assert.ok(!s.db.raw.prepare('SELECT sealed FROM doku_sandbox_checkout_link').get().sealed.includes('synthetic'));assert.equal(s.count('doku_sandbox_orders'),1);
  assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'pro',resume:true,invoiceId:id})).status,409);
  s.session.user={id:'888888888888888888'};
  assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:id})).status,409);assert.equal(s.count('doku_sandbox_orders'),1);
@@ -298,17 +298,27 @@ test('owner can resume new pending invoice using identical DOKU request, but not
 test('pending status can safely return the existing provider checkout URL to its owner',async()=>{
  const s=setup(),id=await s.buy();s.provider.statusUrl='https://sandbox.doku.com/checkout/link/existing';
  const result=await s.post(DOKU_RECONCILE_PATH,{invoiceId:id});assert.equal(result.status,200);const body=await result.json();assert.equal(body.status,'pending');assert.equal(body.checkoutUrl,s.provider.statusUrl);
- s.provider.statusUrl='https://untrusted.example/checkout-link-v2/existing';assert.equal((await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).json()).checkoutUrl,undefined);
+ s.provider.statusUrl='https://untrusted.example/checkout-link-v2/existing';assert.equal((await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).json()).checkoutUrl,'https://sandbox.doku.com/checkout-link-v2/synthetic');
  s.session.user={id:'888888888888888888'};assert.equal((await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).status,404);
 });
 
-test('origin probe is opt-in, authenticated and reveals only safe host metadata without orders or grants',async()=>{
- const token='a'.repeat(64),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),b=>b.toString(16).padStart(2,'0')).join('');
- const s=setup({BOR_DOKU_PROBE_DIGEST:digest,BOR_DOKU_PROBE_EXPIRES_MS:String(Date.now()+120000)});
- s.provider.checkoutUrl='https://checkout-sandbox.example/checkout/link/privateToken?opaque=secret';
- const path='https://bor-ai-doku-library-staging.muhriskiawan23.workers.dev/api/billing/doku/checkout-origin-probe';
- const call=auth=>s.billing.route(new Request(path,{method:'POST',headers:{Authorization:'Bearer '+auth}}));
- assert.equal((await call('b'.repeat(64))).status,404);assert.equal(s.provider.attempts,undefined);
- const res=await call(token);assert.equal(res.status,200);const output=await res.json();assert.equal(output.host,'checkout-sandbox.example');assert.equal(output.probe,'matched');assert.equal(output.hasQuery,true);assert.doesNotMatch(JSON.stringify(output),/privateToken|secret|opaque/);assert.equal(s.count('doku_sandbox_orders'),0);assert.equal(s.count('doku_verified_purchase'),0);
- const off=setup();assert.equal((await off.billing.route(new Request(path,{method:'POST',headers:{Authorization:'Bearer '+token}}))).status,404);
+test('unknown checkout origin is sealed but never returned, and no retry POST is sent',async()=>{
+ const s=setup();s.provider.checkoutUrl='https://untrusted.example/checkout-link-v2/private-token';
+ const checkout=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'});assert.equal(checkout.status,502);
+ const result=await checkout.json(),id=result.invoiceId;assert.equal(result.diagnosticCode,'checkout_url_origin');assert.equal(result.resumeAvailable,false);
+ assert.equal(s.count('doku_sandbox_checkout_link'),1);
+ const pending=await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).json();assert.equal(pending.status,'pending');assert.equal(pending.resumeAvailable,false);assert.equal(pending.checkoutUrl,undefined);
+ const retry=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:id});assert.equal(retry.status,409);assert.equal(s.provider.attempts.length,1);
+});
+test('a corrupted sealed link cannot be disclosed or cause another checkout POST',async()=>{
+ const s=setup(),id=await s.buy();s.db.raw.prepare('UPDATE doku_sandbox_checkout_link SET sealed=? WHERE invoice_id=?').run('corrupt',id);
+ const result=await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).json();assert.equal(result.resumeAvailable,false);assert.equal(result.checkoutUrl,undefined);
+ assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic',resume:true,invoiceId:id})).status,409);assert.equal(s.provider.attempts.length,1);
+});
+
+test('observed DOKU staging host works for checkout and subsequent recovery',async()=>{
+ const s=setup();s.provider.checkoutUrl='https://staging.doku.com/checkout-link-v2/syntheticToken';
+ const response=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'});assert.equal(response.status,201);
+ const body=await response.json();assert.equal(body.checkoutUrl,s.provider.checkoutUrl);
+ const status=await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:body.invoiceId})).json();assert.equal(status.checkoutUrl,s.provider.checkoutUrl);assert.equal(s.provider.attempts.length,1);
 });

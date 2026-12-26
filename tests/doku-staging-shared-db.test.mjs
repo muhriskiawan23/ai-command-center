@@ -26,10 +26,3 @@ test('shared mode rejects any other database, including production',()=>{
  for(const change of [{BOR_STAGING_AUTH_D1_ID:production,BOR_STAGING_COMMERCIAL_D1_ID:production},{BOR_STAGING_AUTH_D1_ID:other,BOR_STAGING_COMMERCIAL_D1_ID:other},{BOR_STAGING_AUTH_D1_ID:other},{BOR_STAGING_AUTH_D1_NAME:'bor-ai-chat'}])
   assert.equal(build({BOR_STAGING_SHARED_AUTH_D1:'true',...change}),null);
 });
-
-test('origin probe config is disabled by default and requires time-bounded staging opt-in',()=>{
- const normal=build({BOR_STAGING_SHARED_AUTH_D1:'true',BOR_STAGING_ENABLE_SANDBOX:'true'});assert.equal(normal.vars.BOR_DOKU_PROBE_DIGEST,undefined);
- const opts={BOR_STAGING_SHARED_AUTH_D1:'true',BOR_STAGING_ENABLE_SANDBOX:'true',BOR_STAGING_DOKU_PROBE_DIGEST:'a'.repeat(64),BOR_STAGING_DOKU_PROBE_EXPIRES_MS:String(Date.now()+120000)};
- const enabled=build(opts);assert.equal(enabled.vars.BOR_DOKU_PROBE_DIGEST,'a'.repeat(64));
- assert.equal(build({...opts,BOR_STAGING_ENABLE_SANDBOX:'false'}),null);assert.equal(build({...opts,BOR_STAGING_DOKU_PROBE_EXPIRES_MS:'1'}),null);
-});

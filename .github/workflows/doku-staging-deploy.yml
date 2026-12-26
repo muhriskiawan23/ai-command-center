@@ -31,23 +31,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.BOR_STAGING_CLOUDFLARE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          RUN_DOKU_ORIGIN_PROBE: ${{ github.event.head_commit.message == 'Deploy one-time DOKU sandbox origin probe' }}
         shell: bash
         run: |
-          set -euo pipefail
-          if [[ "$RUN_DOKU_ORIGIN_PROBE" == true ]]; then
-            probe_token=$(openssl rand -hex 32)
-            echo "::add-mask::$probe_token"
-            export BOR_STAGING_DOKU_PROBE_DIGEST="$(printf %s "$probe_token" | sha256sum | cut -d' ' -f1)"
-            export BOR_STAGING_DOKU_PROBE_EXPIRES_MS="$(node -p 'Date.now()+600000')"
-          fi
+          set -o pipefail
           # Public log: hide signed download links.
           bash scripts/deploy-doku-staging.sh </dev/null 2>&1 | sed -uE 's#https://[^ ]*(X-Amz|Signature=)[^ ]*#[hidden link]#g'
-          if [[ "$RUN_DOKU_ORIGIN_PROBE" == true ]]; then
-            result=$(curl -sS --max-time 40 -X POST -H "Authorization: Bearer $probe_token" "https://bor-ai-doku-library-staging.muhriskiawan23.workers.dev/api/billing/doku/checkout-origin-probe")
-            jq -e '.probe=="matched" or .probe=="unconfirmed"' <<<"$result" >/dev/null
-            jq -c '{probe,host,scheme,port,route,hasQuery,hasUserInfo,diagnosticCode,providerHttpStatus}' <<<"$result"
-          fi
       - name: Release single incident invoice (staging only, after verified backup)
         if: ${{ success() && github.event.head_commit.message == 'Deploy DOKU transport fix and release incident invoice in staging only' }}
         env:
@@ -86,3 +74,5 @@ jobs:
 # Compatibility-safe redirect fix and single bounded staging recovery.
 
 # Staging refresh: safe DOKU checkout URL variants and idempotent resume.
+
+# Staging refresh: observed exact DOKU origin, encrypted link recovery; temporary probe removed.

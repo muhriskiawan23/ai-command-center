@@ -21,7 +21,7 @@ test('buy shows the DOKU link; verified status refreshes the plan',async()=>{
  const routes={
   'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}],
   'GET /api/account/plan':[200,{plan:'free'}],
-  'POST /api/billing/doku/checkout':[201,{invoiceId:'invoice000000001',checkoutUrl:'https://sandbox.doku.com/checkout-link-v2/x'}],
+  'POST /api/billing/doku/checkout':[201,{invoiceId:'invoice000000001',checkoutUrl:'https://staging.doku.com/checkout-link-v2/x'}],
   'POST /api/billing/doku/reconcile':[200,{status:'paid'}]
  };
  const {ids,buy}=page(routes);await tick();

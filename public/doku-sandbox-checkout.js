@@ -62,7 +62,7 @@
 
   function showCheckoutLink(value) {
     const url = new URL(value);
-    if (url.origin !== "https://sandbox.doku.com" || url.username || url.password || !/^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/.test(url.pathname) || url.search || url.hash) throw Error("unexpected checkout URL");
+    if (!["https://sandbox.doku.com", "https://staging.doku.com"].includes(url.origin) || url.username || url.password || !(url.origin === "https://staging.doku.com" ? /^\/checkout-link-v2\/[A-Za-z0-9._~+=-]+\/?$/ : /^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/).test(url.pathname) || url.search || url.hash) throw Error("unexpected checkout URL");
     link.href = url.href;
     link.hidden = false;
   }

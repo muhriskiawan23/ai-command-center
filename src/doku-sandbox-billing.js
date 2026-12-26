@@ -1,8 +1,9 @@
 // Isolated-staging DOKU sandbox routes. There is no production host or production path here.
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
 import {createDokuSandboxClient,DokuSandboxHttpError,DokuSandboxPhaseError,validateDokuSandboxCheckoutUrl} from './doku-sandbox-client.js';
-import {createSandboxCheckout,canResumeSandboxCheckout,resumeSandboxCheckout} from './doku-sandbox-checkout.js';
-import {parseIdrAmount,createDokuOrderSnapshot} from './doku-order-core.js';
+import {createSandboxCheckout} from './doku-sandbox-checkout.js';
+import {createSandboxLinkStore} from './doku-sandbox-checkout-link.js';
+import {parseIdrAmount} from './doku-order-core.js';
 import {verifyDokuNotification} from './doku-signature.js';
 import {DOKU_CATALOG_VERSION,DOKU_PLAN_CATALOG} from './doku-plan-catalog.js';
 
@@ -44,6 +45,7 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
  const db=stage.db;
  const activation=env.BOR_DOKU_SANDBOX_ACTIVATION==='true';
  const client=createDokuSandboxClient({clientId,secret,enabled:true,transport:transport??((...a)=>fetch(...a))});
+ const linkStore=createSandboxLinkStore(db,secret);
  const order=invoiceId=>db.prepare('SELECT * FROM doku_sandbox_orders WHERE invoice_id=?').bind(invoiceId).first();
 
  // Activation is allowed only while this database has never held a non-sandbox purchase.
@@ -207,19 +209,19 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    if(cancellation)return reply(409,{error:'cancellation_scheduled',action:'resume'});
    const open=await db.prepare("SELECT * FROM doku_sandbox_orders WHERE account_id=? AND status='pending'").bind(accountId).first();
    if(open){
-    const resumeAvailable=canResumeSandboxCheckout(open,now);
+    const checkoutUrl=await linkStore.get(open,now),resumeAvailable=!!checkoutUrl;
     if(input?.resume===true&&resumeAvailable&&input.invoiceId===open.invoice_id&&sku===open.sku)
-     return reply(200,await resumeSandboxCheckout({client,row:open,accountId,now}));
+     return reply(200,{invoiceId:open.invoice_id,sku:open.sku,amountIdr:open.amount_idr,currency:open.currency,checkoutUrl,sandbox:true});
     return reply(409,{error:'payment_pending',invoiceId:open.invoice_id,sku:open.sku,resumeAvailable});
    }
    if(input?.resume===true)return reply(409,{error:'unknown_invoice'});
-   return reply(201,await createSandboxCheckout({db,client,enabled:true,clock})(accountId,sku));
+   return reply(201,await createSandboxCheckout({db,client,enabled:true,clock,linkStore})(accountId,sku));
   }catch(error){
    if(error?.code==='CHECKOUT_CONFLICT')return reply(409,{error:'payment_pending'});
    if(error?.code==='CHECKOUT_NOT_CONFIRMED'){
     const diagnostic=safeProviderStatus(error.cause);
     log('doku_checkout_unconfirmed',diagnostic);
-    return reply(502,{error:'checkout_unconfirmed',invoiceId:error.invoiceId,sku:error.sku,resumeAvailable:true,...diagnostic});
+    return reply(502,{error:'checkout_unconfirmed',invoiceId:error.invoiceId,sku:error.sku,resumeAvailable:false,...diagnostic});
    }
    log('doku_checkout_error',{});
    return reply(502,{error:'checkout_failed'});
@@ -244,7 +246,10 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    phase='subscription_read';
    const term=(await openTerms(accountId)).find(t=>t.invoice_id===row.invoice_id);
    const body=term&&term.starts_at_ms>clock()?{status,startsAtMs:term.starts_at_ms}:{status};
-   if(status==='pending'&&row.status==='pending')Object.assign(body,{sku:row.sku,resumeAvailable:canResumeSandboxCheckout(row,clock()),...(checkoutUrl?{checkoutUrl}:{})});
+   if(status==='pending'&&row.status==='pending'){
+    checkoutUrl??=await linkStore.get(row,clock());
+    Object.assign(body,{sku:row.sku,resumeAvailable:!!checkoutUrl,...(checkoutUrl?{checkoutUrl}:{})});
+   }
    return reply(200,body);
   }catch(error){
    const provider=safeProviderStatus(error);
@@ -252,32 +257,6 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    log('doku_reconciliation_unavailable',diagnostic);
    return reply(503,{error:'reconciliation_unavailable',...diagnostic});
   }
- }
-
- // Temporary operator-only origin diagnostic, enabled by a short-lived hashed token on staging.
- // It creates one fixed synthetic sandbox invoice, never a local order, credit grant or user charge.
- async function checkoutOriginProbe(request){
-  const url=new URL(request.url),expires=Number(env.BOR_DOKU_PROBE_EXPIRES_MS),now=clock();
-  const expected=env.BOR_DOKU_PROBE_DIGEST,token=request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-  if(url.origin!=='https://bor-ai-doku-library-staging.muhriskiawan23.workers.dev'||request.method!=='POST'||env.BOR_DOKU_CHECKOUT!=='true'||!activation||
-   !/^[a-f0-9]{64}$/.test(expected??'')||!Number.isSafeInteger(expires)||expires<=now||expires-now>600000||!token)return reply(404,{error:'not_found'});
-  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),b=>b.toString(16).padStart(2,'0')).join('');
-  let difference=0;for(let i=0;i<64;i++)difference|=hash.charCodeAt(i)^expected.charCodeAt(i);
-  if(difference)return reply(404,{error:'not_found'});
-  let evidence;
-  try{
-   await assertSandboxOnly();
-   const probe=createDokuOrderSnapshot({accountId:'999999999999999999999998',invoiceId:'bororiginprobe20261226',sku:'basic',nowMs:now});
-   await client.checkout(probe,{onMatchedResponse:value=>{
-    if(typeof value!=='string')return;
-    let u;try{u=new URL(value);}catch{return;}
-    // Return only a DNS host, scheme and bounded route classification, not token, path, query or userinfo.
-    const host=/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(u.hostname)&&u.hostname.length<=100&&u.hostname.split('.').every(label=>label.length<=40)?u.hostname:'unclassified';
-    const route=u.pathname.match(/^\/(checkout(?:-link(?:-v[0-9]{1,2})?)?)(?:\/|$)/)?.[1]??'other';
-    evidence={host,scheme:u.protocol==='https:'?'https':u.protocol==='http:'?'http':'other',port:u.port||'default',route,hasQuery:!!u.search,hasUserInfo:!!(u.username||u.password)};
-   }});
-   return reply(200,{probe:'matched',...evidence});
-  }catch(error){return reply(evidence?200:503,{probe:evidence?'matched':'unconfirmed',...safeProviderStatus(error),...evidence});}
  }
 
  async function manageSubscription(request){
@@ -329,7 +308,6 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    if(pathname===DOKU_CHECKOUT_PATH)return checkout(request);
    if(pathname===DOKU_RECONCILE_PATH)return ownerReconcile(request);
    if(pathname==='/api/billing/doku/subscription')return manageSubscription(request);
-   if(pathname==='/api/billing/doku/checkout-origin-probe')return checkoutOriginProbe(request);
    return null;
   }
  });

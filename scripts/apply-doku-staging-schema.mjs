@@ -16,12 +16,13 @@ const names=db=>new Set(db.prepare('SELECT name FROM sqlite_schema').all().map(r
 
 export function planSchema(found){
  const has=n=>found.has(n);
+ const linkMigration=has('doku_sandbox_checkout_link')?[]:['doku-sandbox-checkout-link.sql'];
  if(!has('doku_verified_purchase')){
   if([...found].some(n=>/^(doku|library)_/.test(n)))throw Error('Partial DOKU schema found; stop and review');
-  return ['doku-staging-bundle-candidate.sql','doku-sandbox-ledger.sql'];
+  return ['doku-staging-bundle-candidate.sql','doku-sandbox-ledger.sql',...linkMigration];
  }
- if(has('doku_subscription_schedule')&&has('doku_subscription_transition')&&has('doku_sandbox_orders'))return [];
- if(!has('doku_subscription_schedule')&&!has('doku_subscription_transition')&&has('doku_revocation_promotes_scheduled')&&has('doku_sandbox_orders'))return [UPGRADE];
+ if(has('doku_subscription_schedule')&&has('doku_subscription_transition')&&has('doku_sandbox_orders'))return linkMigration;
+ if(!has('doku_subscription_schedule')&&!has('doku_subscription_transition')&&has('doku_revocation_promotes_scheduled')&&has('doku_sandbox_orders'))return [UPGRADE,...linkMigration];
  throw Error('Unknown DOKU schema state; stop and review');
 }
 
