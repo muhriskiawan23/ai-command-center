@@ -24,6 +24,7 @@ test("one project holds several chats, each named after its first message", asyn
     await expect(page.locator("#workspaceModulesDialog")).toBeHidden();
     await expect(page.locator(".message.assistant:not(#typing)")).toHaveCount(1);
   }
+  await expect(page.locator(".history-row")).toHaveCount(0);
   await openProjects(page);
   await expect(project).toContainText("3 chat");
   await page.screenshot({ path: "/tmp/list-" + page.viewportSize().width + ".png" });
@@ -31,6 +32,24 @@ test("one project holds several chats, each named after its first message", asyn
   await page.screenshot({ path: "/tmp/page-" + page.viewportSize().width + ".png" });
   await page.locator(".project-row").filter({ hasText: "Bab satu" }).click();
   await expect(page.locator(".message.user")).toContainText("Bab satu");
+
+  const act = async (title, label, accept) => {
+    page.once("dialog", dialog => dialog.accept(accept));
+    await page.getByLabel("Kelola " + title, { exact: true }).click();
+    await page.locator(".project-menu[open]").getByRole("button", { name: label }).click();
+  };
+  await openProjects(page);
+  await project.click();
+  await act("Bab dua", "Ganti nama", "Bab tiga");
+  await expect(page.locator(".project-row").filter({ hasText: "Bab tiga" })).toBeVisible();
+  await act("Bab tiga", "Hapus");
+  await expect(page.locator(".project-row").filter({ hasText: "Bab tiga" })).toHaveCount(0);
+  await page.locator("#projectsBack").click();
+  await act("Skripsi", "Ganti nama", "Tesis");
+  await expect(page.locator(".project-row").filter({ hasText: "Tesis" })).toBeVisible();
+  await act("Tesis", "Hapus");
+  await expect(page.locator(".project-row")).toHaveCount(0);
+  expect(app.db.sqlite.prepare("SELECT count(*) AS n FROM conversations").get().n).toBe(0);
 });
 
 test("a chat cannot be added to another user's project", async ({ context, app }) => {
