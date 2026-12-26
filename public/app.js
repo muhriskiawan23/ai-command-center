@@ -666,6 +666,45 @@ function projectRow(icon,title,note,onClick){
   if(note){const small=document.createElement("small");small.textContent=note;text.append(small);}
   button.append(sidebarIcon(icon,22),text);button.addEventListener("click",onClick);li.append(button);return li;
 }
+function withProjectMenu(li,title,actions){
+  const menu=document.createElement("details"),summary=document.createElement("summary"),panel=document.createElement("div");
+  menu.className="project-menu";summary.textContent="⋯";summary.setAttribute("aria-label","Kelola "+title);
+  for(const [label,run] of actions){
+    const button=document.createElement("button");button.type="button";button.textContent=label;
+    button.addEventListener("click",()=>{menu.open=false;void run();});panel.append(button);
+  }
+  menu.append(summary,panel);li.append(menu);return li;
+}
+function projectError(message){$("workspaceModulesStatus").hidden=false;$("workspaceModulesStatus").textContent=message;}
+async function renameProjectChat(cid,oldTitle,active){
+  const title=String(window.prompt("Nama baru (maks. 72 karakter):",oldTitle)||"").trim().slice(0,72);
+  if(!title||title===oldTitle||!active())return null;
+  try{
+    await api("/api/conversations/"+encodeURIComponent(cid),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({title})});
+    const local=conversations.find(c=>c.serverId===cid);if(local){local.title=title;renderHistory();}
+    return active()?title:null;
+  }catch{if(active())projectError("Nama belum diubah. Coba lagi.");return null;}
+}
+async function removeProjectChat(cid){
+  await api("/api/conversations/"+encodeURIComponent(cid),{method:"DELETE"});
+  const open=conversations.some(c=>c.serverId===cid&&c.id===activeId);
+  conversations=conversations.filter(c=>c.serverId!==cid);
+  if(open){resetChatView();replaceRoute({name:"new"});}
+  renderHistory();
+}
+async function renameProject(project,active){
+  if(await renameProjectChat(project.conversationId,project.title,active))await loadWorkspaceModules();
+}
+async function deleteProject(project,active){
+  const chats=Array.isArray(project.chats)?project.chats:[];
+  if(!window.confirm("Hapus proyek \""+project.title+"\" beserta semua chat di dalamnya?")||!active())return;
+  try{
+    // Chats first: if one fails the project is still listed and can be retried.
+    for(const chat of chats)await removeProjectChat(chat.conversationId);
+    await removeProjectChat(project.conversationId);
+  }catch{if(active())projectError("Proyek belum terhapus seluruhnya. Coba lagi.");return;}
+  if(active())await loadWorkspaceModules();
+}
 function resetProjectsView(){
   $("projectsBack").hidden=true;$("projectComposer").hidden=true;$("projectSearch").hidden=true;$("projectsNew").hidden=true;
 }
@@ -676,7 +715,8 @@ function renderProjects(projects,owner,active){
     for(const project of projects){
       if(typeof project.title!=="string"||!project.title.toLocaleLowerCase().includes(query))continue;
       const count=1+(Array.isArray(project.chats)?project.chats.length:0);
-      list.append(projectRow("folder",project.title,count+" chat",()=>openProjectPage(project,owner,active)));
+      list.append(withProjectMenu(projectRow("folder",project.title,count+" chat",()=>openProjectPage(project,owner,active)),project.title,
+        [["Ganti nama",()=>renameProject(project,active)],["Hapus",()=>deleteProject(project,active)]]));
     }
   };
   resetProjectsView();$("workspaceModulesTitle").textContent="Proyek";$("workspaceModulesStatus").hidden=false;
@@ -689,7 +729,13 @@ function openProjectPage(project,owner,active){
   $("workspaceModulesTitle").textContent=project.title;$("workspaceModulesStatus").hidden=true;$("projectCreateForm").hidden=true;
   $("projectsBack").hidden=false;$("projectsBack").onclick=()=>void loadWorkspaceModules();
   for(const chat of Array.isArray(project.chats)?project.chats:[])
-    list.append(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)));
+    list.append(withProjectMenu(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)),chat.title,[
+      ["Ganti nama",async()=>{const title=await renameProjectChat(chat.conversationId,chat.title,active);if(title){chat.title=title;openProjectPage(project,owner,active);}}],
+      ["Hapus",async()=>{
+        if(!window.confirm("Hapus percakapan ini?")||!active())return;
+        try{await removeProjectChat(chat.conversationId);}catch{if(active())projectError("Chat belum terhapus. Coba lagi.");return;}
+        project.chats=project.chats.filter(item=>item!==chat);openProjectPage(project,owner,active);
+      }]]));
   list.append(projectRow("chat","Obrolan utama","",()=>void openProjectChat(project.conversationId,owner,active)));
   const composer=$("projectComposer"),input=$("projectMessage"),send=$("projectSend");
   composer.hidden=false;input.value="";send.disabled=false;
@@ -1722,14 +1768,16 @@ function renderHistory(){
   const nav=$("history");nav.replaceChildren();
   if(!inChatView()){$("historyCount").textContent="";return}
   $("historyLabel").textContent=archivedView?"Arsip":state===AppState.AUTH?"Riwayat akun":"Sesi ini · Guest Mode";
-  $("historyCount").textContent=conversations.length?String(conversations.length):"";
+  // Project chats live on the Projects screen, not in the sidebar history.
+  const listed=conversations.filter(c=>!/^(project|pc)-/.test(String(c.serverId||"")));
+  $("historyCount").textContent=listed.length?String(listed.length):"";
   const archiveToggle=$("toggleArchived");
   const archiveLabel=archivedView?"Lihat riwayat":"Lihat arsip";
   archiveToggle.querySelector("use").setAttribute("href",archivedView?"/workspace-icons.svg#clock":"/workspace-icons.svg#archive");
   archiveToggle.querySelector("span").textContent=window.BORLocale?.translate?.(archiveLabel)||archiveLabel;
   archiveToggle.setAttribute("aria-pressed",String(archivedView));
   const query=historyQuery.toLocaleLowerCase();
-  const visible=sortedConversations().filter(c=>Boolean(c.archived)===archivedView&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||(state===AppState.GUEST&&c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query)))));
+  const visible=sortedConversations().filter(c=>listed.includes(c)&&Boolean(c.archived)===archivedView&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||(state===AppState.GUEST&&c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query)))));
   for(const c of visible){
     const row=document.createElement("div");row.className="history-row";
     const b=document.createElement("button");b.className="history-item"+(c.id===activeId?" active":"");b.type="button";
