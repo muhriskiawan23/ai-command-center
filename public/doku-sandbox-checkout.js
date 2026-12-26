@@ -43,7 +43,15 @@
   function errorMessage(body, fallback) {
     const base = errors[body.error] || fallback;
     const code = body.providerHttpStatus;
-    return Number.isInteger(code) && code >= 400 && code <= 599 ? base + " (DOKU HTTP " + code + ")." : base;
+    if (Number.isInteger(code) && code >= 400 && code <= 599) return base + " (DOKU HTTP " + code + ").";
+    const diagnostic = body.diagnosticCode;
+    const labels = {
+      signing: "SIGNING", transport: "TRANSPORT", timeout: "TIMEOUT",
+      response_format: "RESPONSE_FORMAT", checkout_mismatch: "CHECKOUT_MISMATCH",
+      checkout_url: "CHECKOUT_URL", session: "SESSION", invoice_read: "INVOICE_READ",
+      settlement: "SETTLEMENT", subscription_read: "SUBSCRIPTION_READ"
+    };
+    return Object.hasOwn(labels, diagnostic) ? base + " (Kode: " + labels[diagnostic] + ")." : base;
   }
 
   async function buy(sku) {

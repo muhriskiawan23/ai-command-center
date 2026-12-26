@@ -27,3 +27,13 @@ test('sandbox client requires explicit enablement and credentials',()=>{
  assert.throws(()=>createDokuSandboxClient({clientId:'test',secret:'synthetic'}));
  assert.throws(()=>createDokuSandboxClient({enabled:true}));
 });
+
+test('non-HTTP failures are classified without disclosing provider body or credentials',async()=>{
+ const args={clientId:'test',secret:'synthetic',enabled:true};
+ const unavailable=createDokuSandboxClient({...args,transport:async()=>{throw Error('private transport data')}});
+ await assert.rejects(unavailable.checkStatus(order.invoiceId),e=>e.code==='transport'&&!e.message.includes('private'));
+ const malformed=createDokuSandboxClient({...args,transport:async()=>new Response('private body')});
+ await assert.rejects(malformed.checkStatus(order.invoiceId),e=>e.code==='response_format'&&!e.message.includes('private'));
+ const signing=createDokuSandboxClient({...args,clientId:'test\n',transport:async()=>assert.fail('must not contact provider')});
+ await assert.rejects(signing.checkStatus(order.invoiceId),e=>e.code==='signing');
+});

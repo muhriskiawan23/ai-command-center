@@ -39,3 +39,9 @@ test('unconfirmed checkout exposes only safe diagnostic and keeps reconciliation
  assert.match(ids.dokuStatus.textContent,/DOKU HTTP 400/);assert.equal(ids.dokuCheck.hidden,false);assert.equal(ids.dokuPayLink.hidden,true);
  ids.dokuCheck.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/DOKU HTTP 404/);assert.equal(ids.dokuCheck.hidden,false);
 });
+
+test('safe non-HTTP diagnostic is visible without exposing arbitrary strings',async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'POST /api/billing/doku/checkout':[502,{error:'checkout_unconfirmed',diagnosticCode:'transport',invoiceId:'invoice000000001'}], 'POST /api/billing/doku/reconcile':[503,{error:'reconciliation_unavailable',diagnosticCode:'signing'}]};
+ const {ids,buy}=page(routes);await tick();buy.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/TRANSPORT/);
+ ids.dokuCheck.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/SIGNING/);
+});

@@ -6,15 +6,27 @@ const origin='https://api-sandbox.doku.com';
 export class DokuSandboxHttpError extends Error {
  constructor(status){super('DOKU sandbox request failed');this.name='DokuSandboxHttpError';this.status=status;}
 }
+export class DokuSandboxPhaseError extends Error {
+ constructor(code){super('DOKU sandbox request not confirmed');this.name='DokuSandboxPhaseError';this.code=code;}
+}
 export function createDokuSandboxClient({clientId,secret,enabled=false,transport=fetch}){
  if(enabled!==true||!clientId||!secret) throw new Error('sandbox disabled or missing credentials');
  async function request(method,target,payload){
   const body=payload===undefined?undefined:new TextEncoder().encode(JSON.stringify(payload));
   const requestId=crypto.randomUUID(),timestamp=new Date().toISOString().replace(/\.\d{3}Z$/,'Z');
-  const signature=await signDokuRequest({clientId,requestId,timestamp,target,method,body},secret);
-  const response=await transport(origin+target,{method,redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Client-Id':clientId,'Request-Id':requestId,'Request-Timestamp':timestamp,Signature:signature,'Content-Type':'application/json'},body});
-  if(!response.ok) throw new DokuSandboxHttpError(response.status);
-  return response.json();
+  let signature;
+  try{signature=await signDokuRequest({clientId,requestId,timestamp,target,method,body},secret);}
+  catch{throw new DokuSandboxPhaseError('signing');}
+  // Explicit timeout works in Workers and Node, and is cleared even on failure.
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+  try{
+   let response;
+   try{response=await transport(origin+target,{method,redirect:'error',signal:controller.signal,headers:{'Client-Id':clientId,'Request-Id':requestId,'Request-Timestamp':timestamp,Signature:signature,'Content-Type':'application/json'},body});}
+   catch{throw new DokuSandboxPhaseError(controller.signal.aborted?'timeout':'transport');}
+   if(!response.ok) throw new DokuSandboxHttpError(response.status);
+   try{return await response.json();}
+   catch{throw new DokuSandboxPhaseError(controller.signal.aborted?'timeout':'response_format');}
+  }finally{clearTimeout(timer);}
  }
  function invoice(value){if(typeof value!=='string'||!/^[A-Za-z0-9]{16,30}$/.test(value)) throw new TypeError('invalid sandbox invoice');return value;}
  return Object.freeze({
@@ -24,9 +36,10 @@ export function createDokuSandboxClient({clientId,secret,enabled=false,transport
    const id=invoice(order.invoiceId);
    const result=await request('POST','/checkout/v1/payment',{order:{amount:plan.amountIdr,invoice_number:id,currency:'IDR',auto_redirect:false},payment:{payment_due_date:60,payment_method_types:['VIRTUAL_ACCOUNT_BRI']}});
    const data=result?.response;
-   if(data?.order?.invoice_number!==id||parseIdrAmount(data?.order?.amount)!==plan.amountIdr) throw new Error('checkout mismatch');
-   const url=new URL(data.payment.url);
-   if(url.origin!=='https://sandbox.doku.com'||url.username||url.password||!url.pathname.startsWith('/checkout-link-v2/')) throw new Error('unexpected checkout URL');
+   if(data?.order?.invoice_number!==id||parseIdrAmount(data?.order?.amount)!==plan.amountIdr) throw new DokuSandboxPhaseError('checkout_mismatch');
+   let url;
+   try{url=new URL(data.payment.url);}catch{throw new DokuSandboxPhaseError('checkout_url');}
+   if(url.origin!=='https://sandbox.doku.com'||url.username||url.password||!url.pathname.startsWith('/checkout-link-v2/')) throw new DokuSandboxPhaseError('checkout_url');
    return {url:url.href,expiredDate:data.payment.expired_date};
   },
   async checkStatus(invoiceId){

@@ -20,6 +20,7 @@ function d1(){
 function setup(flags={}){
  const db=d1(),provider={status:'PENDING',amount:null,down:false};
  const transport=async(url,init)=>{
+  if(provider.networkFailure)throw Error('private connection data');
   if(provider.down)return new Response('sensitive provider body',{status:provider.httpStatus??500});
   if(init.method==='POST'){const {order}=JSON.parse(new TextDecoder().decode(init.body));return Response.json({response:{order:{amount:String(order.amount),invoice_number:order.invoice_number},payment:{url:'https://sandbox.doku.com/checkout-link-v2/synthetic',expired_date:'20261226120000'}}});}
   const id=url.split('/').pop(),row=db.raw.prepare('SELECT amount_idr FROM doku_sandbox_orders WHERE invoice_id=?').get(id);
@@ -251,4 +252,11 @@ test('provider errors retain the owner invoice and return only a safe HTTP diagn
  assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'})).status,409);
  s.session.user={id:'888888888888888888'};
  assert.equal((await s.post(DOKU_RECONCILE_PATH,{invoiceId:body.invoiceId})).status,404);
+});
+
+test('transport failure is diagnosed without releasing the pending invoice',async()=>{
+ const s=setup(),id=await s.buy();s.provider.networkFailure=true;
+ const result=await s.post(DOKU_RECONCILE_PATH,{invoiceId:id});
+ assert.equal(result.status,503);assert.deepEqual(await result.json(),{error:'reconciliation_unavailable',diagnosticCode:'transport'});
+ assert.equal(s.status(id),'pending');assert.equal(s.count('doku_verified_purchase'),0);
 });
