@@ -82,3 +82,5 @@ jobs:
 # Staging refresh: same-tab checkout redirect and preserved invoice reconciliation.
 
 # Deploy subscription boundary and checkout safety follow-up to isolated staging only.
+
+# Retry isolated staging after preserving the official price-card invariant.
