@@ -9,7 +9,10 @@
   "assets": {"directory": "./public", "binding": "ASSETS", "run_worker_first": ["/", "/index.html"]},
   "d1_databases": [{"binding": "DB", "database_name": "bor-ai-v3-isolated-staging-20261130", "database_id": "b3df3d18-d572-428d-bce5-c1442a71f90f"}],
   "r2_buckets": [{"binding": "BOR_LIBRARY_BUCKET", "bucket_name": "bor-ai-library-staging"}],
-  "ratelimits": [{"name": "BOR_LIBRARY_LIMITER", "namespace_id": "947231201", "simple": {"limit": 30, "period": 60}}],
+  "ratelimits": [
+    {"name": "BOR_LIBRARY_LIMITER", "namespace_id": "947231201", "simple": {"limit": 30, "period": 60}},
+    {"name": "CHAT_LIMITER", "namespace_id": "947231202", "simple": {"limit": 20, "period": 60}}
+  ],
   "triggers": {"crons": ["17 * * * *"]},
   "vars": {"BOR_LIBRARY_ENABLED": "true"}
 }
