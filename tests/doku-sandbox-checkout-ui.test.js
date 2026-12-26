@@ -32,3 +32,10 @@ test('buy shows the DOKU link; verified status refreshes the plan',async()=>{
  ids.dokuCheck.handlers.click();await tick();
  assert.match(ids.dokuPlan.textContent,/BASIC · Sisa kredit: 1000/);
 });
+
+test('unconfirmed checkout exposes only safe diagnostic and keeps reconciliation available',async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}], 'GET /api/account/plan':[200,{plan:'free'}], 'POST /api/billing/doku/checkout':[502,{error:'checkout_unconfirmed',providerHttpStatus:400,invoiceId:'invoice000000001'}], 'POST /api/billing/doku/reconcile':[503,{error:'reconciliation_unavailable',providerHttpStatus:404}]};
+ const {ids,buy}=page(routes);await tick();buy.handlers.click();await tick();
+ assert.match(ids.dokuStatus.textContent,/DOKU HTTP 400/);assert.equal(ids.dokuCheck.hidden,false);assert.equal(ids.dokuPayLink.hidden,true);
+ ids.dokuCheck.handlers.click();await tick();assert.match(ids.dokuStatus.textContent,/DOKU HTTP 404/);assert.equal(ids.dokuCheck.hidden,false);
+});

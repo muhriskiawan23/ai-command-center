@@ -14,7 +14,12 @@ export function createSandboxCheckout({db,client,enabled=false,clock=Date.now}={
   if(result.success===true&&result.meta?.changes===0)throw Object.assign(Error('open order exists'),{code:'CHECKOUT_CONFLICT'});
   if(result.success!==true||result.meta?.changes!==1)throw Error('order persistence unconfirmed');
   // Ambiguous provider failures retain the pending invoice for reconciliation.
-  const payment=await client.checkout(order);
+  let payment;
+  try{payment=await client.checkout(order);}
+  catch(error){
+   // Keep ambiguous orders fenced, but return the owner's invoice for reconciliation.
+   throw Object.assign(new Error('sandbox checkout not confirmed',{cause:error}),{code:'CHECKOUT_NOT_CONFIRMED',invoiceId:order.invoiceId});
+  }
   return {invoiceId,amountIdr:order.amountIdr,currency:order.currency,checkoutUrl:payment.url,expiredDate:payment.expiredDate,sandbox:true};
  };
 }

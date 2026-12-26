@@ -20,7 +20,7 @@ function d1(){
 function setup(flags={}){
  const db=d1(),provider={status:'PENDING',amount:null,down:false};
  const transport=async(url,init)=>{
-  if(provider.down)return new Response('',{status:500});
+  if(provider.down)return new Response('sensitive provider body',{status:provider.httpStatus??500});
   if(init.method==='POST'){const {order}=JSON.parse(new TextDecoder().decode(init.body));return Response.json({response:{order:{amount:String(order.amount),invoice_number:order.invoice_number},payment:{url:'https://sandbox.doku.com/checkout-link-v2/synthetic',expired_date:'20261226120000'}}});}
   const id=url.split('/').pop(),row=db.raw.prepare('SELECT amount_idr FROM doku_sandbox_orders WHERE invoice_id=?').get(id);
   return Response.json({order:{invoice_number:id,amount:provider.amount??row.amount_idr},transaction:{status:provider.status}});
@@ -237,4 +237,18 @@ test('upgrade transition is immutable and cannot be reused',async()=>{
  const pro=await s.buy('pro');await s.notify(pro);
  assert.throws(()=>s.db.raw.prepare('UPDATE doku_subscription_transition SET effective_at_ms=0').run(),/immutable transition/);
  assert.throws(()=>s.db.raw.prepare('DELETE FROM doku_subscription_transition').run(),/immutable transition/);
+});
+
+test('provider errors retain the owner invoice and return only a safe HTTP diagnostic',async()=>{
+ const s=setup();s.provider.down=true;s.provider.httpStatus=400;
+ const created=await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'}),body=await created.json();
+ assert.equal(created.status,502);assert.equal(body.error,'checkout_unconfirmed');assert.equal(body.providerHttpStatus,400);assert.equal(s.status(body.invoiceId),'pending');
+ assert.doesNotMatch(JSON.stringify(body),/sensitive|secret/);
+ s.provider.httpStatus=404;
+ const checked=await s.post(DOKU_RECONCILE_PATH,{invoiceId:body.invoiceId});
+ assert.equal(checked.status,503);assert.deepEqual(await checked.json(),{error:'reconciliation_unavailable',providerHttpStatus:404});
+ assert.equal(s.count('doku_verified_purchase'),0);assert.equal(s.status(body.invoiceId),'pending');
+ assert.equal((await s.post(DOKU_CHECKOUT_PATH,{sku:'basic'})).status,409);
+ s.session.user={id:'888888888888888888'};
+ assert.equal((await s.post(DOKU_RECONCILE_PATH,{invoiceId:body.invoiceId})).status,404);
 });

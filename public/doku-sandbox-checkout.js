@@ -31,9 +31,20 @@
     login_required: "Masuk dengan akun Google di halaman utama terlebih dahulu.",
     subscription_active: "Akun ini masih memiliki paket aktif.",
     upgrade_scheduled: "Upgrade ke Pro sudah dijadwalkan.",
-    payment_pending: "Masih ada tagihan yang belum selesai. Selesaikan atau tunggu sampai kedaluwarsa.",
+    payment_pending: "Masih ada tagihan yang belum selesai. Cek status pembayaran sebelum membuat tagihan baru.",
+    checkout_unconfirmed: "Pembuatan tagihan DOKU belum terkonfirmasi. Jangan bayar atau buat tagihan lain; cek statusnya.",
+    reconciliation_unavailable: "Status pembayaran belum terkonfirmasi. Tagihan tetap dilindungi dari pembelian ganda.",
+    unknown_invoice: "Tagihan ini tidak ditemukan untuk akun yang sedang masuk.",
+    plan_change_pending: "Akun memiliki perubahan paket terjadwal.",
+    cancellation_scheduled: "Aktifkan kembali langganan sebelum membeli paket.",
     rate_limited: "Terlalu banyak permintaan. Coba lagi sebentar."
   };
+
+  function errorMessage(body, fallback) {
+    const base = errors[body.error] || fallback;
+    const code = body.providerHttpStatus;
+    return Number.isInteger(code) && code >= 400 && code <= 599 ? base + " (DOKU HTTP " + code + ")." : base;
+  }
 
   async function buy(sku) {
     buttons.forEach(b => { b.disabled = true; });
@@ -43,7 +54,7 @@
       const response = await post(CHECKOUT, { sku });
       const body = await response.json();
       if (body.invoiceId) { invoice = body.invoiceId; store.set(invoice); check.hidden = false; }
-      if (!response.ok) { status.textContent = errors[body.error] || "Tagihan belum dapat dibuat."; return; }
+      if (!response.ok) { status.textContent = errorMessage(body, "Tagihan belum dapat dibuat."); return; }
       const url = new URL(body.checkoutUrl);
       if (url.origin !== "https://sandbox.doku.com") throw Error("unexpected origin");
       link.href = url.href;
@@ -66,9 +77,9 @@
     try {
       const response = await post("/api/billing/doku/reconcile", { invoiceId: invoice });
       const body = await response.json();
-      if (!response.ok) { status.textContent = errors[body.error] || "Status belum dapat dimuat."; return; }
+      if (!response.ok) { status.textContent = errorMessage(body, "Status belum dapat dimuat."); return; }
       status.textContent = Number.isSafeInteger(body.startsAtMs)
-        ? "Pembayaran terverifikasi. Pro aktif mulai " + new Date(body.startsAtMs).toLocaleString("id-ID") + "."
+        ? "Pembayaran terverifikasi. Paket berikutnya aktif mulai " + new Date(body.startsAtMs).toLocaleString("id-ID") + "."
         : results[body.status] || "Status belum dapat dipastikan.";
       if (["paid", "already_paid", "not_paid", "refunded"].includes(body.status)) {
         link.hidden = true; check.hidden = true; invoice = null; store.set(null);

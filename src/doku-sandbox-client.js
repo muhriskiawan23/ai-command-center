@@ -2,6 +2,10 @@ import {parseIdrAmount} from './doku-order-core.js';
 import {signDokuRequest} from './doku-signature.js';
 import {dokuPlan,DOKU_CATALOG_VERSION} from './doku-plan-catalog.js';
 const origin='https://api-sandbox.doku.com';
+// Expose only a bounded status code; never provider response bodies, keys or signatures.
+export class DokuSandboxHttpError extends Error {
+ constructor(status){super('DOKU sandbox request failed');this.name='DokuSandboxHttpError';this.status=status;}
+}
 export function createDokuSandboxClient({clientId,secret,enabled=false,transport=fetch}){
  if(enabled!==true||!clientId||!secret) throw new Error('sandbox disabled or missing credentials');
  async function request(method,target,payload){
@@ -9,7 +13,7 @@ export function createDokuSandboxClient({clientId,secret,enabled=false,transport
   const requestId=crypto.randomUUID(),timestamp=new Date().toISOString().replace(/\.\d{3}Z$/,'Z');
   const signature=await signDokuRequest({clientId,requestId,timestamp,target,method,body},secret);
   const response=await transport(origin+target,{method,redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Client-Id':clientId,'Request-Id':requestId,'Request-Timestamp':timestamp,Signature:signature,'Content-Type':'application/json'},body});
-  if(!response.ok) throw new Error('DOKU sandbox request failed: '+response.status);
+  if(!response.ok) throw new DokuSandboxHttpError(response.status);
   return response.json();
  }
  function invoice(value){if(typeof value!=='string'||!/^[A-Za-z0-9]{16,30}$/.test(value)) throw new TypeError('invalid sandbox invoice');return value;}

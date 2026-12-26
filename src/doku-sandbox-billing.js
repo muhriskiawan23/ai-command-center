@@ -1,6 +1,6 @@
 // Isolated-staging DOKU sandbox routes. There is no production host or production path here.
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
-import {createDokuSandboxClient} from './doku-sandbox-client.js';
+import {createDokuSandboxClient,DokuSandboxHttpError} from './doku-sandbox-client.js';
 import {createSandboxCheckout} from './doku-sandbox-checkout.js';
 import {parseIdrAmount} from './doku-order-core.js';
 import {verifyDokuNotification} from './doku-signature.js';
@@ -14,6 +14,7 @@ const INVOICE=/^[A-Za-z0-9]{16,30}$/;
 const TERM_MS=2592000000;
 const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 const log=(event,fields)=>console.log(JSON.stringify({event,...fields}));
+const safeProviderStatus=error=>error instanceof DokuSandboxHttpError&&Number.isInteger(error.status)&&error.status>=400&&error.status<=599?{providerHttpStatus:error.status}:{};
 
 async function readLimited(request,max){
  const reader=request.body?.getReader();
@@ -203,6 +204,11 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    return reply(201,await createSandboxCheckout({db,client,enabled:true,clock})(accountId,sku));
   }catch(error){
    if(error?.code==='CHECKOUT_CONFLICT')return reply(409,{error:'payment_pending'});
+   if(error?.code==='CHECKOUT_NOT_CONFIRMED'){
+    const diagnostic=safeProviderStatus(error.cause);
+    log('doku_checkout_unconfirmed',diagnostic);
+    return reply(502,{error:'checkout_unconfirmed',invoiceId:error.invoiceId,...diagnostic});
+   }
    log('doku_checkout_error',{});
    return reply(502,{error:'checkout_failed'});
   }
@@ -218,7 +224,11 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    const status=await settle(row.invoice_id);
    const term=(await openTerms(accountId)).find(t=>t.invoice_id===row.invoice_id);
    return reply(200,term&&term.starts_at_ms>clock()?{status,startsAtMs:term.starts_at_ms}:{status});
-  }catch{return reply(503,{error:'reconciliation_unavailable'});}
+  }catch(error){
+   const diagnostic=safeProviderStatus(error);
+   log('doku_reconciliation_unavailable',diagnostic);
+   return reply(503,{error:'reconciliation_unavailable',...diagnostic});
+  }
  }
 
  async function manageSubscription(request){
