@@ -40,6 +40,11 @@ test("one project holds several chats, each named after its first message", asyn
   };
   await openProjects(page);
   await project.click();
+  await page.getByLabel("Kelola Bab satu", { exact: true }).click();
+  await page.getByLabel("Kelola Bab dua", { exact: true }).click();
+  await expect(page.locator(".project-menu[open]")).toHaveCount(1);
+  await page.locator("#workspaceModulesTitle").click();
+  await expect(page.locator(".project-menu[open]")).toHaveCount(0);
   await act("Bab dua", "Ganti nama", "Bab tiga");
   await expect(page.locator(".project-row").filter({ hasText: "Bab tiga" })).toBeVisible();
   await act("Bab tiga", "Hapus");
