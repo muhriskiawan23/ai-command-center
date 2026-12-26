@@ -58,6 +58,8 @@ import { claimCoreChatAttempt } from "./core/chat-attempt-claim.js";
 import { handleCoreChatAttemptStatus } from "./core/chat-attempt-status-route.js";
 import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js";
 import { handleTelegramWebhook } from "./telegram.js";
+import { handleLibrary } from "./library/handler.js";
+import { createLibraryService } from "./library/service.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
 import { handleGitHubOAuthRoute } from "./github-oauth.js";
 import { pluginCapabilities } from "./plugin-capabilities.js";
@@ -1937,6 +1939,10 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
     env = resolveCompactReleaseEnv(env);
+    if (event.cron === "17 * * * *") {
+      if (env.BOR_LIBRARY_ENABLED === "true" && env.DB && env.BOR_LIBRARY_BUCKET) ctx.waitUntil(createLibraryService({ db: env.DB, bucket: env.BOR_LIBRARY_BUCKET }).sweep());
+      return;
+    }
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
     if (maybeHandleCompanyFinanceMonthlyScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
@@ -1944,6 +1950,8 @@ export default {
   },
   async fetch(request, env) {
     env = resolveCompactReleaseEnv(env);
+    const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
+    if (libraryResponse) return libraryResponse;
     if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' && env.DANA_COMMERCIAL_NOTIFY_ENABLED === 'true') {
       const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
       if (danaCommercialNotify) return danaCommercialNotify;
