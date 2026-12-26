@@ -705,6 +705,7 @@ async function deleteProject(project,active){
   try{
     // Chats first: if one fails the project is still listed and can be retried.
     for(const chat of chats)await removeProjectChat(chat.conversationId);
+    for(const source of project.sources||[])await postJson("/api/core/projects/sources",{projectId:project.conversationId,sourceId:source.sourceId});
     if(project.instructions)await postJson("/api/core/projects/instructions",{projectId:project.conversationId,content:""});
     await removeProjectChat(project.conversationId);
   }catch{if(active())projectError("Proyek belum terhapus seluruhnya. Coba lagi.");return;}
@@ -746,12 +747,54 @@ function instructionEditor(project,active){
   });
   box.append(title,input,save,note);li.append(box);return li;
 }
+async function readSourceText(file,onProgress){
+  const lower=file.name.toLowerCase();
+  if(/\.(?:txt|md)$/.test(lower))return file.text();
+  if(lower.endsWith(".pdf"))return (await readPdfFile(file,onProgress)).content;
+  if(/\.(?:csv|xlsx|pptx|docx)$/.test(lower))return (await readStructuredFile(file)).content;
+  throw new Error("Format belum didukung.");
+}
+function sourcesEditor(project,active){
+  const li=document.createElement("li"),box=document.createElement("details"),title=document.createElement("summary"),
+    files=document.createElement("ul"),input=document.createElement("input"),note=document.createElement("small");
+  project.sources||=[];box.className="project-instructions project-sources";note.setAttribute("role","status");
+  input.type="file";input.accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md";input.setAttribute("aria-label","Tambah file sumber");
+  const show=()=>{
+    title.textContent="Sumber ("+project.sources.length+"/5)";files.replaceChildren();input.hidden=project.sources.length>=5;
+    for(const source of project.sources){
+      const row=document.createElement("li"),name=document.createElement("span"),remove=document.createElement("button");
+      name.textContent=source.name;remove.type="button";remove.textContent="✕";remove.setAttribute("aria-label","Hapus sumber "+source.name);
+      remove.addEventListener("click",async()=>{
+        if(!active()||remove.disabled)return;remove.disabled=true;
+        try{
+          await postJson("/api/core/projects/sources",{projectId:project.conversationId,sourceId:source.sourceId});
+          project.sources=project.sources.filter(s=>s!==source);show();
+        }catch{remove.disabled=false;note.textContent="Belum terhapus. Coba lagi.";}
+      });
+      row.append(name,remove);files.append(row);
+    }
+  };
+  input.addEventListener("change",async()=>{
+    const file=input.files?.[0];if(!file||!active())return;input.disabled=true;note.textContent="Membaca file…";
+    try{
+      if(file.size>20000000)throw new Error("Ukuran file maksimal 20 MB.");
+      const text=String(await readSourceText(file,message=>{note.textContent=message;})||"").trim();
+      if(!text)throw new Error("Tidak ada teks yang bisa dibaca.");
+      const name=file.name.slice(-120),made=await postJson("/api/core/projects/sources",{projectId:project.conversationId,name,content:text.slice(0,10000)});
+      project.sources.push({sourceId:made.sourceId,name});show();
+      note.textContent=text.length>10000?"Ditambahkan. Hanya bagian awal yang dibaca AI.":"Ditambahkan.";
+      const copy={name:file.name};attachmentOriginals.set(copy,file);void saveToLibrary([copy]);
+    }catch(error){note.textContent=error?.message||"File belum ditambahkan.";}
+    input.value="";input.disabled=false;
+  });
+  show();box.append(title,files,input,note);li.append(box);return li;
+}
 function openProjectPage(project,owner,active){
   if(!active())return;
   const list=$("workspaceModulesList");list.replaceChildren();resetProjectsView();
   $("workspaceModulesTitle").textContent=project.title;$("workspaceModulesStatus").hidden=true;$("projectCreateForm").hidden=true;
   $("projectsBack").hidden=false;$("projectsBack").onclick=()=>void loadWorkspaceModules();
-  list.append(instructionEditor(project,active));
+  list.append(instructionEditor(project,active),sourcesEditor(project,active));
   for(const chat of Array.isArray(project.chats)?project.chats:[])
     list.append(withProjectMenu(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)),chat.title,[
       ["Ganti nama",async()=>{const title=await renameProjectChat(chat.conversationId,chat.title,active);if(title){chat.title=title;openProjectPage(project,owner,active);}}],
