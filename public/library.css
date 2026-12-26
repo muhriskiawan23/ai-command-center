@@ -1,0 +1,9 @@
+:root{color-scheme:light dark;font-family:system-ui,sans-serif}*{box-sizing:border-box}
+body{margin:0;background:Canvas;color:CanvasText}a{color:inherit}
+header{display:flex;justify-content:space-between;padding:1rem 5vw;border-bottom:1px solid GrayText}
+main{max-width:960px;margin:auto;padding:clamp(1rem,4vw,3rem)}
+button,input{font:inherit;padding:.65rem;border:1px solid GrayText;border-radius:.5rem;max-width:100%}
+progress{display:block;width:100%}ul{padding:0;list-style:none}
+li{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;padding:1rem 0;border-bottom:1px solid GrayText}
+li span{flex:1;min-width:10rem;overflow-wrap:anywhere}
+input[type=file]{display:block;width:100%;margin:.75rem 0}[hidden]{display:none!important}
