@@ -140,7 +140,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
   const dailyLimit = Number(vars.BOR_PAID_DAILY_USD_LIMIT);
   const dailyImages = vars.BOR_IMAGES_ENABLED === 'true' && vars.OPENAI_IMAGE_MODEL === 'gpt-image-2' &&
     dailyLimit >= 0.1 && dailyLimit <= 5 && vars.BOR_IMAGE_COMMERCIAL_LEDGER_ENABLED !== 'true' &&
-    secretNames.includes('BOR_IMAGE_OPENAI_API_KEY') && r2Buckets.length === 1 && queueProducers.length === 1;
+    secretNames.includes('BOR_IMAGE_OPENAI_API_KEY') && r2Buckets.filter(b => b.binding !== 'BOR_LIBRARY_BUCKET').length === 1 && queueProducers.length === 1;
   if (vars.BOR_IMAGES_ENABLED !== 'false' && !dailyImages) {
     throw new Error('Active production image flag must be false or a capped daily-budget configuration');
   }
