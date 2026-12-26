@@ -207,6 +207,8 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
    if(current.length>1||future.length)return reply(409,{error:'plan_change_pending'});
    const cancellation=await db.prepare("SELECT schedule_id FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).first();
    if(cancellation)return reply(409,{error:'cancellation_scheduled',action:'resume'});
+   const review=await db.prepare("SELECT invoice_id FROM doku_sandbox_orders WHERE account_id=? AND status='review'").bind(accountId).first();
+   if(review)return reply(409,{error:'payment_review',invoiceId:review.invoice_id});
    const open=await db.prepare("SELECT * FROM doku_sandbox_orders WHERE account_id=? AND status='pending'").bind(accountId).first();
    if(open){
     const checkoutUrl=await linkStore.get(open,now),resumeAvailable=!!checkoutUrl;
@@ -272,13 +274,21 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
     if(future)return reply(409,{error:'paid_plan_already_scheduled'});
     const prior=await db.prepare("SELECT effective_at_ms FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).first();
     if(prior)return reply(200,{status:'cancellation_scheduled',effectiveAtMs:prior.effective_at_ms});
+    const unsettled=await db.prepare("SELECT invoice_id FROM doku_sandbox_orders WHERE account_id=? AND status IN ('pending','review')").bind(accountId).first();
+    if(unsettled)return reply(409,{error:'payment_pending'});
     const scheduleId='cancel:'+crypto.randomUUID().replaceAll('-','');
     const result=await db.prepare(`INSERT INTO doku_subscription_schedule(schedule_id,account_id,source_invoice_id,target_invoice_id,target_sku,effective_at_ms,kind,status,created_at_ms)
-     VALUES(?,?,?,NULL,'free',?,'cancel','scheduled',?)`).bind(scheduleId,accountId,current.invoice_id,current.expires_at_ms,now).run();
+     SELECT ?,?,?,NULL,'free',?,'cancel','scheduled',? WHERE NOT EXISTS(SELECT 1 FROM doku_sandbox_orders WHERE account_id=? AND status IN ('pending','review'))
+      AND NOT EXISTS(SELECT 1 FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled')
+      AND EXISTS(SELECT 1 FROM doku_subscription_term t WHERE t.invoice_id=? AND t.account_id=? AND t.starts_at_ms<=? AND t.expires_at_ms>?
+       AND NOT EXISTS(SELECT 1 FROM doku_revocation v WHERE v.invoice_id=t.invoice_id)
+       AND NOT EXISTS(SELECT 1 FROM doku_subscription_transition x WHERE x.old_invoice_id=t.invoice_id AND x.effective_at_ms<=?))`).bind(scheduleId,accountId,current.invoice_id,current.expires_at_ms,now,accountId,accountId,current.invoice_id,accountId,now,now,now).run();
+    if(result.success===true&&result.meta?.changes===0)return reply(409,{error:'subscription_change_pending'});
     if(result.success!==true||result.meta?.changes!==1)throw Error('cancellation not recorded');
     return reply(200,{status:'cancellation_scheduled',effectiveAtMs:current.expires_at_ms});
    }
    if(action==='resume'){
+    await openTerms(accountId);
     const result=await db.prepare("UPDATE doku_subscription_schedule SET status='cancelled' WHERE account_id=? AND status='scheduled' AND kind='cancel'").bind(accountId).run();
     if(result.success!==true)throw Error('cancellation update unavailable');
     return reply(200,{status:result.meta?.changes===1?'cancellation_removed':'no_cancellation'});

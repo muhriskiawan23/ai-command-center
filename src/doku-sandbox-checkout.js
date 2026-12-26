@@ -9,8 +9,8 @@ export function createSandboxCheckout({db,client,enabled=false,clock=Date.now,li
   // verified payment can be a renewal or a downgrade scheduled for period end.
   const result=await db.prepare(`INSERT INTO doku_sandbox_orders(invoice_id,account_id,sku,catalog_version,amount_idr,currency,credits,period_days,created_at_ms,status)
    SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
-    SELECT 1 FROM doku_sandbox_orders WHERE account_id=? AND status='pending'
-   )`).bind(order.invoiceId,order.accountId,order.sku,order.catalogVersion,order.amountIdr,order.currency,order.credits,order.periodDays,order.createdAtMs,order.status,order.accountId).run();
+    SELECT 1 FROM doku_sandbox_orders WHERE account_id=? AND status IN ('pending','review')
+   ) AND NOT EXISTS(SELECT 1 FROM doku_subscription_schedule WHERE account_id=? AND status='scheduled')`).bind(order.invoiceId,order.accountId,order.sku,order.catalogVersion,order.amountIdr,order.currency,order.credits,order.periodDays,order.createdAtMs,order.status,order.accountId,order.accountId).run();
   if(result.success===true&&result.meta?.changes===0)throw Object.assign(Error('open order exists'),{code:'CHECKOUT_CONFLICT'});
   if(result.success!==true||result.meta?.changes!==1)throw Error('order persistence unconfirmed');
   return requestSandboxCheckout(client,order,linkStore);

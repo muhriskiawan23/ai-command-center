@@ -322,3 +322,35 @@ test('observed DOKU staging host works for checkout and subsequent recovery',asy
  const body=await response.json();assert.equal(body.checkoutUrl,s.provider.checkoutUrl);
  const status=await (await s.post(DOKU_RECONCILE_PATH,{invoiceId:body.invoiceId})).json();assert.equal(status.checkoutUrl,s.provider.checkoutUrl);assert.equal(s.provider.attempts.length,1);
 });
+
+test('pending renewal blocks cancellation until reconciled',async()=>{
+ const s=setup(),first=await s.buy();s.provider.status='SUCCESS';await s.notify(first);
+ const renewal=await s.buy();const result=await s.post('/api/billing/doku/subscription',{action:'cancel'});
+ assert.equal(result.status,409);assert.equal((await result.json()).error,'payment_pending');
+ await s.notify(renewal);assert.equal((await s.stage.readSubscription(account)).scheduledPlan,'basic');
+});
+test('concurrent checkout and cancellation never both succeed',async()=>{
+ const s=setup(),first=await s.buy();s.provider.status='SUCCESS';await s.notify(first);
+ const results=await Promise.all([s.post(DOKU_CHECKOUT_PATH,{sku:'pro'}),s.post('/api/billing/doku/subscription',{action:'cancel'})]);
+ assert.equal(results.filter(r=>r.ok).length,1);assert.equal(results.filter(r=>r.status===409).length,1);
+});
+test('renewal resets consumed credits exactly at expiry',async()=>{
+ const s=setup(),first=await s.buy();s.provider.status='SUCCESS';await s.notify(first);
+ const old=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(first);
+ s.db.raw.prepare('INSERT INTO doku_credit_reservation VALUES(?,?,?,?,?)').run('renewalcreditop0001',first,account,31,old.starts_at_ms);
+ s.db.raw.prepare('INSERT INTO doku_credit_resolution VALUES(?,?,?)').run('renewalcreditop0001','settled',old.starts_at_ms);
+ const renewal=await s.buy();await s.notify(renewal);
+ const before=createCommercialSubscriptionReader({db:s.db,attested:true,clock:()=>old.expires_at_ms-1});
+ const after=createCommercialSubscriptionReader({db:s.db,attested:true,clock:()=>old.expires_at_ms});
+ assert.equal((await before(account)).creditsRemaining,969);
+ assert.equal((await after(account)).creditsRemaining,1000);
+});
+test('cancelled subscription expires to Free without deleting files',async()=>{
+ const s=setup(),first=await s.buy('pro');s.provider.status='SUCCESS';await s.notify(first);
+ const term=s.db.raw.prepare('SELECT * FROM doku_subscription_term WHERE invoice_id=?').get(first);
+ s.db.raw.prepare('INSERT INTO library_object VALUES(?,?,?,?,?,?,?)').run('existing',account,'kexisting','n',3e9,Date.now(),'reserved');
+ assert.equal((await s.post('/api/billing/doku/subscription',{action:'cancel'})).status,200);
+ const futureReader=createCommercialSubscriptionReader({db:s.db,attested:true,clock:()=>term.expires_at_ms});
+ const sync=createLibraryQuotaSync({db:s.db,readSubscription:futureReader,enabled:true,storageAttested:true,clock:()=>term.expires_at_ms});
+ await sync(account);assert.equal(s.quota(),1e8);assert.equal(s.count('library_object'),1);
+});

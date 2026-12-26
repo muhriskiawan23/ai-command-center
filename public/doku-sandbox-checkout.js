@@ -36,6 +36,7 @@
     subscription_active: "Akun ini masih memiliki paket aktif.",
     upgrade_scheduled: "Upgrade ke Pro sudah dijadwalkan.",
     payment_pending: "Masih ada tagihan yang belum selesai. Cek status pembayaran sebelum membuat tagihan baru.",
+    payment_review: "Tagihan perlu ditinjau. Jangan buat tagihan lain; hubungi dukungan.",
     checkout_unconfirmed: "Pembuatan tagihan DOKU belum terkonfirmasi. Jangan bayar atau buat tagihan lain; cek statusnya.",
     reconciliation_unavailable: "Status pembayaran belum terkonfirmasi. Tagihan tetap dilindungi dari pembelian ganda.",
     unknown_invoice: "Tagihan ini tidak ditemukan untuk akun yang sedang masuk.",
@@ -140,6 +141,10 @@
       if (!response.ok) return;
       const body = await response.json();
       if (body.enabled !== true || body.sandbox !== true) return;
+      const notice = $("dokuServiceNotice");
+      if (notice) notice.textContent = "Staging: pembelian uji Basic dan Pro tersedia melalui DOKU Sandbox. Pembayaran nyata belum aktif.";
+      const caption = $("dokuPackageCaption");
+      if (caption) caption.textContent = "Free tersedia tanpa pembayaran. Gunakan tombol uji di atas untuk Basic dan Pro; transaksi nyata belum aktif.";
     } catch { return; }
     root.hidden = false;
     buttons.forEach(b => b.addEventListener("click", () => buy(b.getAttribute("data-doku-sku"))));

@@ -65,8 +65,9 @@
         if(r.ok){const value=await r.json();if(value.enabled===true&&value.sandbox===true)capability=value;}
       }catch{}
       if(capability){
+        section.className='doku-sandbox-plan';
         const checkoutFeedback=document.createElement("div");
-        checkoutFeedback.setAttribute("aria-live","polite");
+        checkoutFeedback.setAttribute("aria-live","polite");checkoutFeedback.className="doku-checkout-feedback";
         const label=document.createElement("p");label.textContent="Mode DOKU Sandbox staging. Pembayaran di sini bukan transaksi production.";section.append(label);
         if(p.scheduledKind==="cancel"){
           const resume=document.createElement("button");resume.type="button";resume.textContent="Batalkan pembatalan";
@@ -78,7 +79,7 @@
           }
           const choices=p.plan==="free"?["basic","pro"]:p.plan==="basic"?["pro","basic"]:["basic","pro"];
           for(const sku of choices){
-            const buy=document.createElement("button");buy.type="button";
+            const buy=document.createElement("button");buy.type="button";buy.className="doku-paid-action";
             const price=sku==="basic"?91771:220508;
             const action=p.plan==="basic"&&sku==="pro"?"Upgrade ke Pro":p.plan==="pro"&&sku==="basic"?"Jadwalkan downgrade ke Basic":sku===p.plan?"Perpanjang "+sku.toUpperCase():"Pilih "+sku.toUpperCase();
             buy.textContent=action+" · Rp"+price.toLocaleString("id-ID");
@@ -144,7 +145,10 @@
       const response=await fetch("/api/billing/doku/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json"},body:JSON.stringify({sku})});
       const data=await response.json();
-      if(!validInvoice(data.invoiceId))throw Error("Tagihan belum dapat dimuat. Coba periksa lagi.");
+      if(data.error==="payment_review")throw Error("Tagihan perlu ditinjau. Jangan buat tagihan lain; hubungi dukungan.");
+      if(data.error==="plan_change_pending")throw Error("Paket berikutnya sudah dijadwalkan.");
+      if(data.error==="cancellation_scheduled")throw Error("Batalkan pembatalan sebelum memilih paket.");
+      if(!validInvoice(data.invoiceId))throw Error(data.error==="payment_pending"?"Masih ada tagihan yang belum selesai. Periksa status pembayaran.":"Tagihan belum dapat dimuat. Coba periksa lagi.");
       if(response.ok&&data.sandbox===true){rememberInvoice(data.invoiceId);showPayment(feedback,data.invoiceId,sku,data.checkoutUrl,onRefresh,{redirect:true});return;}
       if(["payment_pending","checkout_unconfirmed"].includes(data.error)&&["basic","pro"].includes(data.sku)){
         // Never repeat creation: reconcile the existing invoice and recover its encrypted URL.
@@ -161,7 +165,7 @@
     try{
       const response=await fetch("/api/billing/doku/subscription",{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
-      const data=await response.json();if(!response.ok)throw Error(data.error||"perubahan gagal");
+      const data=await response.json();if(!response.ok)throw Error(({payment_pending:"Selesaikan tagihan sebelum membatalkan langganan.",paid_plan_already_scheduled:"Paket berikutnya sudah dibayar.",subscription_change_pending:"Perubahan lain sedang diproses. Muat ulang status."})[data.error]||"Perubahan belum terkonfirmasi.");
       await onRefresh();
     }catch(error){control.textContent=error.message||"Perubahan belum terkonfirmasi.";}
     finally{control.disabled=false;}

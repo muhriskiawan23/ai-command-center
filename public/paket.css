@@ -40,3 +40,11 @@ tbody tr:nth-child(even){background:#fbfdfe}
 .package-free .package-summary{margin-bottom:16px}
 @media(max-width:940px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.grid{grid-template-columns:1fr}}
+
+/* The hidden sandbox section is shown only when staging checkout is enabled. */
+#dokuSandbox button,#dokuSandbox #dokuPayLink{font:inherit;font-weight:650;border:1px solid #146680;border-radius:10px;padding:10px 14px;min-height:44px;background:#fff;color:#07536c;text-decoration:none}
+#dokuSandbox button[data-doku-sku]{background:#116c89;color:#fff;margin:0 6px 8px 0}
+#dokuSandbox button:disabled{opacity:.55;cursor:wait}
+#dokuSandbox button:focus-visible,#dokuSandbox a:focus-visible{outline:3px solid #18a5b5;outline-offset:3px}
+#dokuSandbox #dokuPlan:not(:empty){padding:12px 14px;background:#edf7fa;border-radius:10px;font-weight:700}
+@media(max-width:680px){#dokuSandbox button:not([hidden]),#dokuSandbox #dokuPayLink:not([hidden]){display:block;width:100%;margin:0 0 8px;text-align:center}}
