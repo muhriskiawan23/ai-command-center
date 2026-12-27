@@ -197,3 +197,47 @@ test("self-hosted PDF.js module and matching worker extract a normal PDF in Chro
  expect(result.ocr).toBe(false);
  expect(result.content).toContain("BOR AI PDF runtime fixture");
 });
+
+test("English attachment-only ZIP, then Indonesian follow-ups use the same extracted files",async({page,context,app})=>{
+  await loginAs(context,app,account);
+  await page.goto(app.url);
+  await expect(page.locator("#pdfFile")).toBeEnabled();
+  // Real ZIP with hitung.js and catatan.txt, not a mocked extraction.
+  const buffer=Buffer.from("UEsDBBQAAAAIACoFnF1YxhU5KgAAACgAAAAJAAAAaGl0dW5nLmpzSyvNSy7JzM9TKEnMTUrM0EjUUUjSVKhWKEotKS3KU0hU0FZIslao5QIAUEsDBBQAAAAIACoFnF2/PamUHgAAAB8AAAALAAAAY2F0YXRhbi50eHRzTiwBwjwrhaLEgsQSBa/SXCBZUJpdmqNgaKDHBQBQSwECFAMUAAAACAAqBZxdWMYVOSoAAAAoAAAACQAAAAAAAAAAAAAAgAEAAAAAaGl0dW5nLmpzUEsBAhQDFAAAAAgAKgWcXb89qZQeAAAAHwAAAAsAAAAAAAAAAAAAAIABUQAAAGNhdGF0YW4udHh0UEsFBgAAAAACAAIAcAAAAJgAAAAAAA==","base64");
+  await page.locator("#pdfFile").setInputFiles({name:"tes-kecil.zip",mimeType:"application/zip",buffer});
+  await expect(page.locator("#attachmentChips .pdf-attachment")).toContainText("tes-kecil.zip");
+  await expect(page.locator("#attachmentProgress")).toBeHidden();
+  await expect(page.locator("#prompt")).toBeEmpty();
+  const lastModelTurn=()=>{
+    const call=app.aiCalls.filter(c=>c.messages?.some(m=>m.role==="user"&&m.content.includes("ACTUAL USER REQUEST:"))).at(-1);
+    expect(call).toBeTruthy();
+    return {system:call.messages.find(m=>m.role==="system").content,user:call.messages.filter(m=>m.role==="user").at(-1).content};
+  };
+  const send=async count=>{
+    const responsePromise=page.waitForResponse(r=>r.url().endsWith("/api/chat")&&r.request().method()==="POST");
+    await page.locator("#send").click();
+    expect((await responsePromise).status()).toBe(200);
+    await expect(page.locator(".message.assistant:not(#typing):not(.failed)")).toHaveCount(count);
+    return lastModelTurn();
+  };
+  const first=await send(1);
+  expect(first.system).toContain("entire user-facing answer in English");
+  expect(first.user).toContain("ACTUAL USER REQUEST:\nPlease analyze all attached files.\nEND ACTUAL USER REQUEST");
+  expect(first.user).toContain("function tambah(a, b)");
+  expect(first.user).toContain("Catatan: rapat Jumat pukul 10.");
+  // The harness uses a deterministic stub, not a live language model. These
+  // assertions verify the actual model input and file persistence, not fluency.
+  await page.reload();
+  await expect(page.locator(".message.user .sent-file-card")).toContainText("tes-kecil.zip");
+  await expect(page.locator("#prompt")).toBeEditable();
+  await page.locator("#prompt").fill("Tambahkan komentar di baris pertama hitung.js");
+  const second=await send(2);
+  expect(second.system).toContain("latest request is written in Bahasa Indonesia");
+  expect(second.system).toContain("New code comments should describe");
+  expect(second.user).toContain("ACTUAL USER REQUEST:\nTambahkan komentar di baris pertama hitung.js\nEND ACTUAL USER REQUEST");
+  expect(second.user).toContain("function tambah(a, b) { return a + b; }");
+  await page.locator("#prompt").fill("Apa isi catatan.txt?");
+  const third=await send(3);
+  expect(third.system).toContain("latest request is written in Bahasa Indonesia");
+  expect(third.user).toContain("Catatan: rapat Jumat pukul 10.");
+});
