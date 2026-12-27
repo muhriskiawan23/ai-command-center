@@ -21,7 +21,7 @@ export const REVIEWED_MIGRATIONS=Object.freeze([
   '0018_web_search_v2_user_usage.sql','0019_account_recovery_codes.sql',
   '0030_exa_search_provider_usage.sql','0040_image_commercial_jobs.sql',
   '0041_chat_journal_message_identity.sql',
-  '0042_user_tasks.sql'
+  '0042_user_tasks.sql','0043_chat_files.sql'
 ]);
 
 function ensureReviewedMigrations(){
@@ -62,6 +62,15 @@ export function createFullSchemaSyntheticFixture(){
       'synthetic-chat-archive',user,'SYNTHETIC_ARCHIVE',t,t,0,1);
     run(db,'INSERT INTO conversations(id,user_id,title,created_at,updated_at,pinned,archived) VALUES(?,?,?,?,?,?,?)',
       'synthetic-other-chat',other,'SYNTHETIC_OTHER_OWNER',t,t,0,0);
+
+    // Include fake attachment text for retained, archived and other-owner chats.
+    for(const [conversation,owner,part,content] of [
+      ['synthetic-chat-one',user,0,'SYNTHETIC_FILE_PART_0'],
+      ['synthetic-chat-one',user,1,'SYNTHETIC_FILE_PART_1'],
+      ['synthetic-chat-archive',user,0,'SYNTHETIC_ARCHIVED_FILE'],
+      ['synthetic-other-chat',other,0,'SYNTHETIC_OTHER_FILE']
+    ]) run(db,'INSERT INTO chat_files(conversation_id,user_id,name,part,content,created_at) VALUES(?,?,?,?,?,?)',
+      conversation,owner,'synthetic.txt',part,content,t);
 
     run(db,'INSERT INTO messages(id,conversation_id,user_id,role,content,created_at,idempotency_key,links_json) VALUES(?,?,?,?,?,?,?,?)',
       1001,'synthetic-chat-one',user,'user','SYNTHETIC_PROMPT',t,
@@ -156,7 +165,7 @@ export function fingerprintFullSyntheticSchema(db){
   const tables=names(db);
   if(tables.length<15||!tables.includes('messages')||
      !tables.includes('image_jobs')||!tables.includes('answer_feedback')||
-     !tables.includes('github_connections')||!tables.includes('sqlite_sequence')&&
+     !tables.includes('github_connections')||!tables.includes('chat_files')||!tables.includes('sqlite_sequence')&&
        db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='sqlite_sequence'").get().n!==1)
     fail('full_schema_drill_missing_required_tables');
   const ddl=schema(db);
@@ -193,6 +202,9 @@ export async function runFullSchemaSyntheticSqliteRestoreDrill(){
        JSON.stringify(before.rowCounts)!==JSON.stringify(after.rowCounts)||
        after.indexCount!==before.indexCount||after.triggerCount!==before.triggerCount)
       fail('full_schema_drill_restore_mismatch');
+    const files=restored.prepare('SELECT part,content FROM chat_files WHERE conversation_id=? AND user_id=? ORDER BY part').all('synthetic-chat-one','synthetic-owner-only');
+    if(files.length!==2||files[0].part!==0||files[0].content!=='SYNTHETIC_FILE_PART_0'||files[1].part!==1||files[1].content!=='SYNTHETIC_FILE_PART_1')
+      fail('full_schema_drill_attachment_reference_lost');
     const answer=one(restored,'SELECT message_id FROM answer_feedback WHERE id=91');
     const image=one(restored,'SELECT conversation_id FROM image_jobs WHERE id=?',
       'synthetic-image-job');
@@ -214,7 +226,7 @@ export async function runFullSchemaSyntheticSqliteRestoreDrill(){
       indexCount:before.indexCount,triggerCount:before.triggerCount,
       sha256:after.sha256,originalIntegerMessageIdsPreserved:true,
       syntheticSessionRowsPreserved:true,syntheticLinkSourcesPreserved:true,
-      syntheticImageAssociationPreserved:true,foreignKeysValid:true,
+      syntheticImageAssociationPreserved:true,syntheticAttachmentTextPreserved:true,foreignKeysValid:true,
       originalRealUserDataProven:false,cloudflareSqlExportProven:false
     });
   }finally{

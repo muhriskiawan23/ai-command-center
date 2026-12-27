@@ -152,10 +152,14 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.ok(r.writers.length>0);
   assert.ok(r.schema.length>0);
   assert.deepEqual(r.migrationSourceSummary,{
-    'root-migrations-source-only':20,
+    'root-migrations-source-only':21,
     'separate-commercial-candidate':1,
     'isolated-candidate': 97
   });
+  const attachmentTable=r.schema.find(x=>x.table==='chat_files');
+  assert.equal(attachmentTable?.migrationFamily,'root-migrations-source-only');
+  assert.ok(attachmentTable.foreignKeys.includes('conversations'));
+  assert.ok(attachmentTable.foreignKeys.includes('users'));
   // Registry schema is an isolated candidate, not an approved root migration.
   for(const name of ['core_dispatch_operations','core_dispatch_claims','core_dispatch_budget_accounts','core_dispatch_budget_holds','core_dispatch_settlements','core_dispatch_reconciliation','core_dispatch_chat_executions','core_dispatch_retired_workspaces']){
     const table=r.schema.find(x=>x.table===name);
