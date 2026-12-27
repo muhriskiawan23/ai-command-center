@@ -26,7 +26,7 @@ export async function handleTasks(request, env, getUser) {
       try { return JSON.parse(text); } catch { throw new TaskError('task_invalid', 400); }
     };
     if (!id) {
-      if (method === 'GET') return json({ tasks: await tasks.list(user.id) });
+      if (method === 'GET') return json({ tasks: url.searchParams.get('summary') === '1' ? await tasks.listSummaries(user.id) : await tasks.list(user.id) });
       if (method === 'POST') return json({ task: await tasks.create(user.id, await body()) }, 201);
       return fail('method_not_allowed', 405, { Allow: 'GET, POST' });
     }

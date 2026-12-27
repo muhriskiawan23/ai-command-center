@@ -27,7 +27,7 @@ test('all migrations: snapshot + verified post-checkpoint tail restore original 
     'noDuplicateFeedbackOrImageCharge','foreignKeysClean',
     'retainedAttachmentTextPreserved','deletedAttachmentTextNotResurrected'])
     assert.equal(result[key],true,key);
-  assert.equal(result.migrationsReplayed,21);
+  assert.equal(result.migrationsReplayed,22);
   assert.equal(result.tailEventsApplied,5);
   assert.equal(result.checkpoint,5);
   assert.equal(result.cloudflareCalled,false);

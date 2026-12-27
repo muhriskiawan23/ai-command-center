@@ -361,7 +361,13 @@
 <dialog class="plugins-dialog core-tasks-dialog" id="coreTasksDialog" aria-labelledby="coreTasksTitle">
   <header class="core-tasks-head"><h2 id="coreTasksTitle">Tasks</h2><button id="coreTasksClose" type="button" aria-label="Tutup">✕</button></header>
   <div class="core-tasks-body">
-    <p>Riwayat pekerjaan yang tercatat di BOR Core. Riwayat bukan bukti bahwa seluruh kemampuan sudah dapat dijalankan.</p>
+    <section id="userTasksPanel" aria-labelledby="userTasksTitle" hidden>
+      <h3 id="userTasksTitle">Tugas lu</h3>
+      <p id="userTasksHint">Buat dan kerjakan tugas lewat chat. Hasilnya muncul di sini.</p>
+      <p id="userTasksStatus" role="status" aria-live="polite"></p>
+      <ul id="userTasksList"></ul>
+    </section>
+    <p id="coreTasksHistoryHint">Riwayat pekerjaan yang tercatat di BOR Core. Riwayat bukan bukti bahwa seluruh kemampuan sudah dapat dijalankan.</p>
     <p id="coreTasksCoverage" aria-live="polite" hidden></p>
     <p id="coreTasksStatus" role="status" aria-live="polite"></p>
     <ul id="coreTasksList"></ul>

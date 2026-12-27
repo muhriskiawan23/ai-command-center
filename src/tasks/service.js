@@ -44,6 +44,10 @@ export function createTaskService({ db, now = () => Date.now(), newId = () => cr
       const { results } = await db.prepare('SELECT * FROM user_tasks WHERE user_id=? ORDER BY updated_at DESC LIMIT ?').bind(owner, TASK_LIMIT).all();
       return results.map(view);
     },
+    async listSummaries(owner) {
+      const { results } = await db.prepare('SELECT id,project_id,title,priority,due_date,status,revision,created_at,updated_at FROM user_tasks WHERE user_id=? ORDER BY updated_at DESC LIMIT ?').bind(owner, TASK_LIMIT).all();
+      return results.map(view);
+    },
     async create(owner, input) {
       const x = fields(input, { title: '', description: '', priority: 'normal', dueDate: null, projectId: null });
       const id = newId(), t = now();
