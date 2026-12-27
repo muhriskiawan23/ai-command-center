@@ -552,7 +552,7 @@ async function loadCoreAutomationSchedules(active){
 async function loadUserTasks(active){
   clearUserTasks();if(!userTasksEnabled||!active())return;
   const panel=$("userTasksPanel"),list=$("userTasksList"),status=$("userTasksStatus");
-  const id=window.BORLocale?.current==="id", labels=id?{todo:"Belum dikerjakan",running:"Sedang dikerjakan",review:"Perlu dicek",done:"Selesai",failed:"Gagal"}:{todo:"To do",running:"In progress",review:"Needs review",done:"Done",failed:"Failed"};
+  const id=window.BORLocale?.current==="id", labels=id?{todo:"Belum dikerjakan",running:"Sedang dikerjakan",review:"Perlu dicek",done:"Selesai",failed:"Gagal",cancelled:"Dibatalkan"}:{todo:"To do",running:"In progress",review:"Needs review",done:"Done",failed:"Failed",cancelled:"Cancelled"};
   $("userTasksTitle").textContent=id?"Tugas saya":"My tasks";
   $("userTasksHint").textContent=id?"Buat dan kerjakan tugas lewat chat. Hasilnya muncul di sini.":"Create and work on tasks in chat. Results appear here.";
   panel.hidden=false;status.textContent=id?"Memuat tugas…":"Loading tasks…";
@@ -571,7 +571,7 @@ async function loadUserTasks(active){
       const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span"),button=document.createElement("button"),result=document.createElement("p");
       heading.textContent=task.title;detail.textContent=labels[task.status]+" · "+task.id;
       button.type="button";button.textContent=id?"Lihat hasil":"View result";result.style.whiteSpace="pre-wrap";result.style.overflowWrap="anywhere";result.hidden=true;
-      if(task.status==="review"||task.status==="done"||task.status==="failed"){
+      if(task.status==="review"||task.status==="done"||task.status==="failed"||task.status==="cancelled"){
         button.addEventListener("click",async()=>{
           if(!active()||button.disabled)return;
           if(!result.hidden){result.hidden=true;button.textContent=id?"Lihat hasil":"View result";return;}
