@@ -15,7 +15,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
   const out=await runFullSchemaSyntheticSqliteRestoreDrill();
   assert.equal(out.passed,true);
   assert.equal(out.temporaryFilesDeleted,true);
-  assert.equal(out.migrationCount,21);
+  assert.equal(out.migrationCount,22);
   assert.ok(out.tableCount>=15);
   assert.ok(out.indexCount>=15);
   assert.ok(out.triggerCount>=4);
@@ -37,7 +37,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
 test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequence and real image DB triggers',()=>{
   assert.deepEqual(REVIEWED_MIGRATIONS.map(x=>x.split('_')[0]),
     ['0001','0002','0003','0004','0005','0006','0007','0008',
-      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040','0041','0042','0043']);
+      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040','0041','0042','0043','0044']);
   const db=createFullSchemaSyntheticFixture();
   try{
     const first=fingerprintFullSyntheticSchema(db);
@@ -46,7 +46,7 @@ test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequen
       'user_memories','user_settings','public_api_keys','github_connections',
       'github_oauth_states','daily_usage','search_provider_usage','image_jobs',
       'image_wallets','image_credit_ledger','image_pilot_meter',
-      'web_search_v2_usage','web_search_v2_user_usage','account_recovery_codes','chat_files']){
+      'web_search_v2_usage','web_search_v2_user_usage','account_recovery_codes','chat_files','task_chat_requests']){
       assert.ok(first.rowCounts[table]>0,'Missing full-schema synthetic row: '+table);
     }
     assert.equal(first.rowCounts.messages,4);
