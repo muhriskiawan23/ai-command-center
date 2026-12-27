@@ -1222,7 +1222,11 @@ accountDialog.addEventListener("click",event=>{
     accountDialog.close();
   }
 },true);
-accountDialog.addEventListener("cancel",event=>{event.preventDefault();closeAccount();});
+accountDialog.addEventListener("cancel",event=>{
+  event.preventDefault();
+  // Back from an account sub-page returns to the account home first.
+  if($("accountBack").dataset.page&&$("accountBack").dataset.page!=="home")accountView("home");else closeAccount();
+});
 accountDialog.addEventListener("close",()=>{
   clearIssuedRecoveryCode();
   if(!returnToAccountOnChildClose && $("userProfile").isConnected&&!$("userProfile").hidden)$("userProfile").focus();
@@ -2897,7 +2901,17 @@ $("projectsNew").addEventListener("click",()=>{const form=$("projectCreateForm")
 $("sidebarWorkspace").addEventListener("click",()=>openWorkspaceModules("workspace"));
 $("sidebarForge").addEventListener("click",()=>openWorkspaceModules("forge"));
 $("workspaceModulesClose").addEventListener("click",dismissWorkspaceModules);
-$("workspaceModulesDialog").addEventListener("cancel",e=>{e.preventDefault();dismissWorkspaceModules()});
+// Android's Back button can arrive as a dialog "close request" instead of a
+// history step. closedby="none" turns that off where supported; older browsers
+// land in "cancel". Either way it must go back ONE screen, not leave the panel.
+function stepBackInWorkspaceModules(){
+  if(history.state?.overlay==="modules")history.back();else closeWorkspaceModules();
+}
+$("workspaceModulesDialog").addEventListener("cancel",e=>{e.preventDefault();stepBackInWorkspaceModules()});
+// On document: redrawing a page can leave focus on <body>, outside the dialog.
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&!e.defaultPrevented&&$("workspaceModulesDialog").open){e.preventDefault();stepBackInWorkspaceModules();}
+});
 $("workspaceModulesRefresh").addEventListener("click",loadWorkspaceModules);
 $("projectCreateForm").addEventListener("submit",e=>submitWorkspaceModule(e,"projects"));
 $("forgeReviewForm").addEventListener("submit",e=>submitWorkspaceModule(e,"forge"));
