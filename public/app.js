@@ -604,6 +604,7 @@ function closeWorkspaceModules(){
   $("projectCreate").disabled=false;$("forgeReviewCreate").disabled=false;$("workspaceModulesRefresh").disabled=false;
   if($("workspaceModulesDialog").open)$("workspaceModulesDialog").close();
 }
+let modulesProjectId=null; // project page to show once the list has loaded
 function moduleActive(owner,epoch,seq){return state===AppState.AUTH&&currentUser?.id===owner&&coreTasksEpoch===epoch&&workspaceModuleSeq===seq&&$("workspaceModulesDialog").open;}
 async function loadWorkspaceModules(){
   if(!workspaceModulesEnabled||!workspaceModuleMode||state!==AppState.AUTH||!currentUser?.id)return;
@@ -633,7 +634,15 @@ async function loadWorkspaceModules(){
         const cid=entry.conversationId;
         if(typeof cid==="string"&&/^[A-Za-z0-9-]{8,80}$/.test(cid)){
           const button=document.createElement("button");button.type="button";button.textContent="Buka chat";
-          button.addEventListener("click",async()=>{if(!active())return;closeWorkspaceModules();const e=coreTasksEpoch;if(await openRemoteChat(cid)&&e===coreTasksEpoch&&currentUser?.id===owner)commitRoute({name:"chat",id:cid});});li.append(button);
+          button.addEventListener("click",async()=>{if(!active())return;closeWorkspaceModules();const e=coreTasksEpoch;if(await openRemoteChat(cid)&&e===coreTasksEpoch&&currentUser?.id===owner){const route={name:"chat",id:cid};history.pushState({borai:1,route},"",routeHash(route));syncMenuButton();}});if(cid.startsWith("project-")){
+            // A project has no main chat: open its page instead.
+            const open=button.cloneNode();open.textContent="Buka proyek";
+            open.addEventListener("click",()=>{
+              if(!active())return;closeWorkspaceModules();
+              history.replaceState(modulesState("projects"),"",location.href);
+              openWorkspaceModules("projects",{fromHistory:true,project:cid});
+            });li.append(open);
+          }else li.append(button);
         }
       }
       list.append(li);
@@ -649,14 +658,22 @@ async function loadWorkspaceModules(){
       status.textContent=(entries.length?entries.length+" draft/pekerjaan Forge tercatat. ":"Belum ada pekerjaan Forge. ")+(data.reviewIntake===true?(workspaceArtifacts.length?"Pilih artefak untuk draft review.":"Belum ada artefak kode yang dapat direview."):"Penyimpanan draft review belum aktif.")+" Publikasi GitHub memerlukan otorisasi terpisah.";
     }else status.textContent=entries.length?"Menampilkan "+entries.length+" "+(mode==="projects"?"proyek.":"workspace."):(mode==="projects"?"Belum ada proyek.":"Belum ada workspace.");
     if(data.truncated)status.textContent+=" Sebagian data belum ditampilkan.";
+    const wanted=mode==="projects"&&entries.find(entry=>entry.conversationId===modulesProjectId);
+    if(wanted)openProjectPage(wanted,owner,active);
   }catch{if(active()){list.replaceChildren();status.textContent="Data tidak dapat dimuat. Coba lagi.";}}
   finally{if(active())$("workspaceModulesRefresh").disabled=false;}
 }
-async function openProjectChat(cid,owner,active,firstMessage=""){
+async function openProjectChat(cid,owner,active,firstMessage="",files=[]){
   if(!active())return;closeWorkspaceModules();const epoch=coreTasksEpoch;
   if(await openRemoteChat(cid)&&epoch===coreTasksEpoch&&currentUser?.id===owner){
-    commitRoute({name:"chat",id:cid});
-    if(firstMessage){promptEl.value=firstMessage;void submit();}
+    const route={name:"chat",id:cid};
+    history.pushState({borai:1,route,fromProject:true},"",routeHash(route));syncMenuButton();
+    if(files.length)await uploadAnyFile(files);
+    if(firstMessage){
+      promptEl.value=firstMessage;
+      // A rejected file stays visible with its error; the text waits for the user.
+      if($("attachmentChips").querySelectorAll(".pdf-attachment").length>=files.length)void submit();
+    }
   }
 }
 // Projects screen: a searchable list, then one page per project with its chats.
@@ -720,7 +737,7 @@ function renderProjects(projects,owner,active){
     const query=search.value.trim().toLocaleLowerCase();list.replaceChildren();
     for(const project of projects){
       if(typeof project.title!=="string"||!project.title.toLocaleLowerCase().includes(query))continue;
-      const count=1+(Array.isArray(project.chats)?project.chats.length:0);
+      const count=Array.isArray(project.chats)?project.chats.length:0;
       list.append(withProjectMenu(projectRow("folder",project.title,count+" chat",()=>openProjectPage(project,owner,active)),project.title,
         [["Ganti nama",()=>renameProject(project,active)],["Hapus",()=>deleteProject(project,active)]]));
     }
@@ -791,9 +808,13 @@ function sourcesEditor(project,active){
 }
 function openProjectPage(project,owner,active){
   if(!active())return;
+  modulesProjectId=project.conversationId;
+  if(history.state?.overlay==="modules"&&!history.state.project)history.pushState(modulesState("projects",project.conversationId),"",location.href);
   const list=$("workspaceModulesList");list.replaceChildren();resetProjectsView();
   $("workspaceModulesTitle").textContent=project.title;$("workspaceModulesStatus").hidden=true;$("projectCreateForm").hidden=true;
-  $("projectsBack").hidden=false;$("projectsBack").onclick=()=>void loadWorkspaceModules();
+  $("projectsBack").hidden=false;$("projectsBack").onclick=()=>{
+    if(history.state?.overlay==="modules"&&history.state.project)history.back();else{modulesProjectId=null;void loadWorkspaceModules();}
+  };
   list.append(instructionEditor(project,active),sourcesEditor(project,active));
   for(const chat of Array.isArray(project.chats)?project.chats:[])
     list.append(withProjectMenu(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)),chat.title,[
@@ -803,20 +824,32 @@ function openProjectPage(project,owner,active){
         try{await removeProjectChat(chat.conversationId);}catch{if(active())projectError("Chat belum terhapus. Coba lagi.");return;}
         project.chats=project.chats.filter(item=>item!==chat);openProjectPage(project,owner,active);
       }]]));
-  list.append(projectRow("chat","Obrolan utama","",()=>void openProjectChat(project.conversationId,owner,active)));
   const composer=$("projectComposer"),input=$("projectMessage"),send=$("projectSend");
-  composer.hidden=false;input.value="";send.disabled=false;
+  const picker=$("projectFiles"),note=$("projectFilesNote");
+  composer.hidden=false;input.value="";picker.value="";note.textContent="";send.disabled=false;
+  $("projectAttach").onclick=()=>picker.click();
+  picker.onchange=()=>{note.textContent=Array.from(picker.files,file=>file.name).join(", ");};
   composer.onsubmit=async event=>{
-    event.preventDefault();const text=input.value.trim();if(!text||send.disabled||!active())return;send.disabled=true;
+    event.preventDefault();const text=input.value.trim(),files=Array.from(picker.files);if((!text&&!files.length)||send.disabled||!active())return;send.disabled=true;
     try{
       const made=await postJson("/api/core/projects/chats",{projectId:project.conversationId,requestId:crypto.randomUUID()});
-      await openProjectChat(made.conversationId,owner,active,text);
+      await openProjectChat(made.conversationId,owner,active,text,files);
     }catch{if(active()){send.disabled=false;$("workspaceModulesStatus").hidden=false;$("workspaceModulesStatus").textContent="Chat belum dibuat. Coba lagi.";}}
   };
 }
-function openWorkspaceModules(mode){
+const modulesState=(mode,project)=>({borai:1,overlay:"modules",mode,project:project||null,depth:project?2:1,route:currentRoute()});
+// ✕ leaves the whole panel: drop its history entries so Back does not reopen it.
+function dismissWorkspaceModules(){
+  const entry=history.state;closeWorkspaceModules();
+  if(entry?.overlay==="modules")history.go(-(entry.depth||1));
+}
+function openWorkspaceModules(mode,{fromHistory=false,project=null}={}){
   if(!workspaceModulesEnabled||state!==AppState.AUTH||!currentUser||$("workspaceModulesDialog").open)return;
-  if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
+  if(drawerOpen){
+    closeDrawerDom(false);menuBtn.focus();
+    if(!fromHistory)history.replaceState(modulesState(mode),"",location.href);
+  }else if(!fromHistory)history.pushState(modulesState(mode),"",location.href);
+  modulesProjectId=project;
   workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
   $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
 }
@@ -1504,8 +1537,21 @@ const ROUTE_RE=/^#\/c\/([a-zA-Z0-9-]{8,80})$/;
 const currentRoute=()=>{const m=ROUTE_RE.exec(location.hash);return m?{name:"chat",id:m[1]}:{name:"new"}};
 const routeHash=r=>r.name==="chat"?"#/c/"+r.id:"#/";
 const hashNow=()=>location.hash||"#/";
-function pushRoute(r){if(routeHash(r)!==hashNow())history.pushState({borai:1,route:r},"",routeHash(r))}
-function replaceRoute(r){history.replaceState({borai:1,route:r},"",routeHash(r))}
+function pushRoute(r){if(routeHash(r)!==hashNow())history.pushState({borai:1,route:r},"",routeHash(r));syncMenuButton()}
+function replaceRoute(r){
+  const fromProject=Boolean(history.state?.fromProject)&&routeHash(r)===hashNow();
+  history.replaceState({borai:1,route:r,fromProject},"",routeHash(r));syncMenuButton();
+}
+/* Inside a project chat the menu button becomes Back (to that project's page). */
+const projectOfChat=()=>{const m=/^#\/c\/pc-([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})-/.exec(location.hash);return m?"project-"+m.slice(1).join("-"):null};
+function syncMenuButton(){
+  const button=$("menuBtn"),back=Boolean(projectOfChat());
+  if(back===button.classList.contains("back-mode"))return;
+  button.classList.toggle("back-mode",back);
+  button.querySelector("use").setAttribute("href","/workspace-icons.svg#"+(back?"back":"menu"));
+  button.setAttribute("aria-label",back?"Kembali ke proyek":"Buka menu");
+}
+window.addEventListener("hashchange",syncMenuButton);
 /* Pindah rute dari aksi pengguna. Jika drawer terbuka, entri drawer DIGANTI (bukan ditumpuk) agar Back kembali ke rute sebelumnya. */
 function commitRoute(r){
   if(drawerOpen){
@@ -1533,10 +1579,44 @@ async function openRemoteChat(cid){
     return showChat(cid);
   }catch{return false}
 }
+/* Phone Back closes the panel on top first. Account, Memory, the drawer and
+   Projects keep their own history entries; these dialogs get one here. */
+{
+  let closingOwnEntry=false;
+  const ids=["imageDialog","pluginsDialog","githubReposDialog","creativeVoice","aboutDialog","coreTasksDialog","studioEvidenceDialog"];
+  const dialogs=ids.map(id=>$(id)).filter(Boolean),stack=[];
+  window.addEventListener("popstate",event=>{
+    if(closingOwnEntry){closingOwnEntry=false;event.stopImmediatePropagation();return;}
+    const top=stack.at(-1);
+    if(!top||history.state?.dialog===top.id)return;
+    event.stopImmediatePropagation();stack.pop();
+    if(top===$("coreTasksDialog"))closeCoreTasks();else if(top===$("studioEvidenceDialog"))closeStudioEvidence();else top.close();
+  },{capture:true});
+  const watch=new MutationObserver(records=>{
+    for(const {target} of records){
+      const index=stack.indexOf(target);
+      if(target.open&&index<0){
+        stack.push(target);
+        // Keep the fields underneath (e.g. the account overlay) on the new entry.
+        history.pushState({...history.state,borai:1,dialog:target.id},"",location.href);
+      }else if(!target.open&&index>=0){
+        // Closed by its own button: drop the entry unless something navigated on.
+        stack.splice(index,1);
+        setTimeout(()=>{if(history.state?.dialog===target.id){closingOwnEntry=true;history.back();}},0);
+      }
+    }
+  });
+  for(const dialog of dialogs)watch.observe(dialog,{attributes:true,attributeFilter:["open"]});
+}
 window.addEventListener("popstate",e=>{
   if($("coreTasksDialog").open)closeCoreTasks();
   closeWorkspaceModules();closeStudioEvidence();
   const s=e.state;
+  syncMenuButton();
+  if(s?.overlay==="modules"){
+    if(drawerOpen)closeDrawerDom(false);
+    openWorkspaceModules(s.mode,{fromHistory:true,project:s.project});return;
+  }
   if(memoryOpen&&s?.overlay!=="memory"){
     closeMemoryDom(s?.overlay!=="account");
     if(s?.overlay==="account"&&state===AppState.AUTH&&!accountDialog.open){accountDialog.showModal();accountView("home");}
@@ -1587,7 +1667,14 @@ function closeDrawer(){
   if(history.state?.overlay==="drawer")history.back(); /* popstate yang menutup DOM */
   else closeDrawerDom();
 }
-menuBtn.addEventListener("click",()=>drawerOpen?closeDrawer():openDrawer());
+menuBtn.addEventListener("click",()=>{
+  const project=projectOfChat();
+  if(project&&!drawerOpen){
+    if(history.state?.fromProject)history.back();else openWorkspaceModules("projects",{project});
+    return;
+  }
+  drawerOpen?closeDrawer():openDrawer();
+});
 $("drawerClose").addEventListener("click",closeDrawer);
 backdrop.addEventListener("click",closeDrawer);
 document.addEventListener("keydown",e=>{if(e.key!=="Escape"||$("coreTasksDialog").open||$("studioEvidenceDialog").open)return;if(memoryOpen){e.preventDefault();closeMemory()}else if(drawerOpen){e.preventDefault();closeDrawer()}});
@@ -2608,7 +2695,7 @@ async function submit(options={}){
   const requestOwner=state===AppState.AUTH?currentUser?.id:null;
   const stillActive=()=>activeId===startId;const start=Date.now();let clientDraftChunks=0,clientFirstDraftMs=null;
   try{
-    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name,dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}})}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
+    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name.replace(/\.(?:png|webp|jpeg)$/i,".jpg"),dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}})}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
     if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000,signal:activeChatController.signal});
     const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedAttachments.some(file=>file.kind==="image-vision"),event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
@@ -2809,8 +2896,8 @@ $("sidebarProjects").addEventListener("click",()=>openWorkspaceModules("projects
 $("projectsNew").addEventListener("click",()=>{const form=$("projectCreateForm");form.hidden=!form.hidden;if(!form.hidden)$("projectTitle").focus();});
 $("sidebarWorkspace").addEventListener("click",()=>openWorkspaceModules("workspace"));
 $("sidebarForge").addEventListener("click",()=>openWorkspaceModules("forge"));
-$("workspaceModulesClose").addEventListener("click",closeWorkspaceModules);
-$("workspaceModulesDialog").addEventListener("cancel",e=>{e.preventDefault();closeWorkspaceModules()});
+$("workspaceModulesClose").addEventListener("click",dismissWorkspaceModules);
+$("workspaceModulesDialog").addEventListener("cancel",e=>{e.preventDefault();dismissWorkspaceModules()});
 $("workspaceModulesRefresh").addEventListener("click",loadWorkspaceModules);
 $("projectCreateForm").addEventListener("submit",e=>submitWorkspaceModule(e,"projects"));
 $("forgeReviewForm").addEventListener("submit",e=>submitWorkspaceModule(e,"forge"));

@@ -370,7 +370,9 @@ test.describe('backend-connected workspace navigation',()=>{
   expect(app.db.sqlite.prepare("SELECT count(*) n FROM conversations WHERE user_id='module-owner'").get().n).toBe(1);
   await page.locator('#workspaceModulesClose').click();
   await open('sidebarWorkspace');await expect(page.locator('#workspaceModulesList')).toContainText('Persistent project');
-  await page.locator('#workspaceModulesList').getByRole('button',{name:'Buka chat'}).click();
+  await page.locator('#workspaceModulesList').getByRole('button',{name:'Buka proyek'}).click();
+  await expect(page.locator('#workspaceModulesTitle')).toHaveText('Persistent project');
+  await page.locator('#workspaceModulesClose').click();
   await expect(page.locator('#workspaceModulesDialog')).toBeHidden();await expect(page.locator('#prompt')).toBeVisible();
   await open('sidebarTasks');await expect(page.locator('#coreTasksDialog')).toBeVisible();await page.locator('#coreTasksClose').click();await expect(page.locator('#coreTasksDialog')).toBeHidden();
   await open('sidebarForge');await expect(page.locator('#workspaceModulesDialog')).toBeVisible();
