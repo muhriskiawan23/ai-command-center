@@ -16,7 +16,7 @@ test("APK and EXE are blocked by name and by content", async () => {
 
 test("text and code are read, binary files are not", async () => {
   assert.equal((await readPlainText(file("a.json", '{"a":"é"}'))).content, '{"a":"é"}');
-  assert.equal((await readPlainText(file("a.py", "x".repeat(40000)))).truncated, true);
+  assert.equal((await readPlainText(file("a.py", "x".repeat(500000)))).truncated, true);
   assert.equal(await readPlainText(file("a.bin", Buffer.from([1, 0, 2, 3]))), null);
 });
 
