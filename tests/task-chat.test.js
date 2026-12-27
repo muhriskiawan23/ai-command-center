@@ -12,7 +12,7 @@ function fixture(){
     CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,expires_at INTEGER);
     CREATE TABLE messages(id INTEGER PRIMARY KEY,user_id TEXT,conversation_id TEXT,role TEXT,idempotency_key TEXT);
     INSERT INTO sessions VALUES('${'a'.repeat(64)}','a',unixepoch()+3600),('${'b'.repeat(64)}','b',unixepoch()+3600);`);
-  for(const migration of ['0042_user_tasks.sql','0044_task_chat_requests.sql'])sqlite.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
+  for(const migration of ['0042_user_tasks.sql','0044_task_chat_requests.sql','0045_user_task_cancellation.sql'])sqlite.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
   const stmt=(sql,args=[])=>({bind:(...v)=>stmt(sql,v),first:async()=>sqlite.prepare(sql).get(...args)??null,
     all:async()=>({success:true,results:sqlite.prepare(sql).all(...args)}),
     perform:()=>{const s=sqlite.prepare(sql);return s.columns().length?{success:true,results:s.all(...args)}:{success:true,meta:{changes:Number(s.run(...args).changes)}}}});
@@ -91,12 +91,13 @@ test('parallel retry, cancellation, and late generation never overwrite a newer 
     const first=f.run('kerjakan tugas: Lambat',{requestId,generate:async()=>{started();await new Promise(r=>{release=r;});return {ok:true,result:'TERLAMBAT'};}});
     await entered;
     assert.equal((await f.run('kerjakan tugas: Lambat',{requestId})).pending,true);
-    assert.match((await f.run('batalkan tugas Lambat')).response,/Belum dikerjakan/);
-    await f.run('kerjakan tugas Lambat');
+    assert.match((await f.run('batalkan tugas Lambat')).response,/Dibatalkan/);
+    assert.match((await f.run('kerjakan tugas Lambat')).response,/Dibatalkan/);
     release();
     assert.doesNotMatch((await first).response,/TERLAMBAT/);
-    assert.equal(f.get()[0].result,'Hasil tugas yang nyata.');
-    assert.equal(f.get()[0].status,'review');
+    assert.equal(f.get()[0].result,null);
+    assert.ok(f.get()[0].cancelled_at);
+    assert.match((await f.run('daftar tugas')).response,/Dibatalkan/);
   }finally{f.sqlite.close();}
 });
 test('failed inference never claims review; session revocation fences late results',async()=>{
@@ -111,5 +112,27 @@ test('failed inference never claims review; session revocation fences late resul
     assert.equal(f.get()[0].status,'running');assert.equal(f.get()[0].result,null);
     f.sqlite.prepare('DELETE FROM users WHERE id=?').run('a');
     assert.equal(f.sqlite.prepare('SELECT count(*) AS n FROM task_chat_requests').get().n,0);
+  }finally{f.sqlite.close();}
+});
+
+test('cancel pending and review without losing history or spending inference',async()=>{
+  const f=fixture();
+  try{
+    await f.run('buat tugas: Pending');
+    const req=crypto.randomUUID();
+    assert.match((await f.run('batalkan tugas Pending',{requestId:req})).response,/Dibatalkan/);
+    assert.equal((await f.run('batalkan tugas Pending',{requestId:req})).replayed,true);
+    assert.match((await f.run('kerjakan tugas Pending')).response,/Dibatalkan/);
+    assert.equal(f.calls(),0);
+    await f.run('buat tugas: Review');
+    await f.run('kerjakan tugas Review');
+    assert.match((await f.run('batalkan tugas Review')).response,/Dibatalkan/);
+    assert.match((await f.run('selesaikan tugas Review')).response,/Dibatalkan/);
+    assert.match((await f.run('revisi tugas Review | singkat')).response,/Dibatalkan/);
+    assert.equal(f.calls(),1);
+    assert.equal(f.get().length,2);
+    assert.equal(f.get().find(t=>t.title==='Review').result,'Hasil tugas yang nyata.');
+    assert.ok(f.get().every(t=>t.cancelled_at));
+    assert.match((await f.run('list tasks')).response,/Cancelled/);
   }finally{f.sqlite.close();}
 });
