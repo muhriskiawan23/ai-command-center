@@ -22,6 +22,18 @@ function markdown(input) {
 }
 
 
+  // Every code block in an answer can be saved as a new file; originals are never touched.
+  function addCodeDownloads(container){
+    for(const pre of container.querySelectorAll("pre")){
+      const code=pre.textContent,name=(pre.dataset.file||"file.txt").split(/[\\/]/).pop().replace(/[^\p{L}\p{N}._ -]/gu,"_").slice(-100)||"file.txt";
+      const button=document.createElement("button");button.type="button";button.className="message-action";button.textContent="Unduh "+name;
+      button.addEventListener("click",()=>{
+        const url=URL.createObjectURL(new Blob([code+"\n"],{type:"application/octet-stream"})),link=document.createElement("a");
+        link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+      });
+      pre.after(button);
+    }
+  }
   function appendMessage(role,content,scroll=true,controls={}) {
     const row=document.createElement("article");row.className="message "+role;
     const avatar=document.createElement("div");avatar.className="avatar";avatar.textContent=role==="assistant"?"✳":"";
@@ -30,6 +42,7 @@ function markdown(input) {
     const visibleContent=fileMessage.text;
     if(fileMessage.attachments.length){row.classList.add("message-with-file");fileMessage.attachments.forEach((file,index)=>body.append(buildSentFileCard(file,controls.previewUrls?.[index]||controls.previewUrl)));}
     const rendered=document.createElement("div");rendered.className="message-text";rendered.innerHTML=markdown(visibleContent);body.append(rendered);
+    if(role==="assistant")addCodeDownloads(rendered);
     const actions=document.createElement("div");actions.className="message-actions";
     const copyBtn=document.createElement("button");copyBtn.type="button";copyBtn.className="message-action";copyBtn.textContent="Salin";copyBtn.addEventListener("click",()=>copyText(visibleContent));
     const markdownBtn=document.createElement("button");markdownBtn.type="button";markdownBtn.className="message-action";markdownBtn.textContent="Markdown";markdownBtn.addEventListener("click",()=>downloadMarkdown(visibleContent,role));
@@ -2567,7 +2580,8 @@ async function uploadAnyFile(files){
       // Files too large for their reader are still accepted as plain files.
       const fits=file.size<=(lower.endsWith(".pdf")?8:5)*1024*1024;
       const pdf=fits&&lower.endsWith(".pdf"),image=fits&&/\.(?:jpe?g|png|webp)$/.test(lower),structured=fits&&/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
-      return {file,name,pdf,image,structured};
+      const zip=lower.endsWith(".zip");
+      return {file,name,pdf,image,structured,zip};
     });
   }catch(error){toast(error.message||"Lampiran tidak valid.");return;}
   const request=++attachmentSequence,staged=new Array(prepared.length),createdUrls=[];
@@ -2589,7 +2603,7 @@ async function uploadAnyFile(files){
     while(!firstError&&request===attachmentSequence){
       const index=nextIndex++;
       if(index>=prepared.length)return;
-      const {file,name,pdf,image,structured}=prepared[index];
+      const {file,name,pdf,image,structured,zip}=prepared[index];
       let previewUrl=image&&URL.createObjectURL?URL.createObjectURL(file):null;
       if(previewUrl)createdUrls.push(previewUrl);
       statuses[index]=image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca PDF…":structured?"Membaca dokumen…":"Membaca file…";
@@ -2603,11 +2617,11 @@ async function uploadAnyFile(files){
         const {blockedFile,readPlainText,BLOCKED_MESSAGE}=await import("/file-kinds.js");
         if(await blockedFile(file))throw Error(BLOCKED_MESSAGE+": "+name);
         let parsed=null;
-        try{parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):structured?await readStructuredFile(file):null;}
+        try{parsed=zip?await (await import("/zip-reader.js")).readZip(file,{jszip:await ensurePptxLibrary()}):pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):structured?await readStructuredFile(file):null;}
         catch{previewUrl=null;}
         if(!parsed)parsed={kind:"file",size:file.size,...(await readPlainText(file)||{content:"",truncated:false})};
         if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
-        staged[index]={...parsed,name,kind:parsed.kind==="file"?"file":pdf?"pdf":parsed.kind,previewUrl};
+        staged[index]={...parsed,name,kind:parsed.kind==="file"||parsed.kind==="zip"?parsed.kind:pdf?"pdf":parsed.kind,previewUrl};
         attachmentOriginals.set(staged[index],file);
         statuses[index]="Selesai";completed++;updateProgress();
       }catch(error){firstError=error;statuses[index]="Gagal";updateProgress();return;}
@@ -2625,8 +2639,9 @@ async function uploadAnyFile(files){
     activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;
     if(!attachmentThumbnailUrl)attachmentThumbnailUrl=staged.find(item=>item.previewUrl)?.previewUrl||null;
     attachmentPending=null;renderAttachmentPreview();
+    const zipUnread=staged.reduce((sum,item)=>sum+(item.unread||0),0);
     const unread=staged.filter(item=>item.kind==="file"&&!item.content).length;
-    toast(unread?unread+" file tidak terbaca isinya. AI hanya tahu nama dan ukurannya.":selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
+    toast(zipUnread?zipUnread+" file di dalam ZIP tidak dibaca. AI tahu namanya.":unread?unread+" file tidak terbaca isinya. AI hanya tahu nama dan ukurannya.":selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
   }catch(error){
     for(const url of createdUrls)URL.revokeObjectURL(url);
     if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}
@@ -2715,7 +2730,7 @@ async function submit(options={}){
   const requestOwner=state===AppState.AUTH?currentUser?.id:null;
   const stillActive=()=>activeId===startId;const start=Date.now();let clientDraftChunks=0,clientFirstDraftMs=null;
   try{
-    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name.replace(/\.(?:png|webp|jpeg)$/i,".jpg"),dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:file.kind==="file"?{file:{name:file.name,size:file.size,content:file.content,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}})}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
+    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name.replace(/\.(?:png|webp|jpeg)$/i,".jpg"),dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:file.kind==="file"||file.kind==="zip"?{file:{name:file.name,size:file.size,content:file.content,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}})}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
     if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000,signal:activeChatController.signal});
     const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedAttachments.some(file=>file.kind==="image-vision"),event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");

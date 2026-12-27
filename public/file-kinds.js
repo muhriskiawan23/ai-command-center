@@ -1,6 +1,6 @@
 // Shared by the browser and the Worker: blocked programs and plain-text reading.
 export const ANY_FILE_MAX_BYTES = 20_000_000;
-export const TEXT_FILE_MAX_CHARS = 32_000;
+export const TEXT_FILE_MAX_CHARS = 400_000;
 export const BLOCKED_MESSAGE = "File APK dan EXE tidak bisa diunggah";
 
 export const blockedName = name => /\.(?:apk|apks|xapk|exe)[\s.]*$/i.test(String(name || ""));
