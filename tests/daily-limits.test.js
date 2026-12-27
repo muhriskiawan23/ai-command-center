@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
 import { enforceDailyLimits } from "../src/daily-limits.js";
+import { resolveCompactReleaseEnv, FREE_QUOTA_BINDING, FREE_QUOTA_VERSION } from "../src/core/compact-release-config.js";
 import { startHarness, seedSession } from "./e2e/harness.js";
 
 const ALICE = { id: "sub-alice", email: "alice@example.com" };
@@ -435,4 +436,33 @@ test("production chat refuses inference when mandatory CHAT_LIMITER binding is a
   });
   assert.equal(response.status, 503);
   assert.equal(app.aiCalls.length, 0);
+});
+
+test("compact production file allowance permits 20 per signed-in account without raising global or guest limits", async t=>{
+  const {app,usage}=await setup({
+    [FREE_QUOTA_BINDING]:FREE_QUOTA_VERSION,
+    BOR_FREE_FEATURE_ISOLATION:"true",BOR_SEPARATE_ATTACHMENT_QUOTA:"true",
+    DAILY_LIMIT_GLOBAL:"21",DAILY_LIMIT_USER:"1"
+  });
+  t.after(()=>app.close());
+  const env=resolveCompactReleaseEnv(app.env);
+  const request=new Request(app.url+"/api/chat",{headers:{"CF-Connecting-IP":"10.0.0.1"}});
+  const consume=user=>enforceDailyLimits(env,request,user,1,null,"files");
+  // Five prior uploads still count toward the new allowance; no usage reset.
+  for(let i=0;i<20;i++) assert.equal((await consume(ALICE)).ok,true,"upload "+(i+1));
+  const denied=await consume(ALICE);
+  assert.equal(denied.ok,false);
+  assert.equal(denied.response.status,429);
+  assert.equal((await denied.response.json()).code,"file_daily_limit");
+  assert.equal(usage()["feature:files:user:sub-alice"],20);
+  assert.equal(usage()["user:sub-alice"]??0,0);
+  const bob={id:"sub-bob-files",email:"bob-files@example.com"};
+  assert.equal((await consume(bob)).ok,true);
+  assert.equal(usage()["feature:files:user:sub-bob-files"],1);
+  assert.equal((await consume(bob)).ok,false);
+  assert.equal(usage()["feature:files:user:sub-bob-files"],1);
+  assert.equal(usage().global,21);
+  const guest=await consume(null);
+  assert.equal(guest.ok,false);
+  assert.equal((await guest.response.json()).code,"file_daily_limit");
 });
