@@ -6,6 +6,13 @@ import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-resea
 test.use({ harnessOptions: { extraEnv: { BOR_CORE_TASKS_READ_ENABLED: "true", BOR_CORE_JOURNAL_READ_ENABLED: "true" } } });
 
 async function openProjects(page) {
+  // Inside a project chat on a phone the menu button is Back: project page, then the list.
+  if (drawerMode(page) && (await page.locator("#menuBtn").getAttribute("aria-label")) === "Kembali ke proyek") {
+    await page.locator("#menuBtn").click();
+    await page.locator("#projectsBack").click();
+    await expect(page.locator("#workspaceModulesTitle")).toHaveText("Proyek");
+    return;
+  }
   if (drawerMode(page) && !(await page.locator("#sidebar").isVisible())) await page.locator("#menuBtn").click();
   await page.locator("#sidebarProjects").click();
 }
@@ -28,7 +35,7 @@ test("one project holds several chats, each named after its first message", asyn
   }
   await expect(page.locator(".history-row")).toHaveCount(0);
   await openProjects(page);
-  await expect(project).toContainText("3 chat");
+  await expect(project).toContainText("2 chat");
   await page.screenshot({ path: "/tmp/list-" + page.viewportSize().width + ".png" });
   await project.click();
   await page.screenshot({ path: "/tmp/page-" + page.viewportSize().width + ".png" });
@@ -42,8 +49,12 @@ test("one project holds several chats, each named after its first message", asyn
   };
   await openProjects(page);
   await project.click();
-  await page.getByLabel("Kelola Bab satu", { exact: true }).click();
-  await page.getByLabel("Kelola Bab dua", { exact: true }).click();
+  // Open the lower row first: an open menu covers the row underneath it.
+  const menus = [page.getByLabel("Kelola Bab satu", { exact: true }), page.getByLabel("Kelola Bab dua", { exact: true })];
+  await expect(menus[1]).toBeVisible();
+  if ((await menus[0].boundingBox()).y < (await menus[1].boundingBox()).y) menus.reverse();
+  await menus[0].click();
+  await menus[1].click();
   await expect(page.locator(".project-menu[open]")).toHaveCount(1);
   await page.locator("#workspaceModulesTitle").click();
   await expect(page.locator(".project-menu[open]")).toHaveCount(0);
@@ -100,6 +111,47 @@ test("a project keeps up to five source files that its chats can read", async ({
   await page.getByLabel("Hapus sumber pedoman.txt").click();
   await expect(page.locator(".project-sources")).toContainText("Sumber (0/5)");
   expect(await projectInstructionContext(app.db, "123456789012", chat)).toBe("");
+});
+
+test("Back steps one screen at a time and PNG attachments are accepted", async ({ page, context, app }) => {
+  await loginAs(context, app, { id: "123456789012", email: "a@example.com", name: "A" });
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  await page.route("**/api/account/library/files", route => route.fulfill({ status: 201, contentType: "application/json", body: "{}" }));
+  await page.goto(app.url);
+  const dialog = page.locator("#workspaceModulesDialog"), title = page.locator("#workspaceModulesTitle");
+  await openProjects(page);
+  await page.locator("#projectTitle").fill("Skripsi");
+  await page.locator("#projectCreate").click();
+  await page.locator(".project-row").filter({ hasText: "Skripsi" }).click();
+  await expect(page.getByText("Obrolan utama")).toHaveCount(0);
+
+  const png = await page.evaluate(() => { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d"); g.fillStyle = "#369"; g.fillRect(8, 8, 40, 40); return c.toDataURL("image/png").split(",")[1]; });
+  await page.locator("#projectFiles").setInputFiles({ name: "gambar.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await page.locator("#projectMessage").fill("Ini apa?");
+  const sent = page.waitForResponse(r => r.url().endsWith("/api/chat"));
+  await page.locator("#projectSend").click();
+  const response = await sent;
+  expect(response.request().postData()).toContain("gambar.jpg");
+  expect(response.status()).not.toBe(400);
+  await expect(dialog).toBeHidden();
+
+  if (drawerMode(page)) {
+    await expect(page.locator("#menuBtn")).toHaveAttribute("aria-label", "Kembali ke proyek");
+    await page.locator("#menuBtn").click();
+  } else await page.goBack();
+  await expect(title).toHaveText("Skripsi");
+  await page.goBack();
+  await expect(title).toHaveText("Proyek");
+  await page.goBack();
+  await expect(dialog).toBeHidden();
+  expect(page.url()).not.toContain("pc-");
+  await expect(page.locator("#menuBtn")).toHaveAttribute("aria-label", "Buka menu");
+
+  // ✕ leaves the panel in one tap, and Back does not bring it back.
+  await openProjects(page);
+  await page.locator(".project-row").filter({ hasText: "Skripsi" }).click();
+  await page.locator("#workspaceModulesClose").click();
+  await expect(dialog).toBeHidden();
 });
 
 test("a chat cannot be added to another user's project", async ({ context, app }) => {
