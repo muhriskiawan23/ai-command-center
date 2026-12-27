@@ -65,7 +65,7 @@ export async function handleLibrary(request, env, getUser) {
       'Content-Length': String(file.sizeBytes), 'Content-Security-Policy': "sandbox; default-src 'none'",
       'Content-Disposition': "attachment; filename*=UTF-8''" + filename}});
   } catch (error) {
-    const status = {invalid: 400, quota: 409, busy: 409}[error.code];
+    const status = {invalid: 400, quota: 409, busy: 409, blocked: 415}[error.code];
     if (status) return fail(status, error.code);
     console.error('library_request_failed', action);
     return fail(503);
