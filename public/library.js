@@ -5,7 +5,8 @@
   const size = n => n < 1e6 ? (n / 1e3).toFixed(1) + ' KB' : (n / 1e6).toFixed(1) + ' MB';
   const messages = {login_required: 'Masuk dengan akun Google di halaman chat dulu.', quota: 'Kuota 100 MB tidak cukup.',
     busy: 'File ini masih diproses. Coba lagi sebentar.', file_too_large: 'Ukuran file maksimal 20 MB.',
-    rate_limited: 'Terlalu banyak permintaan. Tunggu sebentar.', invalid: 'File atau nama file tidak valid.'};
+    rate_limited: 'Terlalu banyak permintaan. Tunggu sebentar.', invalid: 'File atau nama file tidak valid.',
+    blocked: 'File APK dan EXE tidak bisa diunggah.'};
   let offset = 0, query = '';
 
   async function request(url, options) {

@@ -1,5 +1,7 @@
 // Per-account file library on D1 + private R2. No locks: every write has its own
 // object key and every state change is conditional, so failures can be retried.
+import {blockedName, blockedBytes} from '../../public/file-kinds.js';
+
 export const QUOTA_BYTES = 100_000_000;
 export const MAX_FILE_BYTES = 20_000_000;
 const STALE_MS = 900_000;
@@ -37,6 +39,7 @@ export function createLibraryService({db, bucket, clock = Date.now}) {
   return {
     async upload(account, name, bytes) {
       if (!name || name.length > 255 || /[\x00-\x1f\x7f]/.test(name) || !bytes.byteLength || bytes.byteLength > MAX_FILE_BYTES) throw libraryError('invalid');
+      if (blockedName(name) || blockedBytes(bytes.subarray(0, 64), bytes.subarray(-1_000_000))) throw libraryError('blocked');
       await recover(account);
       const digest = hex(await crypto.subtle.digest('SHA-256', bytes));
       const existing = await one('SELECT * FROM library_file WHERE account_id=? AND digest=?', account, digest);

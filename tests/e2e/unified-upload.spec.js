@@ -37,19 +37,19 @@ test("single upload picker accepts real JPG and answers with visual understandin
  await expect(page.locator(".message.user .sent-file-card")).toContainText("invoice.jpg");
 });
 
-test("mixed selection is rejected as one batch when any file is unsupported",async({page,app})=>{
+test("mixed selection is rejected as one batch when any file is blocked",async({page,app})=>{
  await page.goto(app.url);
  await page.locator("#continueGuest").click();
  await expect(page.locator("#prompt")).toBeVisible();
  await page.evaluate(()=>{
    const transfer=new DataTransfer();
    transfer.items.add(new File(["Name,Value\\nA,1"],"valid.csv",{type:"text/csv"}));
-   transfer.items.add(new File(["not supported"],"invalid.txt",{type:"text/plain"}));
+   transfer.items.add(new File(["blocked"],"invalid.apk"));
    const input=document.getElementById("pdfFile");
    input.files=transfer.files;
    input.dispatchEvent(new Event("change",{bubbles:true}));
  });
- await expect(page.locator("#toast")).toContainText("Format belum didukung");
+ await expect(page.locator("#toast")).toContainText("APK dan EXE");
  await expect(page.locator("#attachmentChips .pdf-attachment")).toHaveCount(0);
  await expect(page.locator("#attachmentPreview")).toBeHidden();
  await page.locator("#prompt").fill("Chat tetap dapat digunakan.");
