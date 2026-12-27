@@ -325,3 +325,26 @@ test("routine production snapshot explicitly requires quota and rate-limit bindi
   const built = buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true });
   assert.equal(built.config.vars.BOR_REQUIRE_USAGE_BINDINGS, "true");
 });
+
+test('1.00 budget increase, routine preservation and rollback use the same active snapshot parity', () => {
+  const active=make62BindingSnapshot({textCap:'0.15'});
+  const raised=make62BindingSnapshot({textCap:'1.00'});
+  const candidate=structuredClone(raised.version);
+  candidate.id=CANDIDATE_ID;
+  const built=buildActiveProductionWranglerConfig(SOURCE,active,{preserveReader:true,budgetAction:'increase_100'});
+  assert.equal(built.reviewedTextBudget,'1.00');
+  const unchanged=buildActiveProductionWranglerConfig(SOURCE,active,{preserveReader:true});
+  const changed=Object.keys(built.config.vars).filter(k=>built.config.vars[k]!==unchanged.config.vars[k]).sort();
+  assert.deepEqual(changed,['BOR_TEXT_AI_DAILY_USD_LIMIT','BOR_TEXT_BACKUP_DAILY_USD_LIMIT']);
+  assert.equal(built.config.vars.BOR_TEXT_AI_DAILY_USD_LIMIT,'1.00');
+  assert.equal(built.config.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'1.00');
+  assert.equal(assertActiveSnapshotRoutineParity(active.version,candidate,{budgetAction:'increase_100'}).bindingCount,62);
+  const routine=buildActiveProductionWranglerConfig(SOURCE,raised,{preserveReader:true});
+  assert.equal(routine.config.vars.BOR_TEXT_AI_DAILY_USD_LIMIT,'1.00');
+  assert.equal(routine.config.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'1.00');
+  assert.doesNotThrow(()=>assertActiveSnapshotRoutineParity(raised.version,raised.version));
+  const rolled=buildActiveProductionWranglerConfig(SOURCE,raised,{preserveReader:true,budgetAction:'rollback_015'});
+  assert.equal(rolled.config.vars.BOR_TEXT_AI_DAILY_USD_LIMIT,'0.15');
+  assert.equal(rolled.config.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'0.15');
+  assert.equal(assertActiveSnapshotRoutineParity(raised.version,active.version,{budgetAction:'rollback_015'}).bindingCount,62);
+});
