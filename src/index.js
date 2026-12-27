@@ -61,6 +61,7 @@ import { handleDeveloperKeysRoute, handlePublicChatRoute } from "./widget-api.js
 import { handleTelegramWebhook } from "./telegram.js";
 import { projectInstructionContext } from "./core/project-instructions.js";
 import { handleLibrary } from "./library/handler.js";
+import { handleTasks } from "./tasks/handler.js";
 import { createLibraryService } from "./library/service.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
 import { handleGitHubOAuthRoute } from "./github-oauth.js";
@@ -1955,6 +1956,8 @@ export default {
     env = resolveCompactReleaseEnv(env);
     const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
+    const tasksResponse = await handleTasks(request, env, () => getSession(request, env));
+    if (tasksResponse) return tasksResponse;
     if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' && env.DANA_COMMERCIAL_NOTIFY_ENABLED === 'true') {
       const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
       if (danaCommercialNotify) return danaCommercialNotify;
