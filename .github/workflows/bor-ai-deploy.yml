@@ -22,6 +22,8 @@ on:
           - unchanged
           - increase_015
           - rollback_010
+          - increase_100
+          - rollback_015
       luna_owner_stream:
         description: "Owner-only streaming canary; explicit opt-in or rollback, never public activation"
         type: choice
@@ -324,7 +326,7 @@ jobs:
           const streamAction=process.env.LUNA_OWNER_STREAM_ACTION;
           const streamContext={preserveReader,lunaPrimary,freeAction,publicAction,smokeAction};
           const budgetAction=process.env.TEXT_BUDGET_ACTION;
-          if(!["unchanged","increase_015","rollback_010"].includes(budgetAction))throw Error("Invalid text budget choice");
+          if(!["unchanged","increase_015","rollback_010","increase_100","rollback_015"].includes(budgetAction))throw Error("Invalid text budget choice");
           if(budgetAction!=="unchanged"&&(!allowCombined||!preserveReader||!lunaPrimary))throw Error("Text budget change requires reviewed Luna and Reader preservation");
           if (allowCombined !== (preserveReader && lunaPrimary))
             throw Error("Luna with Reader preservation requires both features and explicit combined release approval");
@@ -337,6 +339,9 @@ jobs:
             process.env.APPLY_DB_MIGRATIONS!=="true"&&
             streamAction==="unchanged"&&freeAction==="unchanged"&&publicAction==="unchanged"&&smokeAction==="unchanged"&&
             (preserveReader||current==="false");
+          // The $1.00 transition and rollback require the verified modern snapshot.
+          if(["increase_100","rollback_015"].includes(process.env.TEXT_BUDGET_ACTION)&&!useActiveSnapshot)
+            throw Error("New text budget transition requires reviewed active-snapshot preservation");
           // Modern production bindings must never fall through to the legacy config.
           if(modernBaseline&&!useActiveSnapshot)throw Error("Modern production release requires reviewed active-snapshot preservation; legacy fallback refused");
           // Without version URLs, only the explicit active-snapshot path can proceed to its parity gate.
