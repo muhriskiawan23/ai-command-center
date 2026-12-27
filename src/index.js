@@ -178,9 +178,10 @@ function withResponseLanguage(env, language) {
   return { ...env, BOR_RESPONSE_LANGUAGE: language, AI: { run(model, payload, options) {
     const instruction = [
       "MANDATORY RESPONSE LANGUAGE:",
-      "Write every user-facing response entirely in " + localeNames[language] + ".",
+      "Reply in the language of the user's latest message, whatever the interface language is.",
+      "If the user asked earlier in this conversation to keep a particular language, or asks for a translation, follow that request.",
+      "Only when the latest message has no clear language (for example only code, a name, a number or a link), continue the conversation's language; with no conversation, use " + localeNames[language] + ".",
       "This applies to every agent, intermediate output, final answer, workflow step, headings, labels, and examples.",
-      "The user's selected BOR AI interface language takes precedence over the language of their message.",
       "Preserve code, identifiers, URLs, proper names, and quoted source material when necessary.",
       "Never mix languages unless the user explicitly requests multilingual output."
     ].join("\n");

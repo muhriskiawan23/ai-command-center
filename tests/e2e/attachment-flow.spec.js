@@ -125,7 +125,7 @@ test("file-only send persists safe filename card across signed-in account reload
  expect(stored).not.toContain("Coffee,120000");
  await page.reload();
  await expect(page.locator(".message.user .sent-file-card")).toContainText("sales.csv");
- await expect(page.locator(".message.user .message-text")).toContainText("Tolong analisis seluruh file terlampir.");
+ await expect(page.locator(".message.user .message-text")).toContainText("Please analyze all attached files.");
  await expect(page.locator("#attachmentPreview")).toBeHidden();
 });
 
