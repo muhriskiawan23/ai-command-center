@@ -64,3 +64,16 @@ test.describe('feature disabled',()=>{
     expect(app.db.sqlite.prepare('SELECT count(*) AS n FROM user_tasks').get().n).toBe(0);
   });
 });
+
+test('cancellation persists and is shown for a pending task in the Tasks panel',async({page,context,app})=>{
+  await loginAs(context,app,owner);
+  await page.goto(app.url);
+  await send(page,'Buat tugas untuk QA cancellation','Belum dikerjakan');
+  await send(page,'Batalkan tugas QA cancellation','Dibatalkan');
+  await send(page,'Kerjakan tugas QA cancellation','Dibatalkan');
+  expect(app.aiCalls).toHaveLength(0);
+  expect(app.db.sqlite.prepare('SELECT cancelled_at FROM user_tasks WHERE user_id=?').get(owner.id)?.cancelled_at).toBeTruthy();
+  if(page.viewportSize().width<=1024&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
+  await page.locator('#sidebarTasks').click();
+  await expect(page.locator('#userTasksList')).toContainText(/Dibatalkan|Cancelled/);
+});
