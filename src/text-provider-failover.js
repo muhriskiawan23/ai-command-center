@@ -61,6 +61,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
 
   async function tryLuna(payload, signal, report = () => {}, options = {}) {
     const previewEnabled = preferLuna && env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && env.BOR_LUNA_BROWSER_STREAM_ENABLED === "true" && typeof options.onDraft === "function" && !payload?.tools?.length;
+    const fileChat = env.BOR_FILE_CHAT === true;
     const outputCeiling = previewEnabled && options.lunaLongOutput === true ? 16384 : 2200;
     if (accessDenied) { report("provider_access"); return null; }
     if (signal?.aborted || !Array.isArray(payload?.messages) ||
@@ -93,7 +94,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
     if (tools?.some(tool => !/^[a-zA-Z0-9_-]{1,64}$/.test(tool?.function?.name || "") ||
       !tool.function.parameters || typeof tool.function.parameters !== "object")) { report("unsupported_tools"); return null; }
     const bytes = new TextEncoder().encode(JSON.stringify({ messages, tools })).length;
-    if (bytes > 64_000) { report("input_limit"); return null; }
+    if (bytes > (fileChat ? 600_000 : 64_000)) { report("input_limit"); return null; }
     const costFor = outputTokens => Number(calculateProviderCostMicroUsd({
       inputTokens: bytes + TEMPLATE_ALLOWANCE,
       outputTokens,
@@ -107,8 +108,14 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
       // A rejected atomic reservation changes no counters. Never retry a paid
       // provider request, cross a pool, or lower the limit on storage errors.
       const day=usageDay();
+      // File chats may need to write a whole file back.
       let admittedTokens=payload.max_tokens;
+      if(fileChat&&!tools)admittedTokens=Math.max(admittedTokens,8192);
       let total = await reserveProviderBudget(env, day, "luna", COUNTER, costFor(admittedTokens), limit, tools ? "other" : bucket, identity, trackReceipt);
+      if(total===null&&fileChat&&!previewEnabled&&admittedTokens>payload.max_tokens){
+        admittedTokens=payload.max_tokens;
+        total=await reserveProviderBudget(env,day,"luna",COUNTER,costFor(admittedTokens),limit,tools?"other":bucket,identity,trackReceipt);
+      }
       if(total===null&&previewEnabled&&options.lunaLongOutput===true){
         for(const candidate of [4096,2200]){
           if(candidate>=admittedTokens)continue;
@@ -127,7 +134,7 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
         !messages.some(message => message.role === "tool" || message.tool_calls);
       // Allow a bounded connection/response window while preserving the outer request deadline.
       const stream = env.BOR_LUNA_PROVIDER_STREAM_ENABLED === "true" && (env.BOR_LUNA_BROWSER_STREAM_ENABLED !== "true" || previewEnabled) && !tools && !messages.some(m=>m.role==="tool"||m.tool_calls);
-      const timeout = AbortSignal.timeout(previewEnabled ? 105000 : enhancedReasoning ? 20000 : 15000);
+      const timeout = AbortSignal.timeout(previewEnabled || fileChat ? 90000 : enhancedReasoning ? 20000 : 15000);
       if(previewEnabled && stream) draft=createGuardedDraft(env,messages.filter(m=>m.role==="system").map(m=>m.content),event=>{if(!signal?.aborted)options.onDraft(event);});
       const providerSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
       const response = await fetcher(ENDPOINT, {
@@ -202,7 +209,9 @@ export function withTextProviderFailover(env, fetcher = fetch, bucket = "other",
           if (strict && !localDenial(reason)) {
             throw reconciliationError();
           }
-          const fallbackPayload=options?.lunaLongOutput===true?{...payload,max_tokens:Math.min(payload.max_tokens,2200)}:payload;
+          const cappedPayload=options?.lunaLongOutput===true?{...payload,max_tokens:Math.min(payload.max_tokens,2200)}:payload;
+          // The backup model has a much smaller context: cut long file text and say so.
+          const fallbackPayload=env.BOR_FILE_CHAT===true?{...cappedPayload,messages:cappedPayload.messages.map(m=>typeof m.content==="string"&&m.content.length>40000?{...m,content:m.content.slice(0,40000)+"\n\n[TRUNCATED: only the beginning of the files is available to this model. Tell the user the files were not fully read.]"}:m)}:cappedPayload;
           // The server-issued preview callback is required: no public or tool
           // request gains streaming access through the fallback route.
           const previewFallback=env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&options?.lunaLongOutput===true&&typeof options.onDraft==="function"&&!payload.tools?.length&&payload.messages?.every(m=>typeof m.content==="string"&&!m.tool_calls&&m.role!=="tool");

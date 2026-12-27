@@ -1,4 +1,5 @@
 import { blockedName, BLOCKED_MESSAGE, ANY_FILE_MAX_BYTES, TEXT_FILE_MAX_CHARS } from "../public/file-kinds.js";
+import { loadChatFiles, mergeChatFiles, saveChatFiles, buildChatFileContext, CHAT_FILE_STORE_CHARS } from "./chat-files.js";
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
 import {handleWorkspaceModules} from './core/workspace-modules.js';
 import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
@@ -46,7 +47,6 @@ import { createVerifiedLinkFetcher } from "./verified-egress.js";
 import { extractWithTavily } from "./tavily-extract.js";
 import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, buildFileContext, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
 import { pdfTextCoverage } from "./core/document-coverage.js";
-import { buildAttachmentRetrievalContext } from "./core/attachment-retrieval.js";
 import { validateCitationReferences } from "./citations.js";
 import { summarizeResearchEvidence } from "./core/tiered-research-bridge.js";
 import { detectResearchMode, isSearchProviderConfigured, searchExternal, buildResearchContext, retrieveCuratedKnowledge } from "./research.js";
@@ -2205,7 +2205,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           || item.kind === "word-document" && item.wordDocument && typeof item.wordDocument.name === "string" && typeof item.wordDocument.content === "string" && item.wordDocument.content.trim() && item.wordDocument.content.length <= WORD_CONTEXT_MAX_CHARS
           || item.kind === "image-ocr" && item.imageOcr && typeof item.imageOcr.name === "string" && /\.(jpg|jpeg|png|webp)$/i.test(item.imageOcr.name) && typeof item.imageOcr.content === "string" && item.imageOcr.content.trim() && item.imageOcr.content.length <= IMAGE_OCR_CONTEXT_MAX_CHARS
           || item.kind === "image-vision" && validateImageVision(item.imageVision)
-          || item.kind === "file" && item.file && typeof item.file.name === "string" && item.file.name.trim() && Number.isSafeInteger(item.file.size) && item.file.size > 0 && item.file.size <= ANY_FILE_MAX_BYTES && typeof item.file.content === "string" && item.file.content.length <= TEXT_FILE_MAX_CHARS;
+          || (item.kind === "file" || item.kind === "zip") && item.file && typeof item.file.name === "string" && item.file.name.trim() && Number.isSafeInteger(item.file.size) && item.file.size > 0 && item.file.size <= ANY_FILE_MAX_BYTES && typeof item.file.content === "string" && item.file.content.length <= (item.kind === "zip" ? CHAT_FILE_STORE_CHARS : TEXT_FILE_MAX_CHARS);
         if ([item.document, item.spreadsheet, item.presentation, item.wordDocument, item.file].some(part => blockedName(part?.name))) return json({ error: BLOCKED_MESSAGE + "." }, 415);
         if (!valid) return json({ error: "Salah satu lampiran tidak valid atau terlalu besar." }, 400);
         if (item.kind === "pdf") attachmentBundle.documents.push(item.document);
@@ -2214,7 +2214,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         else if (item.kind === "word-document") attachmentBundle.wordDocuments.push(item.wordDocument);
         else if (item.kind === "image-ocr") attachmentBundle.imageOcrs.push(item.imageOcr);
         else if (item.kind === "image-vision") attachmentBundle.imageVisions.push(validateImageVision(item.imageVision));
-        else if (item.kind === "file") attachmentBundle.files.push(item.file);
+        else if (item.kind === "file" || item.kind === "zip") attachmentBundle.files.push({ ...item.file, zip: item.kind === "zip" });
         else return json({ error: "Jenis lampiran tidak didukung." }, 400);
       }
       const legacyAttachmentCount = [document, spreadsheet, presentation, wordDocument, imageOcr, imageVision].filter(Boolean).length;
@@ -2227,7 +2227,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
       const hasFileAttachments = allDocuments.length > 0 || allSpreadsheets.length > 0 || allPresentations.length > 0 || allWordDocuments.length > 0 || allImageOcrs.length > 0 || attachmentBundle.files.length > 0;
       const attachmentTextChars = [...allDocuments, ...allSpreadsheets, ...allPresentations, ...allWordDocuments, ...allImageOcrs, ...attachmentBundle.files].reduce((total, item) => total + item.content.length, 0);
-      if (attachmentTextChars > 700_000) return json({ error: "Gabungan hasil ekstraksi lampiran melewati batas aman pemrosesan. Kurangi ukuran atau jumlah dokumen." }, 413);
+      if (attachmentTextChars > CHAT_FILE_STORE_CHARS) return json({ error: "Gabungan hasil ekstraksi lampiran melewati batas aman pemrosesan. Kurangi ukuran atau jumlah dokumen." }, 413);
       const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
       if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest && !hasAttachments) || (attachments.length > 0 && !attachmentRequest) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
       if (body?.agent !== undefined && (typeof body.agent !== "string" || !Object.prototype.hasOwnProperty.call(AGENTS, body.agent))) return json({ error: "Agent tidak dikenal." }, 400);
@@ -2420,8 +2420,16 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           },503);
         }
       }
+      // Files already attached to this chat stay readable for follow-up questions.
+      const storedFiles = !commercialMeter && user && body.conversationId && env.DB ? await loadChatFiles(env.DB, user.id, body.conversationId) : [];
+      const fileChat = storedFiles.length > 0 || hasFileAttachments;
+      if (fileChat) {
+        useMultiAgent = false;
+        env = { ...env, BOR_FILE_CHAT: true };
+        rawTextEnv = { ...rawTextEnv, BOR_FILE_CHAT: true };
+      }
       // Single answers may retry once (2 calls); the multi-agent chain gets its own total budget.
-      const streamPilot = !commercialMeter&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVisions.length&&!hasAttachments&&!researchMode&&!found.urls.length;
+      const streamPilot = !commercialMeter&&env.__borLunaStreamReady===true&&env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&env.BOR_TEXT_LUNA_PRIMARY==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&env.BOR_FEEDBACK_REPORT_OWNER_ID.length>0&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&typeof onDraft==="function"&&sameOrigin(request)&&agentId==="coordinator"&&!useMultiAgent&&!githubToolRequest&&!imageVisions.length&&!fileChat&&!researchMode&&!found.urls.length;
       // Report fixed operational categories to the authenticated owner only.
       // This does not grant preview access, change budgets or log message contents.
       const streamDiagnostics = env.BOR_LUNA_PROVIDER_STREAM_ENABLED==="true"&&env.BOR_LUNA_BROWSER_STREAM_ENABLED==="true"&&typeof env.BOR_FEEDBACK_REPORT_OWNER_ID==="string"&&Boolean(env.BOR_FEEDBACK_REPORT_OWNER_ID)&&user?.id===env.BOR_FEEDBACK_REPORT_OWNER_ID&&sameOrigin(request)
@@ -2433,8 +2441,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         else if(event?.type==="draft_reset")streamDiagnostics.resets++;
         onDraft(event);
       }:onDraft;
-      const perCallMs = streamPilot ? 105_000 : positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
-      const budgetMs = streamPilot ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVisions.length ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
+      const perCallMs = streamPilot || fileChat ? 105_000 : positiveMs(env.AI_CALL_TIMEOUT_MS, AI_CALL_TIMEOUT_DEFAULT_MS);
+      const budgetMs = streamPilot || fileChat ? 130_000 : useMultiAgent ? positiveMs(env.AI_TOTAL_BUDGET_MS, AI_MULTI_AGENT_BUDGET_DEFAULT_MS) : imageVisions.length ? Math.min(120_000, perCallMs * 3) : perCallMs * 2;
       const deadline = Date.now() + budgetMs;
       // Opt-in memory: only for signed-in users who switched it on. A failure here never blocks the chat.
       let memoryNote = "";
@@ -2498,7 +2506,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       // Classification is derived from validated server-side route state, not
       // a request-supplied plan or tier. Special workloads use the other pool.
       const ordinaryText = agentId === "coordinator" && !useMultiAgent && !githubToolRequest &&
-        !imageVisions.length && !hasAttachments &&
+        !imageVisions.length && !fileChat &&
         !researchMode && !found.urls.length;
       // P0 owner-only candidate; never falls back after entering Dispatcher.
       // Other capabilities and commercial routes keep their existing behavior.
@@ -2533,11 +2541,11 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           })
         : env.BOR_TEXT_PROVIDER_POOLS_ENABLED === "true"
           ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv,textBucket,usage.identitySubject),fetch,textBucket,usage.identitySubject)
-          : env;
+          : fileChat ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv)) : env;
       const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
       const memoryEnv = withSystemExtra(requestEnv, memoryContext, workspaceFence);
       const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
-      const aiEnv = withAiDeadline(streamPilot?{...localizedEnv,AI_CALL_TIMEOUT_MS:"105000"}:localizedEnv, deadline, request.signal);
+      const aiEnv = withAiDeadline(streamPilot||fileChat?{...localizedEnv,AI_CALL_TIMEOUT_MS:"105000"}:localizedEnv, deadline, request.signal);
       let pages = "";
       let links = [];
       const toolActivity = [];
@@ -2619,9 +2627,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         ...allPresentations.map((item, index) => ({ name: item.name || "presentation-" + (index + 1), content: presentationContexts[index] })),
         ...allWordDocuments.map((item, index) => ({ name: item.name || "document-" + (index + 1) + ".docx", content: wordDocumentContexts[index] })),
         ...allImageOcrs.map((item, index) => ({ name: item.name || "image-" + (index + 1), content: imageOcrContexts[index] })),
-        ...attachmentBundle.files.map(item => ({ name: item.name, content: buildFileContext(item) }))
+        ...attachmentBundle.files.map(item => ({ name: item.name, content: item.zip ? item.content : buildFileContext(item) }))
       ].filter(item => typeof item.content === "string" && item.content.trim());
-      const attachmentContext = buildAttachmentRetrievalContext(attachmentSources, message);
+      const chatFiles = mergeChatFiles(storedFiles, attachmentSources.map(({ name, content }) => ({ name: String(name).slice(0, 120), content })));
+      const attachmentContext = buildChatFileContext(chatFiles, message, rawTextEnv.BOR_TEXT_BACKUP_ENABLED === "true" ? undefined : 40_000);
       if (attachmentContext) pages = [pages, attachmentContext].filter(Boolean).join("\n\n");
         let grounded;
         let searchRequired = false;
@@ -2878,6 +2887,10 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
             result.conversationId = persisted.conversationId;
             result.responseId = persisted.responseId;
             result.saved = true;
+            if (hasFileAttachments) {
+              try { await saveChatFiles(env.DB, user.id, persisted.conversationId, chatFiles); }
+              catch (error) { console.error("Chat file save failed:", safeError(error)); }
+            }
           } catch (error) {
             // A failed private-context persistence batch cannot downgrade to an
             // unguarded unsaved answer or idempotent replay.
