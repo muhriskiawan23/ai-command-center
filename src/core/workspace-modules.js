@@ -1,3 +1,4 @@
+import {blockedName} from '../../public/file-kinds.js';
 import {json,sha256Hex} from '../http.js';
 import {prepareChatSessionWriteFence} from './chat-session-write.js';
 import {readTaskJournalSummary} from './task-journal-read.js';
@@ -111,7 +112,7 @@ export async function handleWorkspaceModules(request,env,{getSession,activeSessi
   if(path==='/api/core/projects/sources'){
    // {projectId,name,content} adds a file's text; {projectId,sourceId} removes it.
    const keys=Object.keys(x).length,remove=keys===2&&typeof x.sourceId==='string'&&uuid.test(x.sourceId);
-   const add=keys===3&&typeof x.name==='string'&&x.name.trim()&&x.name.length<=120&&typeof x.content==='string'&&x.content.trim()&&x.content.length<=10000;
+   const add=keys===3&&typeof x.name==='string'&&x.name.trim()&&x.name.length<=120&&!blockedName(x.name)&&typeof x.content==='string'&&x.content.trim()&&x.content.length<=10000;
    if(typeof x.projectId!=='string'||!projectId.test(x.projectId)||(!remove&&!add))return bad();
    if(!await db.prepare('SELECT id FROM conversations WHERE id=? AND user_id=?').bind(x.projectId,owner).first())return missing();
    const sourceId=remove?x.sourceId:crypto.randomUUID();
