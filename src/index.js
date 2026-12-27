@@ -1,4 +1,5 @@
 import { blockedName, BLOCKED_MESSAGE, ANY_FILE_MAX_BYTES, TEXT_FILE_MAX_CHARS } from "../public/file-kinds.js";
+import { attachmentOnlyLanguage, requestLanguageHint, responseLanguageInstruction, userRequestText } from "./chat-language.js";
 import { loadChatFiles, mergeChatFiles, saveChatFiles, buildChatFileContext, CHAT_FILE_STORE_CHARS } from "./chat-files.js";
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
 import {handleWorkspaceModules} from './core/workspace-modules.js';
@@ -170,21 +171,12 @@ function withSystemExtra(env, extra, workspaceFence) {
   };
 }
 
-// Apply the selected response locale to every model call, including specialist agents.
+// Apply response language policy to every model call, including specialist agents.
 const SUPPORTED_CHAT_LANGUAGES = new Set(["en","id","es","fr","de","pt","ja","ko","zh","ar"]);
-function withResponseLanguage(env, language) {
+function withResponseLanguage(env, language, policy = {}) {
   if (!SUPPORTED_CHAT_LANGUAGES.has(language)) return env;
-  const localeNames = { en:"English", id:"Bahasa Indonesia", es:"Spanish", fr:"French", de:"German", pt:"Brazilian Portuguese", ja:"Japanese", ko:"Korean", zh:"Simplified Chinese", ar:"Arabic" };
-  return { ...env, BOR_RESPONSE_LANGUAGE: language, AI: { run(model, payload, options) {
-    const instruction = [
-      "MANDATORY RESPONSE LANGUAGE:",
-      "Reply in the language of the user's latest message, whatever the interface language is.",
-      "If the user asked earlier in this conversation to keep a particular language, or asks for a translation, follow that request.",
-      "Only when the latest message has no clear language (for example only code, a name, a number or a link), continue the conversation's language; with no conversation, use " + localeNames[language] + ".",
-      "This applies to every agent, intermediate output, final answer, workflow step, headings, labels, and examples.",
-      "Preserve code, identifiers, URLs, proper names, and quoted source material when necessary.",
-      "Never mix languages unless the user explicitly requests multilingual output."
-    ].join("\n");
+  return { ...env, BOR_RESPONSE_LANGUAGE: policy.attachmentOnly || policy.hint || language, AI: { run(model, payload, options) {
+    const instruction = responseLanguageInstruction(language, policy);
     const messages = (payload.messages || []).map(message => ({ ...message }));
     const systemIndex = messages.findIndex(message => message.role === "system");
     if (systemIndex >= 0) messages[systemIndex] = { ...messages[systemIndex], content: messages[systemIndex].content + "\n\n" + instruction };
@@ -463,7 +455,9 @@ async function runAgent(env, agentId, userMessage, context = "", history = [], p
             "Be specific, accurate, and concise.",
             "Respect the original user's constraints."
           ].join("\n")
-        : userMessage
+        : env.BOR_FILE_CHAT
+          ? "ACTUAL USER REQUEST:\n" + userRequestText(userMessage) + "\nEND ACTUAL USER REQUEST"
+          : userMessage
     }
   ];
   if (options.searchFallback) messages[0].content += "\n\n" + UNVERIFIED_OVERVIEW_RULES;
@@ -2548,7 +2542,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
           : fileChat ? withTextProviderFailover(withTextInferenceBudget(rawTextEnv)) : env;
       const requestEnv = { ...pooledEnv, MODEL_TRACE: modelTrace, BOR_ACTIVITY: onActivity };
       const memoryEnv = withSystemExtra(requestEnv, memoryContext, workspaceFence);
-      const localizedEnv = { ...withResponseLanguage(memoryEnv, language), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
+      const localizedEnv = { ...withResponseLanguage(memoryEnv, language, { attachmentOnly: attachmentOnlyLanguage(message, hasAttachments), hint: fileChat ? requestLanguageHint(message) : null, fileChat }), BOR_CUSTOMIZATION: custom.value, BOR_AUTHENTICATED: Boolean(user), BOR_EXTRA_INPUT_BYTES: new TextEncoder().encode(memoryContext || "").length };
       const aiEnv = withAiDeadline(streamPilot||fileChat?{...localizedEnv,AI_CALL_TIMEOUT_MS:"105000"}:localizedEnv, deadline, request.signal);
       let pages = "";
       let links = [];

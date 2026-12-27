@@ -15,7 +15,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
   const out=await runFullSchemaSyntheticSqliteRestoreDrill();
   assert.equal(out.passed,true);
   assert.equal(out.temporaryFilesDeleted,true);
-  assert.equal(out.migrationCount,20);
+  assert.equal(out.migrationCount,21);
   assert.ok(out.tableCount>=15);
   assert.ok(out.indexCount>=15);
   assert.ok(out.triggerCount>=4);
@@ -24,6 +24,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
   assert.equal(out.syntheticSessionRowsPreserved,true);
   assert.equal(out.syntheticLinkSourcesPreserved,true);
   assert.equal(out.syntheticImageAssociationPreserved,true);
+  assert.equal(out.syntheticAttachmentTextPreserved,true);
   assert.equal(out.foreignKeysValid,true);
   assert.equal(out.syntheticOnly,true);
   assert.equal(out.cloudflareCalled,false);
@@ -36,7 +37,7 @@ test('All checked-in migrations restore exact synthetic user, sessions, integer 
 test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequence and real image DB triggers',()=>{
   assert.deepEqual(REVIEWED_MIGRATIONS.map(x=>x.split('_')[0]),
     ['0001','0002','0003','0004','0005','0006','0007','0008',
-      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040','0041','0042']);
+      '0009','0010','0011','0012','0016','0017','0018','0019','0030','0040','0041','0042','0043']);
   const db=createFullSchemaSyntheticFixture();
   try{
     const first=fingerprintFullSyntheticSchema(db);
@@ -45,10 +46,11 @@ test('full-schema fixture fingerprints deterministic schema, rows, SQLite sequen
       'user_memories','user_settings','public_api_keys','github_connections',
       'github_oauth_states','daily_usage','search_provider_usage','image_jobs',
       'image_wallets','image_credit_ledger','image_pilot_meter',
-      'web_search_v2_usage','web_search_v2_user_usage','account_recovery_codes']){
+      'web_search_v2_usage','web_search_v2_user_usage','account_recovery_codes','chat_files']){
       assert.ok(first.rowCounts[table]>0,'Missing full-schema synthetic row: '+table);
     }
     assert.equal(first.rowCounts.messages,4);
+    assert.equal(first.rowCounts.chat_files,4);
     assert.equal(get(db,"SELECT attempts FROM search_provider_usage WHERE provider='exa'").attempts,3);
     assert.equal(get(db,'SELECT message_id FROM answer_feedback WHERE id=91').message_id,1002);
     assert.equal(get(db,'SELECT balance FROM image_wallets WHERE user_id=?','synthetic-owner-only').balance,6);
@@ -91,6 +93,8 @@ test('real ON DELETE cascade and image job SET NULL survive referential integrit
       .run('synthetic-chat-one','synthetic-owner-only');
     assert.equal(get(db,'SELECT COUNT(*) AS n FROM messages WHERE id IN (1001,1002)').n,0);
     assert.equal(get(db,'SELECT COUNT(*) AS n FROM answer_feedback').n,0);
+    assert.equal(get(db,'SELECT COUNT(*) AS n FROM chat_files WHERE conversation_id=?','synthetic-chat-one').n,0);
+    assert.equal(get(db,'SELECT COUNT(*) AS n FROM chat_files').n,2);
     assert.equal(get(db,'SELECT conversation_id FROM image_jobs WHERE id=?','synthetic-image-job').conversation_id,null);
     assert.equal(get(db,'SELECT balance FROM image_wallets WHERE user_id=?','synthetic-owner-only').balance,6);
     assert.equal(get(db,'SELECT admitted_count FROM image_pilot_meter WHERE singleton=1').admitted_count,1);
@@ -104,6 +108,8 @@ test('real ON DELETE cascade and image job SET NULL survive referential integrit
     assert.equal(get(db,'SELECT COUNT(*) AS n FROM public_api_keys').n,0);
     assert.equal(get(db,'SELECT COUNT(*) AS n FROM account_recovery_codes').n,0);
     assert.equal(get(db,'SELECT COUNT(*) AS n FROM users').n,1); // second owner unaffected
+    assert.equal(get(db,'SELECT COUNT(*) AS n FROM chat_files').n,1);
+    assert.equal(get(db,'SELECT content FROM chat_files WHERE user_id=?','synthetic-other-owner').content,'SYNTHETIC_OTHER_FILE');
     assert.equal(get(db,'SELECT admitted_count FROM image_pilot_meter WHERE singleton=1').admitted_count,1);
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
   }finally{db.close();}

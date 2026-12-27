@@ -24,9 +24,10 @@ test('all migrations: snapshot + verified post-checkpoint tail restore original 
     'postCheckpointTurnPreserved','originalIntegerIdsPreserved',
     'originalSessionPreserved','sourceAndRestoredFingerprintsMatch',
     'deletionTombstonesApplied','noDeletedChatOrAccountResurrection',
-    'noDuplicateFeedbackOrImageCharge','foreignKeysClean'])
+    'noDuplicateFeedbackOrImageCharge','foreignKeysClean',
+    'retainedAttachmentTextPreserved','deletedAttachmentTextNotResurrected'])
     assert.equal(result[key],true,key);
-  assert.equal(result.migrationsReplayed,20);
+  assert.equal(result.migrationsReplayed,21);
   assert.equal(result.tailEventsApplied,5);
   assert.equal(result.checkpoint,5);
   assert.equal(result.cloudflareCalled,false);
@@ -66,6 +67,7 @@ test('cross-account conversation erasure fails closed, existing privacy rows rem
       /offline_post_snapshot_ownership/);
     assert.equal(h.db.prepare('SELECT seq FROM offline_tail_checkpoint').get().seq,0);
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n,4);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM chat_files').get().n,4);
     assert.equal(h.db.prepare('PRAGMA foreign_key_check').all().length,0);
   }finally{h.close();}
 });
