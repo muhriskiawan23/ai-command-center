@@ -154,6 +154,34 @@ test("Back steps one screen at a time and PNG attachments are accepted", async (
   await expect(dialog).toBeHidden();
 });
 
+test("Android's Back on a project page returns to the project list, not the chat", async ({ page, context, app }) => {
+  await loginAs(context, app, { id: "123456789012", email: "a@example.com", name: "A" });
+  app.db.sqlite.exec(loadCoreResearchStagingMigration().sql);
+  await page.goto(app.url);
+  const dialog = page.locator("#workspaceModulesDialog"), title = page.locator("#workspaceModulesTitle");
+  await openProjects(page);
+  await page.locator("#projectTitle").fill("Skripsi");
+  await page.locator("#projectCreate").click();
+  const project = page.locator(".project-row").filter({ hasText: "Skripsi" });
+  // closedby="none": Back is a plain history step. The other two are what
+  // browsers without it send (a "cancel" event) and the desktop Escape key.
+  const ways = [
+    () => page.goBack(),
+    () => dialog.evaluate(d => d.dispatchEvent(new Event("cancel", { cancelable: true }))),
+    () => page.keyboard.press("Escape")
+  ];
+  await expect(dialog).toHaveAttribute("closedby", "none");
+  for (const back of ways) {
+    await project.click();
+    await expect(title).toHaveText("Skripsi");
+    await back();
+    await expect(title).toHaveText("Proyek");
+    await expect(project).toBeVisible();
+  }
+  await page.goBack();
+  await expect(dialog).toBeHidden();
+});
+
 test("a chat cannot be added to another user's project", async ({ context, app }) => {
   app.db.sqlite.prepare("INSERT OR REPLACE INTO users (id,email,name,picture,created_at,updated_at) VALUES ('999999999999','b@example.com','B','',1,1)").run();
   const projectId = "project-11111111-1111-1111-1111-111111111111";
