@@ -20,7 +20,8 @@ export const REVIEWED_MIGRATIONS=Object.freeze([
   '0016_image_chat_history.sql','0017_web_search_v2_usage.sql',
   '0018_web_search_v2_user_usage.sql','0019_account_recovery_codes.sql',
   '0030_exa_search_provider_usage.sql','0040_image_commercial_jobs.sql',
-  '0041_chat_journal_message_identity.sql'
+  '0041_chat_journal_message_identity.sql',
+  '0042_user_tasks.sql'
 ]);
 
 function ensureReviewedMigrations(){
@@ -48,6 +49,8 @@ export function createFullSchemaSyntheticFixture(){
       id,email,'SYNTHETIC_PERSON','',t,t);
     addUser(user,'only-fake@example.invalid');
     addUser(other,'only-fake-2@example.invalid');
+    run(db,'INSERT INTO user_tasks(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)',
+      'synthetic-task',user,'SYNTHETIC_TASK',t,t);
 
     run(db,'INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)',
       'synthetic-session-hash-not-a-credential',user,t+7200,t);
