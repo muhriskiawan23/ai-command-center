@@ -2639,7 +2639,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         let searchOutcome;
         const allowGoogle = Boolean(onSearch && sameOrigin(request) && googleGroundingAllowed(env, user));
         if (agentId === "coordinator" && !githubToolRequest && !found.urls.length &&
-            !hasAttachments &&
+            !fileChat &&
             rememberText === null && (useSearchV2 || useTieredSearch)) {
           const noEvidence = "Web search has not supplied evidence to this model. If the request depends on live facts, explain that those facts could not be checked. Do not invent recent names, prices, events, citations or availability.";
           if (!useTieredSearch) pages = [pages, noEvidence].filter(Boolean).join("\n\n");

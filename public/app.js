@@ -42,7 +42,8 @@ function markdown(input) {
     const visibleContent=fileMessage.text;
     if(fileMessage.attachments.length){row.classList.add("message-with-file");fileMessage.attachments.forEach((file,index)=>body.append(buildSentFileCard(file,controls.previewUrls?.[index]||controls.previewUrl)));}
     const rendered=document.createElement("div");rendered.className="message-text";rendered.innerHTML=markdown(visibleContent);body.append(rendered);
-    if(role==="assistant")addCodeDownloads(rendered);
+    // A cut-off answer holds a cut-off file, so it gets no download button.
+    if(role==="assistant"&&!/^\s*\*\*(?:Partial answer|Jawaban belum lengkap|Respuesta parcial|Réponse partielle|Teilantwort|Resposta parcial|回答は途中|부분 답변|回答尚不完整|إجابة جزئية)/.test(visibleContent))addCodeDownloads(rendered);
     const actions=document.createElement("div");actions.className="message-actions";
     const copyBtn=document.createElement("button");copyBtn.type="button";copyBtn.className="message-action";copyBtn.textContent="Salin";copyBtn.addEventListener("click",()=>copyText(visibleContent));
     const markdownBtn=document.createElement("button");markdownBtn.type="button";markdownBtn.className="message-action";markdownBtn.textContent="Markdown";markdownBtn.addEventListener("click",()=>downloadMarkdown(visibleContent,role));
