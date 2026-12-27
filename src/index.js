@@ -1,3 +1,4 @@
+import { blockedName, BLOCKED_MESSAGE, ANY_FILE_MAX_BYTES, TEXT_FILE_MAX_CHARS } from "../public/file-kinds.js";
 import {coreChatPilotEnabled,dispatchCoreChat} from './core/dispatcher-chat.js';
 import {handleWorkspaceModules} from './core/workspace-modules.js';
 import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
@@ -43,7 +44,7 @@ import { extractUrls, validateUrl, readLinks, buildPageContext, summarizeLinks }
 import { isFirstPartyHost, readFirstPartyPublicLink } from "./first-party-public-pages.js";
 import { createVerifiedLinkFetcher } from "./verified-egress.js";
 import { extractWithTavily } from "./tavily-extract.js";
-import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
+import { PDF_MAX_BYTES, PDF_CONTEXT_MAX_CHARS, safePdfName, normalizePdfConversion, buildPdfContext, validatePdfPageCitations, SPREADSHEET_CONTEXT_MAX_CHARS, safeSpreadsheetName, buildSpreadsheetContext, PRESENTATION_CONTEXT_MAX_CHARS, buildFileContext, safePresentationName, buildPresentationContext, WORD_CONTEXT_MAX_CHARS, buildWordDocumentContext, IMAGE_OCR_CONTEXT_MAX_CHARS, buildImageOcrContext } from "./documents.js";
 import { pdfTextCoverage } from "./core/document-coverage.js";
 import { buildAttachmentRetrievalContext } from "./core/attachment-retrieval.js";
 import { validateCitationReferences } from "./citations.js";
@@ -2196,14 +2197,16 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       if (wordDocument !== undefined && (!wordDocument || typeof wordDocument !== "object" || typeof wordDocument.name !== "string" || typeof wordDocument.content !== "string" || !wordDocument.content.trim() || wordDocument.content.length > WORD_CONTEXT_MAX_CHARS)) return json({ error: "Konteks Word tidak valid atau terlalu besar. Unggah ulang file." }, 400);
       const attachments = body?.attachments === undefined ? [] : body.attachments;
       if (!Array.isArray(attachments) || attachments.length > 20 || attachments.some(item => !item || typeof item !== "object" || Array.isArray(item))) return json({ error: "Maksimal 20 lampiran per pesan." }, 400);
-      const attachmentBundle = { documents: [], spreadsheets: [], presentations: [], wordDocuments: [], imageOcrs: [], imageVisions: [] };
+      const attachmentBundle = { documents: [], spreadsheets: [], presentations: [], wordDocuments: [], imageOcrs: [], imageVisions: [], files: [] };
       for (const item of attachments) {
         const valid = item.kind === "pdf" && item.document && typeof item.document.name === "string" && typeof item.document.content === "string" && item.document.content.trim() && item.document.content.length <= PDF_CONTEXT_MAX_CHARS
           || item.kind === "spreadsheet" && item.spreadsheet && typeof item.spreadsheet.name === "string" && typeof item.spreadsheet.content === "string" && item.spreadsheet.content.trim() && item.spreadsheet.content.length <= SPREADSHEET_CONTEXT_MAX_CHARS
           || item.kind === "presentation" && item.presentation && typeof item.presentation.name === "string" && typeof item.presentation.content === "string" && item.presentation.content.trim() && item.presentation.content.length <= PRESENTATION_CONTEXT_MAX_CHARS
           || item.kind === "word-document" && item.wordDocument && typeof item.wordDocument.name === "string" && typeof item.wordDocument.content === "string" && item.wordDocument.content.trim() && item.wordDocument.content.length <= WORD_CONTEXT_MAX_CHARS
           || item.kind === "image-ocr" && item.imageOcr && typeof item.imageOcr.name === "string" && /\.(jpg|jpeg|png|webp)$/i.test(item.imageOcr.name) && typeof item.imageOcr.content === "string" && item.imageOcr.content.trim() && item.imageOcr.content.length <= IMAGE_OCR_CONTEXT_MAX_CHARS
-          || item.kind === "image-vision" && validateImageVision(item.imageVision);
+          || item.kind === "image-vision" && validateImageVision(item.imageVision)
+          || item.kind === "file" && item.file && typeof item.file.name === "string" && item.file.name.trim() && Number.isSafeInteger(item.file.size) && item.file.size > 0 && item.file.size <= ANY_FILE_MAX_BYTES && typeof item.file.content === "string" && item.file.content.length <= TEXT_FILE_MAX_CHARS;
+        if ([item.document, item.spreadsheet, item.presentation, item.wordDocument, item.file].some(part => blockedName(part?.name))) return json({ error: BLOCKED_MESSAGE + "." }, 415);
         if (!valid) return json({ error: "Salah satu lampiran tidak valid atau terlalu besar." }, 400);
         if (item.kind === "pdf") attachmentBundle.documents.push(item.document);
         else if (item.kind === "spreadsheet") attachmentBundle.spreadsheets.push(item.spreadsheet);
@@ -2211,6 +2214,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         else if (item.kind === "word-document") attachmentBundle.wordDocuments.push(item.wordDocument);
         else if (item.kind === "image-ocr") attachmentBundle.imageOcrs.push(item.imageOcr);
         else if (item.kind === "image-vision") attachmentBundle.imageVisions.push(validateImageVision(item.imageVision));
+        else if (item.kind === "file") attachmentBundle.files.push(item.file);
         else return json({ error: "Jenis lampiran tidak didukung." }, 400);
       }
       const legacyAttachmentCount = [document, spreadsheet, presentation, wordDocument, imageOcr, imageVision].filter(Boolean).length;
@@ -2221,8 +2225,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const allPresentations = [...(presentation ? [presentation] : []), ...attachmentBundle.presentations];
       const allWordDocuments = [...(wordDocument ? [wordDocument] : []), ...attachmentBundle.wordDocuments];
       const allImageOcrs = [...(imageOcr ? [imageOcr] : []), ...attachmentBundle.imageOcrs];
-      const hasFileAttachments = allDocuments.length > 0 || allSpreadsheets.length > 0 || allPresentations.length > 0 || allWordDocuments.length > 0 || allImageOcrs.length > 0;
-      const attachmentTextChars = [...allDocuments, ...allSpreadsheets, ...allPresentations, ...allWordDocuments, ...allImageOcrs].reduce((total, item) => total + item.content.length, 0);
+      const hasFileAttachments = allDocuments.length > 0 || allSpreadsheets.length > 0 || allPresentations.length > 0 || allWordDocuments.length > 0 || allImageOcrs.length > 0 || attachmentBundle.files.length > 0;
+      const attachmentTextChars = [...allDocuments, ...allSpreadsheets, ...allPresentations, ...allWordDocuments, ...allImageOcrs, ...attachmentBundle.files].reduce((total, item) => total + item.content.length, 0);
       if (attachmentTextChars > 700_000) return json({ error: "Gabungan hasil ekstraksi lampiran melewati batas aman pemrosesan. Kurangi ukuran atau jumlah dokumen." }, 413);
       const hasAttachments = attachments.length > 0 || legacyAttachmentCount > 0;
       if (visionRequest !== (imageVisions.length > 0) || (attachmentRequest && !hasAttachments) || (attachments.length > 0 && !attachmentRequest) || (imageVisions.length && env.BOR_VISION_ENABLED !== "true")) return json({ error: "Lampiran gambar AI vision tidak valid atau belum diaktifkan." }, imageVisions.length && env.BOR_VISION_ENABLED !== "true" ? 503 : 400);
@@ -2614,7 +2618,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         ...allSpreadsheets.map((item, index) => ({ name: item.name || "spreadsheet-" + (index + 1), content: spreadsheetContexts[index] })),
         ...allPresentations.map((item, index) => ({ name: item.name || "presentation-" + (index + 1), content: presentationContexts[index] })),
         ...allWordDocuments.map((item, index) => ({ name: item.name || "document-" + (index + 1) + ".docx", content: wordDocumentContexts[index] })),
-        ...allImageOcrs.map((item, index) => ({ name: item.name || "image-" + (index + 1), content: imageOcrContexts[index] }))
+        ...allImageOcrs.map((item, index) => ({ name: item.name || "image-" + (index + 1), content: imageOcrContexts[index] })),
+        ...attachmentBundle.files.map(item => ({ name: item.name, content: buildFileContext(item) }))
       ].filter(item => typeof item.content === "string" && item.content.trim());
       const attachmentContext = buildAttachmentRetrievalContext(attachmentSources, message);
       if (attachmentContext) pages = [pages, attachmentContext].filter(Boolean).join("\n\n");
