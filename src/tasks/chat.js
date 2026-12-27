@@ -5,8 +5,8 @@ export { parseTaskCommand } from '../../public/task-commands.js';
 import { prepareChatSessionWriteFence } from '../core/chat-session-write.js';
 
 const STATUS = {
-  id: {todo:'Belum dikerjakan',running:'Sedang dikerjakan',review:'Perlu dicek',done:'Selesai',failed:'Gagal'},
-  en: {todo:'To do',running:'In progress',review:'Needs review',done:'Done',failed:'Failed'}
+  id: {todo:'Belum dikerjakan',running:'Sedang dikerjakan',review:'Perlu dicek',done:'Selesai',failed:'Gagal',cancelled:'Dibatalkan'},
+  en: {todo:'To do',running:'In progress',review:'Needs review',done:'Done',failed:'Failed',cancelled:'Cancelled'}
 };
 const text = (lang, id, en) => lang === 'id' ? id : en;
 const clean = s => s.trim().replace(/\s+/g,' ');
@@ -88,15 +88,15 @@ export async function executeTaskChat({db,owner,sessionHash,requestId,conversati
     task=await tasks.get(owner,matches[0].id);
   }
   const action=command.action;
-  const allowed={run:['todo','failed'],revise:['review'],approve:['review'],cancel:['running']};
+  const allowed={run:['todo','failed'],revise:['review'],approve:['review'],cancel:['todo','running','review','failed']};
   if(action!=='create'&&!allowed[action]?.includes(task.status))return response(say('Tidak bisa menjalankan perintah ini. Status: ','That command is not available. Status: ')+STATUS[lang][task.status]+'.');
   const running=action==='run'||action==='revise';
-  const next=running?'running':action==='approve'?'done':action==='cancel'?'todo':'todo';
+  const next=running?'running':action==='approve'?'done':action==='cancel'?'cancelled':'todo';
   const confirmation=say('Tugas: ','Task: ')+escapeTitle(task.title)+'\n\n'+say('Status: ','Status: ')+STATUS[lang][next]+'.';
   const receipt=(state,value)=>db.prepare('INSERT INTO task_chat_requests(user_id,request_id,task_id,command_hash,state,response,created_at) VALUES(?,?,?,?,?,?,?)')
     .bind(owner,requestId,task.id,hash,state,value,Date.now());
   const stateFence=(status,revision)=>db.prepare(`SELECT json(CASE WHEN EXISTS (SELECT 1 FROM user_tasks
-    WHERE id=? AND user_id=? AND status=? AND revision=?) THEN 'null' ELSE 'task state changed' END)`).bind(task.id,owner,status,revision);
+    WHERE id=? AND user_id=? AND status=? AND revision=? AND cancelled_at IS NULL) THEN 'null' ELSE 'task state changed' END)`).bind(task.id,owner,status,revision);
   try{
     if(signal?.aborted)throw Error('task_cancelled');
     if(action==='create'){
@@ -108,7 +108,7 @@ export async function executeTaskChat({db,owner,sessionHash,requestId,conversati
     }else{
       await batch([
         stateFence(task.status,task.revision),
-        db.prepare('UPDATE user_tasks SET status=?,revision=revision+1,updated_at=? WHERE id=? AND user_id=? AND revision=?').bind(next,Date.now(),task.id,owner,task.revision),
+        db.prepare('UPDATE user_tasks SET status=?,cancelled_at=?,revision=revision+1,updated_at=? WHERE id=? AND user_id=? AND revision=? AND cancelled_at IS NULL').bind(next==='cancelled'?'done':next,next==='cancelled'?Date.now():null,Date.now(),task.id,owner,task.revision),
         ...(action==='cancel'?[db.prepare("UPDATE task_chat_requests SET state='complete',response=? WHERE user_id=? AND task_id=? AND state='running'")
           .bind(say('Tugas dibatalkan; hasil terlambat tidak disimpan.','Task cancelled; late results are not saved.'),owner,task.id)]:[]),
         receipt(running?'running':'complete',running?null:confirmation)
