@@ -51,12 +51,14 @@ export const SINGLE_ATTEMPT_FLAG = 'BOR_CORE_AUTOMATION_SINGLE_ATTEMPT';
 const controlled = [...allFlags, SINGLE_ATTEMPT_FLAG, 'DANA_COMMERCIAL_MODE'];
 export const INITIAL_COMPACT_RELEASE_CONFIG = '{"version":1,"enabled":[]}';
 
-// Explicit, versioned snapshot of the existing Free production quota values.
+// Versioned compact Free production quota profile. The binding identifies the
+// configuration format; the owner-approved file allowance is now 20/day.
+// All other quota values and the fail-closed binding rules remain unchanged.
 // Do not broaden the allowlist to credentials, bindings or feature switches.
 export const FREE_QUOTA_BINDING = 'BOR_FREE_QUOTA_PROFILE';
 export const FREE_QUOTA_VERSION = 'free-quota-v1';
 export const FREE_QUOTA_VALUES = Object.freeze({
-  BOR_FILE_DAILY_LIMIT_USER: '5',
+  BOR_FILE_DAILY_LIMIT_USER: '20',
   BOR_GUEST_NETWORK_DAILY_SESSIONS: '10',
   BOR_GUEST_NETWORK_DAILY_UNITS: '150',
   BOR_MULTI_AGENT_DAILY_LIMIT_USER: '10',
