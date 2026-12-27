@@ -21,7 +21,7 @@ export const REVIEWED_MIGRATIONS=Object.freeze([
   '0018_web_search_v2_user_usage.sql','0019_account_recovery_codes.sql',
   '0030_exa_search_provider_usage.sql','0040_image_commercial_jobs.sql',
   '0041_chat_journal_message_identity.sql',
-  '0042_user_tasks.sql','0043_chat_files.sql','0044_task_chat_requests.sql'
+  '0042_user_tasks.sql','0043_chat_files.sql','0044_task_chat_requests.sql','0045_user_task_cancellation.sql'
 ]);
 
 function ensureReviewedMigrations(){
