@@ -6,7 +6,7 @@ const MOVES = {
   start: [['todo', 'failed', 'review'], 'running'],
   submit: [['running'], 'review'],
   fail: [['running'], 'failed'],
-  cancel: [['running'], 'todo'],
+  cancel: [['todo', 'running', 'review', 'failed'], 'cancelled'],
   approve: [['review'], 'done'],
   reopen: [['done'], 'todo'],
 };
@@ -29,7 +29,7 @@ function fields(input, base) {
   return x;
 }
 const view = r => ({ id: r.id, projectId: r.project_id, title: r.title, description: r.description, priority: r.priority,
-  dueDate: r.due_date, status: r.status, result: r.result, revision: r.revision, createdAt: r.created_at, updatedAt: r.updated_at });
+  dueDate: r.due_date, status: r.cancelled_at != null ? 'cancelled' : r.status, result: r.result, revision: r.revision, createdAt: r.created_at, updatedAt: r.updated_at });
 
 export function createTaskService({ db, now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   const find = async (owner, id) => {
@@ -45,7 +45,7 @@ export function createTaskService({ db, now = () => Date.now(), newId = () => cr
       return results.map(view);
     },
     async listSummaries(owner) {
-      const { results } = await db.prepare('SELECT id,project_id,title,priority,due_date,status,revision,created_at,updated_at FROM user_tasks WHERE user_id=? ORDER BY updated_at DESC LIMIT ?').bind(owner, TASK_LIMIT).all();
+      const { results } = await db.prepare('SELECT id,project_id,title,priority,due_date,status,cancelled_at,revision,created_at,updated_at FROM user_tasks WHERE user_id=? ORDER BY updated_at DESC LIMIT ?').bind(owner, TASK_LIMIT).all();
       return results.map(view);
     },
     async create(owner, input) {
@@ -59,7 +59,7 @@ export function createTaskService({ db, now = () => Date.now(), newId = () => cr
     },
     async update(owner, id, input) {
       const old = await find(owner, id);
-      if (old.status === 'running') throw new TaskError('task_conflict', 409);
+      if (old.status === 'running' || old.status === 'cancelled') throw new TaskError('task_conflict', 409);
       const x = fields(input, old);
       changed(await db.prepare('UPDATE user_tasks SET project_id=?,title=?,description=?,priority=?,due_date=?,revision=revision+1,updated_at=? ' +
         'WHERE id=? AND user_id=? AND revision=?').bind(x.projectId, x.title, x.description, x.priority, x.dueDate, now(), id, owner, old.revision).run());
@@ -72,8 +72,16 @@ export function createTaskService({ db, now = () => Date.now(), newId = () => cr
       const [from, to] = MOVES[action];
       const old = await find(owner, id);
       if (!from.includes(old.status) || old.revision !== revision) throw new TaskError('task_conflict', 409);
-      changed(await db.prepare('UPDATE user_tasks SET status=?,result=?,revision=revision+1,updated_at=? WHERE id=? AND user_id=? AND revision=?')
-        .bind(to, action === 'submit' ? result : old.result, now(), id, owner, revision).run());
+      // The existing status CHECK is preserved. Cancelled tasks use a separate
+      // terminal marker, with physical 'done' preventing old chat code from retrying.
+      const at = now();
+      const update = db.prepare('UPDATE user_tasks SET status=?,cancelled_at=?,result=?,revision=revision+1,updated_at=? WHERE id=? AND user_id=? AND revision=? AND cancelled_at IS NULL')
+        .bind(to === 'cancelled' ? 'done' : to, to === 'cancelled' ? at : null, action === 'submit' ? result : old.result, at, id, owner, revision);
+      if (action === 'cancel') {
+        const [r] = await db.batch([update, db.prepare("UPDATE task_chat_requests SET state='complete',response=? WHERE user_id=? AND task_id=? AND state='running' AND EXISTS (SELECT 1 FROM user_tasks WHERE id=? AND user_id=? AND revision=? AND cancelled_at=?)")
+          .bind('Task cancelled; late results are not saved.',owner,id,id,owner,revision+1,at)]);
+        changed(r);
+      } else changed(await update.run());
       return find(owner, id);
     },
     async remove(owner, id) {
