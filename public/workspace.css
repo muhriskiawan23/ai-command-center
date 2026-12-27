@@ -632,3 +632,6 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .projects-screen .project-sources ul span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .projects-screen .project-sources ul button{min-width:44px;min-height:44px}
 .projects-screen .project-sources input{max-width:100%}
+.projects-screen #projectComposer:not([hidden]){flex-wrap:wrap}
+.projects-screen #projectFilesNote{flex-basis:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.projects-screen #projectFilesNote:empty{display:none}
