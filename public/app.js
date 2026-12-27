@@ -2691,7 +2691,7 @@ async function submit(options={}){
   const selectedAttachments=options.attachmentData?.attachments||activeAttachments;
   const selectedPdf=selectedAttachments.find(file=>file.kind==="pdf")||null;
   const selectedCsv=selectedAttachments.find(file=>file.originalFile)||selectedAttachments.find(file=>file.kind!=="pdf")||null;
-  const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?"Tolong analisis seluruh file terlampir.":"");
+  const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?({id:"Tolong analisis seluruh file terlampir.",es:"Analiza todos los archivos adjuntos.",fr:"Analyse tous les fichiers joints.",de:"Analysiere alle angehängten Dateien.",pt:"Analise todos os arquivos anexados.",ja:"添付ファイルをすべて分析してください。",ko:"첨부한 파일을 모두 분석해 주세요.",zh:"请分析所有附件。",ar:"حلّل جميع الملفات المرفقة."}[window.BORLocale?.current]||"Please analyze all attached files."):"");
   if(!text)return;
   if(!options.imageApproved){
     routingImageRequest=true;
