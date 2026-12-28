@@ -58,3 +58,9 @@ test('timezone local date rather than server UTC date',()=>{
  const p=parseReminderCommand('Ingatkan gw besok jam 9 untuk rapat',{timezone:'Asia/Jakarta',nowMs:at('2026-12-28T20:00:00Z')});
  assert.equal(p.schedule.date,'2026-12-30');
 });
+
+test('bare every week and explicit timezone text require clarification',()=>{
+ assert.equal(parseReminderCommand('Ingatkan gw rapat setiap minggu jam 9',opts).reason,'weekday_required');
+ assert.equal(parseReminderCommand('Ingatkan gw rapat setiap hari Minggu jam 9',opts).schedule.weekday,'sun');
+ assert.equal(parseReminderCommand('Ingatkan gw besok jam 9 WITA untuk rapat',opts).reason,'timezone_confirmation_required');
+});
