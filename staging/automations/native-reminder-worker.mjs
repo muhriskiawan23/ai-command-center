@@ -1,10 +1,10 @@
 // Local-only synthetic worker for native workerd + D1 verification.
 // Never register this as a deployment entrypoint. No external calls or real data.
-import {createReminderStore,tickUserReminders} from '../../src/automations/reminder-store.js';
+import {createReminderStore} from '../../src/automations/reminder-store.js';
+import {maybeHandleUserReminderScheduled} from '../../src/automations/reminder-runtime.js';
 const owners=['local-reminder-owner-a','local-reminder-owner-b'];
 const hashes=['a'.repeat(64),'b'.repeat(64)];
 const ids=['8348c14a-ef29-4a82-bad9-27236ee4dd21','8348c14a-ef29-4a82-bad9-27236ee4dd22'];
-const cron='* * * * *';
 const response=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 const local=env=>env.BOR_REMINDER_NATIVE_LOCAL_ONLY==='synthetic_v1';
 export default {
@@ -42,9 +42,8 @@ export default {
   }
   return response({error:'not_found'},404);
  },
- async scheduled(event,env){
-  if(!local(env)||event.cron!==cron)return;
-  const result=await tickUserReminders(env);
-  if(!result||result.failed!==0)throw Error("native reminder tick returned failure");
+ scheduled(event,env,ctx){
+  if(!local(env))return;
+  maybeHandleUserReminderScheduled(event,env,ctx);
  }
 };
