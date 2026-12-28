@@ -359,6 +359,7 @@ let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequ
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
 let workspaceModulesEnabled=false,workspaceModuleMode=null,workspaceModuleSeq=0,workspaceArtifacts=[];
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,userTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
+let userRemindersEnabled=false;
 function clearCoreAutomationSchedules(){
   $("coreAutomationSchedulePanel").hidden=true;
   $("coreAutomationScheduleList").replaceChildren();$("coreAutomationScheduleStatus").textContent="";
@@ -368,6 +369,7 @@ function clearUserTasks(){
   $("userTasksList").replaceChildren();$("userTasksStatus").textContent="";
 }
 function resetCoreTasks(){
+  userRemindersEnabled=false;window.BORReminders?.reset();
   closeStudioEvidence();
   closeWorkspaceModules();workspaceModulesEnabled=false;
   for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"])$(id).disabled=true;
@@ -389,6 +391,8 @@ async function refreshCoreTasksAvailability(){
     if(epoch!==coreTasksEpoch||state!==AppState.AUTH||currentUser?.id!==owner)return;
     coreTasksEnabled=config.coreTasksReadEnabled===true;
     userTasksEnabled=config.userTasksEnabled===true;
+    userRemindersEnabled=config.userRemindersEnabled===true;
+    if(userRemindersEnabled)window.BORReminders?.configure({active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner,locale:()=>window.BORLocale?.current||"en",tick:config.userReminderTickEnabled===true,toast,expire:expireSession});
     workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
     if(memoryOpen)void loadWorkspaceMemory();
     coreAutomationsEnabled=coreTasksEnabled&&config.coreAutomationsEnabled===true;
@@ -1151,6 +1155,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
+  window.BORReminders?.close();
   closeStudioEvidence();
   clearDraftQueue();
   resetComposerIntent();
@@ -1667,7 +1672,7 @@ async function openRemoteChat(cid){
    Projects keep their own history entries; these dialogs get one here. */
 {
   let closingOwnEntry=false;
-  const ids=["imageDialog","pluginsDialog","githubReposDialog","creativeVoice","aboutDialog","coreTasksDialog","studioEvidenceDialog"];
+  const ids=["imageDialog","pluginsDialog","githubReposDialog","creativeVoice","aboutDialog","coreTasksDialog","studioEvidenceDialog","reminderDialog"];
   const dialogs=ids.map(id=>$(id)).filter(Boolean),stack=[];
   window.addEventListener("popstate",event=>{
     if(closingOwnEntry){closingOwnEntry=false;event.stopImmediatePropagation();return;}
@@ -2750,6 +2755,15 @@ async function submit(options={}){
   const selectedCsv=selectedAttachments.find(file=>file.originalFile)||selectedAttachments.find(file=>file.kind!=="pdf")||null;
   const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?({id:"Tolong analisis seluruh file terlampir.",es:"Analiza todos los archivos adjuntos.",fr:"Analyse tous les fichiers joints.",de:"Analysiere alle angehängten Dateien.",pt:"Analise todos os arquivos anexados.",ja:"添付ファイルをすべて分析してください。",ko:"첨부한 파일을 모두 분석해 주세요.",zh:"请分析所有附件。",ar:"حلّل جميع الملفات المرفقة."}[window.BORLocale?.current]||"Please analyze all attached files."):"");
   if(!text)return;
+  // A new, direct reminder request goes to the explicit confirmation UI, never to a model.
+  if(userRemindersEnabled&&state===AppState.AUTH&&!selectedAttachments.length&&!options.replaceLastTurn&&!options.requestId&&!options.imageApproved&&composeImageMode==="auto"&&window.BORReminders?.matches(text)){
+    const owner=currentUser?.id,originalNav=navSeq,originalId=activeId;
+    const active=()=>state===AppState.AUTH&&currentUser?.id===owner&&navSeq===originalNav&&activeId===originalId;
+    routingImageRequest=true;
+    try{await window.BORReminders.preview(text,{active,onSaved:()=>{if(active()&&promptEl.value.trim()===text){promptEl.value="";resizePrompt();}}});}
+    finally{routingImageRequest=false;}
+    return;
+  }
   let taskChatIntent=null;
   if(userTasksEnabled&&state===AppState.AUTH&&!selectedAttachments.length){
     routingImageRequest=true;
@@ -2972,6 +2986,7 @@ $("continueGuest").addEventListener("click",()=>{writeGuestFlag(true);currentUse
 $("gateRetry").addEventListener("click",boot);
 $("googleRetry").addEventListener("click",()=>loadGoogle(true));
 $("chatForm").addEventListener("submit",e=>{e.preventDefault();submit()});
+$("sidebarReminders")?.addEventListener("click",()=>{if(!userRemindersEnabled||state!==AppState.AUTH||!currentUser?.id)return;if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}window.BORReminders?.open();});
 
 // A native <label for="pdfFile"> opens the browser's file picker directly.
 // Programmatic .click() on a hidden input can be blocked on mobile WebViews.

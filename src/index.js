@@ -1370,6 +1370,7 @@ async function handleAuthRoute(request, env, url) {
       ...(recoveryCodesEnabled(env) && { recoveryCodesEnabled: true }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
       ...(env.BOR_TASKS_ENABLED === "true" && { userTasksEnabled: true }),
+      ...(env.BOR_USER_REMINDERS_ENABLED === "true" && { userRemindersEnabled: true, userReminderTickEnabled: env.BOR_USER_REMINDER_TICK_ENABLED === "true" }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && env.BOR_CORE_JOURNAL_READ_ENABLED === "true" && { coreWorkspaceModulesEnabled: true }),
       ...(env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && { coreChatWorkspaceMemoryEnabled: true }),
       ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && {
