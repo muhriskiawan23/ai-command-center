@@ -154,7 +154,7 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.deepEqual(r.migrationSourceSummary,{
     'root-migrations-source-only':23,
     'separate-commercial-candidate':1,
-    'isolated-candidate': 98
+    'isolated-candidate': 99 // one additional isolated reminder release candidate
   });
   const attachmentTable=r.schema.find(x=>x.table==='chat_files');
   assert.equal(attachmentTable?.migrationFamily,'root-migrations-source-only');
