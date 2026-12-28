@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {resolveCompactReleaseEnv as resolve,COMPACT_RELEASE_BINDING as C,CLEANUP_SCHEMA_BINDING as S,CLEANUP_SCHEMA_VERSION as V,PHASE_ONE_FLAGS,MEMORY_FLAG,REVIEW_TICK_FLAG,DISPATCH_CHAT_FLAG,DISPATCH_AGENT_FLAG,REMINDER_UI_FLAG as UI,REMINDER_TICK_FLAG as TICK,FREE_QUOTA_BINDING,FREE_QUOTA_VERSION} from '../src/core/compact-release-config.js';
 
+import {maybeHandleUserReminderScheduled,USER_REMINDER_CRON} from '../src/automations/reminder-runtime.js';
 const all=[...PHASE_ONE_FLAGS,MEMORY_FLAG];
 const base={DB:{},AI:{},ASSETS:{},BOR_LIBRARY_ENABLED:'true',BOR_TASKS_ENABLED:'true',BOR_TEXT_AI_DAILY_USD_LIMIT:'1.00',BOR_TEXT_BACKUP_DAILY_USD_LIMIT:'1.00',BOR_FEEDBACK_REPORT_OWNER_ID:'synthetic-owner',BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'dispatcher-chat-v1',[S]:V,[FREE_QUOTA_BINDING]:FREE_QUOTA_VERSION};
 const pack=(version,enabled)=>({version,enabled});
@@ -52,5 +53,17 @@ test('invalid inner config, missing latch or arbitrary keys cannot enable remind
  ]){
   const r=resolve(input);
   assert.equal(r[UI],'false');assert.equal(r[TICK],'false');assert.equal(r.DB,base.DB);assert.equal(r.DANA_COMMERCIAL_MODE,'disabled');
+ }
+});
+
+test('resolved profile drives actual dedicated runtime: no fallback/no DB when off or armed, bounded when enabled',async()=>{
+ const DB={prepare(){return {bind(){return {all:async()=>({success:true,results:[]})};}};}};
+ for(const mode of ['off','armed','enabled','invalid']){
+  const env=resolve({...base,DB,[C]:wrap(pack(1,all),mode)});
+  const pending=[];const ctx={waitUntil:p=>pending.push(p)};
+  assert.equal(maybeHandleUserReminderScheduled({cron:'17 * * * *'},env,ctx),false);
+  assert.equal(maybeHandleUserReminderScheduled({cron:USER_REMINDER_CRON},env,ctx),true);
+  assert.equal(pending.length,mode==='enabled'?1:0);
+  if(pending.length)assert.deepEqual(await pending[0],{scanned:0,delivered:0,stale:0,failed:0});
  }
 });
