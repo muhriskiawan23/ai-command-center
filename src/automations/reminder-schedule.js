@@ -106,6 +106,10 @@ export function parseReminderCommand(message,{timezone,nowMs}={}) {
   // "setiap hari Senin" is weekly rather than the nested generic daily match.
   const selected=matches.filter(x=>!(x.frequency==='daily'&&matches.some(y=>y.frequency==='weekly'&&y.m.index===x.m.index)));
   if(selected.length!==1)return clarify('schedule_required_or_ambiguous');
+  // Bare "setiap minggu" can mean every week, not necessarily Sunday.
+  if(/^setiap\s+minggu$/i.test(selected[0].m[0]))return clarify('weekday_required');
+  // Explicit timezone words must be resolved before a proposal is created.
+  if(/\b(?:WIB|WITA|WIT|UTC|GMT)\b/i.test(body))return clarify('timezone_confirmation_required');
   const clocks=[...body.matchAll(/\b(?:jam|pukul|at)\s+(\d{1,2})(?:[.:](\d{2}))?(?:\s*(am|pm|pagi|siang|sore|malam)\b)?(?![\d.:])/gi)];
   if(clocks.length!==1)return clarify('time_required_or_ambiguous');
   const [clock]=clocks;let h=Number(clock[1]),m=Number(clock[2]??0);
