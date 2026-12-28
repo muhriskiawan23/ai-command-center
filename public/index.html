@@ -13,6 +13,7 @@
 <script src="/workspace-theme.js"></script>
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/workspace.css">
+<link rel="stylesheet" href="/reminder-ui.css">
 </head>
 <body data-state="initializing">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -77,6 +78,7 @@
 <button class="unified-nav-item" id="sidebarWorkspace" type="button" disabled title="Masuk untuk membuka modul"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg><span>Workspace</span></button>
 <button class="unified-nav-item" id="sidebarForge" type="button" disabled title="Masuk untuk membuka modul"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#code"></use></svg><span>BOR Forge</span></button>
 <button class="unified-nav-item" id="sidebarTasks" type="button" disabled title="Masuk untuk melihat Tasks"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#clock"></use></svg><span>Tasks</span><small id="sidebarTasksState"></small></button>
+<button class="unified-nav-item" id="sidebarReminders" type="button" aria-haspopup="dialog" aria-controls="reminderDialog" hidden><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#clock"></use></svg><span id="reminderNavLabel">Automations</span><small id="reminderUnread"></small></button>
 <button class="plugins-nav" id="openPlugins" type="button" aria-haspopup="dialog" aria-controls="pluginsDialog"><span class="plugins-nav-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#puzzle"></use></svg></span><span>Connections</span></button>
 <button class="unified-nav-item" id="sidebarMemory" type="button"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#brain"></use></svg><span>Memori</span></button>
 </nav>
@@ -382,6 +384,19 @@
   </div>
 </dialog>
 
+<dialog id="reminderDialog" aria-labelledby="reminderTitle">
+  <header class="reminder-header"><h2 id="reminderTitle">Automations</h2><button class="reminder-button" id="reminderClose" type="button" aria-label="Close">✕</button></header>
+  <div class="reminder-body">
+    <div class="reminder-tabs" id="reminderTabs" role="group" aria-label="Automations">
+      <button class="reminder-button" id="reminderSchedulesTab" type="button" aria-pressed="true">Schedules</button>
+      <button class="reminder-button" id="reminderInboxTab" type="button" aria-pressed="false">Notifications</button>
+      <button class="reminder-button" id="reminderRefresh" type="button">Refresh</button>
+    </div>
+    <p class="reminder-detail" id="reminderUnavailable" hidden></p>
+    <p class="reminder-status" id="reminderStatus" role="status" aria-live="polite"></p>
+    <div id="reminderContent"></div>
+  </div>
+</dialog>
 <dialog class="plugins-dialog core-tasks-dialog" id="studioEvidenceDialog" aria-labelledby="studioEvidenceTitle">
   <header class="core-tasks-head"><h2 id="studioEvidenceTitle">Studio · Bukti riset</h2><button id="studioEvidenceClose" type="button" aria-label="Tutup">✕</button></header>
   <div class="core-tasks-body">
@@ -431,6 +446,7 @@
 <script src="/google-forms.js" defer></script>
 <script src="/automation-schedule-view.js" defer></script>
 <script src="/creative-voice.js" defer></script>
+<script src="/reminder-ui.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/billing-account-status.js" defer></script>
 <script src="/workspace.js" defer></script>
