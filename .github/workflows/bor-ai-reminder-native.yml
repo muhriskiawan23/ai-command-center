@@ -7,6 +7,7 @@ on:
     paths:
       - 'src/automations/**'
       - 'staging/automations/**'
+      - 'tests/fixtures/user-reminder-legacy-migration.sql'
       - 'scripts/verify-user-reminders-native.mjs'
       - '.github/workflows/bor-ai-reminder-native.yml'
   workflow_dispatch:
