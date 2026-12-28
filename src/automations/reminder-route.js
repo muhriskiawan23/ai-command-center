@@ -49,7 +49,7 @@ export async function handleUserReminderRoute(request,env,{getSession,activeSess
   if(typeof hash!=='string'||!/^[a-f0-9]{64}$/i.test(hash))return err('auth_required',401);
   const active=async()=>await activeSessionHash(request,env,owner)===hash&&!request.signal.aborted;
   if(typeof env.CHAT_LIMITER?.limit!=='function')return err('reminders_unavailable',503);
-  if(!(await env.CHAT_LIMITER.limit({key:'user:'+owner}))?.success)return err('rate_limited',429);
+  if(!(await env.CHAT_LIMITER.limit({key:'reminder:'+owner}))?.success)return err('rate_limited',429);
   if(!await active())return err('auth_required',401);
   let body;
   if(request.method==='POST'){
