@@ -360,6 +360,17 @@ let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequ
 let workspaceModulesEnabled=false,workspaceModuleMode=null,workspaceModuleSeq=0,workspaceArtifacts=[];
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,userTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
 let userRemindersEnabled=false;
+let pushSettings=null,pushEpoch=0;
+function resetPushSettings(){pushEpoch++;pushSettings?.reset();}
+async function configurePushSettings(active){
+  resetPushSettings();const epoch=pushEpoch;
+  try{
+    const {createPushSettings}=await import("/push-settings.js");
+    if(epoch!==pushEpoch||!active())return;
+    pushSettings??=createPushSettings($("pushSettings"));
+    await pushSettings.configure({active:()=>epoch===pushEpoch&&active(),locale:()=>window.BORLocale?.current||"en",expire:expireSession});
+  }catch{/* Optional feature fails closed. */}
+}
 function clearCoreAutomationSchedules(){
   $("coreAutomationSchedulePanel").hidden=true;
   $("coreAutomationScheduleList").replaceChildren();$("coreAutomationScheduleStatus").textContent="";
@@ -369,7 +380,7 @@ function clearUserTasks(){
   $("userTasksList").replaceChildren();$("userTasksStatus").textContent="";
 }
 function resetCoreTasks(){
-  userRemindersEnabled=false;window.BORReminders?.reset();
+  userRemindersEnabled=false;window.BORReminders?.reset();resetPushSettings();
   closeStudioEvidence();
   closeWorkspaceModules();workspaceModulesEnabled=false;
   for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"])$(id).disabled=true;
@@ -393,6 +404,7 @@ async function refreshCoreTasksAvailability(){
     userTasksEnabled=config.userTasksEnabled===true;
     userRemindersEnabled=config.userRemindersEnabled===true;
     if(userRemindersEnabled)window.BORReminders?.configure({active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner,locale:()=>window.BORLocale?.current||"en",tick:config.userReminderTickEnabled===true,toast,expire:expireSession});
+    if(userRemindersEnabled&&config.userPushEnabled===true)void configurePushSettings(()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner);else resetPushSettings();
     workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
     if(memoryOpen)void loadWorkspaceMemory();
     coreAutomationsEnabled=coreTasksEnabled&&config.coreAutomationsEnabled===true;
@@ -1612,8 +1624,9 @@ async function handleGoogleCredential(result){
   }
 }
 async function signOut(){
+  resetPushSettings();
   try{await api("/api/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"}})}
-  catch{toast("Gagal keluar dari akun");return}
+  catch{toast("Gagal keluar dari akun");void refreshCoreTasksAvailability();return}
   try{window.google?.accounts?.id?.disableAutoSelect()}catch{}
   clearSessionData();writeGuestFlag(false);
   if(accountDialog.open)accountDialog.close();

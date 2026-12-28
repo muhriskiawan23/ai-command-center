@@ -38,3 +38,25 @@ test.describe('personal reminders authenticated candidate',()=>{
   await expect(page.locator('#reminderUnread')).toHaveText('');expect(app.aiCalls.length).toBe(0);
  });
 });
+
+test.describe('push settings wired to the actual authenticated BOR workspace',()=>{
+ test.use({harnessOptions:{extraEnv:{BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_PUSH_ENABLED:'true'}}});
+ test('explicit feature config renders settings only in Automations and never auto-registers a worker',async({app,page,context})=>{
+  app.db.sqlite.exec(schema);
+  // Local harness is HTTP; provider capability and push API are mocked, while
+  // the real BOR boot, authenticated config, session lifecycle and HTML run.
+  let configRequests=0;
+  await page.route('**/api/push/config',route=>{configRequests++;return route.fulfill({status:503,json:{error:'push_unavailable'}})});
+  await page.route('**/api/push/devices',route=>route.fulfill({json:{devices:[]}}));
+  await loginAs(context,app,account);
+  await page.goto(app.url);
+  await expect(page.locator('#sidebarReminders')).not.toHaveAttribute('hidden','');
+  await expect.poll(()=>configRequests).toBeGreaterThan(0);
+  await page.locator('#prompt').fill(command);
+  await page.locator('#send').click();
+  await expect(page.locator('#reminderDialog')).toBeVisible();
+  await expect(page.locator('#pushSettings')).toBeVisible();
+  expect(await page.evaluate(async()=>navigator.serviceWorker?(await navigator.serviceWorker.getRegistrations()).length:0)).toBe(0);
+  expect(app.aiCalls.length).toBe(0);
+ });
+});

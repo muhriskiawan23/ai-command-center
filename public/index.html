@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/workspace.css">
 <link rel="stylesheet" href="/reminder-ui.css">
+<link rel="stylesheet" href="/push-settings.css">
 </head>
 <body data-state="initializing">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -395,6 +396,7 @@
     <p class="reminder-detail" id="reminderUnavailable" hidden></p>
     <p class="reminder-status" id="reminderStatus" role="status" aria-live="polite"></p>
     <div id="reminderContent"></div>
+    <section class="bor-push-settings" id="pushSettings" aria-label="Push notifications" hidden></section>
   </div>
 </dialog>
 <dialog class="plugins-dialog core-tasks-dialog" id="studioEvidenceDialog" aria-labelledby="studioEvidenceTitle">
@@ -452,3 +454,4 @@
 <script src="/workspace.js" defer></script>
 </body>
 </html>
+
