@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import {
   isModernCompactBaseline,
   buildActiveProductionWranglerConfig,
-  assertActiveSnapshotRoutineParity
+  assertActiveSnapshotRoutineParity,
+  activeCronSchedules,
+  assertActiveCronParity
 } from '../scripts/build-active-production-config.mjs';
 
 const ACTIVE_ID = '32cc771f-3e48-48bf-8eb5-228ee4952631';
@@ -75,6 +77,7 @@ function make62BindingSnapshot({ readerEnabled = 'true', textCap = '0.10', previ
   return {
     deployment: { versions: [{ version_id: ACTIVE_ID, percentage: 100 }] },
     subdomain: { enabled: true, previews_enabled: previewsEnabled },
+    schedules: { schedules: [{ cron: "17 * * * *" }] },
     version: {
       id: ACTIVE_ID,
       number: 757,
@@ -110,6 +113,7 @@ test('preserves all 62 active v757 bindings without leaking legacy wrangler.json
   assert.equal(built.config.workers_dev, true);
   assert.equal(built.config.preview_urls, false);
   assert.equal(built.config.keep_vars, true);
+  assert.deepEqual(built.config.triggers, { crons: ["17 * * * *"] });
   assert.equal(Object.keys(built.config.vars).length, 39);
   assert.equal(built.config.vars.BOR_REQUIRE_USAGE_BINDINGS, 'true');
   assert.deepEqual(built.config.secrets.required, [...V757_SECRETS].sort());
@@ -347,4 +351,28 @@ test('1.00 budget increase, routine preservation and rollback use the same activ
   assert.equal(rolled.config.vars.BOR_TEXT_AI_DAILY_USD_LIMIT,'0.15');
   assert.equal(rolled.config.vars.BOR_TEXT_BACKUP_DAILY_USD_LIMIT,'0.15');
   assert.equal(assertActiveSnapshotRoutineParity(raised.version,active.version,{budgetAction:'rollback_015'}).bindingCount,62);
+});
+
+test('active cron snapshot preserves multiple schedules and distinguishes known empty from unavailable', () => {
+  const snapshot = make62BindingSnapshot();
+  snapshot.schedules = { schedules: [{ cron: '17 * * * *' }, { cron: '0 3 * * MON' }] };
+  const built = buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true });
+  assert.deepEqual(built.config.triggers, { crons: ['0 3 * * MON', '17 * * * *'] });
+  snapshot.schedules = { schedules: [] };
+  assert.equal(buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true }).config.triggers, undefined);
+  delete snapshot.schedules;
+  assert.throws(() => buildActiveProductionWranglerConfig(SOURCE, snapshot, { preserveReader: true }), /schedules unavailable/);
+  for (const invalid of [null, {}, { schedules: null }, { schedules: [{}] }, { schedules: [{ cron: '' }] }, { schedules: [{ cron: '17 * * * *' }, { cron: '17 * * * *' }] }]) {
+    assert.throws(() => activeCronSchedules(invalid), /schedules unavailable|cron metadata|Duplicate active Worker cron/);
+  }
+});
+
+test('promotion cron parity rejects added, removed, or changed live schedules', () => {
+  const expected = ['17 * * * *', '0 3 * * MON'];
+  assert.doesNotThrow(() => assertActiveCronParity({ schedules: [{ cron: expected[1] }, { cron: expected[0] }] }, expected));
+  for (const crons of [[], [expected[0]], [...expected, '0 0 * * *'], [expected[1], '18 * * * *']]) {
+    assert.throws(() => assertActiveCronParity({ schedules: crons.map(cron => ({ cron })) }, expected), /schedules changed/);
+  }
+  assert.match(WORKFLOW, /const schedules=await get\("\/schedules"\)/);
+  assert.ok(WORKFLOW.indexOf('assertActiveCronParity(scheduleJson.result') < WORKFLOW.indexOf('wrangler versions deploy "$version_id@100"'));
 });
