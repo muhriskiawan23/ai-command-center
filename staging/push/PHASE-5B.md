@@ -18,9 +18,12 @@ production flags, bindings, secrets, migration, provider request or schedule.
   Clicking focuses an existing same-origin BOR root workspace or opens the
   fixed same-origin root. No unsafe deep links or notification actions.
 - Node tests use real SQLite auth/subscription schema and a simulated worker
-  API. The isolated Chromium E2E uses localhost, notification permission and
-  DevTools synthetic push. It does not send to any external push service or
-  prove delivery to Android/iOS with the app closed.
+  API. The isolated Chromium E2E uses localhost and
+  a test-only synthetic handler bridge. The direct DevTools push attempt
+  completed but headless getNotifications returned an empty array; native
+  browser/OS delivery is unverified. The bridge records notification API
+  invocation in the real worker runtime without sending to a push provider
+  or proving delivery to Android/iOS with the app closed.
 
 Next: native D1 test, opt-in settings UX and browser subscription lifecycle,
 including direct user gesture and precise account-switch/logout revocation.

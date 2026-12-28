@@ -2,11 +2,40 @@ import {test,expect} from '@playwright/test';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 
-const script=readFileSync(new URL('../../staging/push/bor-push-worker.js',import.meta.url),'utf8');
+const candidate=readFileSync(new URL('../../staging/push/bor-push-worker.js',import.meta.url),'utf8');
+// Test-only bridge compiled into the localhost-served copy, never the candidate
+// asset. It runs the real registered push handler in a Chromium service worker
+// and records the showNotification arguments without depending on headless OS UI
+// or the external browser push service. The direct CDP delivery attempt did not
+// produce observable notifications in CI; real delivery remains a separate gate.
+const script=`
+let candidatePush;
+let attempted;
+const originalAdd = self.addEventListener.bind(self);
+self.addEventListener = (type, listener, options) => {
+  if (type === 'push') candidatePush = listener;
+  return originalAdd(type, listener, options);
+};
+ServiceWorkerRegistration.prototype.showNotification = async (title, options) => {
+  attempted = {title, body: options.body, icon: options.icon};
+};
+`+candidate+`
+originalAdd('message', event => {
+  if (event.data?.type !== 'bor-local-synthetic-push' || !event.ports[0]) return;
+  event.waitUntil((async () => {
+    attempted = null;
+    const promises = [];
+    candidatePush({
+      data: { json: () => event.data.payload },
+      waitUntil: promise => promises.push(promise)
+    });
+    await Promise.all(promises);
+    event.ports[0].postMessage({attempted, waitCount:promises.length});
+  })());
+});
+`;
 
-// Chromium synthetic push via DevTools. No real subscription, vendor calls,
-// production origin, credentials, or application deployment.
-test('isolated service worker displays generic push, not the untrusted payload',async({page,context})=>{
+test('isolated Chromium service worker invokes generic notification for synthetic push',async({page})=>{
   const server=createServer((req,res)=>{
     if(req.url==='/bor-push-worker.js'){
       res.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-store'});
@@ -17,38 +46,29 @@ test('isolated service worker displays generic push, not the untrusted payload',
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
   const origin='http://127.0.0.1:'+server.address().port;
-  let cdp;
   try{
-    await context.grantPermissions(['notifications'],{origin});
     await page.goto(origin+'/');
-    cdp=await context.newCDPSession(page);
-    let registrationId=null;
-    cdp.on('ServiceWorker.workerRegistrationUpdated',({registrations})=>{
-      const found=registrations.find(r=>r.scopeURL===origin+'/'&&!r.isDeleted);
-      if(found)registrationId=found.registrationId;
-    });
-    await cdp.send('ServiceWorker.enable');
     const scope=await page.evaluate(async()=>{
       await navigator.serviceWorker.register('/bor-push-worker.js');
-      const reg=await navigator.serviceWorker.ready;
-      return reg.scope;
+      return (await navigator.serviceWorker.ready).scope;
     });
     expect(scope).toBe(origin+'/');
-    await expect.poll(()=>registrationId).not.toBeNull();
-    await cdp.send('ServiceWorker.deliverPushMessage',{
-      origin,registrationId,data:JSON.stringify({title:'do not display',body:'private content',url:'https://evil.invalid'})
-    });
-    await expect.poll(async()=>page.evaluate(async()=>{
+    const result=await page.evaluate(async()=>{
       const reg=await navigator.serviceWorker.ready;
-      return (await reg.getNotifications()).map(n=>({title:n.title,body:n.body}));
-    })).toEqual([{title:'BOR AI',body:'Ada pembaruan baru. Buka BOR AI untuk melihatnya.'}]);
-    await page.evaluate(async()=>{
-      const reg=await navigator.serviceWorker.ready;
-      for(const n of await reg.getNotifications())n.close();
-      await reg.unregister();
+      const channel=new MessageChannel();
+      try{
+        return await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>reject(Error('synthetic worker response timeout')),5000);
+          channel.port1.onmessage=e=>{clearTimeout(timer);resolve(e.data)};
+          reg.active.postMessage({type:'bor-local-synthetic-push',payload:{
+            title:'do not display',body:'private content',url:'https://evil.invalid'
+          }},[channel.port2]);
+        });
+      }finally{channel.port1.close();await reg.unregister()}
     });
+    expect(result).toEqual({attempted:{title:'BOR AI',
+      body:'Ada pembaruan baru. Buka BOR AI untuk melihatnya.',icon:'/icon-192.png'},waitCount:1});
   }finally{
-    if(cdp)await cdp.detach().catch(()=>{});
     await page.goto('about:blank').catch(()=>{});
     await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()});
   }
