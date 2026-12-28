@@ -52,6 +52,17 @@ export function createPushSubscriptionStore(db,{owner,sessionHash,storageKey,now
         WHERE user_id=? AND ${auth} ORDER BY updated_at DESC,id LIMIT ?`,
         owner,...authArgs(at),PUSH_DEVICE_LIMIT).all(),PUSH_DEVICE_LIMIT);
     },
+    // Current browser lookup returns metadata only and is scoped to this
+    // exact session. A matching old-session row must be explicitly renewed.
+    async current(digest) {
+      if (typeof digest!=='string'||!(/^[a-f0-9]{64}$/).test(digest)) throw Error('invalid_push_subscription');
+      const at=clock();
+      const result=await sql(`SELECT ${metadata} FROM user_push_subscriptions
+        WHERE endpoint_digest=? AND user_id=? AND session_hash=? AND
+        (expires_at IS NULL OR expires_at>?) AND ${auth}`,
+        digest,owner,sessionHash,at,...authArgs(at)).all();
+      return rows(result,1)[0]??null;
+    },
     async revoke(id) {
       if (typeof id!=='string'||!UUID.test(id)) throw Error('invalid_push_subscription');
       const at=clock();

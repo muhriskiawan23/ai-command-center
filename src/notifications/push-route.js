@@ -5,7 +5,7 @@ import {importPushStorageKey,pushOwner,pushSession} from './push-subscription.js
 const PREFIX='/api/push';
 const routes=Object.freeze({
   '/api/push/config':'GET','/api/push/devices':'GET',
-  '/api/push/register':'POST','/api/push/revoke':'POST'
+  '/api/push/register':'POST','/api/push/revoke':'POST','/api/push/current':'POST'
 });
 const exact=(obj,names)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
   Object.keys(obj).length===names.length&&names.every(k=>Object.hasOwn(obj,k));
@@ -70,6 +70,9 @@ export async function handlePushRoute(request,env,{getSession,activeSessionHash,
         if(!exact(body,['subscription','confirm'])||body.confirm!==true)
           return err('confirmation_required',400);
         result={device:await store.register(body)};break;
+      case '/api/push/current':
+        if(!exact(body,['digest']))return err('invalid_request',400);
+        result={device:await store.current(body.digest)};break;
       case '/api/push/revoke':
         if(!exact(body,['id']))return err('invalid_request',400);
         result={revoked:await store.revoke(body.id)};break;
