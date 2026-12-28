@@ -1,6 +1,7 @@
 // Synthetic workerd entrypoint ONLY; never deploy. All identities and keys
 // are generated locally. No real authentication, provider calls or user data.
 import {handlePushRoute} from '../../src/notifications/push-route.js';
+import {verifyNativePushOutbox} from './native-push-outbox.mjs';
 import {importPushStorageKey,openPushSubscription} from '../../src/notifications/push-subscription.js';
 const owners=['native-push-a','native-push-b'];
 const hashes=['a'.repeat(64),'b'.repeat(64)];
@@ -83,6 +84,10 @@ export default {async fetch(request,env){
  if(path==='/health')return json({syntheticOnly:true});
  if(path==='/verify'&&request.method==='POST'){
   try{return json({passed:await verify(env.DB)});}
+  catch(e){return json({error:e.message},500);}
+ }
+ if(path==='/verify-outbox'&&request.method==='POST'){
+  try{return json({passed:await verifyNativePushOutbox(env.DB)});}
   catch(e){return json({error:e.message},500);}
  }
  if(path==='/migration-state'){
