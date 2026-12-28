@@ -1,7 +1,7 @@
 // Local-only synthetic worker for native workerd + D1 verification.
 // Never register this as a deployment entrypoint. No external calls or real data.
 import {createReminderStore} from '../../src/automations/reminder-store.js';
-import {maybeHandleUserReminderScheduled} from '../../src/automations/reminder-runtime.js';
+import {maybeHandleLibraryReminderScheduled} from '../../src/automations/reminder-runtime.js';
 import {resolveCompactReleaseEnv} from '../../src/core/compact-release-config.js';
 const owners=['local-reminder-owner-a','local-reminder-owner-b'];
 const hashes=['a'.repeat(64),'b'.repeat(64)];
@@ -55,6 +55,6 @@ export default {
  },
  scheduled(event,env,ctx){
   if(!local(env))return;
-  maybeHandleUserReminderScheduled(event,resolveCompactReleaseEnv(env),ctx);
+  maybeHandleLibraryReminderScheduled(event,resolveCompactReleaseEnv(env),ctx,()=>{throw Error('unexpected synthetic Library sweep');});
  }
 };
