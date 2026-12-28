@@ -23,7 +23,7 @@ test('registered schedule with UI off is claimed without database access',()=>{
 
 test('dedicated and fully enabled Cron dispatches one bounded tick',async()=>{
  const ctx=context();let calls=0;
- const DB={prepare(sql){calls++;assert.match(sql,/LIMIT/);return {bind(at,limit){assert.ok(Number.isSafeInteger(at));assert.equal(limit,16);return {all:async()=>({results:[]})};}};}};
+ const DB={prepare(sql){calls++;assert.match(sql,/LIMIT/);return {bind(at,limit){assert.ok(Number.isSafeInteger(at));assert.equal(limit,16);return {all:async()=>({success:true,results:[]})};}};}};
  assert.equal(maybeHandleUserReminderScheduled({cron:USER_REMINDER_CRON},{...enabled,DB},ctx),true);
  assert.equal(ctx.pending.length,1);assert.deepEqual(await ctx.pending[0],{scanned:0,delivered:0,stale:0,failed:0});assert.equal(calls,1);
 });
@@ -36,7 +36,7 @@ test('database failure is surfaced via scheduled waitUntil',async()=>{
 
 test('a failed individual row is surfaced without leaking its content',async()=>{
  const ctx=context();
- const DB={prepare(){return {bind(){return {all:async()=>({results:[{next_due:0,revision:1,user_id:'',id:'',schedule_json:'bad'}]})};}};}};
+ const DB={prepare(){return {bind(){return {all:async()=>({success:true,results:[{next_due:0,revision:1,user_id:'',id:'',schedule_json:'bad'}]})};}};}};
  assert.equal(maybeHandleUserReminderScheduled({cron:USER_REMINDER_CRON},{...enabled,DB},ctx),true);
  await assert.rejects(ctx.pending[0],/^Error: user_reminder_tick_failed$/);
 });
