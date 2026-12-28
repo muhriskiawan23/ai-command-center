@@ -64,6 +64,7 @@ import { projectInstructionContext } from "./core/project-instructions.js";
 import { handleLibrary } from "./library/handler.js";
 import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
+import { maybeHandleUserReminderScheduled } from "./automations/reminder-runtime.js";
 import { parseTaskCommand, executeTaskChat, recentTaskId } from "./tasks/chat.js";
 import { createLibraryService } from "./library/service.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -1952,6 +1953,7 @@ export default {
     }
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
     if (maybeHandleCompanyFinanceMonthlyScheduled(event, env, ctx)) return;
+    if (maybeHandleUserReminderScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
