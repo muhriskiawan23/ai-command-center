@@ -25,7 +25,7 @@ async function request(path,method='GET'){
 async function until(fn){let error;for(let i=0;i<60;i++){try{return await fn();}catch(e){error=e;await sleep(500);}}throw error;}
 try{
  await mkdir(migrationDir);
- await copyFile(join(root,'staging/push/0001_push_subscriptions.sql'),join(migrationDir,'0001_push_subscriptions.sql'));
+ for(const name of ['0001_push_subscriptions.sql','0002_push_outbox.sql'])await copyFile(join(root,'staging/push',name),join(migrationDir,name));
  await writeFile(config,JSON.stringify({name:'bor-push-native-local-only',main:join(root,'staging/push/native-push-worker.mjs'),
   compatibility_date:'2026-05-01',vars:{BOR_PUSH_NATIVE_LOCAL_ONLY:'synthetic_v1'},
   d1_databases:[{binding:'DB',database_name:'bor-push-native-synthetic',database_id:'00000000-0000-4000-8000-000000000002',migrations_dir:'push-migrations',migrations_table:'bor_push_migrations'}]}));
@@ -35,12 +35,14 @@ try{
  dev=spawn('npx',[...args,'dev','--local','--ip','127.0.0.1','--port',String(port),'--config',config,'--persist-to',persist],{cwd:root,env:childEnv,stdio:'inherit',detached:true});
  await until(async()=>assert.deepEqual(await request('/health'),{syntheticOnly:true}));
  const expected={legacy:['0001_auth_and_chat.sql','0042_user_tasks.sql','0044_task_chat_requests.sql','0045_user_task_cancellation.sql'],
-  push:['0001_push_subscriptions.sql'],chat:'unchanged synthetic data',message:'unchanged synthetic message',reminderTrigger:true};
+  push:['0001_push_subscriptions.sql','0002_push_outbox.sql'],chat:'unchanged synthetic data',message:'unchanged synthetic message',reminderTrigger:true};
  assert.deepEqual(await request('/migration-state'),expected);
  const {passed}=await request('/verify','POST');assert.equal(passed.length,3);
  for(const item of passed)console.log('PASS: '+item);
+ const outbox=await request('/verify-outbox','POST');assert.equal(outbox.passed.length,3);
+ for(const item of outbox.passed)console.log('PASS: '+item);
  assert.deepEqual(await request('/migration-state'),expected);
- console.log('PASS: separate migration ledger applies once; existing legacy chat and reminder trigger preserved. No production connection.');
+ console.log('PASS: separate migration ledger applies each candidate once; existing legacy chat and reminder trigger preserved. No production connection.');
 }finally{
  if(dev?.pid){try{process.kill(-dev.pid,'SIGTERM');}catch{}await sleep(500);try{process.kill(-dev.pid,'SIGKILL');}catch{}}
  await rm(folder,{recursive:true,force:true});
