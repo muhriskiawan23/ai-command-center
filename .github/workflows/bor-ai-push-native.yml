@@ -1,0 +1,32 @@
+name: BOR AI push native staging
+# Synthetic local workerd/D1 only; no production credentials or deployments.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/notifications/**'
+      - 'staging/push/**'
+      - 'staging/automations/release-migrations/0001_user_reminders.sql'
+      - 'migrations/0001_auth_and_chat.sql'
+      - 'tests/fixtures/user-reminder-legacy-migration.sql'
+      - 'scripts/verify-user-push-native.mjs'
+      - '.github/workflows/bor-ai-push-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bor-push-native-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  native-push:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Verify native local D1 push subscription candidate
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: node scripts/verify-user-push-native.mjs
