@@ -85,8 +85,10 @@ export async function tickUserReminders(env,{now=Date.now}={}){
    const current=clock(r.next_due),rev=revision(r.revision);identity(r.user_id);identity(r.id);
    if(current>at)throw Error('invalid_due');
    const next=dueAfter(r.schedule_json,at);
-   const result=await db.prepare("UPDATE user_reminders SET last_due=next_due,next_due=?,state=?,updated_at=?,revision=revision+1 WHERE user_id=? AND id=? AND state='active' AND revision=? AND next_due=? AND next_due<=?").bind(next,next===null?'completed':'active',at,r.user_id,r.id,rev,current,at).run();
-   if(changes(result)===1)delivered++;else stale++;
+   // D1 meta.changes can include the inbox trigger write. RETURNING identifies
+   // the exact direct schedule row without counting its atomic side effects.
+   const result=rows(await db.prepare("UPDATE user_reminders SET last_due=next_due,next_due=?,state=?,updated_at=?,revision=revision+1 WHERE user_id=? AND id=? AND state='active' AND revision=? AND next_due=? AND next_due<=? RETURNING id,last_due").bind(next,next===null?'completed':'active',at,r.user_id,r.id,rev,current,at).all(),1);
+   if(result.length===0)stale++;else if(result[0].id===r.id&&result[0].last_due===current)delivered++;else throw Error('reminder_delivery_unconfirmed');
   }catch{failed++;}
  }
  return Object.freeze({scanned:due.length,delivered,stale,failed});
