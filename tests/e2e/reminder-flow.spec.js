@@ -1,0 +1,40 @@
+import {test,expect,loginAs} from './fixtures.js';
+import {readFileSync} from 'node:fs';
+import {tickUserReminders} from '../../src/automations/reminder-store.js';
+const account={id:'reminder-e2e-user',email:'reminder@example.test',name:'Reminder tester'};
+const command='Remind me tomorrow at 09:00 to attend a meeting';
+const schema=readFileSync(new URL('../../staging/automations/0001_user_reminders.sql',import.meta.url),'utf8');
+
+test.describe('personal reminders safe-off',()=>{
+ test('default off hides the dedicated navigation',async({app,page,context})=>{
+  await loginAs(context,app,account);await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();
+  await expect(page.locator('#sidebarReminders')).toHaveAttribute('hidden','');
+  const config=await context.request.get(app.url+'/api/config');expect((await config.json()).userRemindersEnabled).toBeUndefined();
+ });
+});
+test.describe('personal reminders authenticated candidate',()=>{
+ test.use({harnessOptions:{extraEnv:{BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'}}});
+ test('natural request, explicit confirmation, real SQLite inbox, acknowledgement and no AI calls',async({app,page,context})=>{
+  app.db.sqlite.exec(schema);await loginAs(context,app,account);await page.goto(app.url);
+  await expect(page.locator('#prompt')).toBeEditable();await expect(page.locator('#sidebarReminders')).not.toHaveAttribute('hidden','');
+  await page.locator('#prompt').fill(command);await page.locator('#send').click();
+  const dialog=page.locator('#reminderDialog');await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('attend a meeting',{exact:true})).toBeVisible();
+  expect(app.db.sqlite.prepare('SELECT count(*) AS n FROM user_reminders').get().n).toBe(0);
+  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await expect(dialog).not.toBeVisible();
+  await expect(page.locator('#prompt')).toHaveValue(command);
+  await page.locator('#send').click();await expect(dialog.getByRole('button',{name:'Confirm schedule'})).toBeVisible();
+  await dialog.getByRole('button',{name:'Confirm schedule'}).click();await expect(dialog.getByText('Reminder saved.',{exact:true})).toBeVisible();
+  await expect(page.locator('#prompt')).toHaveValue('');
+  const row=app.db.sqlite.prepare('SELECT * FROM user_reminders').get();expect(row.note).toBe('attend a meeting');expect(row.user_id).toBe(account.id);
+  expect(app.aiCalls.length).toBe(0);
+  // Exercise the real scheduler function on isolated seeded SQLite, not production Cron.
+  expect((await tickUserReminders(app.env,{now:()=>row.next_due})).delivered).toBe(1);
+  await dialog.getByRole('button',{name:'Schedules',exact:true}).click();
+  await expect(dialog.getByText('attend a meeting',{exact:true})).toBeVisible();
+  // Use locale-independent IDs for tabs; workspace locale may be Indonesian.
+  await page.locator('#reminderInboxTab').click();await expect(dialog.getByText('attend a meeting',{exact:true})).toBeVisible();
+  await dialog.locator('.reminder-item button').click();await expect.poll(()=>app.db.sqlite.prepare('SELECT read_at FROM user_reminder_inbox').get().read_at).not.toBeNull();
+  await expect(page.locator('#reminderUnread')).toHaveText('');expect(app.aiCalls.length).toBe(0);
+ });
+});
