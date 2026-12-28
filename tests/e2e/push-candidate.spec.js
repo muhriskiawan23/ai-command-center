@@ -131,7 +131,7 @@ async function withSettings(page,fn){
    const nav={userAgent:navigator.userAgent,platform:navigator.platform,maxTouchPoints:navigator.maxTouchPoints,serviceWorker:sw};
    const root=document.getElementById('pushSettings');
    const ui=createPushSettings(root,{nav,confirm:()=>true});
-   window.synthetic=synthetic;window.pushUI=ui;
+   window.synthetic=synthetic;window.pushUI=ui;window.pushTestNav=nav;
    window.configurePush=()=>{const account=synthetic.account;return ui.configure({active:()=>synthetic.active&&synthetic.account===account,locale:()=> 'id'});};
    await window.configurePush();
   });
@@ -197,5 +197,35 @@ test('push settings denied permission, disabled config and stale account registr
   await expect(page.getByRole('button',{name:'Aktifkan notifikasi'})).toHaveCount(0);
   await page.evaluate(()=>{synthetic.active=false;window.pushUI.reset();});
   await expect(page.locator('#pushSettings')).toBeHidden();
+ });
+});
+
+test('push settings iOS Home Screen guidance, conflicting worker and server-only revocation',async({page})=>{
+ await withSettings(page,async state=>{
+  await page.evaluate(async()=>{
+   pushTestNav.userAgent='iPhone';
+   pushTestNav.standalone=false;
+   await window.configurePush();
+  });
+  await expect(page.getByText('Di iPhone/iPad, tambahkan BOR AI',{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Siapkan perangkat'})).toHaveCount(0);
+  expect(await page.evaluate(()=>synthetic.registers)).toBe(0);
+  await page.evaluate(async()=>{
+   pushTestNav.userAgent='Android';
+   pushTestNav.platform='Linux';
+   pushTestNav.serviceWorker.getRegistration=async()=>({scope:location.origin+'/',active:{scriptURL:location.origin+'/different-worker.js'}});
+   await window.configurePush();
+  });
+  await expect(page.getByText('Service worker lain terdeteksi.',{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Siapkan perangkat'})).toHaveCount(0);
+  expect(await page.evaluate(()=>synthetic.registers)).toBe(0);
+  state.device=testDevice;state.broken=true;
+  await page.getByRole('button',{name:'Muat ulang'}).click();
+  await expect(page.getByText('Notifikasi push belum tersedia.')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Perangkat terdaftar (1/5)'})).toBeVisible();
+  await page.getByRole('button',{name:'Cabut akses'}).click();
+  await expect(page.getByText('Akses notifikasi dicabut.')).toBeVisible();
+  expect(state.device).toBeNull();
+  expect(await page.evaluate(()=>synthetic.unsubscribes)).toBe(0);
  });
 });
