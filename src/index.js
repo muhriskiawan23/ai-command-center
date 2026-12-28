@@ -63,6 +63,7 @@ import { handleTelegramWebhook } from "./telegram.js";
 import { projectInstructionContext } from "./core/project-instructions.js";
 import { handleLibrary } from "./library/handler.js";
 import { handleTasks } from "./tasks/handler.js";
+import { handleUserReminderRoute } from "./automations/reminder-route.js";
 import { parseTaskCommand, executeTaskChat, recentTaskId } from "./tasks/chat.js";
 import { createLibraryService } from "./library/service.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -1959,6 +1960,8 @@ export default {
     if (libraryResponse) return libraryResponse;
     const tasksResponse = await handleTasks(request, env, () => getSession(request, env));
     if (tasksResponse) return tasksResponse;
+    const reminderResponse = await handleUserReminderRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin });
+    if (reminderResponse) return reminderResponse;
     if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' && env.DANA_COMMERCIAL_NOTIFY_ENABLED === 'true') {
       const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
       if (danaCommercialNotify) return danaCommercialNotify;
