@@ -2,6 +2,7 @@
 // Never register this as a deployment entrypoint. No external calls or real data.
 import {createReminderStore} from '../../src/automations/reminder-store.js';
 import {maybeHandleUserReminderScheduled} from '../../src/automations/reminder-runtime.js';
+import {resolveCompactReleaseEnv} from '../../src/core/compact-release-config.js';
 const owners=['local-reminder-owner-a','local-reminder-owner-b'];
 const hashes=['a'.repeat(64),'b'.repeat(64)];
 const ids=['8348c14a-ef29-4a82-bad9-27236ee4dd21','8348c14a-ef29-4a82-bad9-27236ee4dd22'];
@@ -11,7 +12,7 @@ export default {
  async fetch(request,env){
   if(!local(env))return response({error:'local_only'},404);
   const path=new URL(request.url).pathname;
-  if(path==='/health')return response({ok:true,syntheticOnly:true});
+  if(path==='/health'){const config=resolveCompactReleaseEnv(env);return response({ok:true,syntheticOnly:true,remindersEnabled:config.BOR_USER_REMINDERS_ENABLED==='true',tickEnabled:config.BOR_USER_REMINDER_TICK_ENABLED==='true'});}
   if(path==='/migration-state'){
    const legacy=(await env.DB.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(r=>r.name);
    const reminder=(await env.DB.prepare('SELECT name FROM bor_reminder_migrations ORDER BY id').all()).results.map(r=>r.name);
@@ -54,6 +55,6 @@ export default {
  },
  scheduled(event,env,ctx){
   if(!local(env))return;
-  maybeHandleUserReminderScheduled(event,env,ctx);
+  maybeHandleUserReminderScheduled(event,resolveCompactReleaseEnv(env),ctx);
  }
 };

@@ -23,6 +23,6 @@ Local tests use synthetic data, including a deliberately stale original ledger a
 
 ## Activation preparation (no settings changes)
 
-Use the sequence in PRODUCTION-RELEASE-GATES.md. Two raw flag slots are not yet proven available. The dashboard showed existing compact config and no reminder flags; count/limits must be verified against the actual active version. Prefer a separate reviewed backward-compatible compact-profile change if spare capacity is not available, with tests that preserve all existing resolved flags and limits. Do not delete a working binding or weaken existing controls. The every-minute Cron was not present in the observed active schedule, but must be rechecked at time of activation. No device push, email, AI execution, or Agent integration is being activated here.
+Use the sequence in PRODUCTION-RELEASE-GATES.md. Use the reviewed v5 compact envelope in `COMPACT-ACTIVATION.md`, without adding raw flags. Count/limits and exact prior profile must be verified against the actual active version; tests preserve all existing resolved flags and limits. Do not delete a working binding or weaken existing controls. The every-minute Cron was not present in the observed active schedule, but must be rechecked at time of activation. No device push, email, AI execution, or Agent integration is being activated here.
 
 Rollback by stopping access/delivery first, following the Cron removal order in PRODUCTION-RELEASE-GATES.md. Leave additive schema intact. Any destructive recovery needs new approval.
