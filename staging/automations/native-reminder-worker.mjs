@@ -12,6 +12,16 @@ export default {
   if(!local(env))return response({error:'local_only'},404);
   const path=new URL(request.url).pathname;
   if(path==='/health')return response({ok:true,syntheticOnly:true});
+  if(path==='/migration-state'){
+   const legacy=(await env.DB.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(r=>r.name);
+   const reminder=(await env.DB.prepare('SELECT name FROM bor_reminder_migrations ORDER BY id').all()).results.map(r=>r.name);
+   const columns=(await env.DB.prepare("PRAGMA table_info('messages')").all()).results;
+   const ownerIndex=await env.DB.prepare("SELECT name FROM sqlite_master WHERE name='idx_conversations_chat_files_owner'").first();
+   const chat=await env.DB.prepare("SELECT content FROM chat_files WHERE conversation_id='migration-witness-chat'").first();
+   const message=await env.DB.prepare("SELECT content FROM messages WHERE conversation_id='migration-witness-chat'").first();
+   const integrity=(await env.DB.prepare('PRAGMA foreign_key_check').all()).results;
+   return response({legacyLedger:legacy,reminderLedger:reminder,chatFile:chat?.content,message:message?.content,journalColumn:columns.some(r=>r.name==='journal_message_id'),fileOwnerIndex:!!ownerIndex,foreignKeyIssues:integrity.length});
+  }
   if(path==='/seed'&&request.method==='POST'){
    const current=Math.floor(Date.now()/60000)*60000,at=current-120000,due=current-60000;
    const date=new Date(due).toISOString();
