@@ -1,0 +1,64 @@
+name: Read-only isolated D1 retirement audit
+on:
+  push:
+    branches: [bor/audit-d1-slot-20261228]
+    paths: [.github/workflows/bor-readonly-d1-retirement-audit.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Inventory metadata only; never modify Cloudflare
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const account=process.env.CF_ACCOUNT,token=process.env.CF_TOKEN;
+          if(!/^[a-f0-9]{32}$/.test(account??'')||!token)throw Error('missing read credentials');
+          const id='ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0',candidate='bor-ai-core-hosted-qa-20261208';
+          const root='https://api.cloudflare.com/client/v4/accounts/'+account;
+          const read=async path=>{
+            const r=await fetch(root+path,{method:'GET',headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(20000)});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            const j=await r.json();if(j.success!==true)throw Error('API refused');return j;
+          };
+          const get=async path=>(await read(path)).result;
+          const bindingIds=bindings=>{
+            if(!Array.isArray(bindings))throw Error('binding inventory unavailable');
+            return bindings.filter(b=>b.type==='d1').map(b=>b.database_id??b.id);
+          };
+          const list=await read('/workers/scripts?per_page=100');
+          const workers=list.result;
+          if(!Array.isArray(workers)||workers.length!==32||new Set(workers.map(w=>w.id)).size!==32||list.result_info?.total_count!==undefined&&list.result_info.total_count!==32)throw Error('Worker inventory differs from dashboard');
+          const matches=[],unverified=[];
+          for(const worker of workers){
+            const n=worker.id;if(!/^[A-Za-z0-9_-]+$/.test(n))throw Error('invalid Worker identity');
+            const p='/workers/scripts/'+n;
+            try{
+              const latest=bindingIds((await get(p+'/settings')).bindings).includes(id);
+              const deployments=(await get(p+'/deployments?per_page=1')).deployments;
+              if(!Array.isArray(deployments)||!deployments.length)throw Error('traffic inventory unavailable');
+              const traffic=deployments[0].versions;
+              if(!Array.isArray(traffic)||traffic.reduce((sum,v)=>sum+v.percentage,0)!==100)throw Error('traffic percentages unavailable');
+              let active=false;
+              for(const v of traffic.filter(v=>v.percentage>0)){
+                if(!/^[a-f0-9-]{36}$/.test(v.version_id))throw Error('invalid version id');
+                const ver=await get(p+'/versions/'+v.version_id);
+                if(ver.id!==v.version_id)throw Error('version mismatch');
+                active=active||bindingIds(ver.resources?.bindings).includes(id);
+              }
+              if(latest||active)matches.push({worker:n,latest,active});
+            }catch(e){unverified.push({worker:n,reason:/^HTTP [0-9]{3}$/.test(e.message)?e.message:'metadata unavailable'});}
+          }
+          const d=await get('/d1/database/'+id);
+          if(d.uuid!==id||d.name!==candidate)throw Error('D1 identity mismatch');
+          const p='/workers/scripts/'+candidate;
+          const schedules=await get(p+'/schedules'),subdomain=await get(p+'/subdomain');
+          const report={checked:workers.length,matches,unverified,candidate:{name:d.name,uuid:d.uuid,cronCount:(schedules.schedules??schedules).length,workersDev:subdomain.enabled,previews:subdomain.previews_enabled}};
+          process.stdout.write(JSON.stringify(report,null,2)+'\n');
+          if(unverified.length||matches.length!==1||matches[0].worker!==candidate||report.candidate.cronCount!==0||report.candidate.workersDev!==false||report.candidate.previews!==false)throw Error('retirement not yet safe');
+          JS
