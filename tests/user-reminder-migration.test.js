@@ -9,7 +9,7 @@ const candidate=read('../staging/automations/release-migrations/0001_user_remind
 const setup=()=>{
  const db=new DatabaseSync(':memory:');
  db.exec(read('../migrations/0001_auth_and_chat.sql'));
- db.exec(read('../staging/automations/legacy-migration-fixture.sql'));
+ db.exec(read('../tests/fixtures/user-reminder-legacy-migration.sql'));
  return db;
 };
 const legacy=db=>({
