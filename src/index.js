@@ -64,7 +64,7 @@ import { projectInstructionContext } from "./core/project-instructions.js";
 import { handleLibrary } from "./library/handler.js";
 import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
-import { maybeHandleUserReminderScheduled } from "./automations/reminder-runtime.js";
+import { maybeHandleLibraryReminderScheduled } from "./automations/reminder-runtime.js";
 import { parseTaskCommand, executeTaskChat, recentTaskId } from "./tasks/chat.js";
 import { createLibraryService } from "./library/service.js";
 import { handleGitHubReadRoute } from "./github-reader.js";
@@ -1947,13 +1947,10 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
     env = resolveCompactReleaseEnv(env);
-    if (event.cron === "17 * * * *") {
-      if (env.BOR_LIBRARY_ENABLED === "true" && env.DB && env.BOR_LIBRARY_BUCKET) ctx.waitUntil(createLibraryService({ db: env.DB, bucket: env.BOR_LIBRARY_BUCKET }).sweep());
-      return;
-    }
+    if (maybeHandleLibraryReminderScheduled(event, env, ctx,
+      current => createLibraryService({ db: current.DB, bucket: current.BOR_LIBRARY_BUCKET }).sweep())) return;
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
     if (maybeHandleCompanyFinanceMonthlyScheduled(event, env, ctx)) return;
-    if (maybeHandleUserReminderScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
