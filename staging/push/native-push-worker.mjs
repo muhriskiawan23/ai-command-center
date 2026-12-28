@@ -53,6 +53,9 @@ async function verify(db){
  check((await request(1,'revoke',{id})).body.revoked===false,'owner revoke');
  const row=await sql('SELECT * FROM user_push_subscriptions WHERE id=?',id).first();
  check(row.user_id===owners[0]&&row.session_hash===hashes[0]&&!row.sealed.includes(first.endpoint),'encrypted row');
+ check((await request(0,'current',{digest:row.endpoint_digest})).body.device.id===id,'current metadata lookup');
+ check((await request(1,'current',{digest:row.endpoint_digest})).body.device===null,'current owner fence');
+ check((await request(0,'current',{digest:row.endpoint_digest},expired)).body.device===null,'current session fence');
  const key=await importPushStorageKey(storageKey);
  const plain=await openPushSubscription(key,owners[0],hashes[0],row.endpoint_digest,row.sealed,at);
  check(plain.endpoint===first.endpoint&&plain.keys.auth===first.keys.auth,'authenticated decryption');

@@ -108,3 +108,23 @@ test('notification click focuses existing BOR workspace; ignores external payloa
   await empty.event('notificationclick',{notification:{data:{url:'https://evil.invalid'},close(){}}});
   assert.deepEqual(empty.opened,[origin+'/']);
 });
+
+test('current browser lookup is metadata-only, session-scoped and does not disclose foreign endpoints',async()=>{
+  const f=fixture(),made=await f.send('/api/push/register','POST',{subscription,confirm:true});
+  const {device}=await made.json();
+  const digest=f.raw.prepare('SELECT endpoint_digest FROM user_push_subscriptions').get().endpoint_digest;
+  assert.deepEqual(await (await f.send('/api/push/current','POST',{digest})).json(),{device});
+  assert.equal((await f.send('/api/push/current','POST',{digest:'bad'})).status,400);
+  assert.equal((await f.send('/api/push/current','POST',{digest,owner})).status,400);
+  f.set(other,otherHash);
+  assert.deepEqual(await (await f.send('/api/push/current','POST',{digest})).json(),{device:null});
+  const newHash='c'.repeat(64);
+  f.raw.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').run(newHash,owner,date/1000+600,1);
+  f.set(owner,newHash);
+  assert.deepEqual(await (await f.send('/api/push/current','POST',{digest})).json(),{device:null});
+  assert.equal((await f.send('/api/push/register','POST',{subscription,confirm:true})).status,200);
+  assert.equal((await (await f.send('/api/push/current','POST',{digest})).json()).device.id,device.id);
+  f.raw.prepare('DELETE FROM sessions WHERE token_hash=?').run(newHash);
+  assert.deepEqual(await (await f.send('/api/push/current','POST',{digest})).json(),{device:null});
+  f.raw.close();
+});
