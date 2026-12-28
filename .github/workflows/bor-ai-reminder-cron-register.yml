@@ -1,4 +1,4 @@
-name: BOR AI reminder Cron registration (manual, keep legacy)
+name: BOR AI shared reminder Cron replacement (manual, one slot)
 on:
   pull_request:
     branches: [main]
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: "Owner-approved only: CONFIRM_ADD_REMINDER_CRON_KEEP_LEGACY"
+        description: "Owner-approved only: CONFIRM_REPLACE_BOR_CRON_ONE_SLOT"
         required: true
         type: string
 permissions:
@@ -32,7 +32,7 @@ jobs:
     needs: local-proof
     runs-on: ubuntu-24.04
     environment: production
-    timeout-minutes: 5
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
-      - name: Preserve legacy Cron and register only the approved reminder schedule
+      - name: Replace one Cron in approved safe window; preserve shared hourly sweep
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
