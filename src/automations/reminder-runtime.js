@@ -1,4 +1,4 @@
-// Dedicated candidate Cron; registration requires verified absence of a collision.
+// Reminder minute Cron; shared production routing also preserves hourly Library recovery.
 // No deployment, flag mutation, or scheduling registration occurs in this module.
 import {tickUserReminders} from './reminder-store.js';
 
@@ -16,5 +16,27 @@ export function maybeHandleUserReminderScheduled(event,env,ctx){
   if(!result||result.failed!==0)throw Error('user_reminder_tick_failed');
   return result;
  })());
+ return true;
+}
+
+// The production account has one available schedule for this Worker, shared
+// with legacy hourly Library recovery. Use the *scheduled* UTC minute, not the
+// wall clock when the invocation arrives. The old expression remains supported
+// for a code-first rollout and rollback; never register both long term.
+export const LIBRARY_SWEEP_CRON = '17 * * * *';
+
+export function maybeHandleLibraryReminderScheduled(event, env, ctx, sweepLibrary) {
+ const hourly = event?.cron === LIBRARY_SWEEP_CRON;
+ const minute = event?.cron === USER_REMINDER_CRON;
+ if (!hourly && !minute) return false;
+ const at = event.scheduledTime;
+ const sweepDue = hourly || (Number.isSafeInteger(at) && at >= 0 &&
+   Math.floor(at / 60000) % 60 === 17);
+ if (sweepDue && env?.BOR_LIBRARY_ENABLED === 'true' && env.DB && env.BOR_LIBRARY_BUCKET) {
+  // Independent waitUntil promises: a Library failure cannot prevent reminder
+  // dispatch, and a reminder failure cannot prevent the Library sweep.
+  ctx.waitUntil(Promise.resolve().then(() => sweepLibrary(env)));
+ }
+ if (minute) maybeHandleUserReminderScheduled(event, env, ctx);
  return true;
 }
