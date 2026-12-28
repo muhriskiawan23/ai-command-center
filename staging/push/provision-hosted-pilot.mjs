@@ -5,14 +5,14 @@ import {spawnSync} from 'node:child_process';
 import {generateKeyPairSync,randomBytes} from 'node:crypto';
 const name='bor-ai-push-pilot-20261228';
 const host='https://'+name+'.muhriskiawan23.workers.dev';
-const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN;
-if(process.env.GITHUB_REF!=='refs/heads/bor/push-hosted-pilot-20261228'||process.env.BOR_PUSH_PILOT_APPROVED!=='isolated-stage-only-v1'||!/^[0-9a-f]{32}$/.test(account??'')||!token)throw Error('pilot_provision_not_authorized');
+const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN,d1Token=process.env.CLOUDFLARE_D1_MIGRATION_TOKEN;
+if(process.env.GITHUB_REF!=='refs/heads/bor/push-hosted-pilot-20261228'||process.env.BOR_PUSH_PILOT_APPROVED!=='isolated-stage-only-v1'||!/^[0-9a-f]{32}$/.test(account??'')||!token||!d1Token)throw Error('pilot_provision_not_authorized');
 const api=async(path,method='GET',body)=>{
- const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+ const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+path,{method,headers:{Authorization:'Bearer '+(path.startsWith('/d1/')?d1Token:token),'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
  if(!r.ok)throw Error('pilot_cloudflare_api_'+r.status);
  const v=await r.json();if(!v.success)throw Error('pilot_cloudflare_api_failed');return v;
 };
-const cli=(...args)=>{const result=spawnSync('npx',['--yes','wrangler@4.172.1',...args],{stdio:'inherit',env:{...process.env,WRANGLER_SEND_METRICS:'false'}});if(result.status!==0)throw Error('pilot_wrangler_failed');};
+const cli=(...args)=>{const result=spawnSync('npx',['--yes','wrangler@4.172.1',...args],{stdio:'inherit',env:{...process.env,CLOUDFLARE_API_TOKEN:args[0]==='d1'?d1Token:token,WRANGLER_SEND_METRICS:'false'}});if(result.status!==0)throw Error('pilot_wrangler_failed');};
 const configPath='wrangler.push-hosted.generated.jsonc',secretPath=process.env.RUNNER_TEMP+'/bor-push-pilot-secrets.json';
 const config={
  name,main:'staging/push/hosted-worker.js',compatibility_date:'2026-10-28',compatibility_flags:['enable_request_signal'],
@@ -22,6 +22,10 @@ const config={
  BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true',BOR_USER_PUSH_ENABLED:'true',
  BOR_USER_PUSH_OUTBOX_ENABLED:'true',BOR_USER_PUSH_SEND_ENABLED:'true',BOR_PUSH_ENABLED_SINCE_MS:String(Date.now())}
 };
+// Verify the hosted entrypoint bundle before creating any remote resource.
+config.d1_databases=[{binding:'DB',database_name:name,database_id:'00000000-0000-4000-8000-000000000001'}];
+await fs.writeFile(configPath,JSON.stringify(config,null,2));
+try{cli('deploy','--dry-run','--config',configPath);}finally{await fs.rm(configPath,{force:true});}
 const workers=await api('/workers/scripts');
 if(!Array.isArray(workers.result)||workers.result.some(w=>w.id===name))throw Error('pilot_worker_already_exists_or_unknown');
 const databases=await api('/d1/database?name='+encodeURIComponent(name));
