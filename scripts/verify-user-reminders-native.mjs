@@ -25,7 +25,7 @@ try{
  await mkdir(migrationDir);
  await copyFile(join(root,'staging/automations/release-migrations/0001_user_reminders.sql'),join(migrationDir,'0001_user_reminders.sql'));
  await writeFile(config,JSON.stringify({name:'bor-reminder-native-local-only',main:join(root,'staging/automations/native-reminder-worker.mjs'),compatibility_date:'2026-05-01',vars:{BOR_REMINDER_NATIVE_LOCAL_ONLY:'synthetic_v1',BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'},d1_databases:[{binding:'DB',database_name:'bor-reminder-native-synthetic',database_id:'00000000-0000-4000-8000-000000000001',migrations_dir:'reminder-migrations',migrations_table:'bor_reminder_migrations'}],triggers:{crons:[USER_REMINDER_CRON]}}));
- for(const path of ['migrations/0001_auth_and_chat.sql','staging/automations/legacy-migration-fixture.sql'])await run(['d1','execute','DB','--local','--config',config,'--persist-to',persist,'--file',join(root,path)]);
+ for(const path of ['migrations/0001_auth_and_chat.sql','tests/fixtures/user-reminder-legacy-migration.sql'])await run(['d1','execute','DB','--local','--config',config,'--persist-to',persist,'--file',join(root,path)]);
  // Use Wrangler's real migration bookkeeping, isolated from legacy ledger and root SQL.
  for(let i=0;i<2;i++)await run(['d1','migrations','apply','bor-reminder-native-synthetic','--local','--config',config,'--persist-to',persist]);
  dev=spawn('npx',[...args,'dev','--local','--ip','127.0.0.1','--port',String(port),'--test-scheduled','--config',config,'--persist-to',persist],{cwd:root,env:childEnv,stdio:'inherit',detached:true});
