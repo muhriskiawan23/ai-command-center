@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'src/automations/**'
+      - 'src/core/compact-release-config.js'
       - 'staging/automations/**'
       - 'tests/fixtures/user-reminder-legacy-migration.sql'
       - 'scripts/verify-user-reminders-native.mjs'

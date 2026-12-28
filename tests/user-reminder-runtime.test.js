@@ -5,13 +5,13 @@ import {maybeHandleUserReminderScheduled,USER_REMINDER_CRON} from '../src/automa
 const enabled={BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'};
 function context(){const pending=[];return {pending,waitUntil:p=>pending.push(p)};}
 
-test('unrelated schedules and disabled tick fall through without touching D1',()=>{
+test('unrelated schedules fall through; dedicated disabled tick never reaches other work',()=>{
  const env={...enabled,get DB(){throw Error('unexpected database access');}};
  for(const cron of ['17 * * * *','7,17,27,37,47,57 * * * *','5 0 1 * *','0 * * * *']){
   const ctx=context();assert.equal(maybeHandleUserReminderScheduled({cron},env,ctx),false);assert.equal(ctx.pending.length,0);
  }
  for(const flag of [undefined,'false','TRUE',true]){
-  const ctx=context();assert.equal(maybeHandleUserReminderScheduled({cron:USER_REMINDER_CRON},{...enabled,BOR_USER_REMINDER_TICK_ENABLED:flag},ctx),false);assert.equal(ctx.pending.length,0);
+  const ctx=context();assert.equal(maybeHandleUserReminderScheduled({cron:USER_REMINDER_CRON},{...enabled,BOR_USER_REMINDER_TICK_ENABLED:flag,get DB(){throw Error('unexpected DB');}},ctx),true);assert.equal(ctx.pending.length,0);
  }
 });
 

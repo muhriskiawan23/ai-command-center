@@ -24,12 +24,12 @@ async function until(fn){let error;for(let i=0;i<60;i++){try{return await fn();}
 try{
  await mkdir(migrationDir);
  await copyFile(join(root,'staging/automations/release-migrations/0001_user_reminders.sql'),join(migrationDir,'0001_user_reminders.sql'));
- await writeFile(config,JSON.stringify({name:'bor-reminder-native-local-only',main:join(root,'staging/automations/native-reminder-worker.mjs'),compatibility_date:'2026-05-01',vars:{BOR_REMINDER_NATIVE_LOCAL_ONLY:'synthetic_v1',BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'},d1_databases:[{binding:'DB',database_name:'bor-reminder-native-synthetic',database_id:'00000000-0000-4000-8000-000000000001',migrations_dir:'reminder-migrations',migrations_table:'bor_reminder_migrations'}],triggers:{crons:[USER_REMINDER_CRON]}}));
+ await writeFile(config,JSON.stringify({name:'bor-reminder-native-local-only',main:join(root,'staging/automations/native-reminder-worker.mjs'),compatibility_date:'2026-05-01',vars:{BOR_REMINDER_NATIVE_LOCAL_ONLY:'synthetic_v1',BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:5,base:{version:1,enabled:[]},reminders:'enabled'})},d1_databases:[{binding:'DB',database_name:'bor-reminder-native-synthetic',database_id:'00000000-0000-4000-8000-000000000001',migrations_dir:'reminder-migrations',migrations_table:'bor_reminder_migrations'}],triggers:{crons:[USER_REMINDER_CRON]}}));
  for(const path of ['migrations/0001_auth_and_chat.sql','tests/fixtures/user-reminder-legacy-migration.sql'])await run(['d1','execute','DB','--local','--config',config,'--persist-to',persist,'--file',join(root,path)]);
  // Use Wrangler's real migration bookkeeping, isolated from legacy ledger and root SQL.
  for(let i=0;i<2;i++)await run(['d1','migrations','apply','bor-reminder-native-synthetic','--local','--config',config,'--persist-to',persist]);
  dev=spawn('npx',[...args,'dev','--local','--ip','127.0.0.1','--port',String(port),'--test-scheduled','--config',config,'--persist-to',persist],{cwd:root,env:childEnv,stdio:'inherit',detached:true});
- await until(async()=>{assert.equal((await request('/health')).syntheticOnly,true);});
+ await until(async()=>{const health=await request('/health');assert.equal(health.syntheticOnly,true);assert.equal(health.remindersEnabled,true);assert.equal(health.tickEnabled,true);});
  const migration=await request('/migration-state');
  assert.deepEqual(migration.legacyLedger,['0001_auth_and_chat.sql','0042_user_tasks.sql','0044_task_chat_requests.sql','0045_user_task_cancellation.sql']);
  assert.deepEqual(migration.reminderLedger,['0001_user_reminders.sql']);
@@ -45,7 +45,7 @@ try{
  await tick(USER_REMINDER_CRON);state=await request('/state');assert.ok(state.accounts.every(a=>a.inbox.length===1));
  assert.deepEqual(await request('/ack','POST'),{cross:false,own:true});
  state=await request('/state');assert.ok(state.accounts[0].inbox[0].read_at);assert.equal(state.accounts[1].inbox[0].read_at,null);
- console.log('PASS: native local D1 schema, owner isolation, Cron delivery, duplicate prevention, inbox acknowledgement. No production connection.');
+ console.log('PASS: compact profile, native local D1 schema, owner isolation, Cron delivery, duplicate prevention, inbox acknowledgement. No production connection.');
 }finally{
  if(dev?.pid){try{process.kill(-dev.pid,'SIGTERM');}catch{}await sleep(500);try{process.kill(-dev.pid,'SIGKILL');}catch{}}
  await rm(folder,{recursive:true,force:true});
