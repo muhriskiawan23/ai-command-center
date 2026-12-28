@@ -33,7 +33,7 @@ jobs:
         run: npm run check
       - name: Run unit and integration tests
         run: npm test
-      - name: Run attachment, Core Dispatcher, Tasks and reminder browser regression across phone and desktop
+      - name: Run attachment, Core Dispatcher, Tasks, reminder and isolated Web Push candidate regression across phone and desktop
         run: >-
           npm run test:e2e --
           tests/e2e/attachment-flow.spec.js
@@ -43,6 +43,7 @@ jobs:
           tests/e2e/core-dispatcher-chat.spec.js
           tests/e2e/task-chat.spec.js
           tests/e2e/reminder-flow.spec.js
+          tests/e2e/push-candidate.spec.js
           --workers=2
           --project=phone-390x844
           --project=desktop-1280x800
