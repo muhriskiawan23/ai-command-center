@@ -130,7 +130,13 @@ async function withSettings(page,fn){
     register:async(...args)=>{synthetic.registers++;return wrap(await navigator.serviceWorker.register(...args));}};
    const nav={userAgent:navigator.userAgent,platform:navigator.platform,maxTouchPoints:navigator.maxTouchPoints,serviceWorker:sw};
    const root=document.getElementById('pushSettings');
-   const ui=createPushSettings(root,{nav,confirm:()=>true});
+   // Headless Chromium's real permission may be denied by automation.
+   // Inject the same synthetic permission boundary as the mock PushManager,
+   // retaining real secure context, crypto, DOM, worker registration and gesture.
+   const win={location:window.location,isSecureContext:window.isSecureContext,
+    PushManager:window.PushManager,Notification:{permission:'default'},crypto:window.crypto,
+    matchMedia:window.matchMedia.bind(window)};
+   const ui=createPushSettings(root,{win,nav,confirm:()=>true});
    window.synthetic=synthetic;window.pushUI=ui;window.pushTestNav=nav;
    window.configurePush=()=>{const account=synthetic.account;return ui.configure({active:()=>synthetic.active&&synthetic.account===account,locale:()=> 'id'});};
    await window.configurePush();
@@ -146,7 +152,7 @@ async function withSettings(page,fn){
 test('push settings explicit opt-in, current-device reconciliation, revoke and no overflow',async({page})=>{
  await withSettings(page,async state=>{
   await expect(page.getByRole('heading',{name:'Notifikasi',exact:true})).toBeVisible();
-  await expect(page.getByText('Belum aktif di perangkat ini')).toBeVisible();
+  await expect(page.locator('.push-state')).toHaveText('Belum aktif di perangkat ini');
   expect(await page.evaluate(()=>[synthetic.registers,synthetic.subscribes])).toEqual([0,0]);
   expect(state.calls.map(x=>x.path)).toEqual(['config','devices']);
   await page.getByRole('button',{name:'Siapkan perangkat'}).click();
