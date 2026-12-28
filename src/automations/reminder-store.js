@@ -17,25 +17,29 @@ function check(res){if(res?.success!==true)throw Error('reminder_store_unavailab
 function changes(res){const n=check(res).meta?.changes;if(!Number.isInteger(n)||n<0||n>1)throw Error('reminder_store_unavailable');return n;}
 function rows(res,max){const r=check(res).results;if(!Array.isArray(r)||r.length>max)throw Error('reminder_store_unavailable');return r;}
 
-export function createReminderStore(db,{now=Date.now}={}){
+export function createReminderStore(db,{now=Date.now,sessionHash}={}){
  if(typeof db?.prepare!=='function')throw Error('reminder_store_unavailable');
  const t=()=>clock(now());
  const sql=(q,...args)=>db.prepare(q).bind(...args);
+ if(sessionHash!==undefined&&(typeof sessionHash!=='string'||!(/^[a-f0-9]{64}$/i).test(sessionHash)))throw Error('invalid_session');
+ const sessionGuard=sessionHash===undefined?'':' AND EXISTS (SELECT 1 FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?)';
+ const sessionArgs=(user,at)=>sessionHash===undefined?[]:[user,sessionHash,Math.floor(at/1000)];
  const get=(user,id)=>sql('SELECT * FROM user_reminders WHERE user_id=? AND id=?',identity(user),identity(id)).first();
  const publicRow=r=>{if(!r)return null;const {creation_key,user_id,schedule_json,...rest}=r;return {...rest,schedule:normalizeReminderSchedule(JSON.parse(schedule_json))};};
  const update=async(user,id,expected,state,next,at,fields=null)=>{
   const where=" WHERE user_id=? AND id=? AND revision=? AND state IN ('active','paused')";
-  const args=[state,next,at,...(fields?[fields.note,fields.json]:[]),identity(user),identity(id),revision(expected)];
-  const res=await sql("UPDATE user_reminders SET state=?,next_due=?,updated_at=?,revision=revision+1"+(fields?",note=?,schedule_json=?":"")+where,...args).run();
+  const args=[state,next,at,...(fields?[fields.note,fields.json]:[]),identity(user),identity(id),revision(expected),...sessionArgs(user,at)];
+  const res=await sql("UPDATE user_reminders SET state=?,next_due=?,updated_at=?,revision=revision+1"+(fields?",note=?,schedule_json=?":"")+where+sessionGuard,...args).run();
   return changes(res)===1?publicRow(await get(user,id)):null;
  };
  return Object.freeze({
-  async createConfirmed(user,id,{note,schedule}){
+  async createConfirmed(user,id,{note,schedule,expectedDue}){
    identity(user);identity(id);const text=noteText(note),json=canonical(schedule),key=await digest(text,json);
    const old=await get(user,id);
    if(old){if(old.creation_key!==key)throw Error('idempotency_conflict');return publicRow(old);}
    const at=t(),due=dueAfter(json,at);if(due===null)throw Error('no_future_occurrence');
-   check(await sql("INSERT INTO user_reminders(user_id,id,creation_key,note,schedule_json,state,next_due,created_at,updated_at) VALUES(?,?,?,?,?,'active',?,?,?) ON CONFLICT(user_id,id) DO NOTHING",user,id,key,text,json,due,at,at).run());
+   if(expectedDue!==undefined&&clock(expectedDue)!==due)throw Error('proposal_due_changed');
+   check(await sql("INSERT INTO user_reminders(user_id,id,creation_key,note,schedule_json,state,next_due,created_at,updated_at) SELECT ?,?,?,?,?,'active',?,?,? WHERE 1=1"+sessionGuard+" ON CONFLICT(user_id,id) DO NOTHING",user,id,key,text,json,due,at,at,...sessionArgs(user,at)).run());
    const row=await get(user,id);if(!row||row.creation_key!==key)throw Error('idempotency_conflict');return publicRow(row);
   },
   async get(user,id){return publicRow(await get(user,id));},
@@ -62,7 +66,7 @@ export function createReminderStore(db,{now=Date.now}={}){
   async inbox(user){return rows(await sql('SELECT reminder_id,due_at,note,delivered_at,read_at FROM user_reminder_inbox WHERE user_id=? ORDER BY delivered_at DESC,reminder_id,due_at LIMIT ?',identity(user),PAGE).all(),PAGE);},
   async acknowledge(user,id,due){
    const at=t();
-   return changes(await sql('UPDATE user_reminder_inbox SET read_at=? WHERE user_id=? AND reminder_id=? AND due_at=? AND read_at IS NULL',at,identity(user),identity(id),clock(due)).run())===1;
+   return changes(await sql('UPDATE user_reminder_inbox SET read_at=? WHERE user_id=? AND reminder_id=? AND due_at=? AND read_at IS NULL'+sessionGuard,at,identity(user),identity(id),clock(due),...sessionArgs(user,at)).run())===1;
   }
  });
 }
