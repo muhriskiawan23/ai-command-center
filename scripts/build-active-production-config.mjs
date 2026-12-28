@@ -22,6 +22,27 @@ export function isModernCompactBaseline(bindings) {
   );
 }
 
+// Cron schedules are script-level settings, not version bindings. The caller
+// must attest the GET /schedules result; never infer an empty list on failure.
+export function activeCronSchedules(result) {
+  if (!Array.isArray(result?.schedules)) throw new Error('Active Worker schedules unavailable');
+  const crons = result.schedules.map((schedule) => {
+    const cron = schedule?.cron;
+    if (typeof cron !== 'string' || cron !== cron.trim() || cron.split(/\s+/).length !== 5 || /[\r\n]/.test(cron)) {
+      throw new Error('Invalid active Worker cron metadata');
+    }
+    return cron;
+  });
+  if (new Set(crons).size !== crons.length) throw new Error('Duplicate active Worker cron schedule');
+  return crons.sort();
+}
+
+export function assertActiveCronParity(result, expected) {
+  if (!Array.isArray(expected) || JSON.stringify(activeCronSchedules(result)) !== JSON.stringify([...expected].sort())) {
+    throw new Error('Active Worker cron schedules changed after preflight; aborting promotion');
+  }
+}
+
 function indexBindings(bindings) {
   if (!Array.isArray(bindings) || bindings.length === 0) {
     throw new Error('Active Worker bindings unavailable');
@@ -91,6 +112,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     throw new Error('Active script runtime metadata unavailable');
   }
 
+  const crons = activeCronSchedules(snapshot?.schedules);
   const bindings = version.resources?.bindings;
   const byName = indexBindings(bindings);
   const vars = {};
@@ -207,6 +229,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     d1_databases: d1Databases,
     services,
     ratelimits,
+    ...(crons.length ? { triggers: { crons } } : {}),
     ...(r2Buckets.length ? { r2_buckets: r2Buckets } : {}),
     ...(queueProducers.length ? { queues: { producers: queueProducers } } : {}),
     vars,
