@@ -183,6 +183,7 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.ok(outbox.triggers.some(x=>x.name==='user_push_reserve_attempt'&&x.sideEffects.some(y=>y.action==='INSERT INTO'&&y.table==='user_push_attempts')));
   assert.ok(!r.reachableFiles.includes('src/notifications/push-outbox.js'));
   assert.ok(!r.reachableFiles.includes('src/notifications/push-dispatch.js'));
+  assert.ok(!r.reachableFiles.includes('src/notifications/push-transport.js'));
   // Registry schema is an isolated candidate, not an approved root migration.
   for(const name of ['core_dispatch_operations','core_dispatch_claims','core_dispatch_budget_accounts','core_dispatch_budget_holds','core_dispatch_settlements','core_dispatch_reconciliation','core_dispatch_chat_executions','core_dispatch_retired_workspaces']){
     const table=r.schema.find(x=>x.table===name);
@@ -209,3 +210,4 @@ test('flags destructive and complex DDL for manual review',()=>{
     assert.ok(r.migrationGaps.some(x=>x.file===path&&x.reason==='complex_or_destructive_ddl_requires_manual_review'),path);
   }
 });
+
