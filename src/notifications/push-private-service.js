@@ -26,7 +26,7 @@ export async function forwardPrivatePush(request,env,{getSession,activeSessionHa
   const owner=pushOwner(user.id),hash=await activeSessionHash(request,env,owner);pushSession(hash);
   const headers=new Headers({'X-BOR-Internal-Push':'v1','X-BOR-Push-Owner':owner,'X-BOR-Push-Session':hash});
   for(const name of ['Origin','Sec-Fetch-Site','Content-Type','Content-Length'])if(request.headers.has(name))headers.set(name,request.headers.get(name));
-  const next=new Request(request.url,{method:request.method,headers,body:request.body,signal:request.signal,redirect:'manual'});
+  const next=new Request(request.url,{method:request.method,headers,body:request.body,...(request.body?{duplex:'half'}:{}),signal:request.signal,redirect:'manual'});
   const result=await env.BOR_PUSH_SERVICE.fetch(next);
   // Never return a cross-origin redirect, Set-Cookie or arbitrary response.
   if(result.status>=300&&result.status<400||!result.headers.get('Content-Type')?.startsWith('application/json'))return reply(503,'push_unavailable');
