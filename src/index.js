@@ -66,7 +66,7 @@ import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
 import { handlePushRoute } from "./notifications/push-route.js";
 import { runCandidatePushDelivery } from "./notifications/push-transport.js";
-import { withPrivatePushService, forwardPrivatePush, forwardPrivatePushTick } from "./notifications/push-private-service.js";
+import { withPrivatePushService, privatePushConfigAllowed, forwardPrivatePush, forwardPrivatePushTick } from "./notifications/push-private-service.js";
 import { maybeHandleLibraryReminderScheduled } from "./automations/reminder-runtime.js";
 import { parseTaskCommand, executeTaskChat, recentTaskId } from "./tasks/chat.js";
 import { createLibraryService } from "./library/service.js";
@@ -1375,7 +1375,7 @@ async function handleAuthRoute(request, env, url) {
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
       ...(env.BOR_TASKS_ENABLED === "true" && { userTasksEnabled: true }),
       ...(env.BOR_USER_REMINDERS_ENABLED === "true" && { userRemindersEnabled: true, userReminderTickEnabled: env.BOR_USER_REMINDER_TICK_ENABLED === "true" }),
-      ...(env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true" && { userPushEnabled: true }),
+      ...(env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true" && await privatePushConfigAllowed(request,env,getSession) && { userPushEnabled: true }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && env.BOR_CORE_JOURNAL_READ_ENABLED === "true" && { coreWorkspaceModulesEnabled: true }),
       ...(env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && { coreChatWorkspaceMemoryEnabled: true }),
       ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && {

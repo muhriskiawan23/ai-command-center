@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {withPrivatePushService,forwardPrivatePush,forwardPrivatePushTick,createPrivatePushWorker} from '../src/notifications/push-private-service.js';
+import {withPrivatePushService,privatePushConfigAllowed,forwardPrivatePush,forwardPrivatePushTick,createPrivatePushWorker} from '../src/notifications/push-private-service.js';
 const origin='https://app.getborai.com',owner='synthetic-owner',hash='a'.repeat(64);
 const deps={getSession:async()=>({id:owner}),activeSessionHash:async()=>hash};
 const reply=()=>Response.json({devices:[]});
 test('compact production requires existing reminders and exact service binding; local pilot unchanged',()=>{
- const base={BOR_CORE_RELEASE_CONFIG:'{}',BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'};
+ const base={BOR_CORE_RELEASE_CONFIG:'{}',BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'};
  assert.equal(withPrivatePushService({...base,BOR_USER_PUSH_ENABLED:'true'}).BOR_USER_PUSH_ENABLED,'false');
  assert.equal(withPrivatePushService({...base,BOR_PUSH_SERVICE:{fetch(){}}}).BOR_USER_PUSH_SEND_ENABLED,'true');
  assert.equal(withPrivatePushService({...base,BOR_USER_REMINDERS_ENABLED:'false',BOR_PUSH_SERVICE:{fetch(){}}}).BOR_USER_PUSH_SEND_ENABLED,'false');
@@ -31,7 +31,7 @@ test('POST body preserved and unauthenticated or redirected requests fail closed
 test('private delivery tick is not a user route, no Cron handler, missing private guard is denied',async()=>{
  let calls=0;const worker=createPrivatePushWorker({delivery:async()=>{calls++;}});
  assert.equal(worker.scheduled,undefined);
- const env={BOR_PUSH_PRIVATE_MODE:'v1',DB:{},BOR_PUSH_APP_ORIGIN:origin};
+ const env={BOR_PUSH_PRIVATE_MODE:'v1',BOR_PUSH_CANARY_OWNER_ID:owner,DB:{},BOR_PUSH_APP_ORIGIN:origin};
  const binding={BOR_PUSH_SERVICE:{fetch:r=>worker.fetch(r,env)}};
  await forwardPrivatePushTick(binding);assert.equal(calls,1);
  const request=new Request('https://bor-push.internal/tick',{method:'POST'});
@@ -40,7 +40,30 @@ test('private delivery tick is not a user route, no Cron handler, missing privat
 });
 test('private service revalidates exact active session before storage or provider I/O',async()=>{
  let queries=0;const worker=createPrivatePushWorker();
- const env={BOR_PUSH_PRIVATE_MODE:'v1',DB:{prepare(sql){assert.match(sql,/FROM sessions/);return {bind(...args){assert.deepEqual(args.slice(0,2),[owner,hash]);return {first:async()=>{queries++;return null;}};}}}},BOR_PUSH_APP_ORIGIN:origin,BOR_USER_PUSH_ENABLED:'true'};
+ const env={BOR_PUSH_PRIVATE_MODE:'v1',BOR_PUSH_CANARY_OWNER_ID:owner,DB:{prepare(sql){assert.match(sql,/FROM sessions/);return {bind(...args){assert.deepEqual(args.slice(0,2),[owner,hash]);return {first:async()=>{queries++;return null;}};}}}},BOR_PUSH_APP_ORIGIN:origin,BOR_USER_PUSH_ENABLED:'true'};
  const res=await worker.fetch(new Request(origin+'/api/push/devices',{headers:{Origin:origin,'X-BOR-Internal-Push':'v1','X-BOR-Push-Owner':owner,'X-BOR-Push-Session':hash}}),env);
  assert.equal(res.status,401);assert.equal(queries,1);
+});
+
+test('production config and proxy are owner-only and fail closed with missing owner configuration',async()=>{
+ const base={BOR_CORE_RELEASE_CONFIG:'{}',BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true',BOR_PUSH_SERVICE:{fetch:async()=>{throw Error('must not forward');}}};
+ assert.equal(withPrivatePushService(base).BOR_USER_PUSH_ENABLED,'false');
+ const configured={...base,BOR_FEEDBACK_REPORT_OWNER_ID:owner};
+ const request=new Request(origin+'/api/push/devices',{headers:{Origin:origin}});
+ assert.equal(await privatePushConfigAllowed(request,configured,async()=>({id:owner})),true);
+ assert.equal(await privatePushConfigAllowed(request,configured,async()=>({id:'other-user'})),false);
+ assert.equal(await privatePushConfigAllowed(request,configured,async()=>null),false);
+ assert.equal(await privatePushConfigAllowed(request,configured,async()=>{throw Error('no session');}),false);
+ assert.equal(await privatePushConfigAllowed(request,base,async()=>({id:owner})),false);
+ assert.equal((await forwardPrivatePush(request,configured,{getSession:async()=>({id:'other-user'}),activeSessionHash:async()=>{throw Error('must not read hash');}})).status,404);
+});
+test('private worker rejects unconfigured canary and different owner before database or delivery',async()=>{
+ let calls=0;
+ const worker=createPrivatePushWorker({delivery:async()=>{calls++;}});
+ const base={BOR_PUSH_PRIVATE_MODE:'v1',DB:{prepare(){throw Error('must not read');}},BOR_PUSH_APP_ORIGIN:origin};
+ const tick=new Request('https://bor-push.internal/tick',{method:'POST',headers:{'X-BOR-Internal-Push':'v1'}});
+ assert.equal((await worker.fetch(tick,base)).status,404);
+ const request=new Request(origin+'/api/push/devices',{headers:{Origin:origin,'X-BOR-Internal-Push':'v1','X-BOR-Push-Owner':'other-user','X-BOR-Push-Session':hash}});
+ assert.equal((await worker.fetch(request,{...base,BOR_PUSH_CANARY_OWNER_ID:owner})).status,404);
+ assert.equal(calls,0);
 });

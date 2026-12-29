@@ -167,3 +167,22 @@ test('same-millisecond opt-in is conservatively excluded; timeout aborts and nev
  f.set(start+120000);assert.equal((await f.dispatch(async()=>{throw Error('must not send twice')})).claimed,0);
  f.close();
 });
+
+test('private canary claims and sends only the designated owner; foreign leased work cannot be settled or swept',async()=>{
+ const f=fixture();try{
+ f.user(1);f.user(2);await f.device(1);await f.device(2);f.event(1,1);f.event(2,1);
+ const all=f.queue();await all.enqueue();const foreign=createPushOutbox(f.DB,{now:f.now,enabledSince:start,owner:f.owner(2)});
+ const job=await foreign.claim();assert.equal(job.user_id,f.owner(2));
+ f.set(start+60001);
+ const scoped=createPushOutbox(f.DB,{now:f.now,enabledSince:start,owner:f.owner(1)});
+ assert.equal(await scoped.preflight(job),null);
+ assert.equal(await scoped.settle(job,{kind:'accepted'}),null);
+ assert.equal((await scoped.sweep()).uncertain,0);
+ await assert.rejects(f.dispatch(async()=>{throw Error('must not send')},{BOR_PUSH_PRIVATE_MODE:'v1'}),/invalid_push_subscription/);
+ const called=[];
+ await f.dispatch(async({subscription})=>{called.push(subscription.endpoint);return {kind:'accepted'};},{BOR_PUSH_PRIVATE_MODE:'v1',BOR_PUSH_CANARY_OWNER_ID:f.owner(1)});
+ assert.deepEqual(called,['https://fcm.googleapis.com/fcm/send/synthetic_1_0']);
+ assert.equal(f.query('SELECT state FROM user_push_outbox WHERE user_id=?',f.owner(2))[0].state,'leased');
+ assert.equal(f.count('user_push_attempts'),2);
+ }finally{f.close();}
+});
