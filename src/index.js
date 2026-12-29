@@ -66,6 +66,7 @@ import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
 import { handlePushRoute } from "./notifications/push-route.js";
 import { runCandidatePushDelivery } from "./notifications/push-transport.js";
+import { withPrivatePushService, forwardPrivatePush, forwardPrivatePushTick } from "./notifications/push-private-service.js";
 import { maybeHandleLibraryReminderScheduled } from "./automations/reminder-runtime.js";
 import { parseTaskCommand, executeTaskChat, recentTaskId } from "./tasks/chat.js";
 import { createLibraryService } from "./library/service.js";
@@ -1949,17 +1950,17 @@ async function handleUsageRoute(request, env) {
 export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
-    env = resolveCompactReleaseEnv(env);
+    env = withPrivatePushService(resolveCompactReleaseEnv(env));
     if (maybeHandleLibraryReminderScheduled(event, env, ctx,
       current => createLibraryService({ db: current.DB, bucket: current.BOR_LIBRARY_BUCKET }).sweep(),
-      current => runCandidatePushDelivery(current, {fetcher:fetch,enabledSince:Number(current.BOR_PUSH_ENABLED_SINCE_MS)}))) return;
+      current => current.BOR_CORE_RELEASE_CONFIG && current.BOR_PUSH_SERVICE ? forwardPrivatePushTick(current) : runCandidatePushDelivery(current, {fetcher:fetch,enabledSince:Number(current.BOR_PUSH_ENABLED_SINCE_MS)}))) return;
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
     if (maybeHandleCompanyFinanceMonthlyScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
   async fetch(request, env) {
-    env = resolveCompactReleaseEnv(env);
+    env = withPrivatePushService(resolveCompactReleaseEnv(env));
     const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
     const tasksResponse = await handleTasks(request, env, () => getSession(request, env));
@@ -1967,6 +1968,7 @@ export default {
     const reminderResponse = await handleUserReminderRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin });
     if (reminderResponse) return reminderResponse;
     if (env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true") {
+      if (env.BOR_CORE_RELEASE_CONFIG && env.BOR_PUSH_SERVICE && new URL(request.url).pathname.startsWith('/api/push/')) return forwardPrivatePush(request,env,{getSession,activeSessionHash:activeChatSessionHash});
       const pushResponse = await handlePushRoute(request, env, {getSession,activeSessionHash:activeChatSessionHash,readJsonRequest});
       if (pushResponse) return pushResponse;
     }
