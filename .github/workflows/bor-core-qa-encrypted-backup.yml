@@ -1,0 +1,33 @@
+name: BOR Core QA encrypted backup and recovery proof
+on:
+  push:
+    branches: [bor/push-turso-adapter-20261229]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  encrypted-backup:
+    if: github.event.head_commit.message == 'Back up verified Core QA Turso snapshot encrypted (read only)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read Turso snapshot and verify encrypted recovery locally
+        env:
+          BOR_CORE_QA_TURSO_TOKEN: ${{ secrets.BOR_CORE_QA_TURSO_TOKEN }}
+          BOR_BACKUP_PASSPHRASE: ${{ secrets.BOR_BACKUP_PASSPHRASE }}
+        run: python3 staging/core-qa/backup-turso.py
+      - name: Retain encrypted artifact only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bor-core-qa-encrypted-backup-20261229
+          path: |
+            ${{ runner.temp }}/core-qa-encrypted/core-qa.sqlite3.gpg
+            ${{ runner.temp }}/core-qa-encrypted/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
