@@ -43,12 +43,12 @@ export function createPilotTursoDB({url,token,fetcher=(...args)=>globalThis.fetc
     let json,response,signal;
     try { signal=AbortSignal.timeout(15000); } catch { report('timeout_setup');throw fail(); }
     try {
-      response=await fetcher(endpoint,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({baton:null,requests:[{type:'batch',batch:{steps}},{type:'close'}]}),signal});
+      response=await fetcher(endpoint,{method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({baton:null,requests:[{type:'batch',batch:{steps}},{type:'close'}]}),signal});
     } catch(e) {
       const message=typeof e?.message==='string'?e.message:'';
       report(/illegal invocation/i.test(message)?'fetch_receiver':/redirect/i.test(message)?'fetch_redirect':/dns|resolve/i.test(message)?'fetch_dns':/tls|ssl|certificate/i.test(message)?'fetch_tls':e?.name==='AbortError'||e?.name==='TimeoutError'?'fetch_timeout':e?.name==='TypeError'?'fetch_type_error':'fetch_failed');throw fail();
     }
-    if(!response.ok){report(response.status===401||response.status===403?'http_auth':response.status===429?'http_rate_limit':'http_error');throw fail();}
+    if(!response.ok){report(response.status>=300&&response.status<400?'fetch_redirect':response.status===401||response.status===403?'http_auth':response.status===429?'http_rate_limit':'http_error');throw fail();}
     try{json=await response.json();}catch{report('invalid_json');throw fail();}
     const [batch,close]=json?.results??[];
     if(batch?.type!=='ok'||batch.response?.type!=='batch'||close?.type!=='ok'||close.response?.type!=='close'){report('protocol_shape');throw fail();}
