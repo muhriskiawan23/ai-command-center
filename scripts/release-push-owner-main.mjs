@@ -112,8 +112,20 @@ if(phase==='self-test'){
     await move(candidate);
     need((await deployment(main)).versions[0].version_id===candidate,'promotion not observed');
     const after=await smoke();need(JSON.stringify(baseline)===JSON.stringify(after),'guest config changed');
-    const guest=await fetch(origin+'/api/push/config',{headers:{Origin:origin,'Sec-Fetch-Site':'same-origin'},redirect:'error',signal:AbortSignal.timeout(20000)});
-    need(guest.status===401&&(await guest.json()).error==='auth_required','guest Push refusal failed');
+    // Version metadata may advance before the public edge serves the new
+    // version. Never accept 404 as proof; tolerate only bounded old/unavailable
+    // responses, require the exact new 401 contract, and rollback on any leak.
+    let denied=false;
+    for(let attempt=0;attempt<10;attempt++){
+     const guest=await fetch(origin+'/api/push/config',{headers:{Origin:origin,'Sec-Fetch-Site':'same-origin','Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(10000)});
+     let code=null;try{const body=await guest.json();code=typeof body?.error==='string'&&['auth_required','origin_invalid','not_found','push_disabled','push_unavailable'].includes(body.error)?body.error:'other';}catch{code='non_json';}
+     console.log(JSON.stringify({guestSmokeAttempt:attempt+1,status:guest.status,errorCategory:code}));
+     if(guest.status===401&&code==='auth_required'){denied=true;break;}
+     need([404,502,503,504].includes(guest.status),'guest Push returned unexpected response');
+     need((await deployment(main)).versions[0].version_id===candidate,'traffic drift during guest smoke');
+     if(attempt<9)await new Promise(resolve=>setTimeout(resolve,4000));
+    }
+    need(denied,'guest Push refusal not observed within bounded propagation window');
     const [sub,cron,privateD]=await Promise.all([api(main+'/subdomain'),api(main+'/schedules'),deployment(priv)]);
     need(sub.enabled===true&&sub.previews_enabled===false&&cron.schedules?.length===1&&cron.schedules[0].cron==='* * * * *'&&privateD.versions[0].version_id===s.privateId,'post-deploy infrastructure drift');
     console.log(JSON.stringify({live:candidate,previous:s.id,guestPushDenied:true,composerPass:true,ownerDeviceUatRequired:true}));
