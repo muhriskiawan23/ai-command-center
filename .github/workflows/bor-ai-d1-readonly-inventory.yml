@@ -1,0 +1,48 @@
+name: BOR D1 live-only inventory (read only)
+on:
+  push:
+    branches: [bor/push-turso-adapter-20261229]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    if: github.event.head_commit.message == 'Run read-only D1 dependency inventory'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Audit metadata only; never query or modify row data
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_WORKERS: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_D1: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const {CF_ACCOUNT,CF_WORKERS,CF_D1}=process.env;
+          if(!/^[0-9a-f]{32}$/.test(CF_ACCOUNT??'')||!CF_WORKERS||!CF_D1)throw Error('audit credentials missing');
+          const base='https://api.cloudflare.com/client/v4/accounts/'+CF_ACCOUNT;
+          const get=async(path,token=CF_WORKERS)=>{
+            try {
+              const r=await fetch(base+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(12000)});
+              if(!r.ok)return {error:'HTTP '+r.status};
+              const j=await r.json();return j.success?{result:j.result,info:j.result_info}:{error:'API rejected'};
+            }catch{return {error:'request failed'};}
+          };
+          const old=await get('/workers/scripts');
+          const modern=await get('/workers/workers');
+          const databases=await get('/d1/database?per_page=100',CF_D1);
+          const pages=await get('/pages/projects?per_page=10&page=1');
+          const oldNames=Array.isArray(old.result)?old.result.map(w=>w.id):[];
+          const newNames=Array.isArray(modern.result)?modern.result.map(w=>w.name):[];
+          const names=[...new Set([...oldNames,...newNames].filter(x=>typeof x==='string'))].sort();
+          const dbs=Array.isArray(databases.result)?databases.result:[];
+          const lookup=id=>dbs.find(x=>x.uuid===id)?.name??'unknown-database';
+          const rows=[];
+          for(const name of names){
+            const r=await get('/workers/scripts/'+encodeURIComponent(name)+'/settings');
+            const bindings=r.result?.bindings;
+            if(!Array.isArray(bindings)){rows.push({worker:name,bindingAudit:r.error??'unknown'});continue;}
+            rows.push({worker:name,d1:bindings.filter(b=>b.type==='d1').map(b=>({binding:b.name,database:lookup(b.id??b.database_id)}))});
+          }
+          const projects=Array.isArray(pages.result)?pages.result.map(p=>({name:p.name,production:Object.entries(p.deployment_configs?.production?.d1_databases??{}).map(([binding,b])=>({binding,database:lookup(b.id??b.database_id)})),preview:Object.entries(p.deployment_configs?.preview?.d1_databases??{}).map(([binding,b])=>({binding,database:lookup(b.id??b.database_id)}))})):null;
+          console.log(JSON.stringify({mode:'read-only-metadata',legacy:old.error??oldNames.length,modern:modern.error??newNames.length,modernPagination:modern.info??null,missingFromLegacy:newNames.filter(n=>!oldNames.includes(n)),databases:databases.error??dbs.map(d=>d.name),dbPagination:databases.info??null,workers:rows,pages:pages.error??projects,pagesPagination:pages.info??null},null,2));
+          NODE
