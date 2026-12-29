@@ -1,0 +1,44 @@
+name: BOR Core QA isolated Turso runtime (no production)
+on:
+  push:
+    branches: [bor/push-turso-adapter-20261229]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  qa-runtime:
+    if: github.event.head_commit.message == 'Deploy new isolated Core QA Turso runtime (staging only)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/core-qa-turso-*.test.mjs tests/core-release-isolation.test.js
+      - name: Deploy and smoke test exact new QA Worker; close ingress
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BOR_CORE_QA_RUNTIME_TURSO_TOKEN: ${{ secrets.BOR_CORE_QA_RUNTIME_TURSO_TOKEN }}
+          CORE_QA_DEPLOY_APPROVED: isolated-turso-core-qa-v1
+        run: node staging/core-qa/provision-turso-runtime.mjs
+      - name: Read back exact snapshot digest after QA test; no writes
+        env:
+          BOR_CORE_QA_RUNTIME_TURSO_TOKEN: ${{ secrets.BOR_CORE_QA_RUNTIME_TURSO_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,runpy
+          m=runpy.run_path('staging/core-qa/backup-turso.py')
+          token=os.environ['BOR_CORE_QA_RUNTIME_TURSO_TOKEN']
+          s=m['snapshot'](lambda sql:m['remote_query'](token,sql))
+          assert m['digest'](s)==m['EXPECTED'], 'snapshot changed'
+          assert not m['remote_query'](token,'SELECT * FROM pragma_foreign_key_check')
+          print('PASS restored QA snapshot unchanged after hosted runtime probe; 33 tables, 154 schema objects, 306 rows.')
+          PY
