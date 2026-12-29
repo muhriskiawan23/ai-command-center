@@ -84,10 +84,18 @@ if(phase==='self-test'){
   if(phase==='upload'){
    need(process.env.CONFIRMATION==='CONFIRM_OWNER_PUSH_INACTIVE_UPLOAD','inactive upload not confirmed');
    const folder=mkdtempSync(join(tmpdir(),'bor-push-main-')),file='wrangler.push-owner-main.generated.json',output=join(folder,'upload.jsonl');
-   function cli(...args){const r=spawnSync('npx',['--yes','wrangler@4.172.1',...args],{stdio:'ignore',env:{...process.env,WRANGLER_SEND_METRICS:'false',WRANGLER_OUTPUT_FILE_PATH:output}});need(r.status===0,'Wrangler upload failed');}
+   function cli(...args){
+    const r=spawnSync('npx',['--yes','wrangler@4.172.1',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:16*1024*1024,env:{...process.env,WRANGLER_SEND_METRICS:'false',WRANGLER_OUTPUT_FILE_PATH:output}});
+    if(r.status!==0){
+     // Classify diagnostics without emitting config values, tokens, or raw output.
+     const log=(r.stderr||'')+'\n'+(r.stdout||'');
+     const kind=/Could not resolve|Cannot find module|Module not found/i.test(log)?'module_resolution':/authentication|unauthorized|forbidden/i.test(log)?'authorization':/configuration|config file|invalid binding|invalid config/i.test(log)?'configuration':/build failed|build error/i.test(log)?'build':'unclassified';
+     throw Error('Wrangler '+(args.includes('--dry-run')?'dry-run':'inactive upload')+' failed: '+kind);
+    }
+   }
    try{
     writeFileSync(file,JSON.stringify(cfg),{flag:'wx',mode:0o600});
-    cli('versions','upload','--config',file,'--keep-vars','--dry-run');
+    cli('versions','upload','--config',file,'--keep-vars','--dry-run','--outdir',join(folder,'dry-run'));
     rmSync(output,{force:true});await fresh();
     cli('versions','upload','--config',file,'--keep-vars','--message','github-sha:'+process.env.GITHUB_SHA);
     const candidate=readFileSync(output,'utf8').trim().split('\n').map(x=>JSON.parse(x)).find(x=>x.type==='version-upload')?.version_id;
