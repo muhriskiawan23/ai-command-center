@@ -1,0 +1,30 @@
+name: BOR AI jobs Turso staging (disabled provisioning)
+on:
+  push:
+    branches: [bor-ai/isolated-ai-jobs-pilot-v3]
+permissions:
+  contents: read
+concurrency:
+  group: bor-ai-jobs-turso-staging
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.event.head_commit.message == 'Authorize new disabled AI jobs Turso staging Worker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/ai-jobs.test.js tests/ai-job-pilot-safety.test.js tests/ai-jobs-turso-adapter.test.mjs
+      - name: Create only the new private disabled staging Worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AI_JOBS_STAGING_APPROVED: create-disabled-turso-worker-v1
+        run: node staging/automations/provision-ai-jobs-turso-worker.mjs
