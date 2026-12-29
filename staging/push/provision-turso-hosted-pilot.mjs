@@ -24,12 +24,13 @@ const api=async path=>{const res=await fetch('https://api.cloudflare.com/client/
 const workers=await api('/workers/scripts');if(!Array.isArray(workers.result)||workers.result.some(w=>w.id===name)!==repair)throw Error('turso_pilot_worker_exists_or_unknown');
 const configPath='wrangler.push-turso.generated.jsonc',secretPath=process.env.RUNNER_TEMP+'/bor-push-turso-secrets.json';
 const config={name,main:'staging/push/turso-hosted-worker.mjs',compatibility_date:'2026-10-28',compatibility_flags:['enable_request_signal','fetch_redirect_error'],workers_dev:true,preview_urls:false,assets:{directory:'./public',binding:'ASSETS',run_worker_first:true},ratelimits:[{name:'CHAT_LIMITER',namespace_id:'947231089',simple:{limit:20,period:60}}],vars:{BOR_PUSH_DATABASE_BACKEND:'isolated_turso_v1',BOR_PUSH_TURSO_URL:PILOT_TURSO_URL,BOR_PUSH_STAGING_ONLY:'isolated_pilot_v1',BOR_PUSH_STAGING_ORIGIN:host,BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true',BOR_USER_PUSH_ENABLED:'true',BOR_USER_PUSH_OUTBOX_ENABLED:'true',BOR_USER_PUSH_SEND_ENABLED:'true',BOR_PUSH_ENABLED_SINCE_MS:String(Date.now())}};
+let ownerAccessConfigured=false;
 if(repair){
  const settings=(await api('/workers/scripts/'+name+'/settings')).result;
  const bindings=settings?.bindings;
  if(!Array.isArray(bindings))throw Error('turso_pilot_existing_bindings_unknown');
  const expectedSecrets=['BOR_PUSH_TURSO_TOKEN','BOR_PUSH_STORAGE_KEY','BOR_PUSH_VAPID_PUBLIC_KEY','BOR_PUSH_VAPID_PRIVATE_KEY'];
- const allowedNames=new Set([...Object.keys(config.vars),...expectedSecrets,'ASSETS','CHAT_LIMITER','BOR_PUSH_VAPID_SUBJECT','BOR_PUSH_CI_ACCESS']);
+ const allowedNames=new Set([...Object.keys(config.vars),...expectedSecrets,'ASSETS','CHAT_LIMITER','BOR_PUSH_VAPID_SUBJECT','BOR_PUSH_CI_ACCESS','BOR_PUSH_STAGING_ACCESS']);
  if(bindings.some(b=>!allowedNames.has(b.name)||!['plain_text','secret_text','assets','ratelimit','rate_limit'].includes(b.type)))throw Error('turso_pilot_unexpected_binding');
  for(const key of expectedSecrets)if(!bindings.some(b=>b.name===key&&b.type==='secret_text'))throw Error('turso_pilot_missing_secret');
  for(const [key,value] of Object.entries(config.vars)){
@@ -43,6 +44,11 @@ if(repair){
  if(subject && (subject.type!=='plain_text'||subject.text!=='https://getborai.com'))throw Error('unexpected_contact');
  const ci=bindings.find(b=>b.name==='BOR_PUSH_CI_ACCESS');
  if(ci && ci.type!=='secret_text')throw Error('unexpected_ci_binding');
+ const ownerAccess=bindings.find(b=>b.name==='BOR_PUSH_STAGING_ACCESS');
+ if(ownerAccess&&ownerAccess.type!=='secret_text')throw Error('unexpected_owner_access_binding');
+ ownerAccessConfigured=Boolean(ownerAccess);
+ if(verify&&ownerAccessConfigured)throw Error('ci_verification_requires_owner_access_unset');
+ if(ownerAccessConfigured)expectedSecrets.push('BOR_PUSH_STAGING_ACCESS');
  if(verify||subject)config.vars.BOR_PUSH_VAPID_SUBJECT='https://getborai.com';
  config.keep_vars=true;
  config.secrets={required:expectedSecrets};
@@ -69,11 +75,11 @@ try{
  if(verify){ciAccess=randomBytes(32).toString('base64url');await setCISecret(String(Date.now()+600000)+':'+ciAccess);}
  // Deployment success precedes edge propagation; wait before health verification.
  await new Promise(resolve=>setTimeout(resolve,12000));
- const response=await fetch(host+'/pilot-health',{redirect:'error'});const health=await response.json();if(!response.ok||health.pilot!=='isolated'||health.cron!==false||health.ai!==false||health.accessConfigured!==verify){const codes=['pilot_guard','http_auth','http_rate_limit','http_error','transport_or_response','timeout_setup','fetch_receiver','fetch_redirect','fetch_dns','fetch_tls','fetch_timeout','fetch_type_error','fetch_failed','invalid_json','protocol_shape','transaction_rejected'];console.log('Health status '+response.status+' stage '+(codes.includes(health.stage)?health.stage:'unknown'));throw Error('turso_pilot_health_unverified');}
+ const response=await fetch(host+'/pilot-health',{redirect:'error'});const health=await response.json();if(!response.ok||health.pilot!=='isolated'||health.cron!==false||health.ai!==false||health.accessConfigured!==(verify||ownerAccessConfigured)){const codes=['pilot_guard','http_auth','http_rate_limit','http_error','transport_or_response','timeout_setup','fetch_receiver','fetch_redirect','fetch_dns','fetch_tls','fetch_timeout','fetch_type_error','fetch_failed','invalid_json','protocol_shape','transaction_rejected'];console.log('Health status '+response.status+' stage '+(codes.includes(health.stage)?health.stage:'unknown'));throw Error('turso_pilot_health_unverified');}
  if(verify){
    await verifyHostedPilot({host,db,access:ciAccess});
    console.log('Hosted automated staging verification passed; real device and owner access remain separate.');
- }else console.log('Isolated Turso pilot provisioned. Owner access/contact still pending: '+host);
+ }else console.log('Isolated Turso pilot provisioned; owner access '+(ownerAccessConfigured?'preserved':'pending')+': '+host);
 }finally{
  try{
   if(ciAccess){await setCISecret('0000000000000:'+randomBytes(32).toString('base64url'));await new Promise(resolve=>setTimeout(resolve,12000));const res=await fetch(host+'/pilot-health',{redirect:'error'});const status=await res.json();if(!res.ok||status.accessConfigured!==false)throw Error('ci_access_closure_unverified');console.log('Temporary CI access closed.');}
