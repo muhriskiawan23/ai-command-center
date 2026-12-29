@@ -2670,7 +2670,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
         if (found.ignored) links.push({ ok: false, host: "", reason: `hanya ${found.urls.length} link pertama yang dibaca; ${found.ignored} lainnya diabaikan` });
       }
       // Curated first-party knowledge is retrieved locally; it never makes an external request.
-      const curated = retrieveCuratedKnowledge(message, links.length + 1);
+      const curated = arithmeticRequest ? { context: "", sources: [] } : retrieveCuratedKnowledge(message, links.length + 1);
       if (curated.context) { pages = [pages, curated.context].filter(Boolean).join("\n\n"); links.push(...curated.sources); }
       if (researchMode) {
         onActivity?.("web_search", "running");

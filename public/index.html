@@ -391,11 +391,15 @@
     <div class="reminder-tabs" id="reminderTabs" role="group" aria-label="Automations">
       <button class="reminder-button" id="reminderSchedulesTab" type="button" aria-pressed="true">Schedules</button>
       <button class="reminder-button" id="reminderInboxTab" type="button" aria-pressed="false">Notifications</button>
+    </div>
+    <div class="reminder-toolbar" id="reminderToolbar">
+      <button class="reminder-button reminder-primary" id="reminderCreate" type="button">New automation</button>
       <button class="reminder-button" id="reminderRefresh" type="button">Refresh</button>
     </div>
     <p class="reminder-detail" id="reminderUnavailable" hidden></p>
     <p class="reminder-status" id="reminderStatus" role="status" aria-live="polite"></p>
     <div id="reminderContent"></div>
+    <p class="reminder-detail" id="reminderPushUnavailable" hidden></p>
     <section class="bor-push-settings" id="pushSettings" aria-label="Push notifications" hidden></section>
   </div>
 </dialog>

@@ -23,7 +23,7 @@ async function open(owner,hash,token,now){
   const [payload,sig]=token.split('.');
   if(!await crypto.subtle.verify('HMAC',await key(hash),unb64(sig),enc.encode(DOMAIN+owner+':'+payload)))return null;
   const r=JSON.parse(dec.decode(unb64(payload)));
-  if(!keys(r,['v','id','note','schedule','nextDue','issued','expires'])||r.v!==1||!id(r.id)||typeof r.note!=='string'||!r.note.trim()||r.note.length>500||!Number.isSafeInteger(r.issued)||r.issued>now||r.expires!==r.issued+TTL||now>=r.expires||!Number.isSafeInteger(r.nextDue)||r.nextDue<=now)return null;
+  if(!((r.v===1&&keys(r,['v','id','note','schedule','nextDue','issued','expires']))||(r.v===2&&keys(r,['v','id','revision','note','schedule','nextDue','issued','expires'])&&validRev(r.revision)))||!id(r.id)||typeof r.note!=='string'||!r.note.trim()||r.note.length>500||!Number.isSafeInteger(r.issued)||r.issued>now||r.expires!==r.issued+TTL||now>=r.expires||!Number.isSafeInteger(r.nextDue)||r.nextDue<=now)return null;
   const schedule=normalizeReminderSchedule(r.schedule);
   if(nextReminderOccurrence(schedule,now)!==r.nextDue)return null;
   return {...r,schedule};
@@ -36,7 +36,7 @@ export async function handleUserReminderRoute(request,env,{getSession,activeSess
  const path=new URL(request.url).pathname;
  if(path!=='/api/reminders'&&!path.startsWith('/api/reminders/'))return null;
  if(env?.BOR_USER_REMINDERS_ENABLED!=='true')return err('reminders_disabled',404);
- const routes={'/api/reminders':'GET','/api/reminders/inbox':'GET','/api/reminders/preview':'POST','/api/reminders/confirm':'POST','/api/reminders/pause':'POST','/api/reminders/resume':'POST','/api/reminders/cancel':'POST','/api/reminders/acknowledge':'POST'};
+ const routes={'/api/reminders':'GET','/api/reminders/inbox':'GET','/api/reminders/preview':'POST','/api/reminders/confirm':'POST','/api/reminders/pause':'POST','/api/reminders/resume':'POST','/api/reminders/cancel':'POST','/api/reminders/delete':'POST','/api/reminders/acknowledge':'POST'};
  if(!Object.hasOwn(routes,path))return err('not_found',404);
  if(request.method!==routes[path])return err('method_not_allowed',405);
  // Same-origin browser GETs commonly omit Origin; Fetch Metadata is then required.
@@ -62,11 +62,29 @@ export async function handleUserReminderRoute(request,env,{getSession,activeSess
   let result;
   switch(path){
    case '/api/reminders/preview':{
-    if(!keys(body,['message','timezone','requestId'])||typeof body.message!=='string'||!id(body.requestId))return err('invalid_request',400);
-    const issued=now(),p=parseReminderCommand(body.message,{timezone:body.timezone,nowMs:issued});
-    if(!p)return err('not_reminder_command',400);
-    if(p.kind==='clarify')return json(p);
-    const r={v:1,id:body.requestId.toLowerCase(),note:p.note,schedule:p.schedule,nextDue:p.nextDue,issued,expires:issued+TTL};
+    const issued=now();
+    let p,record;
+    if(keys(body,['message','timezone','requestId'])&&typeof body.message==='string'&&id(body.requestId)){
+     p=parseReminderCommand(body.message,{timezone:body.timezone,nowMs:issued});
+     if(!p)return err('not_reminder_command',400);
+     if(p.kind==='clarify')return json(p);
+     record={v:1,id:body.requestId.toLowerCase()};
+    }else{
+     const editing=keys(body,['note','schedule','id','revision'])&&id(body.id)&&validRev(body.revision);
+     const creating=keys(body,['note','schedule','requestId'])&&id(body.requestId);
+     if((!editing&&!creating)||typeof body.note!=='string'||!body.note.trim()||body.note.trim().length>500)return err('invalid_request',400);
+     let schedule,nextDue;
+     try{schedule=normalizeReminderSchedule(body.schedule);nextDue=nextReminderOccurrence(schedule,issued);}catch{return err('invalid_schedule',400);}
+     if(nextDue===null)return err('no_future_occurrence',409);
+     if(editing){
+      const row=await store.get(owner,body.id);
+      if(!row||!['active','paused'].includes(row.state)||row.revision!==body.revision)return err('reminder_not_found_or_changed',409);
+      if(row.last_due!==null&&nextDue<=row.last_due)return err('no_future_occurrence',409);
+     }
+     p={kind:'reminder_proposal',note:body.note.trim(),schedule,nextDue,requiresConfirmation:true};
+     record=editing?{v:2,id:body.id.toLowerCase(),revision:body.revision}:{v:1,id:body.requestId.toLowerCase()};
+    }
+    const r={...record,note:p.note,schedule:p.schedule,nextDue:p.nextDue,issued,expires:issued+TTL};
     result={...p,proposal:await seal(owner,hash,r),expiresAt:r.expires};break;
    }
    case '/api/reminders/confirm':{
@@ -74,10 +92,17 @@ export async function handleUserReminderRoute(request,env,{getSession,activeSess
     const r=await open(owner,hash,body.proposal,now());
     if(!r)return err('proposal_invalid_or_expired',409);
     if(!await active())return err('auth_required',401);
-    result={reminder:await store.createConfirmed(owner,r.id,{note:r.note,schedule:r.schedule,expectedDue:r.nextDue})};break;
+    const fields={note:r.note,schedule:r.schedule,expectedDue:r.nextDue};
+    const reminder=r.v===2?await store.editConfirmed(owner,r.id,r.revision,fields):await store.createConfirmed(owner,r.id,fields);
+    if(!reminder)return err('reminder_not_found_or_changed',409);
+    result={reminder};break;
    }
    case '/api/reminders':result={reminders:await store.list(owner)};break;
    case '/api/reminders/inbox':result={notifications:await store.inbox(owner)};break;
+   case '/api/reminders/delete':
+    if(!keys(body,['id','revision','confirm'])||!id(body.id)||!validRev(body.revision)||body.confirm!==true)return err('confirmation_required',400);
+    if(!await store.deleteTerminal(owner,body.id,body.revision))return err('reminder_not_found_or_changed',409);
+    result={deleted:true};break;
    case '/api/reminders/acknowledge':
     if(!keys(body,['id','dueAt'])||!id(body.id)||!Number.isSafeInteger(body.dueAt))return err('invalid_request',400);
     result={acknowledged:await store.acknowledge(owner,body.id,body.dueAt)};break;
