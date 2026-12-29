@@ -1,0 +1,78 @@
+name: BOR Core QA read-only Turso migration readiness
+on:
+  push:
+    branches: [bor/push-turso-adapter-20261229]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  readiness:
+    if: github.event.head_commit.message == 'Audit existing Core QA migration readiness (read only)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read exact old QA inventory and guard state only
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const {CF_ACCOUNT:account,CF_TOKEN:token}=process.env;
+          const name='bor-ai-core-hosted-qa-20261208',id='ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0';
+          if(!/^[0-9a-f]{32}$/.test(account??'')||!token)throw Error('missing_auth');
+          const base='https://api.cloudflare.com/client/v4/accounts/'+account;
+          const api=async(path,body)=>{
+            const r=await fetch(base+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(20000)});
+            if(!r.ok)return {error:r.status};const v=await r.json();return v.success?{data:v.result,info:v.result_info}:{error:'api_unsuccessful'};
+          };
+          const db=await api('/d1/database/'+id);
+          if(db.data?.uuid!==id||db.data?.name!==name)throw Error('qa_database_identity_not_verified');
+          const worker='/workers/scripts/'+name;
+          const settings=await api(worker+'/settings'),subdomain=await api(worker+'/subdomain'),schedules=await api(worker+'/schedules');
+          const bindings=settings.data?.bindings?.map(b=>({name:b.name,type:b.type,...(b.type==='d1'?{database:b.id??b.database_id}: {})}));
+          if(!bindings?.some(b=>b.type==='d1'&&b.database===id))throw Error('qa_worker_binding_not_verified');
+          const query=async sql=>{
+            if(!/^SELECT\s/i.test(sql)||/;/.test(sql))throw Error('not_read_only');
+            const r=await api('/d1/database/'+id+'/query',{sql});
+            return r.error?{error:r.error}:{rows:r.data?.[0]?.results};
+          };
+          const schema=await query("SELECT name,type FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name");
+          if(!Array.isArray(schema.rows))throw Error('qa_schema_read_failed');
+          const tables=schema.rows.filter(x=>x.type==='table').map(x=>x.name);
+          const safeName=n=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(n);
+          if(tables.length>60||tables.some(n=>!safeName(n)))throw Error('qa_table_inventory_unexpected');
+          const tableCounts=[];
+          for(const table of tables){
+            const r=await query('SELECT COUNT(*) AS n FROM "'+table+'"');
+            tableCounts.push({table,count:r.rows?.[0]?.n??null,error:r.error??null});
+          }
+          const guardStates={};
+          for(const t of ['hosted_qa_private_control','hosted_qa_provider_control']){
+            if(tables.includes(t)){
+              const r=await query('SELECT mode,expires_at FROM "'+t+'" WHERE id=1');
+              guardStates[t]=r.rows?.map(x=>({mode:['off','armed'].includes(x.mode)?x.mode:'unknown',expired:Number(x.expires_at)<=Date.now()}))??r.error;
+            }
+          }
+          const legacy=await api('/workers/scripts'),modern=await api('/workers/workers?page=1&per_page=10');
+          const items=x=>Array.isArray(x.data)?x.data:x.data?.items??[];
+          if(legacy.error||modern.error)throw Error('worker_inventory_unverified');
+          const names=new Set([...items(legacy).map(w=>w.id),...items(modern).map(w=>w.name)].filter(Boolean));
+          const maxPages=Math.ceil((modern.info?.total_count??items(modern).length)/(modern.info?.per_page??10));
+          for(let i=2;i<=maxPages&&i<=10;i++){
+            const page=await api('/workers/workers?per_page=10&page='+i);if(page.error)throw Error('worker_pagination_failed');for(const w of items(page))if(w.name)names.add(w.name);
+          }
+          const references=[],unverified=[];
+          for(const other of names){
+            if(other===name)continue;
+            const r=await api('/workers/scripts/'+encodeURIComponent(other)+'/settings');
+            if(!Array.isArray(r.data?.bindings)){unverified.push({worker:other,error:r.error??'unknown'});continue;}
+            for(const b of r.data.bindings){
+              if(b.type==='d1'&&(b.id??b.database_id)===id||b.type==='service'&&(b.service??b.service_name)===name)references.push({worker:other,binding:b.name,type:b.type});
+            }
+          }
+          const domains=await api('/workers/domains?service='+name);
+          const customDomains=Array.isArray(domains.data)?domains.data.filter(d=>(d.service??d.service_name)===name).length:null;
+          console.log(JSON.stringify({mode:'read_only',database:name,tableCounts,schemaObjects:schema.rows.length,guardStates,worker:{bindings,subdomain:subdomain.data??subdomain.error,cron:schedules.data?.schedules?.length??schedules.error,customDomains,domainCheck:domains.error??'ok'},workerCount:names.size,references,unverified},null,2));
+          NODE
