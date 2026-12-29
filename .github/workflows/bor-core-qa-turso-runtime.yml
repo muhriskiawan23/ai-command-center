@@ -2,10 +2,11 @@ name: BOR Core QA isolated Turso runtime (no production)
 on:
   push:
     branches: [bor/push-turso-adapter-20261229]
+    paths: [.github/workflows/bor-core-qa-turso-runtime.yml]
 permissions:
   contents: read
 concurrency:
-  group: bor-core-hosted-qa-20261208
+  group: bor-core-qa-turso-runtime-isolated
   cancel-in-progress: false
 jobs:
   qa-runtime:
