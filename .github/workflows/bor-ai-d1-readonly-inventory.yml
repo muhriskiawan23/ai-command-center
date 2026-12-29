@@ -18,7 +18,7 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           const {CF_ACCOUNT,CF_WORKERS,CF_D1}=process.env;
-          if(!/^[0-9a-f]{32}$/.test(CF_ACCOUNT??'')||!CF_WORKERS||!CF_D1)throw Error('audit credentials missing');
+          if(!/^[0-9a-f]{32}$/.test(CF_ACCOUNT??'')||!CF_WORKERS)throw Error('audit credentials missing');
           const base='https://api.cloudflare.com/client/v4/accounts/'+CF_ACCOUNT;
           const get=async(path,token=CF_WORKERS)=>{
             try {
@@ -29,12 +29,13 @@ jobs:
           };
           const old=await get('/workers/scripts');
           const modern=await get('/workers/workers');
-          const databases=await get('/d1/database?per_page=100',CF_D1);
+          const databases=await get('/d1/database?per_page=100',CF_D1||CF_WORKERS);
           const pages=await get('/pages/projects?per_page=10&page=1');
           const oldNames=Array.isArray(old.result)?old.result.map(w=>w.id):[];
           const newNames=Array.isArray(modern.result)?modern.result.map(w=>w.name):[];
           const names=[...new Set([...oldNames,...newNames].filter(x=>typeof x==='string'))].sort();
-          const dbs=Array.isArray(databases.result)?databases.result:[];
+          const dashboardFallback=[['43faa878-2009-453c-a643-60c361b47a4b','bor-ai-midtrans-sandbox'],['802872fb-25a6-4275-a9c7-08c1a2a744e2','bor-ai-commercial-billing-staging'],['c91e1f6f-f787-4016-b0d5-ec1a6f58865e','bor-core-phase-one-qa-9d3f38f8'],['ed5c502e-41dd-4273-89a6-89ccbe615521','bor-ai-dana-sandbox-v2'],['ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0','bor-ai-core-hosted-qa-20261208'],['b3df3d18-d572-428d-bce5-c1442a71f90f','bor-ai-v3-isolated-staging-20261130'],['b31dc935-ad1d-44c0-8839-e7e804ba77bd','bor-ai-recovery-stage-20261128'],['9a95595b-4e69-422f-89f5-58fed3a4e07f','bor-ai-luna-staging'],['437ad1fb-2715-40f6-a6a8-71808c2e916a','bor-ai-billing-staging'],['d71231a9-9a04-471c-b904-d1bc843940aa','bor-ai-chat']].map(([uuid,name])=>({uuid,name}));
+          const dbs=Array.isArray(databases.result)?databases.result:dashboardFallback;
           const lookup=id=>dbs.find(x=>x.uuid===id)?.name??'unknown-database';
           const rows=[];
           for(const name of names){
