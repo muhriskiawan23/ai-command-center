@@ -1,0 +1,61 @@
+name: BOR Core QA retirement preflight (read only)
+on:
+  push:
+    branches: [bor/push-turso-adapter-20261229]
+    paths: [.github/workflows/bor-core-qa-retirement-preflight.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-qa-retirement-preflight
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.head_commit.message == 'Verify Core QA retirement preflight (read only)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify exact D1 source against prior archive digest (SELECT only)
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          BOR_CORE_QA_MODE: snapshot
+        run: |
+          set -euo pipefail
+          python3 staging/core-qa/restore-turso.py | tee "$RUNNER_TEMP/core-qa-source-verification.txt"
+          grep -Fx 'Snapshot: tables=33 schema_objects=154 rows=306 digest=071fee1066789242f9b3a6a609a755d65f4e59f38f707fe7f5e365191212e41e' "$RUNNER_TEMP/core-qa-source-verification.txt"
+      - name: Recheck Turso target digest and foreign keys (SELECT only)
+        env:
+          BOR_CORE_QA_RUNTIME_TURSO_TOKEN: ${{ secrets.BOR_CORE_QA_RUNTIME_TURSO_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,runpy
+          m=runpy.run_path('staging/core-qa/backup-turso.py')
+          token=os.environ['BOR_CORE_QA_RUNTIME_TURSO_TOKEN']
+          s=m['snapshot'](lambda sql:m['remote_query'](token,sql))
+          assert m['digest'](s)==m['EXPECTED'], 'target digest changed'
+          assert not m['remote_query'](token,'SELECT * FROM pragma_foreign_key_check')
+          print('PASS Turso target exact archive digest, foreign keys, no writes')
+          PY
+      - name: Verify old and new Worker binding identities, archive metadata (GET only)
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          const a=process.env.CF_ACCOUNT,t=process.env.CF_TOKEN;
+          if(!/^[0-9a-f]{32}$/.test(a??'')||!t)throw Error('credentials_guard');
+          const api=async p=>{const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+a+p,{headers:{Authorization:'Bearer '+t},redirect:'error',signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('http_'+r.status);const x=await r.json();if(!x.success)throw Error('api_failed');return x.result;};
+          const old='bor-ai-core-hosted-qa-20261208',next='bor-ai-core-turso-qa-20261229',id='ab49cbe9-b7d3-4dbc-b80e-6f0620a8f5d0',version='03cdbb58-5014-4d2a-8dc3-f2307354cf14';
+          const workers=await api('/workers/scripts');if(!Array.isArray(workers)||!workers.some(w=>w.id===old)||!workers.some(w=>w.id===next))throw Error('worker_identity');
+          async function config(name){const p='/workers/scripts/'+name;const [s,d,c,u]=await Promise.all([api(p+'/settings'),api(p+'/deployments?page=1&per_page=1'),api(p+'/schedules'),api(p+'/subdomain')]);const b=s.bindings;if(!Array.isArray(b)||c.schedules?.length!==0||u.enabled!==false||u.previews_enabled!==false)throw Error('guard');return {bindings:b,versions:(Array.isArray(d)?d:d.deployments)?.[0]?.versions,compatibility_date:s.compatibility_date,compatibility_flags:s.compatibility_flags??[],cron:0,public:false};}
+          const source=await config(old),target=await config(next);
+          if(source.versions?.length!==1||source.versions[0].version_id!==version||source.versions[0].percentage!==100||source.bindings.filter(b=>b.type==='d1').length!==1||!source.bindings.some(b=>b.type==='d1'&&b.name==='DB'&&(b.id??b.database_id)===id)||source.bindings.some(b=>b.type==='ai'))throw Error('source_worker_changed');
+          if(target.bindings.some(b=>b.type==='d1'||b.type==='ai')||!target.bindings.some(b=>b.name==='CORE_QA_MODE'&&b.text==='isolated_turso_core_qa_v1')||!target.bindings.some(b=>b.name==='BOR_CORE_QA_TURSO_TOKEN'&&b.type==='secret_text')||!target.bindings.some(b=>b.name==='CORE_QA_TURSO_URL'&&b.text==='libsql://bor-ai-core-hosted-qa-20261208-muhriskiawan23.aws-ap-southeast-1.turso.io'))throw Error('target_worker_changed');
+          const domains=await api('/workers/domains');if(!Array.isArray(domains)||domains.some(d=>[old,next].includes(d.service??d.service_name)))throw Error('worker_domain_changed');
+          const dbs=await api('/d1/database?per_page=100');if(!Array.isArray(dbs)||dbs.length!==10||!dbs.some(d=>d.uuid===id&&d.name===old)||!dbs.some(d=>d.name==='bor-ai-chat'&&d.uuid==='d71231a9-9a04-471c-b904-d1bc843940aa'))throw Error('d1_inventory_changed');
+          console.log('ARCHIVE_OLD_WORKER '+JSON.stringify({name:old,version,compatibility_date:source.compatibility_date,compatibility_flags:source.compatibility_flags,bindings:source.bindings.map(b=>({name:b.name,type:b.type,...(b.type==='d1'?{id:b.id??b.database_id}:{})})),cron:0,public:false,previews:false,custom_domains:0}));
+          console.log('PASS exact old source and new private Turso Worker identity; D1 10/10 preserved; no changes');
+          JS
