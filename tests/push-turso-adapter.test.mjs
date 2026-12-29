@@ -26,7 +26,7 @@ function fixture({identity=true,schema=null}={}){
   }
   return Response.json({baton:null,results:[{type:'ok',response:{type:'batch',result:{step_results:results,step_errors:errors}}},{type:'ok',response:{type:'close'}}]});
  };
- return {sql,calls,db:createPilotTursoDB({url:PILOT_TURSO_URL,token,fetcher})};
+ return {sql,calls,fetcher,db:createPilotTursoDB({url:PILOT_TURSO_URL,token,fetcher})};
 }
 test('adapter is restricted to exact staging endpoint, never accepts another database',()=>{
  for(const url of ['libsql://production.turso.io',PILOT_TURSO_URL+'/','https://evil.test'])assert.throws(()=>createPilotTursoDB({url,token}));
@@ -62,4 +62,12 @@ test('exact pilot migrations preserve reminder publication, push reservation and
  assert.equal((await db.prepare('SELECT attempts FROM user_push_outbox WHERE id=?').bind(job).first()).attempts,1);
  await db.prepare('DELETE FROM sessions WHERE token_hash=?').bind(hash).run();
  assert.equal((await db.prepare('SELECT count(*) AS n FROM user_push_outbox').first()).n,0);assert.equal((await db.prepare('SELECT count(*) AS n FROM user_push_attempts').first()).n,1);sql.close();
+});
+
+test('default fetch preserves the Worker runtime global receiver',async t=>{
+ const {sql,fetcher}=fixture();
+ t.mock.method(globalThis,'fetch',function(...args){assert.equal(this,globalThis);return fetcher(...args);});
+ const db=createPilotTursoDB({url:PILOT_TURSO_URL,token});
+ assert.equal(await db.prepare('SELECT 1 AS n').first('n'),1);
+ sql.close();
 });
