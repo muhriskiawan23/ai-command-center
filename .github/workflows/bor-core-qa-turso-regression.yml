@@ -1,0 +1,47 @@
+name: BOR isolated Core QA and Agent Automation regression
+on:
+  push:
+    branches: [bor/push-turso-adapter-20261229]
+    paths: [.github/workflows/bor-core-qa-turso-regression.yml]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-qa-turso-regression
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    if: github.event.head_commit.message == 'Validate Turso QA and synthetic Agent Automation regression'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Test synthetic app and adapter on local data; no external dispatch
+        run: node --test tests/core-qa-turso-*.test.mjs tests/push-turso-adapter.test.mjs tests/core-actual-app-durable-agent.test.mjs tests/hosted-durable-agent-continuation.test.mjs tests/hosted-app-agent-private-worker.test.mjs
+  turso-readonly:
+    if: github.event.head_commit.message == 'Validate Turso QA and synthetic Agent Automation regression'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify existing Turso snapshot and foreign keys without D1 or deployment
+        env:
+          BOR_CORE_QA_RUNTIME_TURSO_TOKEN: ${{ secrets.BOR_CORE_QA_RUNTIME_TURSO_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os,runpy
+          m=runpy.run_path('staging/core-qa/backup-turso.py')
+          token=os.environ['BOR_CORE_QA_RUNTIME_TURSO_TOKEN']
+          s=m['snapshot'](lambda sql:m['remote_query'](token,sql))
+          assert m['digest'](s)==m['EXPECTED'], 'snapshot changed'
+          assert not m['remote_query'](token,'SELECT * FROM pragma_foreign_key_check')
+          print('PASS isolated Turso QA baseline and foreign keys, no mutation.')
+          PY
