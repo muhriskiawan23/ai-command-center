@@ -1,0 +1,72 @@
+name: BOR AI private Push owner Worker release
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/release-push-private-worker.mjs'
+      - '.github/workflows/bor-ai-push-private-release.yml'
+      - 'src/notifications/push-*.js'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "Read-only plan or first private Worker provisioning; never binds main"
+        type: choice
+        options: [plan, provision]
+        default: plan
+        required: true
+      confirmation:
+        description: "Provision only: CONFIRM_PRIVATE_PUSH_OWNER_WORKER_ONLY"
+        type: string
+        default: ""
+      reviewed_sha:
+        description: "Provision only: exact main SHA from plan"
+        type: string
+        default: ""
+      reviewed_active:
+        description: "Provision only: active main Worker UUID from plan"
+        type: string
+        default: ""
+      reviewed_bindings:
+        description: "Provision only: main binding fingerprint from plan"
+        type: string
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'bor-ai-production-deploy' || format('bor-push-private-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: false
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - run: node scripts/release-push-private-worker.mjs self-test
+      - run: node --test tests/push-private-service.test.js
+      - run: node scripts/verify-user-push-native.mjs
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+  private-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: proof
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Read-only PLAN or reviewed private provisioning
+        env:
+          PHASE: ${{ inputs.phase }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          REVIEWED_ACTIVE: ${{ inputs.reviewed_active }}
+          REVIEWED_BINDINGS: ${{ inputs.reviewed_bindings }}
+        run: node scripts/release-push-private-worker.mjs "$PHASE"
