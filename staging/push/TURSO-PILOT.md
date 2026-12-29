@@ -1,0 +1,16 @@
+# Alternative Turso hosted push pilot (code-only)
+
+Target: `bor-ai-push-staging` in Singapore, pre-created on the owner's Free plan. This is an alternate architecture, not a change to the production D1 application and not a replacement for native D1 integration testing. The existing D1 workflow remains untouched. No schema or credentials were applied remotely by this change.
+
+- `turso-d1-adapter.mjs` maps the exact D1 statement subset used by this pilot onto libSQL HTTP v2; every call checks foreign keys and the existing pilot marker inside the transaction before app SQL. Batches use a conditional BEGIN/COMMIT/ROLLBACK sequence. Never retry ambiguous writes; no redirects or fallback. The URL is restricted to the exact new database. Unsupported data types fail closed.
+- `turso-hosted-worker.mjs` is the alternative entrypoint; enable only in an isolated Worker, without any native D1, AI, payment, Library or production release configuration. Use the same hosted pilot origin/access fences and existing synthetic account; no extra Cron.
+- Review the exact five migration hashes and schema offline with `node staging/push/turso-schema-plan.mjs`. Test with `node --test tests/push-turso-adapter.test.mjs` (Node 22+ with node:sqlite support). Tests emulate the Hrana response shape against local SQLite; they are not live Turso tests.
+
+## Gates before any remote operation
+
+1. Owner separately authorizes initialization of the specifically named empty Turso database. Verify its target URL and empty user schema; apply only the five listed SQL sources in an atomic transaction, including the identity marker. Verify schema, foreign-key enforcement, triggers, and an intentional rollback on Turso itself using synthetic data. No production or QA export/import.
+2. Create a credentials token scoped only to this database, with an expiration; store it directly as `BOR_PUSH_TURSO_TOKEN` in the isolated staging Worker's secret store by the owner. Never send or store it in chat, source, logs, fixtures, or production. The exact URL is `BOR_PUSH_TURSO_URL`. No organization-wide token.
+3. Owner approves a separate staging-only deployment. Use `staging/push/turso-hosted-worker.mjs` as the entrypoint in a temporary Wrangler config with a new named Worker, no D1 bindings, no routes, no Cron, no AI, no production keys. Reuse only the non-secret hosted-pilot staging assets/rate-limit settings, set `BOR_PUSH_DATABASE_BACKEND=isolated_turso_v1`, generate independent storage and VAPID keys and set the explicit test access/contact pair. Run the isolated dry-run before any deployment. Keep the existing D1 provisioning workflow disabled for this alternative; never trigger its magic commit message to provision it.
+4. Verify actual Turso transaction semantics, login/logout, auth isolation, reminder delivery and push reservation limits, transport and real device receipt using the synthetic owner. Verify staging health states Cron and AI are off. Full existing CI and original native D1 integration remain separate acceptance gates. Do not merge or deploy production on the basis of these adapter tests alone.
+
+If cloud libSQL rejects the `pragma_foreign_keys` guard or response format, stop; do not weaken foreign-key or transaction checks. Investigate an officially supported equivalent and rerun tests before proceeding.
