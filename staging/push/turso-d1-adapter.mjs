@@ -31,7 +31,7 @@ function transform(r) {
   const last=Number(r.last_insert_rowid??0); if(!Number.isSafeInteger(last)) throw fail();
   return {success:true,results,meta:{changes:r.affected_row_count,last_row_id:last}};
 }
-export function createPilotTursoDB({url,token,fetcher=(...args)=>globalThis.fetch(...args)}={}) {
+export function createPilotTursoDB({url,token,fetcher=(...args)=>globalThis.fetch(...args),report=()=>{}}={}) {
   if(url!==PILOT_TURSO_URL || typeof token!=='string' || !/^[A-Za-z0-9._-]{32,8192}$/.test(token)) throw fail();
   async function execute(stmts) {
     if(!stmts.length || stmts.length>100) throw fail();
@@ -43,12 +43,12 @@ export function createPilotTursoDB({url,token,fetcher=(...args)=>globalThis.fetc
     let json;
     try {
       const response=await fetcher(endpoint,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({baton:null,requests:[{type:'batch',batch:{steps}},{type:'close'}]}),signal:AbortSignal.timeout(15000)});
-      if(!response.ok) throw fail(); json=await response.json();
-    } catch { throw fail(); }
+      if(!response.ok){report(response.status===401||response.status===403?'http_auth':response.status===429?'http_rate_limit':'http_error');throw fail();} json=await response.json();
+    } catch { report('transport_or_response');throw fail(); }
     const [batch,close]=json?.results??[];
-    if(batch?.type!=='ok'||batch.response?.type!=='batch'||close?.type!=='ok'||close.response?.type!=='close') throw fail();
+    if(batch?.type!=='ok'||batch.response?.type!=='batch'||close?.type!=='ok'||close.response?.type!=='close'){report('protocol_shape');throw fail();}
     const r=batch.response.result;
-    if(!Array.isArray(r?.step_results)||!Array.isArray(r?.step_errors)||r.step_results.length!==steps.length||r.step_errors.length!==steps.length||r.step_errors.some(Boolean)||!r.step_results[commit]) throw fail();
+    if(!Array.isArray(r?.step_results)||!Array.isArray(r?.step_errors)||r.step_results.length!==steps.length||r.step_errors.length!==steps.length||r.step_errors.some(Boolean)||!r.step_results[commit]){report('transaction_rejected');throw fail();}
     return r.step_results.slice(4,commit).map(transform);
   }
   const owned=new WeakMap();
