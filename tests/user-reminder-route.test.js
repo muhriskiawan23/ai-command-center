@@ -63,3 +63,40 @@ test('database session revocation fences creation at the SQL write even if sessi
  const r=await f.api('/api/reminders/confirm',{proposal:p.proposal,confirm:true});assert.notEqual(r.status,200);
  assert.equal(f.raw.prepare('SELECT count(*) AS n FROM user_reminders').get().n,0);
 });
+
+test('structured form creates only after signed confirmation; edit is revision and owner fenced; terminal deletion preserves other owners',async t=>{
+ const f=fixture(t),schedule={frequency:'daily',time:'09:00',timezone:'Asia/Jakarta'};
+ const draft={note:'Review meeting',schedule,requestId};
+ assert.equal((await f.api('/api/reminders/preview',{...draft,schedule:{...schedule,timezone:'invalid'}})).status,400);
+ const p=await (await f.api('/api/reminders/preview',draft)).json();
+ assert.equal(p.nextDue,due);assert.equal(f.raw.prepare('SELECT count(*) AS n FROM user_reminders').get().n,0);
+ assert.equal((await f.api('/api/reminders/confirm',{proposal:p.proposal,confirm:true})).status,200);
+ const update={id:requestId,revision:1,note:'Updated reminder',schedule:{...schedule,time:'10:00'}};
+ const edit=await (await f.api('/api/reminders/preview',update)).json();
+ assert.equal(f.raw.prepare('SELECT note FROM user_reminders').get().note,'Review meeting');
+ f.setOwner('u2','b'.repeat(64));
+ assert.equal((await f.api('/api/reminders/preview',update)).status,409);
+ assert.equal((await f.api('/api/reminders/confirm',{proposal:edit.proposal,confirm:true})).status,409);
+ f.setOwner('u1','a'.repeat(64));
+ const edited=await (await f.api('/api/reminders/confirm',{proposal:edit.proposal,confirm:true})).json();
+ assert.equal(edited.reminder.note,'Updated reminder');assert.equal(edited.reminder.revision,2);
+ assert.equal((await f.api('/api/reminders/confirm',{proposal:edit.proposal,confirm:true})).status,409);
+ assert.equal((await f.api('/api/reminders/delete',{id:requestId,revision:2,confirm:true})).status,409);
+ assert.equal((await f.api('/api/reminders/cancel',{id:requestId,revision:2})).status,200);
+ assert.equal((await f.api('/api/reminders/delete',{id:requestId,revision:3,confirm:true})).status,409); // receipt window
+ f.setTime(start+300001);
+ f.setOwner('u2','b'.repeat(64));assert.equal((await f.api('/api/reminders/delete',{id:requestId,revision:3,confirm:true})).status,409);
+ f.setOwner('u1','a'.repeat(64));assert.equal((await f.api('/api/reminders/delete',{id:requestId,revision:3,confirm:false})).status,400);
+ assert.equal((await f.api('/api/reminders/delete',{id:requestId,revision:2,confirm:true})).status,409);
+ assert.deepEqual(await (await f.api('/api/reminders/delete',{id:requestId,revision:3,confirm:true})).json(),{deleted:true});
+ assert.equal(f.raw.prepare('SELECT count(*) AS n FROM user_reminders').get().n,0);
+});
+test('editing a paused schedule keeps it paused and cannot confirm a stale next occurrence',async t=>{
+ const f=fixture(t),schedule={frequency:'daily',time:'09:00',timezone:'Asia/Jakarta'};
+ const p=await (await f.api('/api/reminders/preview',{note:'Original',schedule,requestId})).json();
+ await f.api('/api/reminders/confirm',{proposal:p.proposal,confirm:true});
+ await f.api('/api/reminders/pause',{id:requestId,revision:1});
+ const edit=await (await f.api('/api/reminders/preview',{id:requestId,revision:2,note:'Paused edit',schedule})).json();
+ const saved=await (await f.api('/api/reminders/confirm',{proposal:edit.proposal,confirm:true})).json();
+ assert.equal(saved.reminder.state,'paused');assert.equal(saved.reminder.next_due,null);
+});

@@ -158,13 +158,17 @@ export function retrieveCuratedKnowledge(query, startSourceId = 1, maxDocuments 
   const queryText = String(query || "").replace(/https?:\/\/[^\s<>]+|www\.[^\s<>]+/gi, " ");
   // The BOR AI knowledge base is only relevant when the user is asking about this project; never inject it into unrelated chats.
   if (!/\bbor\s*ai\b|\bborai\b/i.test(queryText)) return { context: "", sources: [] };
-  const queryTokens = [...new Set(tokens(queryText))];
+  // A brand mention is often just an address or test label, not a request
+  // about the product. Require substantive overlap beyond the brand and
+  // generic test/answer wording; numbers and dates aren't product topics.
+  const generic = new Set(["bor","borai","smoke","test","tes","testing","live","jawab","answer","kalimat","sentence","berapa","tanggal","desember","december"]);
+  const queryTokens = [...new Set(tokens(queryText))].filter(word => !generic.has(word) && !/^\d+$/.test(word));
   if (!queryTokens.length) return { context: "", sources: [] };
   const ranked = CURATED_DOCUMENTS.map((doc) => {
     const haystack = new Set(tokens(doc.title + " " + doc.content));
     const matched = queryTokens.filter((word) => haystack.has(word));
     return { doc, score: matched.length, matched };
-  }).filter((item) => item.score >= 2)
+  }).filter((item) => item.score >= 1)
     .sort((a, b) => b.score - a.score || a.doc.id.localeCompare(b.doc.id))
     .slice(0, maxDocuments);
   const sources = ranked.map(({ doc }, index) => ({

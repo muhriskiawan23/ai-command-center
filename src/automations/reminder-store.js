@@ -57,11 +57,19 @@ export function createReminderStore(db,{now=Date.now,sessionHash}={}){
    const r=await get(user,id);if(!r||!['active','paused'].includes(r.state)||r.revision!==revision(expected))return null;
    return update(user,id,expected,'cancelled',null,t());
   },
-  async editConfirmed(user,id,expected,{note,schedule}){
+  async editConfirmed(user,id,expected,{note,schedule,expectedDue}){
    const r=await get(user,id);if(!r||!['active','paused'].includes(r.state)||r.revision!==revision(expected))return null;
    const at=t(),text=noteText(note),json=canonical(schedule),due=dueAfter(json,Math.max(at,r.last_due??at));
    if(due===null)throw Error('no_future_occurrence');
+   if(expectedDue!==undefined&&clock(expectedDue)!==due)throw Error('proposal_due_changed');
    return update(user,id,expected,r.state,r.state==='active'?due:null,at,{note:text,json});
+  },
+  // Terminal only; retain a new row until every possible creation proposal expires.
+  // RETURNING counts the direct row, not cascading inbox deletions.
+  async deleteTerminal(user,id,expected){
+   const at=t();
+   const result=rows(await sql("DELETE FROM user_reminders WHERE user_id=? AND id=? AND revision=? AND state IN ('completed','cancelled') AND created_at<=?"+sessionGuard+" RETURNING id",identity(user),identity(id),revision(expected),at-5*60*1000,...sessionArgs(user,at)).all(),1);
+   return result.length===1&&result[0].id===id;
   },
   async inbox(user){return rows(await sql('SELECT reminder_id,due_at,note,delivered_at,read_at FROM user_reminder_inbox WHERE user_id=? ORDER BY delivered_at DESC,reminder_id,due_at LIMIT ?',identity(user),PAGE).all(),PAGE);},
   async acknowledge(user,id,due){

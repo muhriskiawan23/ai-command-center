@@ -60,3 +60,40 @@ test.describe('push settings wired to the actual authenticated BOR workspace',()
   expect(app.aiCalls.length).toBe(0);
  });
 });
+
+test.describe('automation management on a phone',()=>{
+ test.use({viewport:{width:390,height:844},harnessOptions:{extraEnv:{BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'}}});
+ test('form preview, confirmed create, edit, cancel, reschedule and readable mobile layout',async({app,page,context})=>{
+  app.db.sqlite.exec(schema);await loginAs(context,app,account);await page.goto(app.url);
+  await expect(page.locator('#prompt')).toBeEditable();
+  // On mobile the navigation can be hidden by the responsive drawer.
+  const menu=page.locator('#menuBtn');
+  if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await menu.click();
+  await page.locator('#sidebarReminders').click();
+  const dialog=page.locator('#reminderDialog');await expect(dialog).toBeVisible();
+  expect((await dialog.boundingBox()).width).toBeGreaterThan(370);
+  await expect(page.locator('#reminderPushUnavailable')).toBeVisible();
+  await page.locator('#reminderCreate').click();
+  await dialog.locator('textarea').fill('Check project');
+  await dialog.locator('select').first().selectOption('daily');
+  await dialog.locator('input[type=time]').fill('09:00');
+  await dialog.locator('input[type=text]').fill('Asia/Jakarta');
+  await dialog.locator('button[type=submit]').click();
+  await expect(dialog.getByRole('button',{name:'Confirm schedule'})).toBeVisible();
+  expect(app.db.sqlite.prepare('SELECT count(*) AS n FROM user_reminders').get().n).toBe(0);
+  await dialog.getByRole('button',{name:'Confirm schedule'}).click();
+  await dialog.getByRole('button',{name:'Schedules',exact:true}).click();
+  await expect(dialog.getByText('Check project',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'Edit',exact:true}).click();
+  await dialog.locator('textarea').fill('Updated project');
+  await dialog.locator('button[type=submit]').click();
+  await dialog.getByRole('button',{name:'Confirm schedule'}).click();
+  await dialog.getByRole('button',{name:'Schedules',exact:true}).click();
+  await expect(dialog.getByText('Updated project',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'Cancel reminder',exact:true}).click();
+  await dialog.getByRole('button',{name:'Cancel this reminder?',exact:true}).click();
+  await dialog.getByRole('button',{name:'Schedule again'}).click();
+  await expect(dialog.locator('textarea')).toHaveValue('Updated project');
+  expect(app.aiCalls.length).toBe(0);
+ });
+});

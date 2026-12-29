@@ -403,7 +403,7 @@ async function refreshCoreTasksAvailability(){
     coreTasksEnabled=config.coreTasksReadEnabled===true;
     userTasksEnabled=config.userTasksEnabled===true;
     userRemindersEnabled=config.userRemindersEnabled===true;
-    if(userRemindersEnabled)window.BORReminders?.configure({active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner,locale:()=>window.BORLocale?.current||"en",tick:config.userReminderTickEnabled===true,toast,expire:expireSession});
+    if(userRemindersEnabled)window.BORReminders?.configure({active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner,locale:()=>window.BORLocale?.current||"en",tick:config.userReminderTickEnabled===true,push:config.userPushEnabled===true,toast,expire:expireSession});
     if(userRemindersEnabled&&config.userPushEnabled===true)void configurePushSettings(()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner);else resetPushSettings();
     workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
     if(memoryOpen)void loadWorkspaceMemory();
