@@ -31,10 +31,19 @@ jobs:
             if(!Array.isArray(bindings))throw Error('binding inventory unavailable');
             return bindings.filter(b=>b.type==='d1').map(b=>b.database_id??b.id);
           };
-          const list=await read('/workers/scripts?per_page=100');
-          const workers=list.result;
-          if(!Array.isArray(workers)||workers.length!==31||new Set(workers.map(w=>w.id)).size!==31||list.result_info?.total_count!==undefined&&list.result_info.total_count!==31)throw Error('Worker inventory differs from dashboard');
-          const matches=[],unverified=[];
+          const workers=[],matches=[],unverified=[];
+          let total=null,finished=false;
+          for(let page=1;page<=10;page++){
+            const list=await read('/workers/scripts?per_page=100&page='+page);
+            if(!Array.isArray(list.result))throw Error('Worker list missing');
+            workers.push(...list.result);
+            const info=list.result_info??{};
+            if(Number.isInteger(info.total_count))total=info.total_count;
+            if(info.total_pages!==undefined&&page>=info.total_pages||total!==null&&workers.length>=total||list.result.length===0||info.total_pages===undefined&&total===null&&list.result.length<100){finished=true;break;}
+          }
+          if(!finished||new Set(workers.map(w=>w.id)).size!==workers.length||total!==null&&workers.length!==total)throw Error('Incomplete Worker pagination');
+          process.stdout.write(JSON.stringify({workerCount:workers.length,reportedTotal:total})+'\\n');
+          if(workers.length!==31)unverified.push({service:'Worker inventory reconciliation',reason:'Dashboard count differs'});
           for(const worker of workers){
             const n=worker.id;if(!/^[A-Za-z0-9_-]+$/.test(n))throw Error('invalid Worker identity');
             const p='/workers/scripts/'+n;
