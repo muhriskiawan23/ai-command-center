@@ -376,3 +376,13 @@ test('promotion cron parity rejects added, removed, or changed live schedules', 
   assert.match(WORKFLOW, /const schedules=await get\("\/schedules"\)/);
   assert.ok(WORKFLOW.indexOf('assertActiveCronParity(scheduleJson.result') < WORKFLOW.indexOf('wrangler versions deploy "$version_id@100"'));
 });
+
+
+test('preserves an already-approved exact private Push service without changing vars, secrets, Cron or existing service',()=>{
+ const before=make62BindingSnapshot(),base=buildActiveProductionWranglerConfig(SOURCE,before,{preserveReader:true});
+ const after=make62BindingSnapshot();after.version.resources.bindings.push({name:'BOR_PUSH_SERVICE',type:'service',service:'bor-ai-push-private-live',environment:'production'});
+ const built=buildActiveProductionWranglerConfig(SOURCE,after,{preserveReader:true});
+ assert.equal(built.bindingCount,base.bindingCount+1);assert.deepEqual(built.config.vars,base.config.vars);assert.deepEqual(built.config.secrets,base.config.secrets);assert.deepEqual(built.config.triggers,base.config.triggers);
+ assert.deepEqual(built.config.services,[...base.config.services,{binding:'BOR_PUSH_SERVICE',service:'bor-ai-push-private-live',environment:'production'}]);
+ after.version.resources.bindings.at(-1).service='wrong-service';assert.throws(()=>buildActiveProductionWranglerConfig(SOURCE,after,{preserveReader:true}));
+});
