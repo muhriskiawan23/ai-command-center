@@ -31,7 +31,7 @@ function transform(r) {
   const last=Number(r.last_insert_rowid??0); if(!Number.isSafeInteger(last)) throw fail();
   return {success:true,results,meta:{changes:r.affected_row_count,last_row_id:last}};
 }
-export function createPilotTursoDB({url,token,fetcher=fetch}={}) {
+export function createPilotTursoDB({url,token,fetcher=(...args)=>globalThis.fetch(...args)}={}) {
   if(url!==PILOT_TURSO_URL || typeof token!=='string' || !/^[A-Za-z0-9._-]{32,8192}$/.test(token)) throw fail();
   async function execute(stmts) {
     if(!stmts.length || stmts.length>100) throw fail();
