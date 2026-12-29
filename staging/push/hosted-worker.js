@@ -9,7 +9,7 @@ const sha=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const deny=()=>json({error:'not_available'},404);
 const origin=(request,url)=>request.headers.get('Origin')===url.origin&&request.headers.get('Sec-Fetch-Site')!=='cross-site';
-const html=(body)=>new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer'}});
+const html=(body)=>new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'same-origin'}});
 const layout=body=>'<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BOR AI · Push staging</title><style>body{font:16px system-ui;max-width:520px;margin:40px auto;padding:20px;background:#10131a;color:#eee}input,button{display:block;font:inherit;padding:12px;margin:12px 0;max-width:100%;box-sizing:border-box}a{color:#a9bfff}</style><h1>BOR AI · Push staging</h1><p>Akun uji terisolasi. Jangan gunakan data produksi atau rahasia pribadi.</p>'+body+'</html>';
 async function session(request,env){
  const token=(request.headers.get('Cookie')||'').split(';').map(s=>s.trim()).find(s=>s.startsWith(cookie+'='))?.slice(cookie.length+1);
