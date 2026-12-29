@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   provision:
-    if: github.event.head_commit.message == 'Authorize isolated Turso push pilot deployment (staging only)' || github.event.head_commit.message == 'Repair existing isolated Turso push pilot (staging only)'
+    if: github.event.head_commit.message == 'Authorize isolated Turso push pilot deployment (staging only)' || github.event.head_commit.message == 'Repair existing isolated Turso push pilot (staging only)' || github.event.head_commit.message == 'Verify hosted Turso pilot with synthetic data (staging only)'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -28,5 +28,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BOR_PUSH_TURSO_TOKEN: ${{ secrets.BOR_PUSH_TURSO_TOKEN }}
           BOR_TURSO_PILOT_APPROVED: isolated-turso-stage-only-v1
-          BOR_TURSO_PILOT_REPAIR: ${{ github.event.head_commit.message == 'Repair existing isolated Turso push pilot (staging only)' && 'repair-existing-staging-v1' || '' }}
+          BOR_TURSO_PILOT_REPAIR: ${{ (github.event.head_commit.message == 'Repair existing isolated Turso push pilot (staging only)' || github.event.head_commit.message == 'Verify hosted Turso pilot with synthetic data (staging only)') && 'repair-existing-staging-v1' || '' }}
+          BOR_TURSO_PILOT_VERIFY: ${{ github.event.head_commit.message == 'Verify hosted Turso pilot with synthetic data (staging only)' && 'verify-existing-staging-v1' || '' }}
         run: node staging/push/provision-turso-hosted-pilot.mjs
