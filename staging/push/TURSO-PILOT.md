@@ -1,6 +1,6 @@
 # Alternative Turso hosted push pilot (code-only)
 
-Target: `bor-ai-push-staging` in Singapore, pre-created on the owner's Free plan. This is an alternate architecture, not a change to the production D1 application and not a replacement for native D1 integration testing. The existing D1 workflow remains untouched. No schema or credentials were applied remotely by this change.
+Target: `bor-ai-push-staging` in Singapore, pre-created on the owner's Free plan. This is an alternate architecture, not a change to the production D1 application and not a replacement for native D1 integration testing. The existing D1 workflow remains untouched. Schema initialized on 29 Dec 2026 in this isolated database with owner approval; dashboard verified 10 user tables, 18 named indexes, 2 triggers, staging marker, foreign-key enforcement enabled, and zero user rows. No live user data was copied. Owner stored a database-scoped token through GitHub Actions Secrets.
 
 - `turso-d1-adapter.mjs` maps the exact D1 statement subset used by this pilot onto libSQL HTTP v2; every call checks foreign keys and the existing pilot marker inside the transaction before app SQL. Batches use a conditional BEGIN/COMMIT/ROLLBACK sequence. Never retry ambiguous writes; no redirects or fallback. The URL is restricted to the exact new database. Unsupported data types fail closed.
 - `turso-hosted-worker.mjs` is the alternative entrypoint; enable only in an isolated Worker, without any native D1, AI, payment, Library or production release configuration. Use the same hosted pilot origin/access fences and existing synthetic account; no extra Cron.
@@ -14,3 +14,6 @@ Target: `bor-ai-push-staging` in Singapore, pre-created on the owner's Free plan
 4. Verify actual Turso transaction semantics, login/logout, auth isolation, reminder delivery and push reservation limits, transport and real device receipt using the synthetic owner. Verify staging health states Cron and AI are off. Full existing CI and original native D1 integration remain separate acceptance gates. Do not merge or deploy production on the basis of these adapter tests alone.
 
 If cloud libSQL rejects the `pragma_foreign_keys` guard or response format, stop; do not weaken foreign-key or transaction checks. Investigate an officially supported equivalent and rerun tests before proceeding.
+
+## Authorized provisioning
+The owner approved the staging schema and isolated Worker deployment. The gated workflow provisions only `bor-ai-push-turso-pilot-20261229` after live Turso preflight and test gates. No native D1 bindings or production configuration changes. Staging device testing still required.
