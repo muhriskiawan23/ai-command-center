@@ -217,6 +217,12 @@ test("unified navigation exposes authenticated backend modules without false ava
 });
 
 
+test("shared Tasks view accepts and labels saved Studio reports without treating them as image jobs", () => {
+  assert.match(appJs,/const savedReport=task\?\.capability==="studio"&&task\.kind==="saved_report"&&task\.status==="succeeded"/);
+  assert.match(appJs,/\(!image&&!research&&!savedReport&&!journal\)/);
+  assert.match(appJs,/savedReport\?"Studio · Laporan tersimpan"/);
+  assert.match(appJs,/\(research\|\|savedReport\)&&Object\.hasOwn\(task,"workspaceId"\)/);
+});
 test("image intents cannot silently consume a multi-attachment chat batch", () => {
   assert.match(appJs, /mode==="generate"&&selectedAttachments\.length>0/);
   assert.match(appJs, /mode==="edit"&&selectedAttachments\.length>0/);
