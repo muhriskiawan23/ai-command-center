@@ -1,0 +1,25 @@
+name: BOR Core QA read-only snapshot and isolated Turso restore
+on:
+  push:
+    branches: [bor/push-turso-adapter-20261229]
+permissions:
+  contents: read
+concurrency:
+  group: bor-core-hosted-qa-20261208
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    if: github.event.head_commit.message == 'Verify read-only Core QA snapshot (no destination writes)' || github.event.head_commit.message == 'Restore verified Core QA snapshot to isolated Turso (retain source)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Snapshot and validate local restoration; optional exact Turso destination
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          BOR_CORE_QA_TURSO_TOKEN: ${{ secrets.BOR_CORE_QA_TURSO_TOKEN }}
+          BOR_CORE_QA_MODE: ${{ github.event.head_commit.message == 'Restore verified Core QA snapshot to isolated Turso (retain source)' && 'restore' || 'snapshot' }}
+        run: python3 staging/core-qa/restore-turso.py
