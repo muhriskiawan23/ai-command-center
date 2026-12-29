@@ -1,0 +1,83 @@
+name: BOR AI owner Push main binding release
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/release-push-owner-main.mjs'
+      - '.github/workflows/bor-ai-push-owner-main-release.yml'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "PLAN, inactive upload, or reviewed live owner-only promotion"
+        type: choice
+        default: plan
+        options: [plan, upload, promote]
+        required: true
+      confirmation:
+        description: "CONFIRM_OWNER_PUSH_INACTIVE_UPLOAD or CONFIRM_OWNER_PUSH_LIVE_PROMOTION"
+        type: string
+        default: ""
+      reviewed_sha:
+        description: "Exact main SHA from plan"
+        type: string
+        default: ""
+      reviewed_source:
+        description: "Reviewed active source SHA"
+        type: string
+        default: ""
+      reviewed_active:
+        description: "Active main Worker UUID from plan"
+        type: string
+        default: ""
+      reviewed_private:
+        description: "Private Worker UUID from plan"
+        type: string
+        default: ""
+      reviewed_candidate:
+        description: "Promotion only: inactive candidate UUID from successful upload"
+        type: string
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'bor-ai-production-deploy' || format('bor-push-main-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: false
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - run: node scripts/release-push-owner-main.mjs self-test
+      - run: node --test tests/push-private-service.test.js tests/routine-release-binding-parity.test.js
+      - run: node scripts/verify-user-push-native.mjs
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: proof
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: PLAN, upload or promote exact owner-only candidate
+        env:
+          PHASE: ${{ inputs.phase }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          REVIEWED_ACTIVE: ${{ inputs.reviewed_active }}
+          REVIEWED_PRIVATE: ${{ inputs.reviewed_private }}
+          REVIEWED_SOURCE: ${{ inputs.reviewed_source }}
+          REVIEWED_CANDIDATE: ${{ inputs.reviewed_candidate }}
+        run: node scripts/release-push-owner-main.mjs "$PHASE"
