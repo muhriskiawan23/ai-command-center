@@ -33,7 +33,7 @@ jobs:
           };
           const list=await read('/workers/scripts?per_page=100');
           const workers=list.result;
-          if(!Array.isArray(workers)||workers.length!==32||new Set(workers.map(w=>w.id)).size!==32||list.result_info?.total_count!==undefined&&list.result_info.total_count!==32)throw Error('Worker inventory differs from dashboard');
+          if(!Array.isArray(workers)||workers.length!==31||new Set(workers.map(w=>w.id)).size!==31||list.result_info?.total_count!==undefined&&list.result_info.total_count!==31)throw Error('Worker inventory differs from dashboard');
           const matches=[],unverified=[];
           for(const worker of workers){
             const n=worker.id;if(!/^[A-Za-z0-9_-]+$/.test(n))throw Error('invalid Worker identity');
@@ -58,7 +58,21 @@ jobs:
           if(d.uuid!==id||d.name!==candidate)throw Error('D1 identity mismatch');
           const p='/workers/scripts/'+candidate;
           const schedules=await get(p+'/schedules'),subdomain=await get(p+'/subdomain');
-          const report={checked:workers.length,matches,unverified,candidate:{name:d.name,uuid:d.uuid,cronCount:(schedules.schedules??schedules).length,workersDev:subdomain.enabled,previews:subdomain.previews_enabled}};
+          let pagesChecked=0;
+          try{
+            const projects=await read('/pages/projects?per_page=100');
+            if(!Array.isArray(projects.result)||projects.result.length!==1||projects.result[0].name!=='bor-ai-marketing-preview'||(projects.result_info?.total_count!==undefined&&projects.result_info.total_count!==1))throw Error('Pages inventory unavailable');
+            for(const project of projects.result){
+              const config=project.deployment_configs;
+              if(!config?.production||!config?.preview)throw Error('Pages binding metadata unavailable');
+              for(const env of ['production','preview']){
+                const ids=Object.values(config[env].d1_databases??{}).map(b=>b.id??b.database_id);
+                if(ids.includes(id))matches.push({pages:project.name,environment:env});
+              }
+              pagesChecked++;
+            }
+          }catch(e){unverified.push({service:'Pages',reason:/^HTTP [0-9]{3}$/.test(e.message)?e.message:'metadata unavailable'});}
+          const report={pagesChecked,checked:workers.length,matches,unverified,candidate:{name:d.name,uuid:d.uuid,cronCount:(schedules.schedules??schedules).length,workersDev:subdomain.enabled,previews:subdomain.previews_enabled}};
           process.stdout.write(JSON.stringify(report,null,2)+'\n');
           if(unverified.length||matches.length!==1||matches[0].worker!==candidate||report.candidate.cronCount!==0||report.candidate.workersDev!==false||report.candidate.previews!==false)throw Error('retirement not yet safe');
           JS
