@@ -1,7 +1,7 @@
 // Candidate dispatcher: inject a transport. No default fetch, no production
 // import, no Cron wiring, no model calls, no provider secrets in logs.
 import {createPushOutbox,PUSH_OUTBOX_LIMITS} from './push-outbox.js';
-import {importPushStorageKey,openPushSubscription,pushClock} from './push-subscription.js';
+import {importPushStorageKey,openPushSubscription,pushClock,pushOwner} from './push-subscription.js';
 const outcomes=new Set(['accepted','retry','gone','rejected','unknown']);
 function result(value){
  if(!value||!outcomes.has(value.kind))return {kind:'unknown'};
@@ -30,7 +30,8 @@ export async function runPushOutbox(env,{now=Date.now,enabledSince,send}={}){
  const at=pushClock(now()),since=pushClock(enabledSince);
  if(since>at)return null;
  const key=await importPushStorageKey(env.BOR_PUSH_STORAGE_KEY);
- const outbox=createPushOutbox(env.DB,{now,enabledSince:since});
+ const owner=env.BOR_PUSH_PRIVATE_MODE==='v1'?pushOwner(env.BOR_PUSH_CANARY_OWNER_ID):null;
+ const outbox=createPushOutbox(env.DB,{now,enabledSince:since,owner});
  const swept=await outbox.sweep(),enqueued=await outbox.enqueue();
  const stats={enqueued,claimed:0,accepted:0,retry:0,dead:0,cancelled:0,uncertain:0,stale:0,...swept};
  // Serial sends and atomic global reservations also protect overlapping ticks.
