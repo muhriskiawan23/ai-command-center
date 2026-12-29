@@ -1,0 +1,20 @@
+// Read only, no application or provider request, no personal records or secret values.
+import {resolveCompactReleaseEnv} from '../../src/core/compact-release-config.js';
+const a=process.env.CLOUDFLARE_ACCOUNT_ID,t=process.env.CLOUDFLARE_API_TOKEN;
+if(process.env.GITHUB_REF!=='refs/heads/bor/push-turso-adapter-20261229'||!/^[0-9a-f]{32}$/.test(a??'')||!t)throw Error('guard');
+const w='/workers/scripts/ai-command-center',db='/d1/database/d71231a9-9a04-471c-b904-d1bc843940aa';
+async function read(p,sql){if(sql!==undefined&&(!p.startsWith(db+'/query')||!/^SELECT /.test(sql)||sql.includes(';')))throw Error('read_only');const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+a+p,{method:sql?'POST':'GET',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},...(sql?{body:JSON.stringify({sql})}:{}),redirect:'error',signal:AbortSignal.timeout(25000)});const j=await r.json();if(!r.ok||!j.success)throw Error('http_'+r.status);return j.result;}
+const [d,c,s,meta]=await Promise.all([read(w+'/deployments?page=1&per_page=1'),read(w+'/schedules'),read(w+'/settings'),read(db)]);
+const v=d.deployments?.[0]?.versions??d[0]?.versions;
+if(v?.length!==1||v[0].percentage!==100||meta.uuid!=='d71231a9-9a04-471c-b904-d1bc843940aa'||meta.name!=='bor-ai-chat')throw Error('identity');
+const ver=await read(w+'/versions/'+v[0].version_id),bindings=ver.resources?.bindings;
+if(!Array.isArray(bindings)||!Array.isArray(s.bindings)||!Array.isArray(c.schedules)||!bindings.some(b=>b.name==='DB'&&b.type==='d1'&&b.database_id===meta.uuid))throw Error('inventory');
+const raw=Object.fromEntries(bindings.filter(b=>b.type==='plain_text').map(b=>[b.name,b.text]));const resolved=resolveCompactReleaseEnv(raw);
+const flags=['BOR_USER_REMINDERS_ENABLED','BOR_USER_REMINDER_TICK_ENABLED','BOR_USER_PUSH_ENABLED','BOR_USER_PUSH_OUTBOX_ENABLED','BOR_USER_PUSH_SEND_ENABLED','BOR_CORE_AUTOMATIONS_ENABLED','BOR_CORE_AUTOMATION_TICK_ENABLED','BOR_CORE_DISPATCH_AGENT_ENABLED','BOR_CORE_DISPATCH_CHAT_ENABLED','BOR_CORE_DURABLE_CHAT_ADMISSION','BOR_CORE_DISPATCH_CHAT_OWNER_DURABLE'];
+const schema=await read(db+'/query',"SELECT name,type FROM sqlite_schema WHERE name LIKE 'user_reminder%' OR name LIKE 'user_push%' OR name LIKE 'bor_reminder_migrations' OR name LIKE 'core_dispatch%' OR name LIKE 'core_agent%' OR name LIKE 'core_automation%' ORDER BY name");
+if(!schema?.[0]?.success)throw Error('schema');
+let ledger=null;if(schema[0].results.some(x=>x.name==='bor_reminder_migrations')){const r=await read(db+'/query','SELECT name FROM bor_reminder_migrations ORDER BY id');if(!r[0]?.success)throw Error('ledger');ledger=r[0].results.map(x=>x.name);}
+const pilot='/workers/scripts/bor-ai-push-turso-pilot-20261229';const [ps,pc]=await Promise.all([read(pilot+'/settings'),read(pilot+'/schedules')]);
+const required=['BOR_PUSH_STAGING_ACCESS','BOR_PUSH_VAPID_SUBJECT','BOR_PUSH_STORAGE_KEY','BOR_PUSH_VAPID_PUBLIC_KEY','BOR_PUSH_VAPID_PRIVATE_KEY','BOR_PUSH_TURSO_TOKEN'];
+const profile=JSON.parse(raw.BOR_CORE_RELEASE_CONFIG);
+console.log('RELEASE_PREFLIGHT '+JSON.stringify({activeVersion:v[0].version_id,bindingCount:bindings.length,plainAndSecretCount:bindings.filter(x=>['plain_text','secret_text'].includes(x.type)).length,cron:c.schedules.map(x=>x.cron),profileVersion:profile.version,baseProfileVersion:profile.base?.version??null,reminderMode:profile.reminders??null,flags:Object.fromEntries(flags.map(k=>[k,resolved[k]==='true'])),agentSchemaLatch:raw.BOR_CORE_DISPATCH_CHAT_SCHEMA_READY==='dispatcher-chat-v1',ownerConfigured:!!raw.BOR_FEEDBACK_REPORT_OWNER_ID,ownerWorkspaceConfigured:!!raw.BOR_CORE_DISPATCH_CHAT_WORKSPACE_ID,pushBindings:bindings.filter(b=>b.name.startsWith('BOR_PUSH_')||b.name.startsWith('BOR_USER_PUSH')).map(b=>({name:b.name,type:b.type})),schema:schema[0].results,reminderLedger:ledger,pilotBindings:Object.fromEntries(required.map(k=>[k,ps.bindings.some(b=>b.name===k)])),pilotCron:pc.schedules.length,pilotD1:ps.bindings.filter(b=>b.type==='d1').length}));
