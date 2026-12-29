@@ -138,7 +138,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     } else if (b.type === 'd1' && b.name === 'DB' && b.database_id === PROD_DB_ID) {
       // Match Wrangler's remote metadata mapper so --strict sees no local-only diff.
       d1Databases.push({ binding: 'DB', database_id: b.database_id });
-    } else if (b.type === 'service' && b.name === 'BOR_VOICE_STATUS' && typeof b.service === 'string' && b.service) {
+    } else if (b.type === 'service' && ((b.name === 'BOR_VOICE_STATUS' && typeof b.service === 'string' && b.service) || (b.name === 'BOR_PUSH_SERVICE' && b.service === 'bor-ai-push-private-live' && (!b.environment || b.environment === 'production')))) {
       services.push({ binding: b.name, service: b.service, environment: b.environment || 'production' });
     } else if (b.type === 'ratelimit' && b.name === 'CHAT_LIMITER' && b.simple?.limit === 20 && b.simple?.period === 60) {
       ratelimits.push({ name: b.name, namespace_id: String(b.namespace_id), simple: { limit: b.simple.limit, period: b.simple.period } });
@@ -154,7 +154,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
   // Production inference must never bypass D1 quotas or the required rate limiter.
   vars.BOR_REQUIRE_USAGE_BINDINGS = "true";
 
-  if (!hasAi || !hasAssets || d1Databases.length !== 1 || services.length !== 1 || ratelimits.length !== 1) {
+  if (!hasAi || !hasAssets || d1Databases.length !== 1 || (!services.some(s=>s.binding==='BOR_VOICE_STATUS') || services.length>2) || ratelimits.length !== 1) {
     throw new Error('Required core infrastructure bindings missing from active version');
   }
   // Routine releases may preserve, never introduce, an already-active image

@@ -1,0 +1,32 @@
+name: BOR AI isolated hosted push pilot
+# Only this exact branch and explicit second commit can provision staging.
+# Its initial integration PR runs ordinary code-only CI, with no credentials.
+on:
+  push:
+    branches: [bor/push-hosted-pilot-20261228]
+permissions:
+  contents: read
+concurrency:
+  group: bor-ai-isolated-hosted-push-pilot
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.event.head_commit.message == 'Authorize isolated push pilot provisioning (staging only)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:runtime-assets
+      - run: node --test tests/push-*.test.js
+      - name: Provision only the isolated staging Worker and D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_MIGRATION_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BOR_PUSH_PILOT_APPROVED: isolated-stage-only-v1
+        run: node staging/push/provision-hosted-pilot.mjs

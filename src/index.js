@@ -64,6 +64,9 @@ import { projectInstructionContext } from "./core/project-instructions.js";
 import { handleLibrary } from "./library/handler.js";
 import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
+import { handlePushRoute } from "./notifications/push-route.js";
+import { runCandidatePushDelivery } from "./notifications/push-transport.js";
+import { withPrivatePushService, forwardPrivatePush, forwardPrivatePushTick } from "./notifications/push-private-service.js";
 import { maybeHandleLibraryReminderScheduled } from "./automations/reminder-runtime.js";
 import { parseTaskCommand, executeTaskChat, recentTaskId } from "./tasks/chat.js";
 import { createLibraryService } from "./library/service.js";
@@ -1372,6 +1375,7 @@ async function handleAuthRoute(request, env, url) {
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && { coreTasksReadEnabled: true }),
       ...(env.BOR_TASKS_ENABLED === "true" && { userTasksEnabled: true }),
       ...(env.BOR_USER_REMINDERS_ENABLED === "true" && { userRemindersEnabled: true, userReminderTickEnabled: env.BOR_USER_REMINDER_TICK_ENABLED === "true" }),
+      ...(env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true" && { userPushEnabled: true }),
       ...(env.BOR_CORE_TASKS_READ_ENABLED === "true" && env.BOR_CORE_JOURNAL_READ_ENABLED === "true" && { coreWorkspaceModulesEnabled: true }),
       ...(env.BOR_CORE_CHAT_WORKSPACE_MEMORY_ENABLED === "true" && { coreChatWorkspaceMemoryEnabled: true }),
       ...(env.BOR_CORE_AUTOMATIONS_ENABLED === "true" && {
@@ -1947,8 +1951,10 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
     env = resolveCompactReleaseEnv(env);
+    env = withPrivatePushService(env);
     if (maybeHandleLibraryReminderScheduled(event, env, ctx,
-      current => createLibraryService({ db: current.DB, bucket: current.BOR_LIBRARY_BUCKET }).sweep())) return;
+      current => createLibraryService({ db: current.DB, bucket: current.BOR_LIBRARY_BUCKET }).sweep(),
+      current => current.BOR_CORE_RELEASE_CONFIG && current.BOR_PUSH_SERVICE ? forwardPrivatePushTick(current) : runCandidatePushDelivery(current, {fetcher:fetch,enabledSince:Number(current.BOR_PUSH_ENABLED_SINCE_MS)}))) return;
     if (maybeHandleAutomationScheduled(event, env, ctx)) return;
     if (maybeHandleCompanyFinanceMonthlyScheduled(event, env, ctx)) return;
     ctx.waitUntil(cleanupImageJobs(env));
@@ -1956,12 +1962,18 @@ export default {
   },
   async fetch(request, env) {
     env = resolveCompactReleaseEnv(env);
+    env = withPrivatePushService(env);
     const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
     const tasksResponse = await handleTasks(request, env, () => getSession(request, env));
     if (tasksResponse) return tasksResponse;
     const reminderResponse = await handleUserReminderRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin });
     if (reminderResponse) return reminderResponse;
+    if (env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true") {
+      if (env.BOR_CORE_RELEASE_CONFIG && env.BOR_PUSH_SERVICE && new URL(request.url).pathname.startsWith('/api/push/')) return forwardPrivatePush(request,env,{getSession,activeSessionHash:activeChatSessionHash});
+      const pushResponse = await handlePushRoute(request, env, {getSession,activeSessionHash:activeChatSessionHash,readJsonRequest});
+      if (pushResponse) return pushResponse;
+    }
     if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' && env.DANA_COMMERCIAL_NOTIFY_ENABLED === 'true') {
       const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
       if (danaCommercialNotify) return danaCommercialNotify;
