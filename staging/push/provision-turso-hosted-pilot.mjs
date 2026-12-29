@@ -52,6 +52,8 @@ try{
  await fs.writeFile(secretPath,JSON.stringify(secrets),{mode:0o600});
  const result=spawnSync('npx',['--yes','wrangler@4.172.1','secret','bulk',secretPath,'--config',configPath],{stdio:'ignore',env:{...cliEnv,WRANGLER_SEND_METRICS:'false'}});if(result.status!==0)throw Error('turso_pilot_secret_bulk_failed');
  }
- const response=await fetch(host+'/pilot-health',{redirect:'error'});const health=await response.json();if(!response.ok||health.pilot!=='isolated'||health.cron!==false||health.ai!==false||health.accessConfigured!==false){const codes=['pilot_guard','http_auth','http_rate_limit','http_error','transport_or_response','protocol_shape','transaction_rejected'];console.log('Health status '+response.status+' stage '+(codes.includes(health.stage)?health.stage:'unknown'));throw Error('turso_pilot_health_unverified');}
+ // Deployment success precedes edge propagation; wait before health verification.
+ await new Promise(resolve=>setTimeout(resolve,12000));
+ const response=await fetch(host+'/pilot-health',{redirect:'error'});const health=await response.json();if(!response.ok||health.pilot!=='isolated'||health.cron!==false||health.ai!==false||health.accessConfigured!==false){const codes=['pilot_guard','http_auth','http_rate_limit','http_error','transport_or_response','timeout_setup','fetch_receiver','fetch_redirect','fetch_dns','fetch_tls','fetch_timeout','fetch_type_error','fetch_failed','invalid_json','protocol_shape','transaction_rejected'];console.log('Health status '+response.status+' stage '+(codes.includes(health.stage)?health.stage:'unknown'));throw Error('turso_pilot_health_unverified');}
  console.log('Isolated Turso pilot provisioned. Owner access/contact still pending: '+host);
 }finally{await fs.rm(secretPath,{force:true});await fs.rm(configPath,{force:true});}
