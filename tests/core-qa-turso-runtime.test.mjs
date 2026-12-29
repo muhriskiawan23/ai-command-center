@@ -19,3 +19,5 @@ test('status is redacted; unarmed phases blocked; armed synthetic phase only',as
  assert.equal((await f.worker.fetch(req('/qa/phase-one'),env)).status,409);
  const armed=fixture({mode:'synthetic',expires_at:now+10000});const run=await armed.worker.fetch(req('/qa/phase-one'),env);assert.equal(run.status,200);assert.deepEqual(armed.invoked,[{path:'/qa/phase-one',env:['DB','QA_SECRET']}]);assert.deepEqual(await run.json(),{phase:'phase-one',passed:true,cases:7,providerBindings:0});
 });
+
+test('edge empty request stream accepted; nonempty request rejected',async()=>{const f=fixture();const empty=new Request('https://qa.invalid/qa/status',{method:'POST',headers:{Authorization:'Bearer '+key},body:''});assert.equal((await f.worker.fetch(empty,env)).status,200);const body=new Request('https://qa.invalid/qa/status',{method:'POST',headers:{Authorization:'Bearer '+key},body:'unexpected'});assert.equal((await f.worker.fetch(body,env)).status,404);});
