@@ -13,7 +13,10 @@ function grant(env,request,now){
 }
 export function makeCoreQaWorker({dbFactory=createCoreQaTursoDB,fixture,clock=Date.now}={}){return {async fetch(request,env){
  const now=clock(); const key=grant(env,request,now);
- if(!key||env.CORE_QA_MODE!=='isolated_turso_core_qa_v1'||env.CORE_QA_TURSO_URL!==CORE_QA_TURSO_URL||env.AI!==undefined||env.DB!==undefined||request.method!=='POST'||request.body!==null)return hidden();
+ if(!key||env.CORE_QA_MODE!=='isolated_turso_core_qa_v1'||env.CORE_QA_TURSO_URL!==CORE_QA_TURSO_URL||env.AI!==undefined||env.DB!==undefined||request.method!=='POST')return hidden();
+ const length=request.headers.get('Content-Length');
+ if(length!==null&&length!=='0')return hidden();
+ if(request.body){try{const reader=request.body.getReader();let done=false;for(let i=0;i<3;i++){const part=await reader.read();if(part.done){done=true;break;}if(part.value?.byteLength){await reader.cancel();return hidden();}}if(!done){await reader.cancel();return hidden();}}catch{return hidden();}}
  const path=new URL(request.url).pathname;
  if(path!=='/qa/status'&&path!=='/qa/probe'&&!phases.some(p=>path==='/qa/'+p))return hidden();
  try{
