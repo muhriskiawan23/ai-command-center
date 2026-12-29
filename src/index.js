@@ -1950,7 +1950,8 @@ async function handleUsageRoute(request, env) {
 export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
-    env = withPrivatePushService(resolveCompactReleaseEnv(env));
+    env = resolveCompactReleaseEnv(env);
+    env = withPrivatePushService(env);
     if (maybeHandleLibraryReminderScheduled(event, env, ctx,
       current => createLibraryService({ db: current.DB, bucket: current.BOR_LIBRARY_BUCKET }).sweep(),
       current => current.BOR_CORE_RELEASE_CONFIG && current.BOR_PUSH_SERVICE ? forwardPrivatePushTick(current) : runCandidatePushDelivery(current, {fetcher:fetch,enabledSince:Number(current.BOR_PUSH_ENABLED_SINCE_MS)}))) return;
@@ -1960,7 +1961,8 @@ export default {
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
   async fetch(request, env) {
-    env = withPrivatePushService(resolveCompactReleaseEnv(env));
+    env = resolveCompactReleaseEnv(env);
+    env = withPrivatePushService(env);
     const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
     const tasksResponse = await handleTasks(request, env, () => getSession(request, env));
