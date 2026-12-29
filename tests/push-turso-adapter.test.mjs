@@ -11,7 +11,7 @@ function fixture({identity=true,schema=null}={}){
  if(identity)sql.exec("INSERT INTO bor_push_staging_identity VALUES('isolated_push_pilot_v1')");}
  const calls=[];
  const fetcher=async(url,options)=>{
-  calls.push({url,options}); assert.equal(url,PILOT_TURSO_URL.replace('libsql:','https:')+'/v2/pipeline'); assert.equal(options.redirect,'error');
+  calls.push({url,options}); assert.equal(url,PILOT_TURSO_URL.replace('libsql:','https:')+'/v2/pipeline'); assert.equal(options.redirect,'manual');
   const {requests}=JSON.parse(options.body);assert.equal(requests[0].type,'batch');assert.equal(requests[1].type,'close');
   const results=[],errors=[];
   const condition=c=>!c||c.type==='ok'&&!!results[c.step]||c.type==='not'&&!condition(c.cond)||c.type==='and'&&c.conds.every(condition);
@@ -70,4 +70,13 @@ test('default fetch preserves the Worker runtime global receiver',async t=>{
  const db=createPilotTursoDB({url:PILOT_TURSO_URL,token});
  assert.equal(await db.prepare('SELECT 1 AS n').first('n'),1);
  sql.close();
+});
+
+test('manual redirect fails closed without sending credentials to the destination',async()=>{
+ let calls=0;
+ const db=createPilotTursoDB({url:PILOT_TURSO_URL,token,fetcher:async(url,options)=>{
+  calls++;assert.equal(options.redirect,'manual');assert.equal(url,PILOT_TURSO_URL.replace('libsql:','https:')+'/v2/pipeline');
+  return new Response(null,{status:307,headers:{Location:'https://other.example.invalid/'}});
+ }});
+ await assert.rejects(db.prepare('SELECT 1').all(),{message:'push_pilot_turso_unavailable'});assert.equal(calls,1);
 });
