@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   qa-runtime:
-    if: github.event.head_commit.message == 'Deploy new isolated Core QA Turso runtime (staging only)'
+    if: github.event.head_commit.message == 'Deploy new isolated Core QA Turso runtime (staging only)' || github.event.head_commit.message == 'Repair exact isolated Core QA Turso runtime (staging only)'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -28,6 +28,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BOR_CORE_QA_RUNTIME_TURSO_TOKEN: ${{ secrets.BOR_CORE_QA_RUNTIME_TURSO_TOKEN }}
           CORE_QA_DEPLOY_APPROVED: isolated-turso-core-qa-v1
+          CORE_QA_REPAIR_APPROVED: ${{ github.event.head_commit.message == 'Repair exact isolated Core QA Turso runtime (staging only)' && 'repair-exact-qa-v1' || '' }}
         run: node staging/core-qa/provision-turso-runtime.mjs
       - name: Read back exact snapshot digest after QA test; no writes
         env:
