@@ -20,11 +20,11 @@ function ownerConfig(v){
  const search=e.SEARCH_PROVIDER==='tavily'&&e.SEARCH_SHARED_BUDGET_ENABLED==='true'&&/^[1-9]\d{0,3}$/.test(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY??'')&&Number(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY)>=2&&v.resources.bindings.some(b=>b.name==='TAVILY_API_KEY'&&b.type==='secret_text');
  // Preserve the existing profile exactly; no additional binding.
  const old=JSON.parse(e[flag]);
- need(old?.version===6&&old.automation?.version===1&&old.automation.ownerId===owner&&old.automation.dailyUsd==='0.10'&&typeof old.automation.search==='boolean'&&[1,2,3,4,5].includes(old.base?.version),'active owner profile required');
+ need(old?.version===6&&[1,2].includes(old.automation?.version)&&old.automation.ownerId===owner&&old.automation.dailyUsd==='0.10'&&typeof old.automation.search==='boolean'&&[1,2,3,4,5].includes(old.base?.version),'active automation profile required');
  need(!old.automation.search||search,'existing search budget unavailable');
  const base=old.base;
  need(v.resources.bindings.filter(x=>x.name===root&&x.type==='secret_text').length===1,'signing root unavailable');
- const packed=JSON.stringify({version:6,base,automation:{...old.automation,version:2}});
+ const packed=old.automation.version===2?e[flag]:JSON.stringify({version:6,base,automation:{...old.automation,version:2}});
  const before=resolveCompactReleaseEnv(e), after=resolveCompactReleaseEnv({...e,[flag]:packed});
  const { [flag]:_a,[derived]:policy,...remaining }=after, {[flag]:_b,[derived]:previousPolicy,...original}=before;
  need(previousPolicy===JSON.stringify(old.automation)&&policy===JSON.stringify({...old.automation,version:2})&&JSON.stringify(remaining)===JSON.stringify(original),'core profile parity failed');
@@ -46,6 +46,9 @@ if(phase==='self-test'){
  const a={resources:{bindings:[{type:'plain_text',name:'BOR_FEEDBACK_REPORT_OWNER_ID',text:'123456'},{type:'plain_text',name:'BOR_TEXT_AI_DAILY_USD_LIMIT',text:'0.10'},{type:'plain_text',name:'BOR_CORE_CLEANUP_SCHEMA_READY',text:'memory-studio-v1'},{type:'plain_text',name:flag,text:'{"version":6,"base":{"version":1,"enabled":[]},"automation":{"version":1,"ownerId":"123456","dailyUsd":"0.10","search":false}}'},{type:'secret_text',name:root}],script_runtime:rt}};
  const b={resources:{...a.resources,bindings:a.resources.bindings.map(x=>x.name===flag?{...x,text:ownerConfig(a)}:x)}};
  parity(a,b);
+ // Subsequent public releases preserve the existing v2 config byte-for-byte.
+ need(ownerConfig(b)===b.resources.bindings.find(x=>x.name===flag).text,'active public profile changed');
+ parity(b,b);
  for(const candidate of [a,{resources:{...b.resources,bindings:[...b.resources.bindings,{type:'secret_text',name:'other'}]}},{resources:{...b.resources,bindings:b.resources.bindings.map(x=>x.name===flag?{...x,text:'bad'}:x)}}]){
   let refused=false;try{parity(a,candidate)}catch{refused=true}need(refused,'negative parity check failed');
  }
