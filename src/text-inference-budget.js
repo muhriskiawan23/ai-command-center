@@ -1,6 +1,7 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
 import { usageDay, consumeUsage } from "./daily-limits.js";
 import { reserveProviderBudget } from "./provider-budget-pools.js";
+import { readWorkersMeteredResponse } from "./doku-workers-metered-response.js";
 import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID } from "./gpt-oss.js";
@@ -103,8 +104,11 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null, 
           throw options.signal.reason;
         }
         paidHold?.markDispatched();
-        const result = await env.AI.run(model, payload, options);
-        await paidHold?.complete(result);
+        // Isolated staging: capture the receipt from the same native provider response.
+        const result = paidHold && env.BOR_DOKU_STAGE === "isolated-staging" && env.BOR_DOKU_CREDIT_METERING_ENABLED === "true"
+          ? await readWorkersMeteredResponse(await env.AI.run(model, payload, {...options,returnRawResponse:true}),model)
+          : await env.AI.run(model, payload, options);
+        if(paidHold && !await paidHold.complete(result))throw new TextInferenceBudgetError("provider_reconciliation_required");
         if (trackReceipt && !options?.signal?.aborted && typeof result?.response === "string" && result.response.trim()) {
           await settleMeasuredTextUsage(env, total, result, model, bytes + TEMPLATE_ALLOWANCE, outputTokens, rates);
         }

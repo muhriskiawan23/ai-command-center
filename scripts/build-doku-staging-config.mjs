@@ -21,4 +21,15 @@ if(!/^\d{1,20}$/.test(authLimiterNamespace??'')||[limiterNamespace,checkoutNames
 // Both opt-ins are explicit; the default config stays closed and unreachable.
 const sandbox=String(process.env.BOR_STAGING_ENABLE_SANDBOX==='true');
 const config={triggers:{crons:['*/10 * * * *']},ratelimits:[{name:'CHAT_LIMITER',namespace_id:authLimiterNamespace,simple:{limit:20,period:60}},{name:'BOR_CHECKOUT_LIMITER',namespace_id:checkoutNamespace,simple:{limit:10,period:60}},{name:'BOR_LIBRARY_LIMITER',namespace_id:limiterNamespace,simple:{limit:10,period:60}}],name:'bor-ai-doku-library-staging',main:'src/index.js',compatibility_date:'2026-10-28',compatibility_flags:['enable_request_signal'],workers_dev:process.env.BOR_STAGING_WORKERS_DEV==='true',preview_urls:false,assets:{directory:'./public',binding:'ASSETS',run_worker_first:['/','/index.html']},d1_databases:[{binding:'DB',database_name:authName,database_id:auth},{binding:'BOR_COMMERCIAL_DB',database_name:'bor-ai-commercial-billing-staging',database_id:commercial}],r2_buckets:[{binding:'BOR_LIBRARY_BUCKET',bucket_name:'bor-ai-library-staging'}],vars:{BOR_DOKU_STAGE:'isolated-staging',BOR_DOKU_STORAGE_ATTESTED:sandbox,BOR_LIBRARY_MUTATIONS:sandbox,BOR_DOKU_CHECKOUT:sandbox,BOR_DOKU_SANDBOX_ACTIVATION:sandbox,GOOGLE_CLIENT_ID:googleClientId,BOR_IMAGES_ENABLED:'false',BOR_REQUIRE_USAGE_BINDINGS:'true'}};
+// Only the isolated staging workflow may enable measured provider calls.
+const meter=process.env.BOR_DOKU_STAGE_METER_ENABLE==='true';
+if(meter){
+ if(sandbox!=='true'||process.env.BOR_DOKU_STAGE_METER_SCHEMA!=='true')throw Error('Sandbox and measured schema opt-ins required');
+ config.ai={binding:'AI'};
+ config.vars.BOR_DOKU_CREDIT_METERING_ENABLED='true';
+ config.vars.BOR_TEXT_AI_DAILY_USD_LIMIT='0.05';
+ config.vars.BOR_VISION_ENABLED='false';
+ config.vars.BOR_TEXT_BACKUP_ENABLED='false';
+ config.vars.BOR_TEXT_LUNA_PRIMARY='false';
+}
 writeFileSync('wrangler.doku-staging.generated.json',JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600});
