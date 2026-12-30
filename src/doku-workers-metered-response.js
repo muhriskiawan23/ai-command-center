@@ -6,6 +6,12 @@ import {inspectTextUsageUnits} from './provider-text-usage-units.js';
 const validId=id=>typeof id==='string'&&/^[A-Za-z0-9_.:-]{1,255}$/.test(id);
 const idState=id=>id==null?'missing':validId(id)?'valid':'invalid';
 const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
+// Native binding contract probe (2026-12-30, run 52764196224) returned
+// this exact serving-model ID for the catalog model below. The requested
+// catalog model remains the billing identity. Do not accept other aliases.
+const modelState=(reported,requested)=>reported===undefined?'missing':
+ reported===requested?'matches':
+ requested==='@cf/meta/llama-3.3-70b-instruct-fp8-fast'&&reported==='@cf/meta/llama-3.3-70b-instruct-sd'?'verified_serving_alias':'mismatch';
 
 // Only fixed codes, HTTP status and numeric token metadata. Never emit the
 // raw body, request ID, model string, prompt, answer, or caught exception.
@@ -16,7 +22,7 @@ function describe(result,header,model){
   requestId:idState(id),
   bodyRequestId:idState(result?.id),
   headerRequestId:idState(header),
-  model:result?.model===undefined?'missing':result.model===model?'matches':'mismatch',
+  model:modelState(result?.model,model),
   usage:usage.reason??'valid',
   promptTokens:count(result?.usage?.prompt_tokens),
   completionTokens:count(result?.usage?.completion_tokens),

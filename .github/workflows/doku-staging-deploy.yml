@@ -105,3 +105,5 @@ jobs:
 # Retry isolated staging after preserving the official price-card invariant.
 
 # Staging-only measured credit rejection diagnostics; backup and rehearsal required.
+
+# Staging only: exact observed native Llama serving-model alias, no tariff changes.

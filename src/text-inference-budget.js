@@ -128,6 +128,11 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null, 
               if(stagingMeter)console.warn("DOKU_WORKERS_METERED_RESPONSE_REJECTED",{reason:"settlement_not_confirmed",httpStatus:null});
               throw new TextInferenceBudgetError("provider_reconciliation_required");
             }
+            // Confirmed settlement only; no prompt, answer or receipt identifier.
+            if(stagingMeter)console.info("DOKU_WORKERS_METERED_RESPONSE_SETTLED",{
+              model:result.model,promptTokens:result.usage.prompt_tokens,
+              completionTokens:result.usage.completion_tokens,totalTokens:result.usage.total_tokens
+            });
           }
         } catch(error) {
           // Dispatch already started: never present an uncertain debit as retryable.

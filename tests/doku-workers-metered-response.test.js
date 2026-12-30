@@ -38,3 +38,17 @@ test('rejection logs fixed reason codes and safe numeric metadata only',async t=
  await assert.rejects(readWorkersMeteredResponse(raw({...body,response:' '}),model),/provider_reconciliation_required/);
  assert.equal(warn.mock.calls[6].arguments[1].reason,'response_text_empty');
 });
+
+test('observed native serving alias maps only to the exact requested catalog model',async()=>{
+ const served='@cf/meta/llama-3.3-70b-instruct-sd';
+ const receipt={...body,id:'provider-receipt-fixture',model:served,usage:{prompt_tokens:38,completion_tokens:3,total_tokens:41}};
+ const accepted=await readWorkersMeteredResponse(raw(receipt),model);
+ assert.equal(accepted.model,model);
+ assert.equal(accepted.id,receipt.id);
+ assert.deepEqual(accepted.usage,receipt.usage);
+ // Neither a different requested model nor a lookalike served model is trusted.
+ await assert.rejects(readWorkersMeteredResponse(raw(receipt),'@cf/openai/gpt-oss-120b'),/provider_reconciliation_required/);
+ await assert.rejects(readWorkersMeteredResponse(raw({...receipt,model:served+'-other'}),model),/provider_reconciliation_required/);
+ await assert.rejects(readWorkersMeteredResponse(raw({...receipt,id:null},{}),model),/provider_reconciliation_required/);
+ await assert.rejects(readWorkersMeteredResponse(raw({...receipt,usage:{...receipt.usage,total_tokens:42}}),model),/provider_reconciliation_required/);
+});
