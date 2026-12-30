@@ -72,7 +72,7 @@ test('Settings does not automatically redirect to a different pending plan',asyn
 test('Settings live mode opens only the production host and keeps the sandbox label out',async()=>{
  const id='borprd1'+'b'.repeat(23),url='https://checkout.doku.com/checkout-link-v2/offline-example';
  const p=page({status:201,body:{invoiceId:id,sku:'pro',sandbox:false,production:true,checkoutUrl:url}},url,null,false,true);
- p.ids.openBillingStatus.handlers.click();await tick();assert.match(p.ids.billingStatusSummary.textContent,/Pembayaran nyata melalui DOKU/);
+ p.ids.openBillingStatus.handlers.click();await tick();assert.match(p.ids.billingStatusSummary.textContent,/Pembayaran nyata melalui DOKU/);assert.doesNotMatch(p.ids.billingStatusSummary.textContent,/Status langganan DOKU tersedia di bawah/);
  await p.find('button','Upgrade ke Pro').handlers.click();assert.deepEqual(p.navigations,[url]);assert.equal(p.stored(),id);
  const bad=page({status:201,body:{invoiceId:id,sku:'pro',sandbox:false,production:true,checkoutUrl}},checkoutUrl,null,false,true);
  bad.ids.openBillingStatus.handlers.click();await tick();await bad.find('button','Upgrade ke Pro').handlers.click();assert.deepEqual(bad.navigations,[]);
