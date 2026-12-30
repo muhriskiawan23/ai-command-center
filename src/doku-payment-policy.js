@@ -1,3 +1,6 @@
+import {createDokuStagingRuntime} from './doku-staging-runtime.js';
+import {createDokuTextMeter} from './doku-metering-candidate.js';
+import {normalizeTextUsageReceipt} from './provider-usage-receipt.js';
 // DOKU-only payment boundary; preserve historical reconciliation records.
 export function selectedPaymentProvider(env={}) {
   const raw=env.BOR_PAYMENT_PROVIDER;
@@ -22,6 +25,9 @@ export function dokuCommercialMeteringEnabled(env={}) {
 }
 export async function getDokuCommercialTextMeter(env,accountId) {
   if(!dokuCommercialMeteringEnabled(env))return null;
-  // Fail closed until DOKU tariff and reservation settlement are validated.
-  throw Error('doku_paid_meter_not_released');
+  // Stale legacy activation or missing staging attestation must remain fail closed.
+  if(env.BOR_DOKU_CREDIT_METERING_ENABLED!=='true'||selectedPaymentProvider(env)!=='doku'||env.DANA_COMMERCIAL_METERING_ENABLED==='true'||env.DANA_COMMERCIAL_MODE==='production-authorized-v1'||env.BOR_DOKU_SANDBOX_ACTIVATION!=='true')throw Error('doku_paid_meter_not_released');
+  const stage=createDokuStagingRuntime(env);
+  if(!stage)throw Error('doku_paid_meter_not_released');
+  return createDokuTextMeter({db:stage.db,accountId,attested:true,normalizeReceipt:normalizeTextUsageReceipt});
 }
