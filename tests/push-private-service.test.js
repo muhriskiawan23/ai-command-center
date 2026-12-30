@@ -67,3 +67,29 @@ test('private worker rejects unconfigured canary and different owner before data
  assert.equal((await worker.fetch(request,{...base,BOR_PUSH_CANARY_OWNER_ID:owner})).status,404);
  assert.equal(calls,0);
 });
+
+test('compact account push translates only the official custom domain to the deployed private origin',async()=>{
+ const canonical='https://ai-command-center.muhriskiawan23.workers.dev';
+ const requests=[];
+ const env={BOR_CORE_RELEASE_CONFIG:'{}',BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_PUSH_SERVICE:{async fetch(req){requests.push(req);return reply();}}};
+ const path='/api/push/devices';
+ assert.equal((await forwardPrivatePush(new Request(origin+path,{headers:{Origin:origin}}),env,deps)).status,200);
+ assert.equal(requests[0].url,canonical+path);
+ assert.equal(requests[0].headers.get('Origin'),canonical);
+ assert.equal(requests[0].headers.get('X-BOR-Push-Session'),hash);
+ assert.equal((await forwardPrivatePush(new Request(origin+path,{headers:{'Sec-Fetch-Site':'same-origin'}}),env,deps)).status,200);
+ assert.equal(requests[1].url,canonical+path);
+ assert.equal(requests[1].headers.has('Origin'),false);
+ assert.equal((await forwardPrivatePush(new Request(canonical+path,{headers:{Origin:canonical}}),env,deps)).status,200);
+ assert.equal(requests[2].url,canonical+path);
+ const body={digest:'synthetic-only'};
+ assert.equal((await forwardPrivatePush(new Request(origin+'/api/push/current',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)}),env,deps)).status,200);
+ assert.deepEqual(await requests[3].json(),body);
+ assert.equal(requests[3].headers.get('Origin'),canonical);
+ const unknown='https://unrelated.invalid';
+ assert.equal((await forwardPrivatePush(new Request(unknown+path,{headers:{Origin:unknown}}),env,deps)).status,403);
+ assert.equal((await forwardPrivatePush(new Request(origin+path,{headers:{Origin:unknown}}),env,deps)).status,403);
+ assert.equal((await forwardPrivatePush(new Request(origin+path,{headers:{Origin:origin,'Sec-Fetch-Site':'cross-site'}}),env,deps)).status,403);
+ assert.equal((await forwardPrivatePush(new Request(origin+path,{headers:{Origin:origin}}),env,{...deps,getSession:async()=>null})).status,401);
+ assert.equal(requests.length,4);
+});
