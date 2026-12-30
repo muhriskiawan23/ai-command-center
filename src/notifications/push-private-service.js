@@ -5,6 +5,9 @@ import {runCandidatePushDelivery} from './push-transport.js';
 import {pushOwner,pushSession} from './push-subscription.js';
 const prefix='/api/push/';
 const tick='https://bor-push.internal/tick';
+// The private live service was provisioned for this fixed internal app origin.
+const productionOrigin='https://ai-command-center.muhriskiawan23.workers.dev';
+const publicAppOrigin='https://app.getborai.com';
 const reply=(status,error)=>Response.json({error},{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const route=p=>['config','devices','register','revoke','current'].some(x=>p===prefix+x);
 const validOrigin=(request,url)=>url.protocol==='https:'&&
@@ -28,6 +31,10 @@ export function withPrivatePushService(env){
 export async function forwardPrivatePush(request,env,{getSession,activeSessionHash}={}){
  const url=new URL(request.url);if(!route(url.pathname)||url.search)return reply(404,'not_found');
  if(!validOrigin(request,url))return reply(403,'origin_invalid');
+ // In compact production only the two official HTTPS origins are accepted.
+ // Authenticate the actual incoming origin/session before translating to the
+ // private service's fixed origin; never forward an arbitrary host.
+ if(env.BOR_CORE_RELEASE_CONFIG&&url.origin!==productionOrigin&&url.origin!==publicAppOrigin)return reply(403,'origin_invalid');
  try{
   const user=await getSession(request,env);if(!user?.id)return reply(401,'auth_required');
   const owner=pushOwner(user.id);
@@ -35,7 +42,13 @@ export async function forwardPrivatePush(request,env,{getSession,activeSessionHa
   const hash=await activeSessionHash(request,env,owner);pushSession(hash);
   const headers=new Headers({'X-BOR-Internal-Push':'v1','X-BOR-Push-Owner':owner,'X-BOR-Push-Session':hash});
   for(const name of ['Origin','Sec-Fetch-Site','Content-Type','Content-Length'])if(request.headers.has(name))headers.set(name,request.headers.get(name));
-  const next=new Request(request.url,{method:request.method,headers,body:request.body,...(request.body?{duplex:'half'}:{}),signal:request.signal,redirect:'manual'});
+  let target=request.url;
+  if(env.BOR_CORE_RELEASE_CONFIG&&url.origin===publicAppOrigin){
+   target=productionOrigin+url.pathname;
+   // This is an authenticated service-binding hop, not an external redirect.
+   if(headers.has('Origin'))headers.set('Origin',productionOrigin);
+  }
+  const next=new Request(target,{method:request.method,headers,body:request.body,...(request.body?{duplex:'half'}:{}),signal:request.signal,redirect:'manual'});
   const result=await env.BOR_PUSH_SERVICE.fetch(next);
   // Never return a cross-origin redirect, Set-Cookie or arbitrary response.
   if(result.status>=300&&result.status<400||!result.headers.get('Content-Type')?.startsWith('application/json'))return reply(503,'push_unavailable');
