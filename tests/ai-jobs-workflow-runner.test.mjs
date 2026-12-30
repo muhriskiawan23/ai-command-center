@@ -30,3 +30,10 @@ test('does not mark workflow complete without a verified successful run',async()
   const f=fixture({dbFactory:()=>({prepare(){return {bind(){return {all:async()=>({results:[]})}}}}}),execute:async()=>{}});
   await assert.rejects(runWorkflowPilot(f.event,f.step,env,f.deps),/result_unverified/);
 });
+
+test('accepts JSON-encoded API payload and rejects malformed data',async()=>{
+  const f=fixture();await runWorkflowPilot({payload:JSON.stringify(f.event.payload)},f.step,env,f.deps);
+  assert.deepEqual(f.counts(),{calls:1,sleep:1});
+  const bad=fixture();await assert.rejects(runWorkflowPilot({payload:'bad'},bad.step,env,bad.deps),/not_authorized/);
+  assert.equal(bad.counts().calls,0);
+});
