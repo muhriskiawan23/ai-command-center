@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { startHarness, seedSession, seedConversation } from "./e2e/harness.js";
 
 const ALICE = { id: "sub-alice-feedback", email: "alice@example.com" };
@@ -64,5 +65,28 @@ test("feedback memvalidasi rating, ukuran alasan, dan method HTTP", async () => 
   assert.equal((await call(alice, "/api/feedback", { method: "POST", body: JSON.stringify({ ...base, rating: "maybe" }) })).status, 400);
   assert.equal((await call(alice, "/api/feedback", { method: "POST", body: JSON.stringify({ ...base, rating: "not_helpful", reason: "x".repeat(501) }) })).status, 400);
   assert.equal((await call(alice, "/api/feedback", { method: "GET" })).status, 405);
+  await app.close();
+});
+
+test("feedback tidak tersimpan jika sesi dicabut tepat sebelum operasi tulis", async () => {
+  const { app, alice, call, aliceResponseId } = await setup();
+  const tokenHash = createHash("sha256").update(alice).digest("hex");
+  const originalPrepare = app.db.prepare.bind(app.db);
+  let revokedAtWrite = false;
+  app.db.prepare = (sql) => {
+    const statement = originalPrepare(sql);
+    if (!revokedAtWrite && /^INSERT INTO answer_feedback/i.test(sql.trim())) {
+      revokedAtWrite = true;
+      app.db.sqlite.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+    }
+    return statement;
+  };
+  const response = await call(alice, "/api/feedback", {
+    method: "POST",
+    body: JSON.stringify({ conversationId: "conv-alice-feedback", responseId: aliceResponseId, rating: "helpful" })
+  });
+  assert.equal(revokedAtWrite, true);
+  assert.equal(response.status, 401);
+  assert.equal(app.db.sqlite.prepare("SELECT COUNT(*) AS n FROM answer_feedback").get().n, 0);
   await app.close();
 });
