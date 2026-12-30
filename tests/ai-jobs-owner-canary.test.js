@@ -22,3 +22,11 @@ test('main cron cannot run synthetic pilot or unscoped ownership',async()=>{
  for(const e of [{}, {...env,BOR_AI_JOBS_ENABLED:'true'}, {...env,BOR_AI_JOBS_ENABLED:'true',BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED:'true',BOR_AI_JOBS_RUNTIME_MODE:'multi_user_v1'}])scheduleAccountAiJobs(event,e,ctx,{resolvePlan:async()=>null});
  await assert.rejects(runMultiUserAiJobs({...env,BOR_AI_JOBS_ENABLED:'true',DB:{prepare:()=>assert.fail()}},{resolvePlan:async()=> 'owner_pilot'}),/invalid_owner_scope/);
 });
+test('packed owner settings require exact owner scope and refuse mixed flags',async()=>{
+ const {resolveOwnerAutomationEnv}=await import('../src/automations/ai-job-plan.js');
+ const config={BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_AI_JOBS_OWNER_CONFIG:JSON.stringify({version:1,ownerId:owner,dailyUsd:'0.10',search:true})};
+ const resolved=resolveOwnerAutomationEnv(config);
+ assert.equal(automationOwner(resolved),owner);assert.equal(resolved.BOR_AI_JOBS_ENABLED,'true');
+ for(const e of [{...config,BOR_AI_JOBS_ENABLED:'true'},{...config,BOR_FEEDBACK_REPORT_OWNER_ID:'999999'},{...config,BOR_AI_JOBS_OWNER_CONFIG:'bad'}])
+  assert.equal(resolveOwnerAutomationEnv(e).BOR_AI_JOBS_ENABLED,'false');
+});
