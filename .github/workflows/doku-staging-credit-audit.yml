@@ -25,19 +25,48 @@ jobs:
           response=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data "$payload" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$db/query")
           jq -e '.success == true and .result[0].success == true' <<< "$response" >/dev/null
           jq -c '.result[0].results[0] | {usage_rows,used_credits,pending_reservations,reserved_credits}' <<< "$response"
-      - name: Single bounded native Workers AI contract probe (no account credit)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: One native binding contract check in local dev (no deploy or DB)
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
-          # Synthetic provider contract check, not an app chat, no DB mutations.
-          # Exactly one call, at most eight output tokens, no retries.
           umask 077
-          f=$(mktemp)
-          trap 'rm -f "$f"' EXIT
-          code=$(curl -sS --max-time 45 -o "$f" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data '{"messages":[{"role":"user","content":"Reply OK."}],"max_tokens":8,"stream":false}' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast")
-          echo "Native provider probe HTTP status: $code"
-          test "$code" = 200
-          jq -e '.success == true' "$f" >/dev/null
-          # Only provider model metadata, numbers and existence flags: no raw prompt/answer/request ID.
-          jq -c '(.result // {}) | {model:(.model | if type=="string" and test("^[A-Za-z0-9@._:/-]{1,150}$") then . else null end),usage:(.usage | if type=="object" then {prompt_tokens,completion_tokens,total_tokens} | with_entries(select(.value|type=="number")) else null end),id_present:(.id|type=="string"),response_text_present:(.response|type=="string")}' "$f"
+          temp=$(mktemp -d)
+          cd "$temp"
+          cat > wrangler.json <<'JSON'
+          {"name":"bor-ai-doku-library-staging","main":"contract.mjs","compatibility_date":"2026-10-28","workers_dev":false,"preview_urls":false,"ai":{"binding":"AI","remote":true}}
+          JSON
+          cat > contract.mjs <<'JS'
+          const model="@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+          let called=false;
+          export default {async fetch(request,env){
+            const path=new URL(request.url).pathname;
+            if(path==="/health")return new Response("ready");
+            if(path!=="/probe"||request.method!=="POST"||called)return new Response(null,{status:404});
+            called=true;
+            try{
+              const raw=await env.AI.run(model,{messages:[{role:"user",content:"Reply OK."}],max_tokens:8,stream:false},{returnRawResponse:true});
+              if(!(raw instanceof Response))return Response.json({reason:"not_native_response"});
+              if(!raw.ok)return Response.json({httpStatus:raw.status,reason:"http_not_ok"});
+              const data=await raw.json(),r=data?.result&&data.success===true?data.result:data;
+              const safe=x=>typeof x==="string"&&/^[A-Za-z0-9@._:/-]{1,150}$/.test(x)?x:null;
+              const num=x=>Number.isSafeInteger(x)&&x>=0?x:null;
+              return Response.json({httpStatus:raw.status,requestedModel:model,returnedModel:safe(r?.model),promptTokens:num(r?.usage?.prompt_tokens),completionTokens:num(r?.usage?.completion_tokens),totalTokens:num(r?.usage?.total_tokens),bodyIdPresent:typeof r?.id==="string",headerIdPresent:typeof raw.headers.get("cf-ai-req-id")==="string",responseTextPresent:typeof r?.response==="string"&&!!r.response.trim()});
+            }catch{return Response.json({reason:"native_binding_call_failed"});}
+          }};
+          JS
+          # Local loopback only. No deployment, no D1/R2 bindings, no real customer data.
+          npx --yes wrangler@4.172.1 dev --config wrangler.json --ip 127.0.0.1 --port 8799 >wrangler.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$temp"' EXIT
+          ready=false
+          for n in $(seq 1 60); do
+            if curl -fsS --max-time 1 http://127.0.0.1:8799/health 2>/dev/null | grep -qx ready; then ready=true; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then echo "Native binding development preview unavailable"; exit 1; fi
+          # Exactly one provider dispatch. Do not retry.
+          curl -fsS --max-time 45 -X POST http://127.0.0.1:8799/probe | jq -c '{httpStatus,requestedModel,returnedModel,promptTokens,completionTokens,totalTokens,bodyIdPresent,headerIdPresent,responseTextPresent,reason}'
