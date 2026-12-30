@@ -11,10 +11,19 @@ export function accountAutomationAllowed(userId,env) {
   return typeof userId==='string' && userId.length>0 && userId.length<=255 &&
     (env.BOR_AI_JOBS_RUNTIME_MODE===REGISTERED_TRIAL_MODE || userId===automationOwner(env));
 }
-export async function resolveAiJobsPlan(owner,env) {
+// The optional resolver must come from the server-side verified DOKU ledger, never request data.
+export async function resolveAiJobsPlan(owner,env,{resolveDokuPlan}={}) {
   if(!accountAutomationAllowed(owner,env)||!env.DB?.prepare)return null;
   const user=await env.DB.prepare('SELECT id FROM users WHERE id=?').bind(owner).first();
-  return user?.id===owner?(env.BOR_AI_JOBS_RUNTIME_MODE===REGISTERED_TRIAL_MODE?'registered_trial':'owner_pilot'):null;
+  if(user?.id!==owner)return null;
+  if(env.BOR_AI_JOBS_RUNTIME_MODE!==REGISTERED_TRIAL_MODE)return 'owner_pilot';
+  if(resolveDokuPlan!==undefined){
+    if(typeof resolveDokuPlan!=='function')throw Error('invalid_doku_plan_resolver');
+    const paid=await resolveDokuPlan(owner);
+    if(['basic','pro'].includes(paid))return paid;
+    if(paid!==null)throw Error('invalid_doku_plan');
+  }
+  return 'registered_trial';
 }
 
 // Pack the explicit owner canary into one nonsecret binding to preserve the
