@@ -48,3 +48,23 @@ test('v6 wraps previous v5 profile without changing reminder, push or core flags
  assert.equal((await (await import('../src/automations/ai-job-plan.js')).resolveOwnerAutomationEnv(next)).BOR_AI_JOBS_ENABLED,'true');
  assert.equal(r({...e,BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:6,base,automation:policy,extra:1})}).BOR_AI_JOBS_OWNER_CONFIG,undefined);
 });
+
+test('registered trial explicitly admits registered accounts only, without paid entitlement or new budget',async()=>{
+ const {resolveOwnerAutomationEnv,accountAutomationAllowed}=await import('../src/automations/ai-job-plan.js');
+ const {planLimits}=await import('../src/automations/ai-job-schedule.js');
+ const other='999999', unknown='888888';
+ const DB={prepare:sql=>{assert.match(sql,/SELECT id FROM users/);return{bind:id=>({first:async()=>id===unknown?null:{id}})}}};
+ const config={DB,BOR_GUEST_SESSION_SECRET:'synthetic-test-only-32-character-root-key',BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_AI_JOBS_OWNER_CONFIG:JSON.stringify({version:2,ownerId:owner,dailyUsd:'0.10',search:false})};
+ const enabled=await resolveOwnerAutomationEnv(config);
+ assert.equal(enabled.BOR_AI_JOBS_RUNTIME_MODE,'registered_trial_v1');
+ assert.equal(enabled.BOR_AI_JOBS_API_ENABLED,'true');
+ assert.equal(accountAutomationAllowed(null,enabled),false);
+ assert.equal(await resolveAiJobsPlan(owner,enabled),'registered_trial');
+ assert.equal(await resolveAiJobsPlan(other,enabled),'registered_trial');
+ assert.equal(await resolveAiJobsPlan(unknown,enabled),null);
+ assert.deepEqual(planLimits('registered_trial'),{jobs:1,runsPerDay:1});
+ assert.equal(planLimits('free').jobs,0);
+ assert.equal(enabled.BOR_AI_JOBS_DAILY_USD_LIMIT,'0.10');
+ assert.equal(enabled.BOR_AI_JOBS_OWNER_SEARCH_ENABLED,'false');
+ assert.equal((await resolveOwnerAutomationEnv({...config,BOR_AI_JOBS_OWNER_CONFIG:JSON.stringify({version:3,ownerId:owner,dailyUsd:'0.10',search:false})})).BOR_AI_JOBS_ENABLED,'false');
+});
