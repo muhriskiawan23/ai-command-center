@@ -1,4 +1,4 @@
-name: BOR AI owner automation Worker release
+name: BOR AI registered-account automation release
 on:
   pull_request:
     branches: [main]
@@ -9,12 +9,12 @@ on:
   workflow_dispatch:
     inputs:
       phase:
-        description: 'PLAN, inactive upload, or reviewed owner-only live promotion'
+        description: 'PLAN, inactive upload, or reviewed registered-account live promotion'
         type: choice
         options: [plan, upload, promote]
         default: plan
       confirmation:
-        description: 'CONFIRM_OWNER_AI_JOBS_INACTIVE_UPLOAD or CONFIRM_OWNER_AI_JOBS_LIVE_PROMOTION'
+        description: 'CONFIRM_REGISTERED_AI_JOBS_INACTIVE_UPLOAD or CONFIRM_REGISTERED_AI_JOBS_LIVE_PROMOTION'
         type: string
       reviewed_sha:
         description: 'Exact reviewed main SHA'
@@ -62,7 +62,7 @@ jobs:
       - name: Build reviewed runtime assets
         if: inputs.phase == 'upload'
         run: npm run build:pdfjs
-      - name: Execute reviewed owner-only release phase
+      - name: Execute reviewed registered-account release phase
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
