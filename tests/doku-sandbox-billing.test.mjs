@@ -34,9 +34,9 @@ function setup(flags={}){
  const session={user:{id:account}};
  const billing=createDokuSandboxBilling(env,{getSession:async()=>session.user,transport});
  const post=(path,body,headers={Origin:origin})=>billing.route(new Request(origin+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)}));
- const notify=async(invoiceId,{tamper=false}={})=>{
-  const text=JSON.stringify({order:{invoice_number:invoiceId},transaction:{status:'SUCCESS'}});
-  const requestId=crypto.randomUUID(),timestamp=new Date().toISOString().replace(/\.\d{3}Z$/,'Z');
+ const notify=async(invoiceId,{tamper=false,requestId=crypto.randomUUID(),claimedStatus='SUCCESS'}={})=>{
+  const text=JSON.stringify({order:{invoice_number:invoiceId},transaction:{status:claimedStatus}});
+  const timestamp=new Date().toISOString().replace(/\.\d{3}Z$/,'Z');
   const Signature=await signDokuRequest({clientId,requestId,timestamp,target:DOKU_WEBHOOK_PATH,method:'POST',body:new TextEncoder().encode(text)},secret);
   return billing.route(new Request(origin+DOKU_WEBHOOK_PATH,{method:'POST',headers:{'Client-Id':clientId,'Request-Id':requestId,'Request-Timestamp':timestamp,Signature},body:tamper?text+' ':text}));
  };
@@ -55,6 +55,7 @@ for(const [sku,credits,bytes] of [['basic',1000,2e9],['pro',2500,5e9]])test(`${s
  assert.equal(s.count('doku_verified_purchase'),1);
  assert.equal(s.count('doku_subscription_term'),1);
  assert.equal(s.count('doku_sandbox_grants'),1);
+ assert.equal(s.count('doku_sandbox_notifications'),3);
  assert.equal(s.quota(),bytes);
  assert.equal(s.db.raw.prepare('SELECT credits FROM doku_verified_purchase').get().credits,credits);
 });
@@ -82,6 +83,7 @@ test('failed payment grants nothing; a later confirmed success still activates',
 test('forged, unconfirmed and mismatched notifications grant nothing',async()=>{
  const s=setup(),id=await s.buy();
  assert.equal((await s.notify(id,{tamper:true})).status,401);
+ assert.equal(s.count('doku_sandbox_notifications'),0);
  assert.equal((await s.notify(id)).status,503);
  s.provider.status='SUCCESS';s.provider.amount=1;
  assert.equal((await s.notify(id)).status,503);
@@ -90,6 +92,35 @@ test('forged, unconfirmed and mismatched notifications grant nothing',async()=>{
  assert.equal((await s.notify('unknowninvoice000001')).status,404);
  assert.equal(s.count('doku_sandbox_grants'),0);assert.equal(s.status(id),'pending');
 });
+test('verified notification receipt is unique; transient failures allow identical retry',async()=>{
+ const s=setup(),id=await s.buy(),requestId=crypto.randomUUID();
+ assert.equal((await s.notify(id,{requestId})).status,503);
+ assert.equal(s.count('doku_sandbox_notifications'),1);
+ const original=s.db.raw.prepare('SELECT * FROM doku_sandbox_notifications').get();
+ assert.match(original.body_digest,/^[0-9a-f]{64}$/);
+ assert.equal(original.request_id,requestId);
+ s.provider.status='SUCCESS';
+ assert.equal((await s.notify(id,{requestId,claimedStatus:'FAILED'})).status,409);
+ assert.equal(s.status(id),'pending');
+ assert.equal((await s.notify(id,{requestId})).status,200);
+ assert.equal((await s.notify(id,{requestId})).status,200);
+ assert.equal(s.status(id),'paid');
+ assert.equal(s.count('doku_sandbox_notifications'),1);
+ assert.deepEqual(s.db.raw.prepare('SELECT * FROM doku_sandbox_notifications').get(),original);
+ assert.equal(s.count('doku_verified_purchase'),1);
+});
+test('receipt write failure requests retry without granting a package',async()=>{
+ const s=setup(),id=await s.buy(),requestId=crypto.randomUUID();
+ s.provider.status='SUCCESS';
+ s.db.raw.exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON doku_sandbox_notifications BEGIN SELECT RAISE(ABORT,'down'); END");
+ assert.equal((await s.notify(id,{requestId})).status,503);
+ assert.equal(s.status(id),'pending');
+ assert.equal(s.count('doku_sandbox_notifications'),0);
+ s.db.raw.exec('DROP TRIGGER fail_receipt');
+ assert.equal((await s.notify(id,{requestId})).status,200);
+ assert.equal(s.count('doku_sandbox_notifications'),1);
+ assert.equal(s.count('doku_verified_purchase'),1);
+});
 test('reconciliation recovers a missed webhook; owner route is scoped',async()=>{
  const s=setup(),id=await s.buy();
  s.provider.status='SUCCESS';
@@ -97,6 +128,7 @@ test('reconciliation recovers a missed webhook; owner route is scoped',async()=>
  assert.equal((await s.post(DOKU_RECONCILE_PATH,{invoiceId:id})).status,404);
  assert.deepEqual(await s.billing.reconcilePending(),{paid:1});
  assert.deepEqual(await s.billing.reconcilePending(),{already_paid:1});
+ assert.equal(s.count('doku_sandbox_notifications'),0);
  assert.equal(s.quota(),2e9);assert.equal(s.count('doku_subscription_term'),1);
 });
 test('quota failure after commit is repaired by the webhook retry',async()=>{
