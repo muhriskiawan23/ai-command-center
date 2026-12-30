@@ -165,7 +165,20 @@ export function createDokuSandboxBilling(env,{getSession,transport,clock=Date.no
   if(!await verifyDokuNotification({headers:request.headers,body,target:DOKU_WEBHOOK_PATH,expectedClientId:clientId},secret))return reply(401,{error:'invalid_signature'});
   let invoiceId;
   try{invoiceId=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body))?.order?.invoice_number;}catch{return reply(400,{error:'invalid_payload'});}
+  if(typeof invoiceId!=='string'||!INVOICE.test(invoiceId))return reply(404,{error:'unknown_invoice'});
   try{
+   // Record authenticated receipts before settlement. Persist only a digest,
+   // never the payment payload, and keep retries eligible for settlement.
+   const requestId=request.headers.get('Request-Id');
+   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',body)),b=>b.toString(16).padStart(2,'0')).join('');
+   const receipt=await db.prepare('INSERT INTO doku_sandbox_notifications(request_id,body_digest,received_at_ms) VALUES(?,?,?) ON CONFLICT(request_id) DO NOTHING').bind(requestId,digest,clock()).run();
+   if(receipt?.success!==true)throw Error('notification receipt not confirmed');
+   const recorded=await db.prepare('SELECT body_digest FROM doku_sandbox_notifications WHERE request_id=?').bind(requestId).first();
+   if(!recorded)throw Error('notification receipt missing');
+   if(recorded.body_digest!==digest){
+    log('doku_webhook_request_conflict',{});
+    return reply(409,{error:'notification_conflict'});
+   }
    const status=await settle(invoiceId);
    log('doku_webhook',{status});
    if(status==='unknown')return reply(404,{error:'unknown_invoice'});
