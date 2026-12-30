@@ -680,3 +680,9 @@ test("tiered news with only broad landing pages yields no usable evidence",async
   assert.equal(result.reason,"provider_no_usable_results");
   assert.equal(result.results.some(x=>x.ok),false);
 });
+
+test("BOR AI smoke-test label does not inject unrelated GitHub sources into simple arithmetic", () => {
+  assert.deepEqual(retrieveCuratedKnowledge("Smoke test BOR AI live 29 Desember 2026: berapa 17 + 25? Jawab satu kalimat."), { context: "", sources: [] });
+  assert.deepEqual(retrieveCuratedKnowledge("BOR AI, berapa 17 + 25?"), { context: "", sources: [] });
+  assert.ok(retrieveCuratedKnowledge("Cari berita terbaru tentang BOR AI privacy").sources.length);
+});

@@ -22,6 +22,18 @@ function markdown(input) {
 }
 
 
+  // Every code block in an answer can be saved as a new file; originals are never touched.
+  function addCodeDownloads(container){
+    for(const pre of container.querySelectorAll("pre")){
+      const code=pre.textContent,name=(pre.dataset.file||"file.txt").split(/[\\/]/).pop().replace(/[^\p{L}\p{N}._ -]/gu,"_").slice(-100)||"file.txt";
+      const button=document.createElement("button");button.type="button";button.className="message-action";button.textContent="Unduh "+name;
+      button.addEventListener("click",()=>{
+        const url=URL.createObjectURL(new Blob([code+"\n"],{type:"application/octet-stream"})),link=document.createElement("a");
+        link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+      });
+      pre.after(button);
+    }
+  }
   function appendMessage(role,content,scroll=true,controls={}) {
     const row=document.createElement("article");row.className="message "+role;
     const avatar=document.createElement("div");avatar.className="avatar";avatar.textContent=role==="assistant"?"✳":"";
@@ -30,6 +42,8 @@ function markdown(input) {
     const visibleContent=fileMessage.text;
     if(fileMessage.attachments.length){row.classList.add("message-with-file");fileMessage.attachments.forEach((file,index)=>body.append(buildSentFileCard(file,controls.previewUrls?.[index]||controls.previewUrl)));}
     const rendered=document.createElement("div");rendered.className="message-text";rendered.innerHTML=markdown(visibleContent);body.append(rendered);
+    // A cut-off answer holds a cut-off file, so it gets no download button.
+    if(role==="assistant"&&!/^\s*\*\*(?:Partial answer|Jawaban belum lengkap|Respuesta parcial|Réponse partielle|Teilantwort|Resposta parcial|回答は途中|부분 답변|回答尚不完整|إجابة جزئية)/.test(visibleContent))addCodeDownloads(rendered);
     const actions=document.createElement("div");actions.className="message-actions";
     const copyBtn=document.createElement("button");copyBtn.type="button";copyBtn.className="message-action";copyBtn.textContent="Salin";copyBtn.addEventListener("click",()=>copyText(visibleContent));
     const markdownBtn=document.createElement("button");markdownBtn.type="button";markdownBtn.className="message-action";markdownBtn.textContent="Markdown";markdownBtn.addEventListener("click",()=>downloadMarkdown(visibleContent,role));
@@ -344,17 +358,34 @@ let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=nu
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
 let workspaceModulesEnabled=false,workspaceModuleMode=null,workspaceModuleSeq=0,workspaceArtifacts=[];
-let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
+let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,userTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
+let userRemindersEnabled=false;
+let pushSettings=null,pushEpoch=0;
+function resetPushSettings(){pushEpoch++;pushSettings?.reset();}
+async function configurePushSettings(active){
+  resetPushSettings();const epoch=pushEpoch;
+  try{
+    const {createPushSettings}=await import("/push-settings.js");
+    if(epoch!==pushEpoch||!active())return;
+    pushSettings??=createPushSettings($("pushSettings"));
+    await pushSettings.configure({active:()=>epoch===pushEpoch&&active(),locale:()=>window.BORLocale?.current||"en",expire:expireSession});
+  }catch{/* Optional feature fails closed. */}
+}
 function clearCoreAutomationSchedules(){
   $("coreAutomationSchedulePanel").hidden=true;
   $("coreAutomationScheduleList").replaceChildren();$("coreAutomationScheduleStatus").textContent="";
 }
+function clearUserTasks(){
+  $("userTasksPanel").hidden=true;
+  $("userTasksList").replaceChildren();$("userTasksStatus").textContent="";
+}
 function resetCoreTasks(){
+  userRemindersEnabled=false;window.BORReminders?.reset();window.BORAutomations?.reset();resetPushSettings();
   closeStudioEvidence();
   closeWorkspaceModules();workspaceModulesEnabled=false;
   for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"])$(id).disabled=true;
   workspaceMemoryEnabled=false;resetWorkspaceMemory();
-  coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;coreAutomationsEnabled=false;clearCoreAutomationSchedules();
+  coreTasksEpoch++;coreTasksLoadSeq++;coreTasksEnabled=false;userTasksEnabled=false;coreAutomationsEnabled=false;clearCoreAutomationSchedules();clearUserTasks();
   $("coreAutomationSchedulePaused").hidden=true;
   $("sidebarTasks").disabled=true;$("sidebarTasks").title="Masuk untuk melihat Tasks";$("sidebarTasksState").textContent="";
   $("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";$("coreTasksCoverage").textContent="";$("coreTasksCoverage").hidden=true;
@@ -370,13 +401,18 @@ async function refreshCoreTasksAvailability(){
     const config=await response.json();
     if(epoch!==coreTasksEpoch||state!==AppState.AUTH||currentUser?.id!==owner)return;
     coreTasksEnabled=config.coreTasksReadEnabled===true;
+    userTasksEnabled=config.userTasksEnabled===true;
+    userRemindersEnabled=config.userRemindersEnabled===true;
+    window.BORAutomations?.configure({enabled:config.aiJobsEnabled===true,active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner});
+    if(userRemindersEnabled)window.BORReminders?.configure({active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner,locale:()=>window.BORLocale?.current||"en",tick:config.userReminderTickEnabled===true,push:config.userPushEnabled===true,toast,expire:expireSession});
+    if(userRemindersEnabled&&config.userPushEnabled===true)void configurePushSettings(()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner);else resetPushSettings();
     workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
     if(memoryOpen)void loadWorkspaceMemory();
     coreAutomationsEnabled=coreTasksEnabled&&config.coreAutomationsEnabled===true;
     $("coreAutomationSchedulePaused").hidden=config.coreAutomationTickEnabled===true;
-    $("sidebarTasks").disabled=!coreTasksEnabled;
-    $("sidebarTasks").title=coreTasksEnabled?"Riwayat pekerjaan":"Riwayat belum aktif";
-    $("sidebarTasksState").textContent=coreTasksEnabled?"Riwayat":"Tidak aktif";
+    $("sidebarTasks").disabled=!(coreTasksEnabled||userTasksEnabled);
+    $("sidebarTasks").title=userTasksEnabled?"Tasks":coreTasksEnabled?"Riwayat pekerjaan":"Riwayat belum aktif";
+    $("sidebarTasksState").textContent=userTasksEnabled?"":coreTasksEnabled?"Riwayat":"Tidak aktif";
     workspaceModulesEnabled=config.coreWorkspaceModulesEnabled===true;
     for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"]){$(id).disabled=!workspaceModulesEnabled;$(id).title=workspaceModulesEnabled?"":"Modul belum aktif";}
   }catch{/* Leave the feature unavailable if configuration is unverified. */}
@@ -530,14 +566,66 @@ async function loadCoreAutomationSchedules(active){
     list.replaceChildren(fragment);status.textContent=view.status+(workspaces.length?"":" Belum ada workspace Core untuk jadwal baru.")+(data.workspacesTruncated?" Sebagian workspace belum ditampilkan.":"");
   }catch{if(active()){list.replaceChildren();status.textContent="Daftar jadwal belum tersedia. Coba lagi.";}}
 }
+async function loadUserTasks(active){
+  clearUserTasks();if(!userTasksEnabled||!active())return;
+  const panel=$("userTasksPanel"),list=$("userTasksList"),status=$("userTasksStatus");
+  const id=window.BORLocale?.current==="id", labels=id?{todo:"Belum dikerjakan",running:"Sedang dikerjakan",review:"Perlu dicek",done:"Selesai",failed:"Gagal",cancelled:"Dibatalkan"}:{todo:"To do",running:"In progress",review:"Needs review",done:"Done",failed:"Failed",cancelled:"Cancelled"};
+  $("userTasksTitle").textContent=id?"Tugas saya":"My tasks";
+  $("userTasksHint").textContent=id?"Buat dan kerjakan tugas lewat chat. Hasilnya muncul di sini.":"Create and work on tasks in chat. Results appear here.";
+  panel.hidden=false;status.textContent=id?"Memuat tugas…":"Loading tasks…";
+  try{
+    const res=await fetch(API+"/api/tasks?summary=1",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!active())return;
+    if(res.status===401){expireSession();return;}
+    if(!res.ok)throw Error("task list failed");
+    const data=await res.json();
+    if(!active())return;
+    if(!Array.isArray(data.tasks)||data.tasks.length>200)throw Error("invalid user task list");
+    const fragment=document.createDocumentFragment(),seen=new Set();
+    for(const task of data.tasks){
+      if(typeof task?.id!=="string"||!(/^[A-Za-z0-9-]{1,80}$/).test(task.id)||seen.has(task.id)||typeof task.title!=="string"||task.title.length>160||!Object.hasOwn(labels,task.status))throw Error("invalid user task");
+      seen.add(task.id);
+      const item=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span"),button=document.createElement("button"),result=document.createElement("p");
+      heading.textContent=task.title;detail.textContent=labels[task.status]+" · "+task.id;
+      button.type="button";button.textContent=id?"Lihat hasil":"View result";result.style.whiteSpace="pre-wrap";result.style.overflowWrap="anywhere";result.hidden=true;
+      if(task.status==="review"||task.status==="done"||task.status==="failed"||task.status==="cancelled"){
+        button.addEventListener("click",async()=>{
+          if(!active()||button.disabled)return;
+          if(!result.hidden){result.hidden=true;button.textContent=id?"Lihat hasil":"View result";return;}
+          button.disabled=true;
+          try{
+            const reply=await fetch(API+"/api/tasks/"+encodeURIComponent(task.id),{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
+            if(!active())return;
+            if(reply.status===401){expireSession();return;}
+            if(!reply.ok)throw Error("task result failed");
+            const body=await reply.json();
+            if(!active())return;
+            if(body.task?.id!==task.id||!Object.hasOwn(labels,body.task.status)||!(body.task.result===null||typeof body.task.result==="string")||(body.task.result?.length||0)>60000)throw Error("invalid task result");
+            detail.textContent=labels[body.task.status]+" · "+task.id;
+            result.textContent=body.task.result||(id?"Belum ada hasil.":"No result yet.");
+            result.hidden=false;button.textContent=id?"Tutup hasil":"Hide result";
+          }catch{if(active()){result.textContent=id?"Hasil belum tersedia.":"Result unavailable.";result.hidden=false;}}
+          finally{if(active())button.disabled=false;}
+        });
+        item.append(heading,detail,button,result);
+      }else item.append(heading,detail);
+      fragment.append(item);
+    }
+    list.replaceChildren(fragment);status.textContent=data.tasks.length?"":id?"Belum ada tugas.":"No tasks yet.";
+  }catch{if(active()){list.replaceChildren();status.textContent=id?"Daftar tugas belum tersedia.":"Tasks unavailable.";}}
+}
 async function loadCoreTasks(){
-  if(!coreTasksEnabled||state!==AppState.AUTH||!currentUser?.id||!$("coreTasksDialog").open)return;
+  if(!(coreTasksEnabled||userTasksEnabled)||state!==AppState.AUTH||!currentUser?.id||!$("coreTasksDialog").open)return;
   const owner=currentUser.id,epoch=coreTasksEpoch,seq=++coreTasksLoadSeq;
   const active=()=>epoch===coreTasksEpoch&&seq===coreTasksLoadSeq&&state===AppState.AUTH&&currentUser?.id===owner&&$("coreTasksDialog").open;
   void loadCoreAutomationSchedules(active);
+  $("coreTasksHistoryHint").hidden=!coreTasksEnabled;
+  const userLoad=loadUserTasks(active);
   const list=$("coreTasksList"),status=$("coreTasksStatus"),refresh=$("coreTasksRefresh");
   const coverage=$("coreTasksCoverage");coverage.textContent="";coverage.hidden=true;
-  list.replaceChildren();status.textContent="Memuat riwayat pekerjaan…";refresh.disabled=true;
+  list.replaceChildren();status.textContent="";refresh.disabled=true;
+  if(!coreTasksEnabled){try{await userLoad;}finally{if(active())refresh.disabled=false;}return;}
+  status.textContent="Memuat riwayat pekerjaan…";
   try{
     // Check the session/sequence before interpreting a late 401; the shared
     // api helper would otherwise expire a newer session after an older read.
@@ -591,7 +679,7 @@ async function loadCoreTasks(){
     if(journals&&journalCoverage.truncated)status.textContent+=" Sebagian riwayat jurnal belum ditampilkan.";
   }catch{
     if(active()){list.replaceChildren();coverage.textContent="";coverage.hidden=true;status.textContent="Riwayat tugas tidak dapat dimuat. Coba lagi.";}
-  }finally{if(active())refresh.disabled=false;}
+  }finally{await userLoad;if(active())refresh.disabled=false;}
 }
 
 /* Owner-scoped modules. The server returns recorded state, never permission
@@ -604,12 +692,13 @@ function closeWorkspaceModules(){
   $("projectCreate").disabled=false;$("forgeReviewCreate").disabled=false;$("workspaceModulesRefresh").disabled=false;
   if($("workspaceModulesDialog").open)$("workspaceModulesDialog").close();
 }
+let modulesProjectId=null; // project page to show once the list has loaded
 function moduleActive(owner,epoch,seq){return state===AppState.AUTH&&currentUser?.id===owner&&coreTasksEpoch===epoch&&workspaceModuleSeq===seq&&$("workspaceModulesDialog").open;}
 async function loadWorkspaceModules(){
   if(!workspaceModulesEnabled||!workspaceModuleMode||state!==AppState.AUTH||!currentUser?.id)return;
   const owner=currentUser.id,epoch=coreTasksEpoch,seq=++workspaceModuleSeq,mode=workspaceModuleMode;
   const active=()=>moduleActive(owner,epoch,seq),status=$("workspaceModulesStatus"),list=$("workspaceModulesList");
-  list.replaceChildren();$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
+  list.replaceChildren();resetProjectsView();$("workspaceModulesStatus").hidden=false;$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
   $("workspaceModulesRefresh").disabled=true;status.textContent="Memuat data…";
   try{
     const response=await fetch(API+"/api/core/workspaces",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
@@ -618,7 +707,8 @@ async function loadWorkspaceModules(){
     if(data.version!==1||!Array.isArray(data.projects)||!Array.isArray(data.workspaces)||!Array.isArray(data.reviews)||!Array.isArray(data.artifacts))throw Error("invalid");
     const entries=mode==="projects"?data.projects:mode==="workspace"?data.workspaces:data.reviews;
     if(entries.length>100)throw Error("limit");
-    for(const entry of entries){
+    if(mode==="projects")renderProjects(entries,owner,active);
+    else for(const entry of entries){
       const li=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
       if(mode==="forge"){
         if(!Object.hasOwn(coreJournalLabels,entry.status)||typeof entry.taskId!=="string")throw Error("review");
@@ -632,12 +722,20 @@ async function loadWorkspaceModules(){
         const cid=entry.conversationId;
         if(typeof cid==="string"&&/^[A-Za-z0-9-]{8,80}$/.test(cid)){
           const button=document.createElement("button");button.type="button";button.textContent="Buka chat";
-          button.addEventListener("click",async()=>{if(!active())return;closeWorkspaceModules();const e=coreTasksEpoch;if(await openRemoteChat(cid)&&e===coreTasksEpoch&&currentUser?.id===owner)commitRoute({name:"chat",id:cid});});li.append(button);
+          button.addEventListener("click",async()=>{if(!active())return;closeWorkspaceModules();const e=coreTasksEpoch;if(await openRemoteChat(cid)&&e===coreTasksEpoch&&currentUser?.id===owner){const route={name:"chat",id:cid};history.pushState({borai:1,route},"",routeHash(route));syncMenuButton();}});if(cid.startsWith("project-")){
+            // A project has no main chat: open its page instead.
+            const open=button.cloneNode();open.textContent="Buka proyek";
+            open.addEventListener("click",()=>{
+              if(!active())return;closeWorkspaceModules();
+              history.replaceState(modulesState("projects"),"",location.href);
+              openWorkspaceModules("projects",{fromHistory:true,project:cid});
+            });li.append(open);
+          }else li.append(button);
         }
       }
       list.append(li);
     }
-    $("projectCreateForm").hidden=mode!=="projects";
+    $("projectCreateForm").hidden=mode!=="projects"||!$("projectCreateForm").dataset.open;
     if(mode==="forge"){
       workspaceArtifacts=data.artifacts;
       $("forgeArtifact").replaceChildren();
@@ -648,13 +746,208 @@ async function loadWorkspaceModules(){
       status.textContent=(entries.length?entries.length+" draft/pekerjaan Forge tercatat. ":"Belum ada pekerjaan Forge. ")+(data.reviewIntake===true?(workspaceArtifacts.length?"Pilih artefak untuk draft review.":"Belum ada artefak kode yang dapat direview."):"Penyimpanan draft review belum aktif.")+" Publikasi GitHub memerlukan otorisasi terpisah.";
     }else status.textContent=entries.length?"Menampilkan "+entries.length+" "+(mode==="projects"?"proyek.":"workspace."):(mode==="projects"?"Belum ada proyek.":"Belum ada workspace.");
     if(data.truncated)status.textContent+=" Sebagian data belum ditampilkan.";
+    const wanted=mode==="projects"&&entries.find(entry=>entry.conversationId===modulesProjectId);
+    if(wanted)openProjectPage(wanted,owner,active);
   }catch{if(active()){list.replaceChildren();status.textContent="Data tidak dapat dimuat. Coba lagi.";}}
   finally{if(active())$("workspaceModulesRefresh").disabled=false;}
 }
-function openWorkspaceModules(mode){
+async function openProjectChat(cid,owner,active,firstMessage="",files=[]){
+  if(!active())return;closeWorkspaceModules();const epoch=coreTasksEpoch;
+  if(await openRemoteChat(cid)&&epoch===coreTasksEpoch&&currentUser?.id===owner){
+    const route={name:"chat",id:cid};
+    history.pushState({borai:1,route,fromProject:true},"",routeHash(route));syncMenuButton();
+    if(files.length)await uploadAnyFile(files);
+    if(firstMessage){
+      promptEl.value=firstMessage;
+      // A rejected file stays visible with its error; the text waits for the user.
+      if($("attachmentChips").querySelectorAll(".pdf-attachment").length>=files.length)void submit();
+    }
+  }
+}
+// Projects screen: a searchable list, then one page per project with its chats.
+function projectRow(icon,title,note,onClick){
+  const li=document.createElement("li"),button=document.createElement("button"),text=document.createElement("span"),name=document.createElement("strong");
+  button.type="button";button.className="project-row";name.textContent=title;text.append(name);
+  if(note){const small=document.createElement("small");small.textContent=note;text.append(small);}
+  button.append(sidebarIcon(icon,22),text);button.addEventListener("click",onClick);li.append(button);return li;
+}
+function withProjectMenu(li,title,actions){
+  const menu=document.createElement("details"),summary=document.createElement("summary"),panel=document.createElement("div");
+  menu.className="project-menu";summary.textContent="⋯";summary.setAttribute("aria-label","Kelola "+title);
+  for(const [label,run] of actions){
+    const button=document.createElement("button");button.type="button";button.textContent=label;
+    button.addEventListener("click",()=>{menu.open=false;void run();});panel.append(button);
+  }
+  menu.append(summary,panel);li.append(menu);return li;
+}
+// Only one ⋯ menu stays open: a tap anywhere outside a menu closes it.
+document.addEventListener("click",event=>{
+  for(const menu of document.querySelectorAll(".project-menu[open]"))if(!menu.contains(event.target))menu.open=false;
+});
+function projectError(message){$("workspaceModulesStatus").hidden=false;$("workspaceModulesStatus").textContent=message;}
+async function renameProjectChat(cid,oldTitle,active){
+  const title=String(window.prompt("Nama baru (maks. 72 karakter):",oldTitle)||"").trim().slice(0,72);
+  if(!title||title===oldTitle||!active())return null;
+  try{
+    await api("/api/conversations/"+encodeURIComponent(cid),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({title})});
+    const local=conversations.find(c=>c.serverId===cid);if(local){local.title=title;renderHistory();}
+    return active()?title:null;
+  }catch{if(active())projectError("Nama belum diubah. Coba lagi.");return null;}
+}
+async function removeProjectChat(cid){
+  await api("/api/conversations/"+encodeURIComponent(cid),{method:"DELETE"});
+  const open=conversations.some(c=>c.serverId===cid&&c.id===activeId);
+  conversations=conversations.filter(c=>c.serverId!==cid);
+  if(open){resetChatView();replaceRoute({name:"new"});}
+  renderHistory();
+}
+async function renameProject(project,active){
+  if(await renameProjectChat(project.conversationId,project.title,active))await loadWorkspaceModules();
+}
+async function deleteProject(project,active){
+  const chats=Array.isArray(project.chats)?project.chats:[];
+  if(!window.confirm("Hapus proyek \""+project.title+"\" beserta semua chat di dalamnya?")||!active())return;
+  try{
+    // Chats first: if one fails the project is still listed and can be retried.
+    for(const chat of chats)await removeProjectChat(chat.conversationId);
+    for(const source of project.sources||[])await postJson("/api/core/projects/sources",{projectId:project.conversationId,sourceId:source.sourceId});
+    if(project.instructions)await postJson("/api/core/projects/instructions",{projectId:project.conversationId,content:""});
+    await removeProjectChat(project.conversationId);
+  }catch{if(active())projectError("Proyek belum terhapus seluruhnya. Coba lagi.");return;}
+  if(active())await loadWorkspaceModules();
+}
+function resetProjectsView(){
+  $("projectsBack").hidden=true;$("projectComposer").hidden=true;$("projectSearch").hidden=true;$("projectsNew").hidden=true;
+}
+function renderProjects(projects,owner,active){
+  const list=$("workspaceModulesList"),search=$("projectSearch");
+  const show=()=>{
+    const query=search.value.trim().toLocaleLowerCase();list.replaceChildren();
+    for(const project of projects){
+      if(typeof project.title!=="string"||!project.title.toLocaleLowerCase().includes(query))continue;
+      const count=Array.isArray(project.chats)?project.chats.length:0;
+      list.append(withProjectMenu(projectRow("folder",project.title,count+" chat",()=>openProjectPage(project,owner,active)),project.title,
+        [["Ganti nama",()=>renameProject(project,active)],["Hapus",()=>deleteProject(project,active)]]));
+    }
+  };
+  resetProjectsView();$("workspaceModulesTitle").textContent="Proyek";$("workspaceModulesStatus").hidden=false;
+  $("projectsNew").hidden=false;search.hidden=projects.length===0;$("projectCreateForm").dataset.open=projects.length?"":"1";
+  search.oninput=show;show();
+}
+function instructionEditor(project,active){
+  const li=document.createElement("li"),box=document.createElement("details"),title=document.createElement("summary"),
+    input=document.createElement("textarea"),save=document.createElement("button"),note=document.createElement("small");
+  box.className="project-instructions";title.textContent=project.instructions?"Instruksi proyek ✓":"Instruksi proyek";
+  input.maxLength=2000;input.rows=5;input.value=project.instructions||"";input.setAttribute("aria-label","Instruksi proyek");
+  input.placeholder="Contoh: Pakai bahasa Indonesia baku dan sitasi APA.";
+  save.type="button";save.textContent="Simpan instruksi";note.setAttribute("role","status");
+  save.addEventListener("click",async()=>{
+    if(!active()||save.disabled)return;save.disabled=true;note.textContent="";
+    const content=input.value.trim();
+    try{
+      await postJson("/api/core/projects/instructions",{projectId:project.conversationId,content});
+      project.instructions=content;title.textContent=content?"Instruksi proyek ✓":"Instruksi proyek";note.textContent="Tersimpan.";
+    }catch{note.textContent="Belum tersimpan. Coba lagi.";}
+    save.disabled=false;
+  });
+  box.append(title,input,save,note);li.append(box);return li;
+}
+// Returns "" when the content cannot be read.
+async function readSourceText(file,onProgress){
+  const {blockedFile,readPlainText,BLOCKED_MESSAGE}=await import("/file-kinds.js");
+  if(await blockedFile(file))throw new Error(BLOCKED_MESSAGE+".");
+  const lower=file.name.toLowerCase();
+  try{
+    if(lower.endsWith(".pdf"))return (await readPdfFile(file,onProgress)).content;
+    if(/\.(?:csv|xlsx|pptx|docx)$/.test(lower)&&file.size<=5*1024*1024)return (await readStructuredFile(file)).content;
+    if(/\.(?:jpe?g|png|webp)$/.test(lower)){
+      const {parseImageOcrLocally}=await import("/image-ocr.js");
+      return (await parseImageOcrLocally(file,{onProgress})).content;
+    }
+    return (await readPlainText(file,10001))?.content||"";
+  }catch{return "";}
+}
+function sourcesEditor(project,active){
+  const li=document.createElement("li"),box=document.createElement("details"),title=document.createElement("summary"),
+    files=document.createElement("ul"),input=document.createElement("input"),note=document.createElement("small");
+  project.sources||=[];box.className="project-instructions project-sources";note.setAttribute("role","status");
+  input.type="file";input.setAttribute("aria-label","Tambah file sumber");
+  const show=()=>{
+    title.textContent="Sumber ("+project.sources.length+"/5)";files.replaceChildren();input.hidden=project.sources.length>=5;
+    for(const source of project.sources){
+      const row=document.createElement("li"),name=document.createElement("span"),remove=document.createElement("button");
+      name.textContent=source.name;remove.type="button";remove.textContent="✕";remove.setAttribute("aria-label","Hapus sumber "+source.name);
+      remove.addEventListener("click",async()=>{
+        if(!active()||remove.disabled)return;remove.disabled=true;
+        try{
+          await postJson("/api/core/projects/sources",{projectId:project.conversationId,sourceId:source.sourceId});
+          project.sources=project.sources.filter(s=>s!==source);show();
+        }catch{remove.disabled=false;note.textContent="Belum terhapus. Coba lagi.";}
+      });
+      row.append(name,remove);files.append(row);
+    }
+  };
+  input.addEventListener("change",async()=>{
+    const file=input.files?.[0];if(!file||!active())return;const sourceOwner=currentUser?.id;input.disabled=true;note.textContent="Membaca file…";
+    try{
+      if(file.size>20000000)throw new Error("Ukuran file maksimal 20 MB.");
+      if(!file.size)throw new Error("File kosong.");
+      const text=String(await readSourceText(file,message=>{if(typeof message==="string")note.textContent=message;})||"").trim();
+      const name=file.name.slice(-120),content=text||"Isi file ini tidak bisa dibaca. Nama: "+name+". Ukuran: "+file.size+" byte.";
+      const made=await postJson("/api/core/projects/sources",{projectId:project.conversationId,name,content:content.slice(0,10000)});
+      project.sources.push({sourceId:made.sourceId,name});show();
+      note.textContent=!text?"Ditambahkan. Isinya tidak terbaca, AI hanya tahu nama dan ukurannya.":text.length>10000?"Ditambahkan. Hanya bagian awal yang dibaca AI.":"Ditambahkan.";
+      const copy={name:file.name};attachmentOriginals.set(copy,file);void saveToLibrary([copy],sourceOwner);
+    }catch(error){note.textContent=error?.message||"File belum ditambahkan.";}
+    input.value="";input.disabled=false;
+  });
+  show();box.append(title,files,input,note);li.append(box);return li;
+}
+function openProjectPage(project,owner,active){
+  if(!active())return;
+  modulesProjectId=project.conversationId;
+  if(history.state?.overlay==="modules"&&!history.state.project)history.pushState(modulesState("projects",project.conversationId),"",location.href);
+  const list=$("workspaceModulesList");list.replaceChildren();resetProjectsView();
+  $("workspaceModulesTitle").textContent=project.title;$("workspaceModulesStatus").hidden=true;$("projectCreateForm").hidden=true;
+  $("projectsBack").hidden=false;$("projectsBack").onclick=()=>{
+    if(history.state?.overlay==="modules"&&history.state.project)history.back();else{modulesProjectId=null;void loadWorkspaceModules();}
+  };
+  list.append(instructionEditor(project,active),sourcesEditor(project,active));
+  for(const chat of Array.isArray(project.chats)?project.chats:[])
+    list.append(withProjectMenu(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)),chat.title,[
+      ["Ganti nama",async()=>{const title=await renameProjectChat(chat.conversationId,chat.title,active);if(title){chat.title=title;openProjectPage(project,owner,active);}}],
+      ["Hapus",async()=>{
+        if(!window.confirm("Hapus percakapan ini?")||!active())return;
+        try{await removeProjectChat(chat.conversationId);}catch{if(active())projectError("Chat belum terhapus. Coba lagi.");return;}
+        project.chats=project.chats.filter(item=>item!==chat);openProjectPage(project,owner,active);
+      }]]));
+  const composer=$("projectComposer"),input=$("projectMessage"),send=$("projectSend");
+  const picker=$("projectFiles"),note=$("projectFilesNote");
+  composer.hidden=false;input.value="";picker.value="";note.textContent="";send.disabled=false;
+  $("projectAttach").onclick=()=>picker.click();
+  picker.onchange=()=>{note.textContent=Array.from(picker.files,file=>file.name).join(", ");};
+  composer.onsubmit=async event=>{
+    event.preventDefault();const text=input.value.trim(),files=Array.from(picker.files);if((!text&&!files.length)||send.disabled||!active())return;send.disabled=true;
+    try{
+      const made=await postJson("/api/core/projects/chats",{projectId:project.conversationId,requestId:crypto.randomUUID()});
+      await openProjectChat(made.conversationId,owner,active,text,files);
+    }catch{if(active()){send.disabled=false;$("workspaceModulesStatus").hidden=false;$("workspaceModulesStatus").textContent="Chat belum dibuat. Coba lagi.";}}
+  };
+}
+const modulesState=(mode,project)=>({borai:1,overlay:"modules",mode,project:project||null,depth:project?2:1,route:currentRoute()});
+// ✕ leaves the whole panel: drop its history entries so Back does not reopen it.
+function dismissWorkspaceModules(){
+  const entry=history.state;closeWorkspaceModules();
+  if(entry?.overlay==="modules")history.go(-(entry.depth||1));
+}
+function openWorkspaceModules(mode,{fromHistory=false,project=null}={}){
   if(!workspaceModulesEnabled||state!==AppState.AUTH||!currentUser||$("workspaceModulesDialog").open)return;
-  if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
-  workspaceModuleMode=mode;$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
+  if(drawerOpen){
+    closeDrawerDom(false);menuBtn.focus();
+    if(!fromHistory)history.replaceState(modulesState(mode),"",location.href);
+  }else if(!fromHistory)history.pushState(modulesState(mode),"",location.href);
+  modulesProjectId=project;
+  workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
   $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
 }
 async function submitWorkspaceModule(event,mode){
@@ -677,12 +970,12 @@ async function submitWorkspaceModule(event,mode){
 }
 
 function openCoreTasks(){
-  if(!coreTasksEnabled||state!==AppState.AUTH||!currentUser||$("coreTasksDialog").open)return;
+  if(!(coreTasksEnabled||userTasksEnabled)||state!==AppState.AUTH||!currentUser||$("coreTasksDialog").open)return;
   if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
   $("coreTasksDialog").showModal();loadCoreTasks();
 }
 function closeCoreTasks(){
-  clearCoreAutomationSchedules();
+  clearCoreAutomationSchedules();clearUserTasks();
   coreTasksLoadSeq++;$("coreTasksList").replaceChildren();$("coreTasksStatus").textContent="";$("coreTasksCoverage").textContent="";$("coreTasksCoverage").hidden=true;
   $("coreTasksRefresh").disabled=false;
   if($("coreTasksDialog").open)$("coreTasksDialog").close();
@@ -875,6 +1168,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
+  window.BORReminders?.close();window.BORAutomations?.close();
   closeStudioEvidence();
   clearDraftQueue();
   resetComposerIntent();
@@ -1026,7 +1320,11 @@ accountDialog.addEventListener("click",event=>{
     accountDialog.close();
   }
 },true);
-accountDialog.addEventListener("cancel",event=>{event.preventDefault();closeAccount();});
+accountDialog.addEventListener("cancel",event=>{
+  event.preventDefault();
+  // Back from an account sub-page returns to the account home first.
+  if($("accountBack").dataset.page&&$("accountBack").dataset.page!=="home")accountView("home");else closeAccount();
+});
 accountDialog.addEventListener("close",()=>{
   clearIssuedRecoveryCode();
   if(!returnToAccountOnChildClose && $("userProfile").isConnected&&!$("userProfile").hidden)$("userProfile").focus();
@@ -1327,8 +1625,9 @@ async function handleGoogleCredential(result){
   }
 }
 async function signOut(){
+  resetPushSettings();
   try{await api("/api/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"}})}
-  catch{toast("Gagal keluar dari akun");return}
+  catch{toast("Gagal keluar dari akun");void refreshCoreTasksAvailability();return}
   try{window.google?.accounts?.id?.disableAutoSelect()}catch{}
   clearSessionData();writeGuestFlag(false);
   if(accountDialog.open)accountDialog.close();
@@ -1341,8 +1640,21 @@ const ROUTE_RE=/^#\/c\/([a-zA-Z0-9-]{8,80})$/;
 const currentRoute=()=>{const m=ROUTE_RE.exec(location.hash);return m?{name:"chat",id:m[1]}:{name:"new"}};
 const routeHash=r=>r.name==="chat"?"#/c/"+r.id:"#/";
 const hashNow=()=>location.hash||"#/";
-function pushRoute(r){if(routeHash(r)!==hashNow())history.pushState({borai:1,route:r},"",routeHash(r))}
-function replaceRoute(r){history.replaceState({borai:1,route:r},"",routeHash(r))}
+function pushRoute(r){if(routeHash(r)!==hashNow())history.pushState({borai:1,route:r},"",routeHash(r));syncMenuButton()}
+function replaceRoute(r){
+  const fromProject=Boolean(history.state?.fromProject)&&routeHash(r)===hashNow();
+  history.replaceState({borai:1,route:r,fromProject},"",routeHash(r));syncMenuButton();
+}
+/* Inside a project chat the menu button becomes Back (to that project's page). */
+const projectOfChat=()=>{const m=/^#\/c\/pc-([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})-/.exec(location.hash);return m?"project-"+m.slice(1).join("-"):null};
+function syncMenuButton(){
+  const button=$("menuBtn"),back=Boolean(projectOfChat());
+  if(back===button.classList.contains("back-mode"))return;
+  button.classList.toggle("back-mode",back);
+  button.querySelector("use").setAttribute("href","/workspace-icons.svg#"+(back?"back":"menu"));
+  button.setAttribute("aria-label",back?"Kembali ke proyek":"Buka menu");
+}
+window.addEventListener("hashchange",syncMenuButton);
 /* Pindah rute dari aksi pengguna. Jika drawer terbuka, entri drawer DIGANTI (bukan ditumpuk) agar Back kembali ke rute sebelumnya. */
 function commitRoute(r){
   if(drawerOpen){
@@ -1370,10 +1682,44 @@ async function openRemoteChat(cid){
     return showChat(cid);
   }catch{return false}
 }
+/* Phone Back closes the panel on top first. Account, Memory, the drawer and
+   Projects keep their own history entries; these dialogs get one here. */
+{
+  let closingOwnEntry=false;
+  const ids=["imageDialog","pluginsDialog","githubReposDialog","creativeVoice","aboutDialog","coreTasksDialog","studioEvidenceDialog","reminderDialog"];
+  const dialogs=ids.map(id=>$(id)).filter(Boolean),stack=[];
+  window.addEventListener("popstate",event=>{
+    if(closingOwnEntry){closingOwnEntry=false;event.stopImmediatePropagation();return;}
+    const top=stack.at(-1);
+    if(!top||history.state?.dialog===top.id)return;
+    event.stopImmediatePropagation();stack.pop();
+    if(top===$("coreTasksDialog"))closeCoreTasks();else if(top===$("studioEvidenceDialog"))closeStudioEvidence();else top.close();
+  },{capture:true});
+  const watch=new MutationObserver(records=>{
+    for(const {target} of records){
+      const index=stack.indexOf(target);
+      if(target.open&&index<0){
+        stack.push(target);
+        // Keep the fields underneath (e.g. the account overlay) on the new entry.
+        history.pushState({...history.state,borai:1,dialog:target.id},"",location.href);
+      }else if(!target.open&&index>=0){
+        // Closed by its own button: drop the entry unless something navigated on.
+        stack.splice(index,1);
+        setTimeout(()=>{if(history.state?.dialog===target.id){closingOwnEntry=true;history.back();}},0);
+      }
+    }
+  });
+  for(const dialog of dialogs)watch.observe(dialog,{attributes:true,attributeFilter:["open"]});
+}
 window.addEventListener("popstate",e=>{
   if($("coreTasksDialog").open)closeCoreTasks();
   closeWorkspaceModules();closeStudioEvidence();
   const s=e.state;
+  syncMenuButton();
+  if(s?.overlay==="modules"){
+    if(drawerOpen)closeDrawerDom(false);
+    openWorkspaceModules(s.mode,{fromHistory:true,project:s.project});return;
+  }
   if(memoryOpen&&s?.overlay!=="memory"){
     closeMemoryDom(s?.overlay!=="account");
     if(s?.overlay==="account"&&state===AppState.AUTH&&!accountDialog.open){accountDialog.showModal();accountView("home");}
@@ -1424,7 +1770,14 @@ function closeDrawer(){
   if(history.state?.overlay==="drawer")history.back(); /* popstate yang menutup DOM */
   else closeDrawerDom();
 }
-menuBtn.addEventListener("click",()=>drawerOpen?closeDrawer():openDrawer());
+menuBtn.addEventListener("click",()=>{
+  const project=projectOfChat();
+  if(project&&!drawerOpen){
+    if(history.state?.fromProject)history.back();else openWorkspaceModules("projects",{project});
+    return;
+  }
+  drawerOpen?closeDrawer():openDrawer();
+});
 $("drawerClose").addEventListener("click",closeDrawer);
 backdrop.addEventListener("click",closeDrawer);
 document.addEventListener("keydown",e=>{if(e.key!=="Escape"||$("coreTasksDialog").open||$("studioEvidenceDialog").open)return;if(memoryOpen){e.preventDefault();closeMemory()}else if(drawerOpen){e.preventDefault();closeDrawer()}});
@@ -1672,14 +2025,16 @@ function renderHistory(){
   const nav=$("history");nav.replaceChildren();
   if(!inChatView()){$("historyCount").textContent="";return}
   $("historyLabel").textContent=archivedView?"Arsip":state===AppState.AUTH?"Riwayat akun":"Sesi ini · Guest Mode";
-  $("historyCount").textContent=conversations.length?String(conversations.length):"";
+  // Project chats live on the Projects screen, not in the sidebar history.
+  const listed=conversations.filter(c=>!/^(project|pc)-/.test(String(c.serverId||"")));
+  $("historyCount").textContent=listed.length?String(listed.length):"";
   const archiveToggle=$("toggleArchived");
   const archiveLabel=archivedView?"Lihat riwayat":"Lihat arsip";
   archiveToggle.querySelector("use").setAttribute("href",archivedView?"/workspace-icons.svg#clock":"/workspace-icons.svg#archive");
   archiveToggle.querySelector("span").textContent=window.BORLocale?.translate?.(archiveLabel)||archiveLabel;
   archiveToggle.setAttribute("aria-pressed",String(archivedView));
   const query=historyQuery.toLocaleLowerCase();
-  const visible=sortedConversations().filter(c=>Boolean(c.archived)===archivedView&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||(state===AppState.GUEST&&c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query)))));
+  const visible=sortedConversations().filter(c=>listed.includes(c)&&Boolean(c.archived)===archivedView&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||(state===AppState.GUEST&&c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query)))));
   for(const c of visible){
     const row=document.createElement("div");row.className="history-row";
     const b=document.createElement("button");b.className="history-item"+(c.id===activeId?" active":"");b.type="button";
@@ -2162,7 +2517,7 @@ function buildSentFileCard(attached,previewUrl=null){
   const summary=document.createElement("span");summary.className="sent-file-summary";
   const title=document.createElement("strong");title.textContent=safeAttachmentName(attached.name);
   const note=document.createElement("small");
-  note.textContent=/\.(?:jpe?g|png|webp)$/i.test(attached.name)?"Dianalisis menggunakan AI vision":"Diproses secara lokal";
+  note.textContent=/\.(?:jpe?g|png|webp)$/i.test(attached.name)?"Dianalisis menggunakan AI vision":/\.(?:pdf|docx|xlsx|pptx|csv)$/i.test(attached.name)?"Diproses secara lokal":"File terlampir";
   summary.append(title,note);tile.append(badge,summary);return tile;
 }
 function renderAttachmentPreview(){
@@ -2271,6 +2626,23 @@ async function readImageFile(file,onProgress){
   prepared.originalFile=file;
   return prepared;
 }
+function libraryUploadName(name){return $("sidebarLibrary")?.dataset.libraryMode==="doku"?name:encodeURIComponent(name);}
+// Copies of sent attachments go to the signed-in user's Library. Never blocks chat.
+const attachmentOriginals=new WeakMap();
+async function saveToLibrary(items,owner=currentUser?.id){
+  if(state!==AppState.AUTH||!owner||currentUser?.id!==owner)return;
+  let saved=0;
+  for(const item of items){
+    if(state!==AppState.AUTH||currentUser?.id!==owner)break;
+    const file=attachmentOriginals.get(item);if(!file)continue;
+    try{
+      const response=await fetch("/api/account/library/files",{method:"POST",headers:{"X-Library-Filename":libraryUploadName(file.name)},body:file});
+      if(response.ok){attachmentOriginals.delete(item);saved++;continue;}
+      if((await response.json().catch(()=>({}))).error==="quota"){toast("Library penuh: file tidak disimpan.");return;}
+    }catch{}
+  }
+  if(saved&&currentUser?.id===owner)toast(saved+" file disimpan ke Library.");
+}
 // Save accepted local attachments only; Library-origin files are never re-uploaded.
 async function saveChatAttachmentsToLibrary(files,owner,sequence){
  let saved=0,failed=0;
@@ -2301,11 +2673,13 @@ async function uploadAnyFile(files,{fromLibrary=false}={}){
   try{
     prepared=selected.map(file=>{
       const name=safeAttachmentName(file.name),lower=String(file.name||"").toLowerCase();
-      const pdf=lower.endsWith(".pdf"),image=/\.(?:jpe?g|png|webp)$/.test(lower),structured=/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
-      if(!pdf&&!image&&!structured)throw Error("Format belum didukung: "+name);
-      const limit=pdf?8*1024*1024:5*1024*1024;
-      if(file.size<1||file.size>limit)throw Error(name+" harus berukuran 1 byte–"+(pdf?"8":"5")+" MB.");
-      return {file,name,pdf,image};
+      if(/\.(?:apk|apks|xapk|exe)[\s.]*$/.test(lower))throw Error("File APK dan EXE tidak bisa diunggah: "+name);
+      if(file.size<1||file.size>20000000)throw Error(name+" harus berukuran 1 byte–20 MB.");
+      // Files too large for their reader are still accepted as plain files.
+      const fits=file.size<=(lower.endsWith(".pdf")?8:5)*1024*1024;
+      const pdf=fits&&lower.endsWith(".pdf"),image=fits&&/\.(?:jpe?g|png|webp)$/.test(lower),structured=fits&&/\.(?:csv|xlsx|pptx|docx)$/.test(lower);
+      const zip=lower.endsWith(".zip");
+      return {file,name,pdf,image,structured,zip};
     });
   }catch(error){toast(error.message||"Lampiran tidak valid.");return;}
   const libraryOwner=state===AppState.AUTH?currentUser?.id:null;
@@ -2328,10 +2702,10 @@ async function uploadAnyFile(files,{fromLibrary=false}={}){
     while(!firstError&&request===attachmentSequence){
       const index=nextIndex++;
       if(index>=prepared.length)return;
-      const {file,name,pdf,image}=prepared[index];
-      const previewUrl=image&&URL.createObjectURL?URL.createObjectURL(file):null;
+      const {file,name,pdf,image,structured,zip}=prepared[index];
+      let previewUrl=image&&URL.createObjectURL?URL.createObjectURL(file):null;
       if(previewUrl)createdUrls.push(previewUrl);
-      statuses[index]=image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca PDF…":"Membaca dokumen…";
+      statuses[index]=image?"Menyiapkan foto untuk AI vision…":pdf?"Membaca PDF…":structured?"Membaca dokumen…":"Membaca file…";
       updateProgress();
       const onProgress=message=>{
         if(request!==attachmentSequence||!attachmentPending)return;
@@ -2339,9 +2713,15 @@ async function uploadAnyFile(files,{fromLibrary=false}={}){
         updateProgress();
       };
       try{
-        const parsed=pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):await readStructuredFile(file);
+        const {blockedFile,readPlainText,BLOCKED_MESSAGE}=await import("/file-kinds.js");
+        if(await blockedFile(file))throw Error(BLOCKED_MESSAGE+": "+name);
+        let parsed=null;
+        try{parsed=zip?await (await import("/zip-reader.js")).readZip(file,{jszip:await ensurePptxLibrary()}):pdf?await readPdfFile(file,onProgress):image?await readImageFile(file,onProgress):structured?await readStructuredFile(file):null;}
+        catch{previewUrl=null;}
+        if(!parsed)parsed={kind:"file",size:file.size,...(await readPlainText(file)||{content:"",truncated:false})};
         if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
-        staged[index]={...parsed,name,kind:pdf?"pdf":parsed.kind,previewUrl};
+        staged[index]={...parsed,name,kind:parsed.kind==="file"||parsed.kind==="zip"?parsed.kind:pdf?"pdf":parsed.kind,previewUrl};
+        if(!fromLibrary&&$("sidebarLibrary")?.dataset.libraryMode!=="doku")attachmentOriginals.set(staged[index],file);
         statuses[index]="Selesai";completed++;updateProgress();
       }catch(error){firstError=error;statuses[index]="Gagal";updateProgress();return;}
     }
@@ -2358,8 +2738,10 @@ async function uploadAnyFile(files,{fromLibrary=false}={}){
     activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;
     if(!attachmentThumbnailUrl)attachmentThumbnailUrl=staged.find(item=>item.previewUrl)?.previewUrl||null;
     attachmentPending=null;renderAttachmentPreview();
-    toast(selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
-    if(!fromLibrary&&libraryOwner&&$("sidebarLibrary")?.hidden===false)await saveChatAttachmentsToLibrary(selected,libraryOwner,request);
+    const zipUnread=staged.reduce((sum,item)=>sum+(item.unread||0),0);
+    const unread=staged.filter(item=>item.kind==="file"&&!item.content).length;
+    toast(zipUnread?zipUnread+" file di dalam ZIP tidak dibaca. AI tahu namanya.":unread?unread+" file tidak terbaca isinya. AI hanya tahu nama dan ukurannya.":selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
+    if(!fromLibrary&&$("sidebarLibrary")?.dataset.libraryMode==="doku"&&libraryOwner&&$("sidebarLibrary")?.hidden===false)await saveChatAttachmentsToLibrary(selected,libraryOwner,request);
   }catch(error){
     for(const url of createdUrls)URL.revokeObjectURL(url);
     if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}
@@ -2408,9 +2790,34 @@ async function submit(options={}){
   const selectedAttachments=options.attachmentData?.attachments||activeAttachments;
   const selectedPdf=selectedAttachments.find(file=>file.kind==="pdf")||null;
   const selectedCsv=selectedAttachments.find(file=>file.originalFile)||selectedAttachments.find(file=>file.kind!=="pdf")||null;
-  const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?"Tolong analisis seluruh file terlampir.":"");
+  const text=promptEl.value.trim()||(composeImageMode==="auto"&&selectedAttachments.length?({id:"Tolong analisis seluruh file terlampir.",es:"Analiza todos los archivos adjuntos.",fr:"Analyse tous les fichiers joints.",de:"Analysiere alle angehängten Dateien.",pt:"Analise todos os arquivos anexados.",ja:"添付ファイルをすべて分析してください。",ko:"첨부한 파일을 모두 분석해 주세요.",zh:"请分析所有附件。",ar:"حلّل جميع الملفات المرفقة."}[window.BORLocale?.current]||"Please analyze all attached files."):"");
   if(!text)return;
-  if(!options.imageApproved){
+  // A new, direct reminder request goes to the explicit confirmation UI, never to a model.
+  if(userRemindersEnabled&&state===AppState.AUTH&&!selectedAttachments.length&&!options.replaceLastTurn&&!options.requestId&&!options.imageApproved&&composeImageMode==="auto"&&window.BORReminders?.matches(text)){
+    const owner=currentUser?.id,originalNav=navSeq,originalId=activeId;
+    const active=()=>state===AppState.AUTH&&currentUser?.id===owner&&navSeq===originalNav&&activeId===originalId;
+    routingImageRequest=true;
+    try{await window.BORReminders.preview(text,{active,onSaved:()=>{if(active()&&promptEl.value.trim()===text){promptEl.value="";resizePrompt();}}});}
+    finally{routingImageRequest=false;}
+    return;
+  }
+  if(state===AppState.AUTH&&!selectedAttachments.length&&!options.replaceLastTurn&&!options.requestId&&!options.imageApproved&&composeImageMode==="auto"&&window.BORAutomations?.enabled()&&window.BORAutomations?.matches(text)){
+    const owner=currentUser?.id,originalNav=navSeq,originalId=activeId;
+    const active=()=>state===AppState.AUTH&&currentUser?.id===owner&&navSeq===originalNav&&activeId===originalId;
+    let handled=true;
+    routingImageRequest=true;
+    try{handled=await window.BORAutomations.preview(text,{active,onSaved:()=>{if(promptEl.value.trim()===text){promptEl.value="";resizePrompt();}}});}
+    finally{routingImageRequest=false;}
+    if(handled||!active())return;
+  }
+  let taskChatIntent=null;
+  if(userTasksEnabled&&state===AppState.AUTH&&!selectedAttachments.length){
+    routingImageRequest=true;
+    try{taskChatIntent=(await import("/task-commands.js")).parseTaskCommand(text);}
+    catch{toast("Tasks belum siap. Muat ulang halaman.");return;}
+    finally{routingImageRequest=false;}
+  }
+  if(!options.imageApproved&&!taskChatIntent){
     routingImageRequest=true;
     try{
       const {imageIntent,referencesEarlierImage}=await import("/image-intent.js");
@@ -2448,14 +2855,15 @@ async function submit(options={}){
   const requestOwner=state===AppState.AUTH?currentUser?.id:null;
   const stillActive=()=>activeId===startId;const start=Date.now();let clientDraftChunks=0,clientFirstDraftMs=null;
   try{
-    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name,dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}})}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
+    const payload={message:savedText,agent,requestId,imageMode:composeImageMode,language:window.BORLocale?.current||"en",attachments:selectedAttachments.map(file=>({kind:file.kind,...(file.kind==="pdf"?{document:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="image-vision"?{imageVision:{name:file.name.replace(/\.(?:png|webp|jpeg)$/i,".jpg"),dataUrl:file.dataUrl}}:file.kind==="image-ocr"?{imageOcr:{name:file.name,content:file.content,truncated:file.truncated}}:file.kind==="word-document"?{wordDocument:{name:file.name,content:file.content,paragraphCount:file.paragraphCount,truncated:file.truncated}}:file.kind==="presentation"?{presentation:{name:file.name,content:file.content,slideCount:file.slideCount,truncated:file.truncated}}:file.kind==="file"||file.kind==="zip"?{file:{name:file.name,size:file.size,content:file.content,truncated:file.truncated}}:{spreadsheet:{name:file.name,content:file.content,rowCount:file.rowCount,columnCount:file.columnCount,truncated:file.truncated}})}))};const customization=readCustomization();if(customization)payload.customization=customization;if(history.length)payload.history=history;if(state===AppState.AUTH&&chat.serverId)payload.conversationId=chat.serverId;if(replacing&&state===AppState.AUTH&&chat.serverId)payload.replaceLastTurn=true;
     if(state===AppState.GUEST)await api("/api/guest/session",{method:"POST",timeoutMs:10000,signal:activeChatController.signal});
     const data=await postJson("/api/chat",payload,CHAT_TIMEOUT_MS,activeChatController.signal,selectedAttachments.some(file=>file.kind==="image-vision"),event=>{if(stillActive()){if(event.type==="draft_delta"){clientDraftChunks++;if(clientFirstDraftMs===null)clientFirstDraftMs=Date.now()-start;}updateLiveActivity(event);}});
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,researchEvidenceAvailable:data.researchEvidenceAvailable===true,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
     if(stillActive())await finishDraftAnimation(data.response,stillActive);
-    if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:true,responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null,researchEvidenceAvailable:data.researchEvidenceAvailable});addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);const pdfFiles=selectedAttachments.filter(file=>file.kind==="pdf"),spreadsheets=selectedAttachments.filter(file=>file.kind==="spreadsheet"),presentations=selectedAttachments.filter(file=>file.kind==="presentation"),wordDocuments=selectedAttachments.filter(file=>file.kind==="word-document"),imageOcrFiles=selectedAttachments.filter(file=>file.kind==="image-ocr");if(pdfFiles.length)pdfFiles.forEach(appendPdfSource);else if(data.pdf)appendPdfSource(data.pdf);const spreadsheetMetadata=Array.isArray(data.spreadsheets)?data.spreadsheets:(data.spreadsheet?[data.spreadsheet]:[]);if(spreadsheets.length)spreadsheets.forEach((file,index)=>appendSpreadsheetSource(spreadsheetMetadata[index]||file));else spreadsheetMetadata.forEach(appendSpreadsheetSource);if(presentations.length)presentations.forEach(appendPresentationSource);else if(data.presentation)appendPresentationSource(data.presentation);if(wordDocuments.length)wordDocuments.forEach(appendWordDocumentSource);else if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(imageOcrFiles.length)imageOcrFiles.forEach(appendImageOcrSource);else if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
+    void saveToLibrary(selectedAttachments,requestOwner);
+    if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:data.workflow!=="user-task",responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null,researchEvidenceAvailable:data.researchEvidenceAvailable});if(data.workflow!=="user-task")addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);const pdfFiles=selectedAttachments.filter(file=>file.kind==="pdf"),spreadsheets=selectedAttachments.filter(file=>file.kind==="spreadsheet"),presentations=selectedAttachments.filter(file=>file.kind==="presentation"),wordDocuments=selectedAttachments.filter(file=>file.kind==="word-document"),imageOcrFiles=selectedAttachments.filter(file=>file.kind==="image-ocr");if(pdfFiles.length)pdfFiles.forEach(appendPdfSource);else if(data.pdf)appendPdfSource(data.pdf);const spreadsheetMetadata=Array.isArray(data.spreadsheets)?data.spreadsheets:(data.spreadsheet?[data.spreadsheet]:[]);if(spreadsheets.length)spreadsheets.forEach((file,index)=>appendSpreadsheetSource(spreadsheetMetadata[index]||file));else spreadsheetMetadata.forEach(appendSpreadsheetSource);if(presentations.length)presentations.forEach(appendPresentationSource);else if(data.presentation)appendPresentationSource(data.presentation);if(wordDocuments.length)wordDocuments.forEach(appendWordDocumentSource);else if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(imageOcrFiles.length)imageOcrFiles.forEach(appendImageOcrSource);else if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
@@ -2466,6 +2874,7 @@ async function submit(options={}){
     }
     if(state===AppState.AUTH&&data.saved&&data.conversationId){
       chat.serverId=data.conversationId;chat.id=data.conversationId;chat.loaded=true;
+      if(chat.id.startsWith("pc-")&&chat.title==="Chat baru"){chat.title=text.replace(/\s+/g," ").slice(0,72);renderHistory();}
       if(stillActive()){activeId=chat.id;replaceRoute({name:"chat",id:chat.id})}
     }
     if(data.saveWarning)toast(data.saveWarning);
@@ -2623,6 +3032,8 @@ $("continueGuest").addEventListener("click",()=>{writeGuestFlag(true);currentUse
 $("gateRetry").addEventListener("click",boot);
 $("googleRetry").addEventListener("click",()=>loadGoogle(true));
 $("chatForm").addEventListener("submit",e=>{e.preventDefault();submit()});
+$("sidebarAiJobs")?.addEventListener("click",()=>{if(!window.BORAutomations?.enabled()||state!==AppState.AUTH||!currentUser?.id)return;if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}window.BORAutomations.open();});
+$("sidebarReminders")?.addEventListener("click",()=>{if(!userRemindersEnabled||state!==AppState.AUTH||!currentUser?.id)return;if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}window.BORReminders?.open();});
 
 // A native <label for="pdfFile"> opens the browser's file picker directly.
 // Programmatic .click() on a hidden input can be blocked on mobile WebViews.
@@ -2685,10 +3096,21 @@ window.visualViewport?.addEventListener("resize",resizePrompt);
 $("newChat").addEventListener("click",newChat);
 $("topbarNewChat").addEventListener("click",newChat);
 $("sidebarProjects").addEventListener("click",()=>openWorkspaceModules("projects"));
+$("projectsNew").addEventListener("click",()=>{const form=$("projectCreateForm");form.hidden=!form.hidden;if(!form.hidden)$("projectTitle").focus();});
 $("sidebarWorkspace").addEventListener("click",()=>openWorkspaceModules("workspace"));
 $("sidebarForge").addEventListener("click",()=>openWorkspaceModules("forge"));
-$("workspaceModulesClose").addEventListener("click",closeWorkspaceModules);
-$("workspaceModulesDialog").addEventListener("cancel",e=>{e.preventDefault();closeWorkspaceModules()});
+$("workspaceModulesClose").addEventListener("click",dismissWorkspaceModules);
+// Android's Back button can arrive as a dialog "close request" instead of a
+// history step. closedby="none" turns that off where supported; older browsers
+// land in "cancel". Either way it must go back ONE screen, not leave the panel.
+function stepBackInWorkspaceModules(){
+  if(history.state?.overlay==="modules")history.back();else closeWorkspaceModules();
+}
+$("workspaceModulesDialog").addEventListener("cancel",e=>{e.preventDefault();stepBackInWorkspaceModules()});
+// On document: redrawing a page can leave focus on <body>, outside the dialog.
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&!e.defaultPrevented&&$("workspaceModulesDialog").open){e.preventDefault();stepBackInWorkspaceModules();}
+});
 $("workspaceModulesRefresh").addEventListener("click",loadWorkspaceModules);
 $("projectCreateForm").addEventListener("submit",e=>submitWorkspaceModule(e,"projects"));
 $("forgeReviewForm").addEventListener("submit",e=>submitWorkspaceModule(e,"forge"));

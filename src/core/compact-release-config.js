@@ -50,13 +50,19 @@ const allFlags = [...admitted, ...SAFETY_FLAGS, ...DEFERRED_FLAGS, DISPATCH_CHAT
 export const SINGLE_ATTEMPT_FLAG = 'BOR_CORE_AUTOMATION_SINGLE_ATTEMPT';
 const controlled = [...allFlags, SINGLE_ATTEMPT_FLAG, 'DANA_COMMERCIAL_MODE'];
 export const INITIAL_COMPACT_RELEASE_CONFIG = '{"version":1,"enabled":[]}';
+// V5 wraps an otherwise unchanged v1-v4 core profile with one reminder mode.
+// No new physical binding, arbitrary keys, model dispatch or quota changes.
+export const REMINDER_UI_FLAG = 'BOR_USER_REMINDERS_ENABLED';
+export const REMINDER_TICK_FLAG = 'BOR_USER_REMINDER_TICK_ENABLED';
 
-// Explicit, versioned snapshot of the existing Free production quota values.
+// Versioned compact Free production quota profile. The binding identifies the
+// configuration format; the owner-approved file allowance is now 20/day.
+// All other quota values and the fail-closed binding rules remain unchanged.
 // Do not broaden the allowlist to credentials, bindings or feature switches.
 export const FREE_QUOTA_BINDING = 'BOR_FREE_QUOTA_PROFILE';
 export const FREE_QUOTA_VERSION = 'free-quota-v1';
 export const FREE_QUOTA_VALUES = Object.freeze({
-  BOR_FILE_DAILY_LIMIT_USER: '5',
+  BOR_FILE_DAILY_LIMIT_USER: '20',
   BOR_GUEST_NETWORK_DAILY_SESSIONS: '10',
   BOR_GUEST_NETWORK_DAILY_UNITS: '150',
   BOR_MULTI_AGENT_DAILY_LIMIT_USER: '10',
@@ -91,13 +97,31 @@ export function resolveCompactReleaseEnv(env) {
   const overrides = Object.fromEntries(allFlags.map(key => [key, 'false']));
   overrides.DANA_COMMERCIAL_MODE = 'disabled';
   overrides[SINGLE_ATTEMPT_FLAG] = 'false';
+  overrides[REMINDER_UI_FLAG] = 'false';
+  overrides[REMINDER_TICK_FLAG] = 'false';
   // Once the paired schema is installed, feature rollback must not disable cleanup.
   // This operator-managed latch is independent of the feature list, not a schema probe.
   if (schemaReady) for (const key of SAFETY_FLAGS) overrides[key] = 'true';
   if (dispatcherReady) overrides[DISPATCH_CHAT_OWNER_DURABLE] = 'true';
   if (schemaReady && !controlled.some(key => key in env) && typeof raw === 'string' && raw.length <= 4096) {
     try {
-      const parsed = JSON.parse(raw);
+      let envelope = JSON.parse(raw), ownerAutomation = null;
+      // V6 wraps the exact previous profile, with a single owner-only policy.
+      if (envelope?.version === 6 && Object.getPrototypeOf(envelope) === Object.prototype &&
+          Object.keys(envelope).length === 3 && Object.hasOwn(envelope,'base') && Object.hasOwn(envelope,'automation')) {
+        ownerAutomation = envelope.automation;
+        envelope = envelope.base;
+      }
+      let parsed = envelope, reminderMode = 'off';
+      // The inner profile goes through precisely the original validator and
+      // retains its version-specific semantics, including review attempt caps.
+      if (envelope?.version === 5 && Object.getPrototypeOf(envelope) === Object.prototype &&
+          Object.keys(envelope).length === 3 && Object.hasOwn(envelope,'base') &&
+          Object.hasOwn(envelope,'reminders')) {
+        parsed = envelope.base;
+        if (['armed','enabled'].includes(envelope.reminders) &&
+            !(REMINDER_UI_FLAG in env) && !(REMINDER_TICK_FLAG in env)) reminderMode = envelope.reminders;
+      }
       const allowlist = parsed?.version === 4 && dispatcherReady ? admittedV4 : parsed?.version >= 2 ? admittedV2 : admitted;
       if (parsed && Object.getPrototypeOf(parsed) === Object.prototype &&
           Object.keys(parsed).length === 2 && Object.hasOwn(parsed, 'version') &&
@@ -109,6 +133,10 @@ export function resolveCompactReleaseEnv(env) {
         for (const key of parsed.enabled) overrides[key] = 'true';
         // v3 preserves the v2 allowlist but caps eligible attempts at one.
         if (parsed.version >= 3 && parsed.enabled.includes(REVIEW_TICK_FLAG)) overrides[SINGLE_ATTEMPT_FLAG] = 'true';
+        if (reminderMode !== 'off') overrides[REMINDER_TICK_FLAG] = 'true';
+        if (reminderMode === 'enabled') overrides[REMINDER_UI_FLAG] = 'true';
+        if (ownerAutomation)
+          overrides.BOR_AI_JOBS_OWNER_CONFIG = 'BOR_AI_JOBS_OWNER_CONFIG' in env ? 'invalid' : JSON.stringify(ownerAutomation);
       }
     } catch { /* malformed feature config leaves only latched safety controls on */ }
   }

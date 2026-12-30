@@ -44,3 +44,25 @@ test("deployment retains mandatory Luna success, parity and preflight checks",()
  assert.ok(workflow.indexOf("assertTextBudgetParity(activeVersion")<workflow.indexOf("wrangler versions deploy"));
  assert.ok(workflow.includes('process.env.REQUIRE_LUNA_SUCCESS === "true" && !lunaSucceeded'));
 });
+
+test("owner-approved 1.00 transition and rollback only change the matched caps",()=>{
+ const one=version("1.00");
+ assert.equal(chooseTextBudget(raised.resources.bindings,"increase_100",ctx),"1.00");
+ assert.equal(chooseTextBudget(one.resources.bindings,"unchanged",ctx),"1.00");
+ assert.equal(chooseTextBudget(one.resources.bindings,"rollback_015",ctx),"0.15");
+ assert.doesNotThrow(()=>assertTextBudgetParity(raised,one,"increase_100",ctx));
+ assert.doesNotThrow(()=>assertTextBudgetParity(one,one,"unchanged",ctx));
+ assert.doesNotThrow(()=>assertTextBudgetParity(one,raised,"rollback_015",ctx));
+ for(const [from,action] of [[old,"increase_100"],[one,"increase_100"],[raised,"rollback_015"],[one,"rollback_010"]])
+   assert.throws(()=>chooseTextBudget(from.resources.bindings,action,ctx));
+ for(const cap of ["1.01","2.00","0.99","1.000"])assert.throws(()=>activeTextBudget(version(cap).resources.bindings));
+ for(const extra of [{preserveReader:false},{lunaPrimary:false},{freeAction:"enable"},{publicAction:"enable"},{streamAction:"disable"},{smokeAction:"enable"}])
+   assert.throws(()=>chooseTextBudget(raised.resources.bindings,"increase_100",{...ctx,...extra}));
+ assert.throws(()=>assertTextBudgetParity(raised,one,"unchanged",ctx));
+ assert.throws(()=>assertTextBudgetParity(raised,version("1.00",{URL_READER_ENABLED:"false"}),"increase_100",ctx));
+ assert.throws(()=>assertTextBudgetParity(raised,version("1.00",{[TEXT_BUDGET_FIELDS[0]]:"0.15"}),"increase_100",ctx));
+ const workflow=readFileSync(new URL("../.github/workflows/bor-ai-deploy.yml",import.meta.url),"utf8");
+ assert.match(workflow,/- increase_100/);
+ assert.match(workflow,/- rollback_015/);
+ assert.ok(workflow.includes('["increase_100","rollback_015"].includes(process.env.TEXT_BUDGET_ACTION)&&!useActiveSnapshot'));
+});

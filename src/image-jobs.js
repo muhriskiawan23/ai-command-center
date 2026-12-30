@@ -1,3 +1,4 @@
+import { createLibraryService } from './library/service.js';
 import { json, sha256Hex } from './http.js';
 import { openStudioImage } from './core/studio-image-read.js';
 import { decodeImageDataUri, validateImageBytes } from '../public/media-validation.js';
@@ -419,6 +420,7 @@ export async function processImageJob(env,id) {
       throw new Error('image_completion_unverifiable');
     }
     if (pilotClaimed) await settlePilotCall(env);
+    await saveImageToLibrary(env,row,bytes);
   } catch (error) {
     const persisted = await env.DB.prepare('SELECT status,output_key FROM image_jobs WHERE id=?').bind(id).first();
     if (persisted?.status === 'completed') return; // successful output exists; leftover unsettled marker safely pauses further calls
@@ -444,6 +446,24 @@ export async function processImageJob(env,id) {
       await env.IMAGE_FILES.delete(row.source_key);
       await env.DB.prepare('UPDATE image_jobs SET source_key=NULL WHERE id=?').bind(id).run();
     }
+  }
+}
+
+// Keeps a copy of a finished image (and the photo it edited) in the owner's Library.
+// A full quota or storage error never changes the image job.
+export async function saveImageToLibrary(env,row,bytes) {
+  if (env.BOR_LIBRARY_ENABLED !== 'true' || !env.BOR_LIBRARY_BUCKET) return;
+  const library = createLibraryService({db:env.DB,bucket:env.BOR_LIBRARY_BUCKET});
+  const name = 'gambar-' + String(row.id).slice(0,8);
+  const save = async (file,data) => {
+    try { await library.upload(row.user_id,file,data); }
+    catch (error) { console.error('library_image_save_failed', error?.code || 'unknown'); }
+  };
+  await save(name + '.' + row.output_format, bytes);
+  if (row.source_key) {
+    const source = await env.IMAGE_FILES.get(row.source_key).catch(() => null);
+    const ext = Object.keys(MIME).find(key => MIME[key] === row.source_mime) || 'img';
+    if (source) await save(name + '-asli.' + ext, new Uint8Array(await source.arrayBuffer()));
   }
 }
 

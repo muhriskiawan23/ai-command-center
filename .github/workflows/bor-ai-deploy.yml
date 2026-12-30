@@ -22,6 +22,8 @@ on:
           - unchanged
           - increase_015
           - rollback_010
+          - increase_100
+          - rollback_015
       luna_owner_stream:
         description: "Owner-only streaming canary; explicit opt-in or rollback, never public activation"
         type: choice
@@ -324,7 +326,7 @@ jobs:
           const streamAction=process.env.LUNA_OWNER_STREAM_ACTION;
           const streamContext={preserveReader,lunaPrimary,freeAction,publicAction,smokeAction};
           const budgetAction=process.env.TEXT_BUDGET_ACTION;
-          if(!["unchanged","increase_015","rollback_010"].includes(budgetAction))throw Error("Invalid text budget choice");
+          if(!["unchanged","increase_015","rollback_010","increase_100","rollback_015"].includes(budgetAction))throw Error("Invalid text budget choice");
           if(budgetAction!=="unchanged"&&(!allowCombined||!preserveReader||!lunaPrimary))throw Error("Text budget change requires reviewed Luna and Reader preservation");
           if (allowCombined !== (preserveReader && lunaPrimary))
             throw Error("Luna with Reader preservation requires both features and explicit combined release approval");
@@ -337,6 +339,9 @@ jobs:
             process.env.APPLY_DB_MIGRATIONS!=="true"&&
             streamAction==="unchanged"&&freeAction==="unchanged"&&publicAction==="unchanged"&&smokeAction==="unchanged"&&
             (preserveReader||current==="false");
+          // The $1.00 transition and rollback require the verified modern snapshot.
+          if(["increase_100","rollback_015"].includes(process.env.TEXT_BUDGET_ACTION)&&!useActiveSnapshot)
+            throw Error("New text budget transition requires reviewed active-snapshot preservation");
           // Modern production bindings must never fall through to the legacy config.
           if(modernBaseline&&!useActiveSnapshot)throw Error("Modern production release requires reviewed active-snapshot preservation; legacy fallback refused");
           // Without version URLs, only the explicit active-snapshot path can proceed to its parity gate.
@@ -345,7 +350,8 @@ jobs:
           if (useActiveSnapshot) {
             if(process.env.RUN_TAVILY_SMOKE==="true"&&current==="true")
               throw Error("Reader-preserving release must disable paid images, billing, migrations and Tavily smoke");
-            const built=buildActiveProductionWranglerConfig(config,{deployment,version,subdomain},{preserveReader,allowReaderShutdown:false,budgetAction});
+            const schedules=await get("/schedules");
+            const built=buildActiveProductionWranglerConfig(config,{deployment,version,subdomain,schedules},{preserveReader,allowReaderShutdown:false,budgetAction});
             const path="wrangler.active-preserve.generated.jsonc";
             fs.writeFileSync(path,JSON.stringify(built.config,null,2)+"\n",{mode:0o600});
             fs.appendFileSync(process.env.GITHUB_ENV,"BOR_ACTIVE_SNAPSHOT_PRESERVE=true\n");
@@ -920,6 +926,17 @@ jobs:
           const active=data?.result?.deployments?.[0]?.versions?.filter(v=>v.percentage>0);
           if(data.success!==true || active?.length!==1 || active[0]?.percentage!==100 || active[0]?.version_id!==expected)
             throw Error("Active Worker version changed after preflight; aborting promotion");
+          if(process.env.BOR_ACTIVE_SNAPSHOT_PRESERVE==="true") {
+            const { readFileSync } = await import("node:fs");
+            const { assertActiveCronParity } = await import("./scripts/build-active-production-config.mjs");
+            const config=JSON.parse(readFileSync(process.env.BOR_DEPLOY_CONFIG,"utf8"));
+            const schedules=await fetch(url.replace("/deployments?per_page=1","/schedules"),{headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(20000)});
+            if(!schedules.ok)throw Error("Cannot recheck active Worker schedules before promotion");
+            const scheduleJson=await schedules.json();
+            if(scheduleJson.success!==true)throw Error("Active schedule attestation failed");
+            assertActiveCronParity(scheduleJson.result,config.triggers?.crons ?? []);
+            console.log("Active Worker cron schedules remain unchanged since preflight");
+          }
           console.log("Active Worker version remains unchanged since candidate preflight");
           NODE
           if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" == "true" ]]; then

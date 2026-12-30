@@ -1,7 +1,7 @@
 import {assertRoutineBindingParity} from "./routine-release-binding-parity.mjs";
 
 export const TEXT_BUDGET_FIELDS=Object.freeze(["BOR_TEXT_AI_DAILY_USD_LIMIT","BOR_TEXT_BACKUP_DAILY_USD_LIMIT"]);
-export const APPROVED_TEXT_BUDGETS=Object.freeze(["0.10","0.15"]);
+export const APPROVED_TEXT_BUDGETS=Object.freeze(["0.10","0.15","1.00"]);
 export function activeTextBudget(bindings){
  if(!Array.isArray(bindings))throw Error("Text budget bindings unavailable");
  const values=TEXT_BUDGET_FIELDS.map(name=>{
@@ -13,13 +13,16 @@ export function activeTextBudget(bindings){
  return values[0];
 }
 export function chooseTextBudget(bindings,action,context){
- if(!["unchanged","increase_015","rollback_010"].includes(action))throw Error("Invalid text budget action");
+ if(!["unchanged","increase_015","rollback_010","increase_100","rollback_015"].includes(action))throw Error("Invalid text budget action");
  if(!context.preserveReader||!context.lunaPrimary)throw Error("Text budget review requires the existing Luna and Reader configuration");
  const before=activeTextBudget(bindings);
  if(action==="unchanged")return before;
  if([context.freeAction,context.publicAction,context.smokeAction,context.streamAction].some(x=>x!=="unchanged"))throw Error("Text budget change must preserve all feature flags");
  if(action==="increase_015"&&before==="0.10")return "0.15";
  if(action==="rollback_010"&&before==="0.15")return "0.10";
+ // Explicit owner-approved increase from the current cap; revert only to that cap.
+ if(action==="increase_100"&&before==="0.15")return "1.00";
+ if(action==="rollback_015"&&before==="1.00")return "0.15";
  throw Error("Unexpected text budget transition");
 }
 export function assertTextBudgetParity(active,candidate,action,context,existingParity=assertRoutineBindingParity){

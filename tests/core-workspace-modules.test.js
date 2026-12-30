@@ -25,7 +25,7 @@ test('Projects persist named chats and Core workspaces atomically, with owner-on
  const p=await read(await f.call('/api/core/projects',input),201);
  assert.equal(p.workspaceId,'chat:'+p.conversationId);
  const view=await read(await f.call('/api/core/workspaces'));
- assert.deepEqual(view.projects,[{conversationId:p.conversationId,title:input.title}]);
+ assert.deepEqual(view.projects,[{conversationId:p.conversationId,title:input.title,chats:[]}]);
  assert.deepEqual(view.workspaces,[{id:p.workspaceId,title:input.title,conversationId:p.conversationId,taskCount:0}]);
  const foreign=await read(await f.call('/api/core/workspaces',undefined,f.other));
  assert.deepEqual(foreign.projects,[]);assert.deepEqual(foreign.workspaces,[]);

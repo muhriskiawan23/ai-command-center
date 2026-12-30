@@ -1,5 +1,5 @@
 // NONPRODUCTION synthetic-only end-to-end snapshot + post-checkpoint tail drill.
-// Uses all 13 checked-in migrations, in-memory fake source and a disposable
+// Uses all reviewed checked-in migrations, in-memory fake source and a disposable
 // TEMP-file SQLite restore. No Cloudflare APIs, secrets, real account data,
 // customer exports, production Worker integration, or automatic release.
 import {DatabaseSync, backup} from 'node:sqlite';
@@ -221,6 +221,10 @@ export async function drillFullSchemaPostCheckpointRecovery(){
        get(restored,'SELECT message_id FROM answer_feedback WHERE id=92')?.message_id!==1102||
        get(restored,'SELECT idempotency_key FROM messages WHERE id=1101')?.idempotency_key!=='synthetic-new-request'||
        !get(restored,'SELECT links_json FROM messages WHERE id=1102')?.links_json||
+       count('SELECT COUNT(*) AS n FROM chat_files')!==2||
+       count('SELECT COUNT(*) AS n FROM chat_files WHERE conversation_id=? AND user_id=?','synthetic-chat-one',OWNER)!==2||
+       get(restored,'SELECT content FROM chat_files WHERE conversation_id=? AND user_id=? AND part=1','synthetic-chat-one',OWNER)?.content!=='SYNTHETIC_FILE_PART_1'||
+       count('SELECT COUNT(*) AS n FROM chat_files WHERE conversation_id=? OR user_id=?','synthetic-chat-archive',OTHER)!==0||
        count('SELECT COUNT(*) AS n FROM offline_tail_deleted_conversations')!==1||
        count('SELECT COUNT(*) AS n FROM offline_tail_deleted_accounts')!==1)
       fail('result_invariants_failed');
@@ -230,6 +234,7 @@ export async function drillFullSchemaPostCheckpointRecovery(){
       originalIntegerIdsPreserved:true,originalSessionPreserved:true,
       sourceAndRestoredFingerprintsMatch:true,deletionTombstonesApplied:true,
       noDeletedChatOrAccountResurrection:true,noDuplicateFeedbackOrImageCharge:true,
+      retainedAttachmentTextPreserved:true,deletedAttachmentTextNotResurrected:true,
       foreignKeysClean:true,cloudflareCalled:false,productionDataTouched:false,
       hostedCloudflareRecoveryProven:false});
   }finally{

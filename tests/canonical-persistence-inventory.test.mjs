@@ -152,10 +152,38 @@ test('runs the full read-only inventory against this repository source tree',()=
   assert.ok(r.writers.length>0);
   assert.ok(r.schema.length>0);
   assert.deepEqual(r.migrationSourceSummary,{
-    'root-migrations-source-only':19,
+    'root-migrations-source-only':23,
     'separate-commercial-candidate':1,
-    'isolated-candidate':94
+    'isolated-candidate': 106 // includes isolated Web Push, AI jobs pilot, Turso identity and owner D1 release candidate
   });
+  const attachmentTable=r.schema.find(x=>x.table==='chat_files');
+  assert.equal(attachmentTable?.migrationFamily,'root-migrations-source-only');
+  assert.ok(attachmentTable.foreignKeys.includes('conversations'));
+  assert.ok(attachmentTable.foreignKeys.includes('users'));
+  // Personal reminder schema is staging-only, not a production migration.
+  for(const name of ['user_reminders','user_reminder_inbox']){
+    const table=r.schema.find(x=>x.table===name);
+    assert.equal(table?.migrationFamily,'isolated-candidate',name);
+    assert.ok(table.foreignKeys.includes(name==='user_reminders'?'users':'user_reminders'),name);
+  }
+  // Web Push subscription candidate remains outside production migration roots.
+  const pushTable=r.schema.find(x=>x.table==='user_push_subscriptions');
+  assert.equal(pushTable?.migrationFamily,'isolated-candidate');
+  assert.ok(pushTable.foreignKeys.includes('users'));
+  assert.ok(pushTable.foreignKeys.includes('sessions'));
+  assert.ok(r.reachableFiles.includes('src/notifications/push-store.js'));
+  assert.ok(r.reachableFiles.includes('src/notifications/push-subscription.js'));
+  // Outbox and attempt ledger stay outside the root migrations, with gated runtime integration.
+  const outbox=r.schema.find(x=>x.table==='user_push_outbox');
+  const attempts=r.schema.find(x=>x.table==='user_push_attempts');
+  assert.equal(outbox?.migrationFamily,'isolated-candidate');
+  assert.equal(attempts?.migrationFamily,'isolated-candidate');
+  assert.ok(outbox.foreignKeys.includes('user_reminder_inbox'));
+  assert.ok(outbox.foreignKeys.includes('user_push_subscriptions'));
+  assert.ok(outbox.triggers.some(x=>x.name==='user_push_reserve_attempt'&&x.sideEffects.some(y=>y.action==='INSERT INTO'&&y.table==='user_push_attempts')));
+  assert.ok(r.reachableFiles.includes('src/notifications/push-outbox.js'));
+  assert.ok(r.reachableFiles.includes('src/notifications/push-dispatch.js'));
+  assert.ok(r.reachableFiles.includes('src/notifications/push-transport.js'));
   // Registry schema is an isolated candidate, not an approved root migration.
   for(const name of ['core_dispatch_operations','core_dispatch_claims','core_dispatch_budget_accounts','core_dispatch_budget_holds','core_dispatch_settlements','core_dispatch_reconciliation','core_dispatch_chat_executions','core_dispatch_retired_workspaces']){
     const table=r.schema.find(x=>x.table===name);
@@ -182,3 +210,4 @@ test('flags destructive and complex DDL for manual review',()=>{
     assert.ok(r.migrationGaps.some(x=>x.file===path&&x.reason==='complex_or_destructive_ddl_requires_manual_review'),path);
   }
 });
+

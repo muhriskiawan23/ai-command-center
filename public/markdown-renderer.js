@@ -79,13 +79,13 @@
         if (!list.length || nextTag !== listTag) flushList();
         i++; continue;
       }
-      const fence = /^ {0,3}\x60{3,}([\w+-]*)\s*$/.exec(line);
+      const fence = /^ {0,3}\x60{3,}([\w+-]*)(?:[ \t]+([^\s\x60]{1,120}))?\s*$/.exec(line);
       if (fence) {
         flushParagraph(); flushList(); i++;
         const code = [];
         while (i < lines.length && !/^ {0,3}\x60{3,}\s*$/.test(lines[i])) code.push(lines[i++]);
         if (i < lines.length) i++;
-        out.push("<pre><code>" + esc(code.join("\n")) + "</code></pre>");
+        out.push((fence[2] ? '<pre data-file="' + esc(fence[2]) + '">' : "<pre>") + "<code>" + esc(code.join("\n")) + "</code></pre>");
         continue;
       }
       const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);

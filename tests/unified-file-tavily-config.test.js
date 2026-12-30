@@ -8,7 +8,8 @@ test("unified upload has one visible picker with documents and images",()=>{
  const html=readFileSync(new URL("../public/index.html",import.meta.url),"utf8");
  assert.match(html,/id="attachPdf"[^>]+for="pdfFile"[^>]*>[\s\S]*?<span>Unggah file atau foto<\/span>/);
  assert.match(html,/id="attachCsv"[^>]+hidden/);
- assert.match(html,/id="pdfFile"[^>]+\.docx[^>]+\.csv[^>]+\.jpg[^>]+\.webp/);
+ // The picker offers every file type; APK and EXE are rejected after selection.
+ assert.doesNotMatch(html,/id="pdfFile"[^>]+accept=/);
 });
 test("local image OCR returns only bounded recognized text and releases worker",async()=>{
  let closed=false;

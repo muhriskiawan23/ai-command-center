@@ -1,5 +1,5 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
-import { usageDay } from "./daily-limits.js";
+import { usageDay, consumeUsage } from "./daily-limits.js";
 import { reserveProviderBudget } from "./provider-budget-pools.js";
 import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
@@ -25,7 +25,7 @@ export class TextInferenceBudgetError extends Error {
   }
 }
 
-export function withTextInferenceBudget(env, bucket = "other", identity = null, commercialMeter = null) {
+export function withTextInferenceBudget(env, bucket = "other", identity = null, commercialMeter = null, additionalBudget = null) {
   const configured = env.BOR_TEXT_AI_DAILY_USD_LIMIT;
   if (!commercialMeter && (!env.AI?.run || (configured === undefined && env.BOR_TEXT_PROVIDER_POOLS_ENABLED !== "true"))) return env;
 
@@ -70,6 +70,15 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null, 
           inputRateMicroUsdPerMillion: rates[0],
           outputRateMicroUsdPerMillion: rates[1]
         }));
+        // An optional server-selected sub-budget is supplementary to the
+        // existing account-wide provider cap; it never replaces that cap.
+        if (additionalBudget) {
+          const cap = additionalBudget.limit;
+          if (additionalBudget.subject !== 'provider:workers-ai:text:automation:micro-usd' ||
+              !Number.isSafeInteger(cap) || cap <= 0 || cap > limit ||
+              await consumeUsage(env, usageDay(), additionalBudget.subject, reserved, cap) === null)
+            throw new TextInferenceBudgetError("exhausted");
+        }
         const trackReceipt = (commercialMeter || env.BOR_WORKERS_TEXT_SETTLEMENT_ENABLED === "true") && model === DEFAULT_MODEL_ID && !payload.tools?.length && !payload.stream && (bucket === "guest" || bucket === "user") && payload.messages.every(m => typeof m?.content === "string" && !m.tool_calls && m.role !== "tool");
         let paidMeter;
         try { paidMeter = await commercialMeter?.(); }

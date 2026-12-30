@@ -13,6 +13,8 @@
 <script src="/workspace-theme.js"></script>
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/workspace.css">
+<link rel="stylesheet" href="/reminder-ui.css">
+<link rel="stylesheet" href="/push-settings.css">
 </head>
 <body data-state="initializing">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -56,7 +58,7 @@
       <button class="gate-btn secondary" id="gateRetry" type="button" hidden>Periksa status akun lagi</button>
     </div>
     <ul class="gate-facts">
-      <li><strong>Akun Google</strong> — riwayat chat tersimpan di server dan hanya ditampilkan untuk akun Anda. Bisa dihapus kapan saja.</li>
+      <li><strong>Akun Google</strong> — lampiran chat dan gambar buatan AI disalin ke Library, riwayat chat tersimpan di server dan hanya ditampilkan untuk akun Anda. Bisa dihapus kapan saja.</li>
       <li><strong>Guest</strong> — tanpa akun. Chat tidak disimpan dan hilang saat halaman dimuat ulang.</li>
     </ul>
     <p class="gate-fine">Pesan Anda diproses oleh layanan AI. Jangan mengirim data sensitif atau rahasia.</p>
@@ -78,6 +80,8 @@
 <button class="unified-nav-item" id="sidebarWorkspace" type="button" disabled title="Masuk untuk membuka modul"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg><span>Workspace</span></button>
 <button class="unified-nav-item" id="sidebarForge" type="button" disabled title="Masuk untuk membuka modul"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#code"></use></svg><span>BOR Forge</span></button>
 <button class="unified-nav-item" id="sidebarTasks" type="button" disabled title="Masuk untuk melihat Tasks"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#clock"></use></svg><span>Tasks</span><small id="sidebarTasksState"></small></button>
+<button class="unified-nav-item" id="sidebarAiJobs" type="button" aria-haspopup="dialog" aria-controls="aiJobsDialog" hidden><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#clock"></use></svg><span>Automation AI</span></button>
+<button class="unified-nav-item" id="sidebarReminders" type="button" aria-haspopup="dialog" aria-controls="reminderDialog" hidden><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#clock"></use></svg><span id="reminderNavLabel">Automations</span><small id="reminderUnread"></small></button>
 <button class="plugins-nav" id="openPlugins" type="button" aria-haspopup="dialog" aria-controls="pluginsDialog"><span class="plugins-nav-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#puzzle"></use></svg></span><span>Connections</span></button>
 <button class="unified-nav-item" id="sidebarMemory" type="button"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#brain"></use></svg><span>Memori</span></button>
 </nav>
@@ -104,7 +108,7 @@
 <div class="composer-area"><button type="button" id="jumpToLatest" class="jump-to-latest" aria-label="Ke jawaban terbaru / Jump to latest" title="Ke jawaban terbaru" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg></button><section class="email-draft-panel" id="emailDraftPanel" aria-label="Generator draft email" hidden>
 <div class="email-draft-heading"><strong>✉ Generator Draft Email</strong><button class="email-draft-close" id="closeEmailDraft" type="button" aria-label="Tutup generator email">×</button></div>
 <div class="email-draft-grid"><label>Penerima (opsional)<input id="emailRecipient" maxlength="160" placeholder="Nama atau tim penerima"></label><label>Subjek (opsional)<input id="emailSubject" maxlength="180" placeholder="Subjek email"></label><label class="email-draft-wide">Tujuan / konteks *<textarea id="emailPurpose" maxlength="1200" rows="2" placeholder="Apa tujuan email dan situasinya?"></textarea></label><label class="email-draft-wide">Poin penting (opsional)<textarea id="emailPoints" maxlength="2400" rows="2" placeholder="Informasi yang harus disampaikan"></textarea></label><label>Nada<select id="emailTone"><option value="profesional">Profesional</option><option value="formal">Formal</option><option value="ramah">Ramah</option><option value="persuasif">Persuasif</option><option value="singkat">Singkat dan langsung</option></select></label><label>Bahasa<select id="emailLanguage"><option>Bahasa Indonesia</option><option>English</option><option>Bahasa Indonesia dan English</option></select></label></div>
-<p class="email-draft-note">BOR AI menyiapkan instruksi draft di kolom chat. Periksa dan kirim sendiri; email tidak dikirim otomatis.</p><button class="email-draft-prepare" id="prepareEmailDraft" type="button">Siapkan draft di chat</button></section><div class="suggestions unified-starters" aria-label="Suggested chat prompts"><button class="suggestion" type="button" data-prompt="Bantu saya melakukan riset mengenai topik berikut dan jelaskan sumbernya: "><strong>Riset</strong></button><button class="suggestion" type="button" data-prompt="Bantu saya membuat konsep dan konten kreatif untuk: "><strong>Create</strong></button><button class="suggestion" type="button" data-prompt="Bantu saya merancang atau menulis kode untuk proyek berikut: "><strong>Build</strong></button><button class="suggestion" type="button" data-prompt="Bantu saya merencanakan alur otomasi untuk tugas berikut: "><strong>Automate</strong></button></div><form class="composer" id="chatForm"><div class="attachment-preview" id="attachmentPreview" hidden aria-label="Lampiran siap dikirim"><div class="attachment-chips" id="attachmentChips"></div><p class="attachment-progress" id="attachmentProgress" role="status" aria-live="polite" hidden></p></div><textarea id="prompt" rows="1" maxlength="12000" enterkeyhint="enter" autocapitalize="sentences" placeholder="Tulis pesan untuk BOR AI…" aria-label="Pesan untuk AI"></textarea><div class="composer-bottom"><div class="composer-tools"><details class="composer-menu model-picker" id="modelPicker"><summary id="modelPickerSummary" aria-label="Choose BOR AI model"><span>Daily chat · Luna</span><span class="model-chevron" aria-hidden="true">⌄</span></summary><div class="model-picker-panel" role="menu" aria-label="BOR AI models"><button class="model-option is-current" type="button" role="menuitem" aria-current="true"><span class="model-option-copy"><strong>Daily chat · Luna</strong><small>Free · Basic · Pro</small></span><span class="model-option-state">Active</span></button><button class="model-option" type="button" role="menuitem" disabled><span class="model-option-copy"><strong>Visual analysis · Terra</strong><small>Basic · Pro</small></span><span class="model-option-state">Coming soon</span></button><button class="model-option" type="button" role="menuitem" disabled><span class="model-option-copy"><strong>Deep reasoning &amp; coding assistant · Sol</strong><small>Pro · Low / Balanced / High</small></span><span class="model-option-state">Coming soon</span></button><div class="model-picker-divider"></div><button class="model-option repo-agent-option" type="button" role="menuitem" disabled><span class="model-option-copy"><strong>Repository coding agent</strong><small>Pro add-on · separate repository workspace</small></span><span class="model-option-state">Coming soon</span></button><p class="model-picker-note">Terra, Sol, and the repository agent will be available when plan access and model routing are ready.</p></div></details><details class="composer-menu" id="attachmentMenu"><summary aria-label="Tambah ke chat" title="Tambah ke chat"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#plus"></use></svg></summary><div class="composer-menu-panel"><label class="attach-pdf file-picker-label" id="attachPdf" for="pdfFile" role="button" tabindex="0" aria-label="Unggah file atau foto" title="Unggah file atau foto"><svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg><span>Unggah file atau foto</span></label><button class="attach-pdf attach-csv" id="attachCsv" type="button" hidden aria-label="Legacy document picker" tabindex="-1">Choose document</button><button class="composer-choice" id="createImage" type="button"><svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/workspace-icons.svg#image"></use></svg><span>Buat gambar</span></button></div></details><button type="button" class="image-mode-chip" id="clearImageMode" aria-label="Hapus mode gambar" hidden><span id="imageModeLabel"></span><svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="/workspace-icons.svg#close"></use></svg></button><input id="pdfFile" class="file-picker-native" type="file" multiple accept=".pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,.csv,text/csv,.jpg,.jpeg,image/jpeg,.png,image/png,.webp,image/webp" tabindex="-1" aria-hidden="true"><input id="csvFile" type="file" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden><span class="hint">Enter = baris baru · tekan ↑ untuk kirim</span></div><button class="creative-voice-mic" id="creativeVoiceDictate" type="button" hidden aria-label="Dikte suara" title="Dikte suara"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg></button><button class="send" id="send" type="submit" aria-label="Kirim pesan" title="Kirim pesan"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#arrow"></use></svg></button><button class="send stop-generation" id="stopGeneration" type="button" aria-label="Hentikan generasi" title="Hentikan generasi" hidden>■</button></div></form><div class="footnote">AI dapat membuat kesalahan. Periksa kembali informasi penting sebelum mengambil keputusan.</div></div>
+<p class="email-draft-note">BOR AI menyiapkan instruksi draft di kolom chat. Periksa dan kirim sendiri; email tidak dikirim otomatis.</p><button class="email-draft-prepare" id="prepareEmailDraft" type="button">Siapkan draft di chat</button></section><div class="suggestions unified-starters" aria-label="Suggested chat prompts"><button class="suggestion" type="button" data-prompt="Bantu saya melakukan riset mengenai topik berikut dan jelaskan sumbernya: "><strong>Riset</strong></button><button class="suggestion" type="button" data-prompt="Bantu saya membuat konsep dan konten kreatif untuk: "><strong>Create</strong></button><button class="suggestion" type="button" data-prompt="Bantu saya merancang atau menulis kode untuk proyek berikut: "><strong>Build</strong></button><button class="suggestion" type="button" data-prompt="Bantu saya merencanakan alur otomasi untuk tugas berikut: "><strong>Automate</strong></button></div><form class="composer" id="chatForm"><div class="attachment-preview" id="attachmentPreview" hidden aria-label="Lampiran siap dikirim"><div class="attachment-chips" id="attachmentChips"></div><p class="attachment-progress" id="attachmentProgress" role="status" aria-live="polite" hidden></p></div><textarea id="prompt" rows="1" maxlength="12000" enterkeyhint="enter" autocapitalize="sentences" placeholder="Tulis pesan untuk BOR AI…" aria-label="Pesan untuk AI"></textarea><div class="composer-bottom"><div class="composer-tools"><details class="composer-menu model-picker" id="modelPicker"><summary id="modelPickerSummary" aria-label="Choose BOR AI model"><span>Daily chat · Luna</span><span class="model-chevron" aria-hidden="true">⌄</span></summary><div class="model-picker-panel" role="menu" aria-label="BOR AI models"><button class="model-option is-current" type="button" role="menuitem" aria-current="true"><span class="model-option-copy"><strong>Daily chat · Luna</strong><small>Free · Basic · Pro</small></span><span class="model-option-state">Active</span></button><button class="model-option" type="button" role="menuitem" disabled><span class="model-option-copy"><strong>Visual analysis · Terra</strong><small>Basic · Pro</small></span><span class="model-option-state">Coming soon</span></button><button class="model-option" type="button" role="menuitem" disabled><span class="model-option-copy"><strong>Deep reasoning &amp; coding assistant · Sol</strong><small>Pro · Low / Balanced / High</small></span><span class="model-option-state">Coming soon</span></button><div class="model-picker-divider"></div><button class="model-option repo-agent-option" type="button" role="menuitem" disabled><span class="model-option-copy"><strong>Repository coding agent</strong><small>Pro add-on · separate repository workspace</small></span><span class="model-option-state">Coming soon</span></button><p class="model-picker-note">Terra, Sol, and the repository agent will be available when plan access and model routing are ready.</p></div></details><details class="composer-menu" id="attachmentMenu"><summary aria-label="Tambah ke chat" title="Tambah ke chat"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#plus"></use></svg></summary><div class="composer-menu-panel"><label class="attach-pdf file-picker-label" id="attachPdf" for="pdfFile" role="button" tabindex="0" aria-label="Unggah file atau foto" title="Unggah file atau foto"><svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg><span>Unggah file atau foto</span></label><button class="attach-pdf attach-csv" id="attachCsv" type="button" hidden aria-label="Legacy document picker" tabindex="-1">Choose document</button><button class="composer-choice" id="createImage" type="button"><svg class="ui-icon" width="18" height="18" aria-hidden="true"><use href="/workspace-icons.svg#image"></use></svg><span>Buat gambar</span></button></div></details><button type="button" class="image-mode-chip" id="clearImageMode" aria-label="Hapus mode gambar" hidden><span id="imageModeLabel"></span><svg class="ui-icon" width="14" height="14" aria-hidden="true"><use href="/workspace-icons.svg#close"></use></svg></button><input id="pdfFile" class="file-picker-native" type="file" multiple tabindex="-1" aria-hidden="true"><input id="csvFile" type="file" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden><span class="hint">Enter = baris baru · tekan ↑ untuk kirim</span></div><button class="creative-voice-mic" id="creativeVoiceDictate" type="button" hidden aria-label="Dikte suara" title="Dikte suara"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg></button><button class="send" id="send" type="submit" aria-label="Kirim pesan" title="Kirim pesan"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#arrow"></use></svg></button><button class="send stop-generation" id="stopGeneration" type="button" aria-label="Hentikan generasi" title="Hentikan generasi" hidden>■</button></div></form><div class="footnote">AI dapat membuat kesalahan. Periksa kembali informasi penting sebelum mengambil keputusan.</div></div>
 <div class="toast" id="toast" role="status" hidden></div>
 </main>
 </div>
@@ -133,6 +137,7 @@
      <button class="account-link" id="openBillingStatus" type="button" aria-expanded="false"><span class="account-link-symbol" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#credit-card"></use></svg></span><span>Status akun<small>Periksa kesiapan layanan billing</small></span><b>›</b></button>
      <section class="usage-panel account-usage" id="billingStatusPanel" aria-label="Status akun billing" hidden><div class="usage-heading"><strong>Status akun</strong><button class="usage-refresh" id="refreshBillingStatus" type="button" aria-label="Muat ulang status akun">↻</button></div><p class="usage-summary" id="billingStatusSummary" role="status">Belum dimuat</p><p class="usage-note">Pemeriksaan ini hanya-baca. Saldo kredit dan hak berbayar tidak ditampilkan atau diubah.</p></section>
      <button class="account-link" id="openMemory" type="button"><span class="account-link-symbol" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#brain"></use></svg></span><span>Memori<small>Kelola hal yang ingin diingat</small></span><b>›</b></button>
+     <a class="account-link" href="/library.html"><span class="account-link-symbol" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#file"></use></svg></span><span>Library<small>Simpan dan unduh file kamu</small></span><b>›</b></a>
      <a class="account-link" href="/paket.html"><span class="account-link-symbol" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#wallet"></use></svg></span><span>Paket &amp; harga<small>Lihat paket dan status layanan</small></span><b>›</b></a>
      <button class="account-link" id="about" type="button"><span class="account-link-symbol" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#info"></use></svg></span><span>Tentang BOR AI<small>Fitur dan informasi produk</small></span><b>›</b></button>
     </div>
@@ -333,8 +338,8 @@
   </div>
 </dialog>
 
-<dialog class="plugins-dialog core-tasks-dialog" id="workspaceModulesDialog" aria-labelledby="workspaceModulesTitle">
-  <header class="core-tasks-head"><h2 id="workspaceModulesTitle">Workspace</h2><button id="workspaceModulesClose" type="button" aria-label="Tutup">✕</button></header>
+<dialog class="plugins-dialog core-tasks-dialog" id="workspaceModulesDialog" closedby="none" aria-labelledby="workspaceModulesTitle">
+  <header class="core-tasks-head"><button id="projectsBack" type="button" aria-label="Kembali ke daftar proyek" hidden>←</button><h2 id="workspaceModulesTitle">Workspace</h2><button id="projectsNew" type="button" aria-label="Proyek baru" hidden>+</button><button id="workspaceModulesClose" type="button" aria-label="Tutup">✕</button></header>
   <div class="core-tasks-body">
     <p id="workspaceModulesStatus" role="status" aria-live="polite"></p>
     <form id="projectCreateForm" hidden>
@@ -342,7 +347,9 @@
       <input id="projectTitle" maxlength="72" required autocomplete="off">
       <button id="projectCreate" type="submit">Buat proyek</button>
     </form>
+    <input id="projectSearch" type="search" placeholder="Cari proyek" aria-label="Cari proyek" autocomplete="off" hidden>
     <ul id="workspaceModulesList"></ul>
+    <form id="projectComposer" hidden><small id="projectFilesNote" role="status"></small><button id="projectAttach" type="button" aria-label="Lampirkan file">+</button><input id="projectFiles" type="file" multiple hidden><input id="projectMessage" maxlength="4000" placeholder="Obrolan baru" aria-label="Obrolan baru di proyek ini" autocomplete="off"><button id="projectSend" type="submit" aria-label="Kirim">↑</button></form>
     <form id="forgeReviewForm" hidden>
       <h3>Siapkan draft review</h3>
       <p>Gunakan artefak kode tersimpan dan byte yang sesuai. Draft menunggu persetujuan; tidak membuat pull request.</p>
@@ -359,7 +366,13 @@
 <dialog class="plugins-dialog core-tasks-dialog" id="coreTasksDialog" aria-labelledby="coreTasksTitle">
   <header class="core-tasks-head"><h2 id="coreTasksTitle">Tasks</h2><button id="coreTasksClose" type="button" aria-label="Tutup">✕</button></header>
   <div class="core-tasks-body">
-    <p>Riwayat pekerjaan yang tercatat di BOR Core. Riwayat bukan bukti bahwa seluruh kemampuan sudah dapat dijalankan.</p>
+    <section id="userTasksPanel" aria-labelledby="userTasksTitle" hidden>
+      <h3 id="userTasksTitle">Tugas lu</h3>
+      <p id="userTasksHint">Buat dan kerjakan tugas lewat chat. Hasilnya muncul di sini.</p>
+      <p id="userTasksStatus" role="status" aria-live="polite"></p>
+      <ul id="userTasksList"></ul>
+    </section>
+    <p id="coreTasksHistoryHint">Riwayat pekerjaan yang tercatat di BOR Core. Riwayat bukan bukti bahwa seluruh kemampuan sudah dapat dijalankan.</p>
     <p id="coreTasksCoverage" aria-live="polite" hidden></p>
     <p id="coreTasksStatus" role="status" aria-live="polite"></p>
     <ul id="coreTasksList"></ul>
@@ -374,6 +387,24 @@
   </div>
 </dialog>
 
+<dialog id="reminderDialog" aria-labelledby="reminderTitle">
+  <header class="reminder-header"><h2 id="reminderTitle">Automations</h2><button class="reminder-button" id="reminderClose" type="button" aria-label="Close">✕</button></header>
+  <div class="reminder-body">
+    <div class="reminder-tabs" id="reminderTabs" role="group" aria-label="Automations">
+      <button class="reminder-button" id="reminderSchedulesTab" type="button" aria-pressed="true">Schedules</button>
+      <button class="reminder-button" id="reminderInboxTab" type="button" aria-pressed="false">Notifications</button>
+    </div>
+    <div class="reminder-toolbar" id="reminderToolbar">
+      <button class="reminder-button reminder-primary" id="reminderCreate" type="button">New automation</button>
+      <button class="reminder-button" id="reminderRefresh" type="button">Refresh</button>
+    </div>
+    <p class="reminder-detail" id="reminderUnavailable" hidden></p>
+    <p class="reminder-status" id="reminderStatus" role="status" aria-live="polite"></p>
+    <div id="reminderContent"></div>
+    <p class="reminder-detail" id="reminderPushUnavailable" hidden></p>
+    <section class="bor-push-settings" id="pushSettings" aria-label="Push notifications" hidden></section>
+  </div>
+</dialog>
 <dialog class="plugins-dialog core-tasks-dialog" id="studioEvidenceDialog" aria-labelledby="studioEvidenceTitle">
   <header class="core-tasks-head"><h2 id="studioEvidenceTitle">Studio · Bukti riset</h2><button id="studioEvidenceClose" type="button" aria-label="Tutup">✕</button></header>
   <div class="core-tasks-body">
@@ -423,9 +454,12 @@
 <script src="/google-forms.js" defer></script>
 <script src="/automation-schedule-view.js" defer></script>
 <script src="/creative-voice.js" defer></script>
+<script src="/reminder-ui.js" defer></script>
+<script src="/ai-jobs-ui.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/billing-account-status.js" defer></script>
 <script src="/workspace.js" defer></script>
 <script src="/library-navigation.js" defer></script>
 </body>
 </html>
+

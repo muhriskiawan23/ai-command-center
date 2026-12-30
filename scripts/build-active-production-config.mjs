@@ -22,6 +22,27 @@ export function isModernCompactBaseline(bindings) {
   );
 }
 
+// Cron schedules are script-level settings, not version bindings. The caller
+// must attest the GET /schedules result; never infer an empty list on failure.
+export function activeCronSchedules(result) {
+  if (!Array.isArray(result?.schedules)) throw new Error('Active Worker schedules unavailable');
+  const crons = result.schedules.map((schedule) => {
+    const cron = schedule?.cron;
+    if (typeof cron !== 'string' || cron !== cron.trim() || cron.split(/\s+/).length !== 5 || /[\r\n]/.test(cron)) {
+      throw new Error('Invalid active Worker cron metadata');
+    }
+    return cron;
+  });
+  if (new Set(crons).size !== crons.length) throw new Error('Duplicate active Worker cron schedule');
+  return crons.sort();
+}
+
+export function assertActiveCronParity(result, expected) {
+  if (!Array.isArray(expected) || JSON.stringify(activeCronSchedules(result)) !== JSON.stringify([...expected].sort())) {
+    throw new Error('Active Worker cron schedules changed after preflight; aborting promotion');
+  }
+}
+
 function indexBindings(bindings) {
   if (!Array.isArray(bindings) || bindings.length === 0) {
     throw new Error('Active Worker bindings unavailable');
@@ -91,6 +112,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     throw new Error('Active script runtime metadata unavailable');
   }
 
+  const crons = activeCronSchedules(snapshot?.schedules);
   const bindings = version.resources?.bindings;
   const byName = indexBindings(bindings);
   const vars = {};
@@ -116,7 +138,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     } else if (b.type === 'd1' && b.name === 'DB' && b.database_id === PROD_DB_ID) {
       // Match Wrangler's remote metadata mapper so --strict sees no local-only diff.
       d1Databases.push({ binding: 'DB', database_id: b.database_id });
-    } else if (b.type === 'service' && b.name === 'BOR_VOICE_STATUS' && typeof b.service === 'string' && b.service) {
+    } else if (b.type === 'service' && ((b.name === 'BOR_VOICE_STATUS' && typeof b.service === 'string' && b.service) || (b.name === 'BOR_PUSH_SERVICE' && b.service === 'bor-ai-push-private-live' && (!b.environment || b.environment === 'production')))) {
       services.push({ binding: b.name, service: b.service, environment: b.environment || 'production' });
     } else if (b.type === 'ratelimit' && b.name === 'CHAT_LIMITER' && b.simple?.limit === 20 && b.simple?.period === 60) {
       ratelimits.push({ name: b.name, namespace_id: String(b.namespace_id), simple: { limit: b.simple.limit, period: b.simple.period } });
@@ -132,7 +154,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
   // Production inference must never bypass D1 quotas or the required rate limiter.
   vars.BOR_REQUIRE_USAGE_BINDINGS = "true";
 
-  if (!hasAi || !hasAssets || d1Databases.length !== 1 || services.length !== 1 || ratelimits.length !== 1) {
+  if (!hasAi || !hasAssets || d1Databases.length !== 1 || (!services.some(s=>s.binding==='BOR_VOICE_STATUS') || services.length>2) || ratelimits.length !== 1) {
     throw new Error('Required core infrastructure bindings missing from active version');
   }
   // Routine releases may preserve, never introduce, an already-active image
@@ -140,7 +162,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
   const dailyLimit = Number(vars.BOR_PAID_DAILY_USD_LIMIT);
   const dailyImages = vars.BOR_IMAGES_ENABLED === 'true' && vars.OPENAI_IMAGE_MODEL === 'gpt-image-2' &&
     dailyLimit >= 0.1 && dailyLimit <= 5 && vars.BOR_IMAGE_COMMERCIAL_LEDGER_ENABLED !== 'true' &&
-    secretNames.includes('BOR_IMAGE_OPENAI_API_KEY') && r2Buckets.length === 1 && queueProducers.length === 1;
+    secretNames.includes('BOR_IMAGE_OPENAI_API_KEY') && r2Buckets.filter(b => b.binding !== 'BOR_LIBRARY_BUCKET').length === 1 && queueProducers.length === 1;
   if (vars.BOR_IMAGES_ENABLED !== 'false' && !dailyImages) {
     throw new Error('Active production image flag must be false or a capped daily-budget configuration');
   }
@@ -207,6 +229,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     d1_databases: d1Databases,
     services,
     ratelimits,
+    ...(crons.length ? { triggers: { crons } } : {}),
     ...(r2Buckets.length ? { r2_buckets: r2Buckets } : {}),
     ...(queueProducers.length ? { queues: { producers: queueProducers } } : {}),
     vars,

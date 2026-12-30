@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { resolveCompactReleaseEnv, resolveFreeQuotaEnv, FREE_QUOTA_BINDING, FREE_QUOTA_VERSION, FREE_QUOTA_VALUES, INITIAL_COMPACT_RELEASE_CONFIG, COMPACT_RELEASE_BINDING, DEFERRED_FLAGS } from '../src/core/compact-release-config.js';
 
 const expected = Object.freeze({
-  BOR_FILE_DAILY_LIMIT_USER:'5', BOR_GUEST_NETWORK_DAILY_SESSIONS:'10',
+  BOR_FILE_DAILY_LIMIT_USER:'20', BOR_GUEST_NETWORK_DAILY_SESSIONS:'10',
   BOR_GUEST_NETWORK_DAILY_UNITS:'150', BOR_MULTI_AGENT_DAILY_LIMIT_USER:'10',
   BOR_SEARCH_TURN_DAILY_LIMIT_GUEST:'1', BOR_SEARCH_TURN_DAILY_LIMIT_USER:'10',
   BOR_WEB_SEARCH_DAILY_CALLS:'3', BOR_WEB_SEARCH_DAILY_MICRO_USD:'780000',
@@ -11,7 +11,7 @@ const expected = Object.freeze({
   VISION_DAILY_LIMIT_GLOBAL:'40', VISION_DAILY_LIMIT_GUEST:'2', VISION_DAILY_LIMIT_USER:'8'
 });
 
-test('exact thirteen live quota values restored from one profile; net twelve slots',()=>{
+test('exact thirteen approved quota values restored from one profile; net twelve slots',()=>{
   assert.deepEqual(FREE_QUOTA_VALUES,expected);
   const env={DB:{},IMAGE_QUEUE:{},BOR_IMAGES_ENABLED:'false',FAKE_SECRET:'synthetic-only'};
   const direct={...env,...expected};

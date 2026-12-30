@@ -1,0 +1,74 @@
+name: BOR AI registered-account automation release
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/release-owner-ai-jobs-worker.mjs'
+      - '.github/workflows/bor-ai-owner-jobs-worker-release.yml'
+      - 'src/automations/ai-job-plan.js'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'PLAN, inactive upload, or reviewed registered-account live promotion'
+        type: choice
+        options: [plan, upload, promote]
+        default: plan
+      confirmation:
+        description: 'CONFIRM_REGISTERED_AI_JOBS_INACTIVE_UPLOAD or CONFIRM_REGISTERED_AI_JOBS_LIVE_PROMOTION'
+        type: string
+      reviewed_sha:
+        description: 'Exact reviewed main SHA'
+        type: string
+      reviewed_active:
+        description: 'Reviewed active Worker version'
+        type: string
+      reviewed_source:
+        description: 'Reviewed active source SHA'
+        type: string
+      reviewed_candidate:
+        description: 'Promotion: inactive candidate version'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('owner-jobs-worker-pr-{0}', github.event.pull_request.number) || 'bor-ai-production-deploy' }}
+  cancel-in-progress: false
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - run: node scripts/release-owner-ai-jobs-worker.mjs self-test
+      - run: node --test tests/ai-jobs-owner-canary.test.js tests/ai-job-route.test.js tests/ai-job-pilot-safety.test.js
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: proof
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Install locked build dependencies
+        if: inputs.phase == 'upload'
+        run: npm ci
+      - name: Build reviewed runtime assets
+        if: inputs.phase == 'upload'
+        run: npm run build:pdfjs
+      - name: Execute reviewed registered-account release phase
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          REVIEWED_ACTIVE: ${{ inputs.reviewed_active }}
+          REVIEWED_SOURCE: ${{ inputs.reviewed_source }}
+          REVIEWED_CANDIDATE: ${{ inputs.reviewed_candidate }}
+        run: node scripts/release-owner-ai-jobs-worker.mjs "${{ inputs.phase }}"
