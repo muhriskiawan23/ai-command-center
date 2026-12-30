@@ -1,4 +1,5 @@
 import { tick, runJob } from './ai-jobs.js';
+import { planLimits } from './ai-job-schedule.js';
 import { detectResearchMode, searchExternal, buildResearchContext } from '../research.js';
 import { withTextInferenceBudget } from '../text-inference-budget.js';
 import { parseUsdMicro } from '../credit-metering.js';
@@ -16,9 +17,15 @@ function textBudget(env) {
   } catch {}
   throw Error('budget_not_configured');
 }
+// Pilot tetap dikunci tepat 2 percobaan; multi-user boleh lebih tapi wajib angka bulat.
+function searchAttemptsAllowed(env) {
+  const raw = env.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY;
+  if (env.BOR_AI_JOBS_RUNTIME_MODE !== 'multi_user_v1') return raw === '2';
+  return /^[1-9]\d{0,3}$/.test(raw ?? '') && Number(raw) >= 2;
+}
 function searchBudget(env) {
   if (env.SEARCH_PROVIDER !== 'tavily' || env.SEARCH_SHARED_BUDGET_ENABLED !== 'true' ||
-      env.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY !== '2' || !env.DB?.prepare ||
+      !searchAttemptsAllowed(env) || !env.DB?.prepare ||
       typeof env.TAVILY_API_KEY !== 'string' || !env.TAVILY_API_KEY.trim()) {
     throw Error('search_budget_not_configured');
   }
@@ -70,6 +77,26 @@ export async function runAiJobs(env, now = Math.floor(Date.now() / 1000)) {
       clock: () => Math.floor(Date.now() / 1000),
       dailyLimit: async () => 1,
       execute: job => executeAiJob(env, job),
+      notify: async (run, status) => console.log(JSON.stringify({ event: 'ai_job_finished', runId: run.id, status })),
+    }).catch(() => console.error(JSON.stringify({ event: 'ai_job_error', runId: id })));
+  }
+}
+
+export async function runMultiUserAiJobs(env, { now = Math.floor(Date.now() / 1000), resolvePlan, execute = executeAiJob, userIds = null, clock = () => Math.floor(Date.now() / 1000) } = {}) {
+  if (env.BOR_AI_JOBS_ENABLED !== 'true' || env.BOR_AI_JOBS_RUNTIME_MODE !== 'multi_user_v1') return;
+  if (typeof resolvePlan !== 'function' || !env.DB?.prepare) throw Error('plan_resolver_not_configured');
+  if (userIds !== null && (!Array.isArray(userIds) || !userIds.length || userIds.length > 10 || userIds.some(id => typeof id !== 'string' || !id))) throw Error('invalid_user_scope');
+  textBudget(env);
+  const ids = [];
+  for (const userId of userIds ?? [null]) await tick(env.DB, { send: async m => ids.push(m.runId) }, now, { userId });
+  for (const id of ids) {
+    await runJob(env.DB, id, {
+      now: clock(),
+      clock,
+      dailyLimit: async userId => {
+        try { return planLimits(await resolvePlan(userId, env)).runsPerDay; } catch { return 0; }
+      },
+      execute: job => execute(env, job),
       notify: async (run, status) => console.log(JSON.stringify({ event: 'ai_job_finished', runId: run.id, status })),
     }).catch(() => console.error(JSON.stringify({ event: 'ai_job_error', runId: id })));
   }

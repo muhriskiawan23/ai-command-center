@@ -1,3 +1,4 @@
+import { nextRun } from './ai-job-schedule.js';
 // Waktu dalam detik epoch. db = binding D1.
 export const MAX_ATTEMPTS = 3;
 const LEASE = 900;
@@ -14,7 +15,13 @@ export async function tick(db, queue, now, { userId = null, jobId = null, limit 
   const { results: due } = await db.prepare(
     "SELECT * FROM ai_jobs WHERE status='active' AND next_run_at<=? AND (? IS NULL OR user_id=?) AND (? IS NULL OR id=?) ORDER BY next_run_at,id LIMIT ?").bind(now,userId,userId,jobId,jobId,limit).all();
   for (const j of due) {
-    const next = j.kind === 'daily' ? nextDaily(now, j.local_minute, j.utc_offset_min) : null;
+    let next;
+    try { next = j.kind !== 'daily' ? null : j.schedule_json ? nextRun(j.schedule_json, now)
+      : nextDaily(now, j.local_minute, j.utc_offset_min); }
+    catch {
+      await db.prepare("UPDATE ai_jobs SET status='paused' WHERE id=? AND status='active' AND next_run_at=?").bind(j.id,j.next_run_at).run();
+      continue;
+    }
     await db.batch([
       db.prepare(`INSERT OR IGNORE INTO ai_job_runs(id,job_id,user_id,due_at)
         SELECT ?,id,user_id,next_run_at FROM ai_jobs WHERE id=? AND status='active' AND next_run_at=?`)
@@ -55,9 +62,9 @@ export async function runJob(db, runId, { execute, notify, dailyLimit, now, cloc
   if (run.attempts > MAX_ATTEMPTS) return finish('failed', null, 'max_attempts');
   const limit = await dailyLimit(run.user_id);
   const used = await db.prepare(
-    "SELECT count(*) AS n FROM ai_job_runs WHERE user_id=? AND id<>? AND started_at>? AND status IN ('running','succeeded','failed')")
+    "SELECT count(*) AS n FROM ai_job_runs WHERE user_id=? AND id<>? AND started_at>? AND status IN ('running','succeeded','failed') AND (error IS NULL OR error<>'quota_exceeded')")
     .bind(run.user_id, runId, now - 86400).first();
-  if (!Number.isSafeInteger(limit) || !(used.n < limit)) return finish('failed', null, 'quota_exceeded');
+  if (!Number.isSafeInteger(limit) || limit <= 0 || !(used.n < limit)) return finish('failed', null, 'quota_exceeded');
   let dispatched = false;
   // Only a matching current lease and a still-authorized job can cross either
   // paid boundary. An uncertain dispatch is terminal, not retried.
