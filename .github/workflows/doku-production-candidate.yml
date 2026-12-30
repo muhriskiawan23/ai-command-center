@@ -1,0 +1,56 @@
+name: DOKU production inactive candidate
+on:
+  push:
+    branches: [feat/doku-pricing-849]
+    paths: ['.github/workflows/doku-production-candidate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: doku-production-inactive-candidate
+jobs:
+  candidate:
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Focused production configuration tests
+        run: node --test tests/doku-production-profile.test.mjs tests/doku-production-billing.test.mjs
+      - name: Install pinned dependencies and build assets
+        run: npm ci && npm run build:runtime-assets
+      - name: Attest active configuration and generate bounded canary
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/prepare-doku-production-candidate.mjs prepare
+      - name: Upload inactive candidate and verify exact binding transition
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DOKU_PRODUCTION_CLIENT_ID: ${{ secrets.DOKU_PRODUCTION_CLIENT_ID }}
+          DOKU_PRODUCTION_SECRET_KEY: ${{ secrets.DOKU_PRODUCTION_SECRET_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/feat/doku-pricing-849
+          umask 077
+          sf="$RUNNER_TEMP/doku-production-secrets.json"
+          trap 'rm -f "$sf" "$RUNNER_TEMP/doku-upload.log"' EXIT
+          node --input-type=module - "$sf" <<'JS'
+          import fs from 'node:fs';
+          const {DOKU_PRODUCTION_CLIENT_ID:a,DOKU_PRODUCTION_SECRET_KEY:b}=process.env;
+          if(!/^BRN-[0-9]+-[0-9]+$/.test(a||'')||typeof b!=='string'||b.length<16||/\s/.test(b))throw Error('DOKU credential presence/format check failed');
+          fs.writeFileSync(process.argv[2],JSON.stringify({DOKU_PRODUCTION_CLIENT_ID:a,DOKU_PRODUCTION_SECRET_KEY:b}),{mode:0o600});
+          JS
+          npx --yes wrangler@4.172.1 versions upload --config wrangler.doku-production-candidate.generated.jsonc --dry-run --secrets-file "$sf" --keep-vars=false > "$RUNNER_TEMP/doku-upload.log" 2>&1 || { echo "::error::Inactive candidate dry run failed"; grep -E 'ERROR|Error:|error:' "$RUNNER_TEMP/doku-upload.log" | head -12 || true; exit 1; }
+          npx --yes wrangler@4.172.1 versions upload --config wrangler.doku-production-candidate.generated.jsonc --secrets-file "$sf" --keep-vars=false --tag "doku-canary-${GITHUB_SHA:0:12}" > "$RUNNER_TEMP/doku-upload.log" 2>&1 || { echo "::error::Inactive candidate upload failed"; grep -E 'ERROR|Error:|error:' "$RUNNER_TEMP/doku-upload.log" | head -12 || true; exit 1; }
+          id=$(sed -nE 's/.*Worker Version ID: ([0-9a-f-]{36}).*/\1/p' "$RUNNER_TEMP/doku-upload.log" | tail -1)
+          test -n "$id"
+          node scripts/prepare-doku-production-candidate.mjs verify "$id"
+          echo "No traffic was promoted. No payment or database mutation."
+      - name: Clean runtime configuration
+        if: always()
+        run: rm -f wrangler.doku-production-candidate.generated.jsonc "$RUNNER_TEMP/doku-prod-active.json" "$RUNNER_TEMP/doku-production-secrets.json" "$RUNNER_TEMP/doku-upload.log"
