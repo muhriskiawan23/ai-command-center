@@ -50,3 +50,38 @@ test.describe('owner-only AI Automation actual app',()=>{
   const api=await context.request.get(app.url+'/api/automations',{headers:{Origin:app.url}});expect(api.status()).toBe(404);
  });
 });
+
+test.describe('one Automations entry for both features',()=>{
+ test.use({viewport:{width:390,height:844},harnessOptions:{extraEnv:{...extraEnv,BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'}}});
+ test('mobile navigation keeps both capabilities and returns to the hub',async({app,page,context})=>{
+  app.db.sqlite.exec(schema);
+  app.db.sqlite.exec(readFileSync(new URL('../../staging/automations/0001_user_reminders.sql',import.meta.url),'utf8'));
+  await loginAs(context,app,owner);await page.goto(app.url);
+  await expect(page.locator('#sidebarAiJobs')).not.toHaveAttribute('hidden','');
+  await expect(page.locator('#sidebarAiJobs')).toHaveAttribute('aria-controls','automationHubDialog');
+  const menu=page.locator('#menuBtn');
+  if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await menu.click();
+  await expect(page.locator('#sidebarAiJobs')).toHaveText('Automations');
+  await expect(page.locator('#sidebarReminders')).toHaveCount(0);
+  await page.locator('#sidebarAiJobs').click();
+  const hub=page.locator('#automationHubDialog');
+  await expect(hub).toBeVisible();
+  await page.locator('#automationHubAi').click();
+  const ai=page.locator('#aiJobsDialog');
+  await expect(ai).toBeVisible();
+  await expect(ai.getByRole('button',{name:'Buat jadwal'})).toBeVisible();
+  await ai.getByRole('button',{name:'Tutup'}).click();
+  await expect(ai).not.toBeVisible();
+  await expect(hub).toBeVisible();
+  await page.locator('#automationHubReminders').click();
+  const reminders=page.locator('#reminderDialog');
+  await expect(reminders).toBeVisible();
+  await expect(page.locator('#reminderCreate')).toBeVisible();
+  await page.locator('#reminderClose').click();
+  await expect(reminders).not.toBeVisible();
+  await expect(hub).toBeVisible();
+  await page.locator('#automationHubClose').click();
+  await expect(hub).not.toBeVisible();
+  expect(app.aiCalls.length).toBe(0);
+ });
+});

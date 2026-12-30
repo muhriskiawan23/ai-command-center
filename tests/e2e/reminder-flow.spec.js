@@ -8,7 +8,7 @@ const schema=readFileSync(new URL('../../staging/automations/0001_user_reminders
 test.describe('personal reminders safe-off',()=>{
  test('default off hides the dedicated navigation',async({app,page,context})=>{
   await loginAs(context,app,account);await page.goto(app.url);await expect(page.locator('#prompt')).toBeVisible();
-  await expect(page.locator('#sidebarReminders')).toHaveAttribute('hidden','');
+  await expect(page.locator('#sidebarAiJobs')).toHaveAttribute('hidden','');
   const config=await context.request.get(app.url+'/api/config');expect((await config.json()).userRemindersEnabled).toBeUndefined();
  });
 });
@@ -16,7 +16,7 @@ test.describe('personal reminders authenticated candidate',()=>{
  test.use({harnessOptions:{extraEnv:{BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'}}});
  test('natural request, explicit confirmation, real SQLite inbox, acknowledgement and no AI calls',async({app,page,context})=>{
   app.db.sqlite.exec(schema);await loginAs(context,app,account);await page.goto(app.url);
-  await expect(page.locator('#prompt')).toBeEditable();await expect(page.locator('#sidebarReminders')).not.toHaveAttribute('hidden','');
+  await expect(page.locator('#prompt')).toBeEditable();await expect(page.locator('#sidebarAiJobs')).not.toHaveAttribute('hidden','');
   await page.locator('#prompt').fill(command);await page.locator('#send').click();
   const dialog=page.locator('#reminderDialog');await expect(dialog).toBeVisible();
   await expect(dialog.getByText('attend a meeting',{exact:true})).toBeVisible();
@@ -50,7 +50,7 @@ test.describe('push settings wired to the actual authenticated BOR workspace',()
   await page.route('**/api/push/devices',route=>route.fulfill({json:{devices:[]}}));
   await loginAs(context,app,account);
   await page.goto(app.url);
-  await expect(page.locator('#sidebarReminders')).not.toHaveAttribute('hidden','');
+  await expect(page.locator('#sidebarAiJobs')).not.toHaveAttribute('hidden','');
   await expect.poll(()=>configRequests).toBeGreaterThan(0);
   await page.locator('#prompt').fill(command);
   await page.locator('#send').click();
@@ -69,7 +69,7 @@ test.describe('automation management on a phone',()=>{
   // On mobile the navigation can be hidden by the responsive drawer.
   const menu=page.locator('#menuBtn');
   if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await menu.click();
-  await page.locator('#sidebarReminders').click();
+  await page.locator('#sidebarAiJobs').click();
   const dialog=page.locator('#reminderDialog');await expect(dialog).toBeVisible();
   expect((await dialog.boundingBox()).width).toBeGreaterThan(370);
   await expect(page.locator('#reminderPushUnavailable')).toBeVisible();
