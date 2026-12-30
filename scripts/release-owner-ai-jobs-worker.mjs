@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {buildActiveProductionWranglerConfig,assertActiveSnapshotRoutineParity} from './build-active-production-config.mjs';
 import {resolveCompactReleaseEnv} from '../src/core/compact-release-config.js';
+import {resolveDokuProductionProfile} from '../src/doku-production-profile.js';
+import {verifyDokuProfileOnlyLineage,DOKU_PROFILE_UPDATE_VERSION,DOKU_ATTESTED_UPLOAD_VERSION} from './verify-doku-profile-release-lineage.mjs';
 const account='1698b70193eb133044e9fb07e39b7740',database='d71231a9-9a04-471c-b904-d1bc843940aa';
 const main='/workers/scripts/ai-command-center',origin='https://ai-command-center.muhriskiawan23.workers.dev';
 const flag='BOR_CORE_RELEASE_CONFIG',root='BOR_GUEST_SESSION_SECRET',derived='BOR_AI_JOBS_OWNER_CONFIG';
@@ -17,7 +19,8 @@ function ownerConfig(v){
  const e=vars(v),owner=e.BOR_FEEDBACK_REPORT_OWNER_ID;
  need(/^\d{6,255}$/.test(owner??''),'owner not verified');
  need(/^\d+(?:\.\d{1,6})?$/.test(e.BOR_TEXT_AI_DAILY_USD_LIMIT??'')&&Number(e.BOR_TEXT_AI_DAILY_USD_LIMIT)>=0.10,'existing global budget insufficient; no increase');
- const search=e.SEARCH_PROVIDER==='tavily'&&e.SEARCH_SHARED_BUDGET_ENABLED==='true'&&/^[1-9]\d{0,3}$/.test(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY??'')&&Number(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY)>=2&&v.resources.bindings.some(b=>b.name==='TAVILY_API_KEY'&&b.type==='secret_text');
+ const searchEnv=resolveDokuProductionProfile(e);
+ const search=searchEnv.SEARCH_PROVIDER==='tavily'&&searchEnv.SEARCH_SHARED_BUDGET_ENABLED==='true'&&/^[1-9]\d{0,3}$/.test(searchEnv.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY??'')&&Number(searchEnv.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY)>=2&&v.resources.bindings.some(b=>b.name==='TAVILY_API_KEY'&&b.type==='secret_text');
  // Preserve the existing profile exactly; no additional binding.
  const old=JSON.parse(e[flag]);
  need(old?.version===6&&[1,2].includes(old.automation?.version)&&old.automation.ownerId===owner&&old.automation.dailyUsd==='0.10'&&typeof old.automation.search==='boolean'&&[1,2,3,4,5].includes(old.base?.version),'active automation profile required');
@@ -86,7 +89,16 @@ if(phase==='self-test'){
   need(home.ok&&conf.ok,'main guest smoke failed');const html=await home.text(),json=await conf.json();
   need(html.includes('id="attachmentMenu"')&&json.aiJobsEnabled!==true,'guest capability leak');return {json,aiJobsAsset:html.includes('id="sidebarAiJobs"')};
  }
- const s=await snapshot(),previousSource=sourceCommit(s.version);need(sha(previousSource),'active source not attested');
+ const s=await snapshot();
+ let previousSource=sourceCommit(s.version);
+ if(!previousSource&&s.id===DOKU_PROFILE_UPDATE_VERSION){
+  const [prior,live]=await Promise.all([api(main+'/versions/'+DOKU_ATTESTED_UPLOAD_VERSION+'?include=modules'),api(main+'/versions/'+s.id+'?include=modules')]);
+  previousSource=verifyDokuProfileOnlyLineage(prior,live);
+  // Ensure the separately fetched active metadata is the same version and profile.
+  assertActiveSnapshotRoutineParity(s.version,live);
+  console.log('Verified exact DOKU profile-only version lineage, unchanged Worker module and resources.');
+ }
+ need(sha(previousSource),'active source not attested');
  need(git('rev-parse','HEAD')===process.env.GITHUB_SHA&&git('ls-remote','origin','refs/heads/main').split(/\s+/)[0]===process.env.GITHUB_SHA,'main drift');
  await schema();
  const config=buildActiveProductionWranglerConfig(JSON.parse(readFileSync('wrangler.jsonc','utf8')),s,{preserveReader:true,budgetAction:'unchanged'}).config;
