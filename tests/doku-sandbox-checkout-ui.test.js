@@ -77,3 +77,12 @@ test('blocked navigation leaves visible fallback link; untrusted URL never redir
  const p=page(routes,null,blocked);await tick();p.buy.handlers.click();await tick();assert.deepEqual(p.navigations,[]);assert.equal(p.ids.dokuPayLink.hidden,hidden);
  }
 });
+
+test('production checkout uses live mode, rejects sandbox links and does not cross invoice namespaces',async()=>{
+ const invoiceId='borprd1'+'c'.repeat(23);
+ for(const [checkoutUrl,expected] of [['https://checkout.doku.com/checkout-link-v2/offline-example',true],['https://staging.doku.com/checkout-link-v2/offline-example',false]]){
+  const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:false,production:true}],'POST /api/billing/doku/checkout':[201,{invoiceId,sandbox:false,production:true,sku:'basic',checkoutUrl}]};
+  const p=page(routes,'borsbx1'+'a'.repeat(23));await tick();assert.equal(p.ids.dokuSandbox.hidden,false);assert.equal(p.ids.dokuCheck.hidden,true);
+  p.buy.handlers.click();await tick();assert.equal(p.navigations.length,expected?1:0);
+ }
+});

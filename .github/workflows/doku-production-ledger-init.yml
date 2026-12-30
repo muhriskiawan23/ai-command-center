@@ -1,0 +1,91 @@
+# One-purpose init; never deploys a Worker or calls DOKU/payment APIs.
+name: DOKU production ledger initialization
+on:
+  push:
+    branches: [feat/doku-pricing-849]
+    paths: ['.github/workflows/doku-production-ledger-init.yml']
+permissions:
+  contents: read
+concurrency:
+  group: doku-production-ledger-init
+jobs:
+  init:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CF_DB: d5834173-1608-402e-ba89-9f09c316e0f9
+      DB_NAME: bor-ai-commercial-billing-production
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Test production contract and unchanged sandbox before touching D1
+        run: node --test tests/doku-production-billing.test.mjs tests/doku-sandbox-billing.test.mjs tests/doku-payment-policy.test.js tests/doku-sandbox-checkout-ui.test.js tests/doku-settings-checkout.test.js
+      - name: Verified target, encrypted backup and local restore
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PASS: ${{ secrets.BOR_BACKUP_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/feat/doku-pricing-849
+          test "$CF_DB" = d5834173-1608-402e-ba89-9f09c316e0f9
+          test "$DB_NAME" = bor-ai-commercial-billing-production
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test ${#PASS} -ge 20
+          umask 077
+          mkdir -p "$RUNNER_TEMP/doku-production-init"
+          loc="$RUNNER_TEMP/doku-production-init"
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$CF_DB"
+          result=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$base")
+          jq -e --arg name "$DB_NAME" --arg id "$CF_DB" '.success and .result.name==$name and .result.uuid==$id' <<< "$result" >/dev/null
+          jq -n --arg name "$DB_NAME" --arg id "$CF_DB" '{name:"doku-production-ledger-init-only",compatibility_date:"2026-10-28",d1_databases:[{binding:"BOR_DOKU_PRODUCTION_DB",database_name:$name,database_id:$id}]}' > "$loc/wrangler.json"
+          node scripts/build-doku-production-schema.mjs "$loc/schema.sql"
+          npx --yes wrangler@4.172.1 d1 export "$DB_NAME" --remote --config "$loc/wrangler.json" --output "$loc/pre.sql"
+          node --input-type=module - "$loc/pre.sql" <<'JS'
+          import {readFileSync} from 'node:fs';
+          import {DatabaseSync} from 'node:sqlite';
+          const db=new DatabaseSync(':memory:',{enableForeignKeyConstraints:false});
+          db.exec(readFileSync(process.argv[2],'utf8'));
+          if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok')throw Error('backup integrity');
+          if(db.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").get().n!==0)throw Error('Refusing nonempty production database');
+          db.close();
+          console.log('Empty dedicated database backup restored successfully.');
+          JS
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PASS -in "$loc/pre.sql" -out "$loc/pre.sql.enc"
+          test -s "$loc/pre.sql.enc"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in "$loc/pre.sql.enc" | cmp - "$loc/pre.sql"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: doku-production-empty-ledger-backup-encrypted
+          path: ${{ runner.temp }}/doku-production-init/pre.sql.enc
+          if-no-files-found: error
+          retention-days: 7
+      - name: Initialize dedicated empty D1 and verify marker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/feat/doku-pricing-849
+          test "$CF_DB" = d5834173-1608-402e-ba89-9f09c316e0f9
+          loc="$RUNNER_TEMP/doku-production-init"
+          test -s "$loc/pre.sql.enc"
+          jq -e --arg id "$CF_DB" --arg name "$DB_NAME" '(.d1_databases|length)==1 and .d1_databases[0].database_id==$id and .d1_databases[0].database_name==$name' "$loc/wrangler.json" >/dev/null
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$CF_DB"
+          query() {
+            local payload
+            payload=$(jq -cn --arg sql "$1" '{sql:$sql}')
+            curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data "$payload" "$base/query"
+          }
+          query "SELECT COUNT(*) AS n FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'" | jq -e '.success and .result[0].success and .result[0].results[0].n==0' >/dev/null
+          npx --yes wrangler@4.172.1 d1 execute "$DB_NAME" --remote --config "$loc/wrangler.json" --file "$loc/schema.sql" --yes
+          query "SELECT environment,ledger_id,(SELECT COUNT(*) FROM doku_verified_purchase) AS purchases,(SELECT COUNT(*) FROM doku_credit_usage) AS usage_rows,(SELECT COUNT(*) FROM doku_production_orders) AS orders,(SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'doku_sandbox_%') AS sandbox_objects FROM doku_production_identity WHERE singleton=1" | jq -e --arg id "$CF_DB" '.success and .result[0].success and .result[0].results[0]=={environment:"production",ledger_id:$id,purchases:0,usage_rows:0,orders:0,sandbox_objects:0}' >/dev/null
+          echo 'Dedicated production D1 initialized; zero purchase, debit or order rows. No Worker deployment.'
+      - name: Cleanup runner-local database exports
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/doku-production-init"

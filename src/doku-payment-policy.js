@@ -1,3 +1,4 @@
+import {createDokuProductionRuntime,dokuProductionRequested} from './doku-production-runtime.js';
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
 import {createDokuTextMeter} from './doku-metering-candidate.js';
 import {normalizeTextUsageReceipt} from './provider-usage-receipt.js';
@@ -20,11 +21,16 @@ export function dokuOnlyPaymentBoundary(request,env={}) {
 }
 // A stale activation must not silently become unmetered paid inference.
 export function dokuCommercialMeteringEnabled(env={}) {
-  return env.BOR_DOKU_CREDIT_METERING_ENABLED==='true'||env.DANA_COMMERCIAL_METERING_ENABLED==='true'||
+  return dokuProductionRequested(env)||env.BOR_DOKU_CREDIT_METERING_ENABLED==='true'||env.DANA_COMMERCIAL_METERING_ENABLED==='true'||
     env.DANA_COMMERCIAL_MODE==='production-authorized-v1';
 }
 export async function getDokuCommercialTextMeter(env,accountId) {
   if(!dokuCommercialMeteringEnabled(env))return null;
+  if(dokuProductionRequested(env)){
+    const runtime=await createDokuProductionRuntime(env);
+    if(!runtime)throw Error('doku_paid_meter_not_released');
+    return createDokuTextMeter({db:runtime.db,accountId,attested:true,normalizeReceipt:normalizeTextUsageReceipt});
+  }
   // Stale legacy activation or missing staging attestation must remain fail closed.
   if(env.BOR_DOKU_CREDIT_METERING_ENABLED!=='true'||selectedPaymentProvider(env)!=='doku'||env.DANA_COMMERCIAL_METERING_ENABLED==='true'||env.DANA_COMMERCIAL_MODE==='production-authorized-v1'||env.BOR_DOKU_SANDBOX_ACTIVATION!=='true')throw Error('doku_paid_meter_not_released');
   const stage=createDokuStagingRuntime(env);

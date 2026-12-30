@@ -1,3 +1,4 @@
+import {createDokuProductionRuntime,dokuProductionRequested} from '../doku-production-runtime.js';
 import {createDokuStagingRuntime} from '../doku-staging-runtime.js';
 // Registered-account trial is separate from paid DOKU entitlements.
 // Keep the existing owner canary compatible and never infer a paid plan.
@@ -29,12 +30,17 @@ export async function resolveAiJobsPlan(owner,env,{resolveDokuPlan}={}) {
 
 // One server-side entitlement source for config, HTTP, cron and provider dispatch.
 export async function resolveAccountAiJobsPlan(owner,env) {
+  if(dokuProductionRequested(env)){
+    const runtime=await createDokuProductionRuntime(env);
+    if(!runtime)throw Error('doku_automation_plan_unavailable');
+    return resolveAiJobsPlan(owner,env,{resolveDokuPlan:runtime.resolveAutomationPlan});
+  }
   if(env.BOR_DOKU_STAGE==='isolated-staging'){
     const stage=createDokuStagingRuntime(env);
     if(!stage)throw Error('doku_automation_plan_unavailable');
     return resolveAiJobsPlan(owner,env,{resolveDokuPlan:stage.resolveAutomationPlan});
   }
-  // Production DOKU activation requires a separate reviewed release.
+  // Without explicitly attested DOKU runtime, preserve the registered Free trial.
   return resolveAiJobsPlan(owner,env);
 }
 

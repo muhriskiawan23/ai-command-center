@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const CHECKOUT = "/api/billing/doku/checkout";
-  const KEY = "borDokuSandboxInvoice";
+  let KEY = "borDokuSandboxInvoice", live = false;
   const $ = id => document.getElementById(id);
   const root = $("dokuSandbox");
   if (!root) return;
@@ -13,7 +13,7 @@
     get() { try { return localStorage.getItem(KEY); } catch { return null; } },
     set(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch {} }
   };
-  const validInvoice = value => typeof value === 'string' && /^[A-Za-z0-9]{16,30}$/.test(value);
+  const validInvoice = value => typeof value === 'string' && (live ? /^borprd1[a-f0-9]{23}$/ : /^[A-Za-z0-9]{16,30}$/).test(value);
   let invoice = store.get(), buying = false;
   if (!validInvoice(invoice)) invoice = null;
 
@@ -65,7 +65,7 @@
 
   function showCheckoutLink(value) {
     const url = new URL(value);
-    if (!["https://sandbox.doku.com", "https://staging.doku.com"].includes(url.origin) || url.username || url.password || !(url.origin === "https://staging.doku.com" ? /^\/checkout-link-v2\/[A-Za-z0-9._~+=-]+\/?$/ : /^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/).test(url.pathname) || url.search || url.hash) throw Error("unexpected checkout URL");
+    if (!(live ? url.origin === "https://checkout.doku.com" : ["https://sandbox.doku.com", "https://staging.doku.com"].includes(url.origin)) || url.username || url.password || !(live || url.origin === "https://staging.doku.com" ? /^\/checkout-link-v2\/[A-Za-z0-9._~+=-]+\/?$/ : /^\/checkout(?:[-/][A-Za-z0-9._~+=-]+)+\/?$/).test(url.pathname) || url.search || url.hash) throw Error("unexpected checkout URL");
     link.href = url.href;
     link.hidden = false;
     return url.href;
@@ -86,7 +86,7 @@
     buttons.forEach(b => { b.disabled = true; });
     if (resume) resume.disabled = true;
     if (!retry) link.hidden = true;
-    status.textContent = retry ? "Membuka kembali tagihan uji…" : "Membuat tagihan uji…";
+    status.textContent = retry ? (live ? "Membuka kembali tagihan…" : "Membuka kembali tagihan uji…") : (live ? "Membuat tagihan…" : "Membuat tagihan uji…");
     try {
       const response = await post(CHECKOUT, retry ? { sku, resume: true, invoiceId: invoice } : { sku });
       const body = await response.json();
@@ -97,7 +97,7 @@
         if (response.status === 409 && body.error === "payment_pending" && validInvoice(body.invoiceId) && body.sku === sku && body.resumeAvailable === true) await checkStatus(true);
         return;
       }
-      if (body.sandbox !== true || !validInvoice(body.invoiceId)) throw Error("invalid checkout response");
+      if ((live ? body.sandbox !== false || body.production !== true : body.sandbox !== true || body.production === true) || !validInvoice(body.invoiceId)) throw Error("invalid checkout response");
       if (resume) resume.hidden = true;
       openCheckout(body.checkoutUrl);
     } catch { status.textContent = "Tagihan belum dapat dibuat."; }
@@ -140,11 +140,14 @@
       const response = await fetch(CHECKOUT, { credentials: "same-origin", cache: "no-store" });
       if (!response.ok) return;
       const body = await response.json();
-      if (body.enabled !== true || body.sandbox !== true) return;
+      if (body.enabled !== true || !(body.sandbox === true && body.production !== true || body.sandbox === false && body.production === true)) return;
+      live = body.production === true;
+      if (live) { KEY = "borDokuProductionInvoice"; invoice = store.get(); if (!validInvoice(invoice)) invoice = null; }
       const notice = $("dokuServiceNotice");
-      if (notice) notice.textContent = "Staging: pembelian uji Basic dan Pro tersedia melalui DOKU Sandbox. Pembayaran nyata belum aktif.";
+      if (notice) notice.textContent = live ? "Pembelian Basic dan Pro tersedia melalui pembayaran DOKU." : "Staging: pembelian uji Basic dan Pro tersedia melalui DOKU Sandbox. Pembayaran nyata belum aktif.";
       const caption = $("dokuPackageCaption");
-      if (caption) caption.textContent = "Free tersedia tanpa pembayaran. Gunakan tombol uji di atas untuk Basic dan Pro; transaksi nyata belum aktif.";
+      if (caption) caption.textContent = live ? "Free tersedia tanpa pembayaran. Pilih Basic atau Pro untuk pembayaran DOKU." : "Free tersedia tanpa pembayaran. Gunakan tombol uji di atas untuk Basic dan Pro; transaksi nyata belum aktif."
+      if (live) { for (const b of buttons) b.textContent = "Pilih " + String(b.getAttribute("data-doku-sku")).toUpperCase(); if (link) link.textContent = "Lanjutkan pembayaran DOKU"; if (resume) resume.textContent = "Buka kembali tagihan"; };
     } catch { return; }
     root.hidden = false;
     buttons.forEach(b => b.addEventListener("click", () => buy(b.getAttribute("data-doku-sku"))));

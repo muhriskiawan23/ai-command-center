@@ -1,3 +1,5 @@
+import {createDokuProductionRuntime,dokuProductionRequested} from './doku-production-runtime.js';
+import {createDokuProductionBilling} from './doku-production-billing.js';
 import {dokuOnlyPaymentBoundary,dokuCommercialMeteringEnabled,getDokuCommercialTextMeter} from './doku-payment-policy.js';
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
 import {createDokuSandboxBilling,DOKU_RECONCILE_CRON} from './doku-sandbox-billing.js';
@@ -1964,7 +1966,7 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
     env = resolveCompactReleaseEnv(env);
-    const dokuBilling = event.cron === DOKU_RECONCILE_CRON ? createDokuSandboxBilling(env) : null;
+    const dokuBilling = event.cron === DOKU_RECONCILE_CRON ? (dokuProductionRequested(env)?await createDokuProductionBilling(env):createDokuSandboxBilling(env)) : null;
     if (dokuBilling) { ctx.waitUntil(dokuBilling.reconcilePending()); }
     env = await resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
@@ -1983,7 +1985,7 @@ export default {
     if(paymentBoundary)return paymentBoundary;
     env = await resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
-    const libraryResponse = env.BOR_DOKU_STAGE === 'isolated-staging' ? null : await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
+    const libraryResponse = env.BOR_DOKU_STAGE === 'isolated-staging' || (dokuProductionRequested(env)&&env.BOR_DOKU_PRODUCTION_LIBRARY_BUCKET) ? null : await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
     const tasksResponse = await handleTasks(request, env, () => getSession(request, env));
     if (tasksResponse) return tasksResponse;
@@ -2027,30 +2029,32 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       return handleCreativeVoice(request, env, { getSession, sameOrigin, readJsonRequest, readRequestBytesWithinLimit });
     }
     if (url.pathname === "/api/account/library/files" || /^\/api\/account\/library\/files\/[a-f0-9]{32}$/.test(url.pathname)) {
-      const stage=createDokuStagingRuntime(env);
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
       // Mutations require a separate staging opt-in and a dedicated limiter.
       const mutations=env.BOR_LIBRARY_MUTATIONS==='true' && typeof env.BOR_LIBRARY_LIMITER?.limit==='function';
-      const enabled=!!stage && (request.method==='GET'||mutations);
-      return createLibraryFileRoute({getSession,service:stage?.library.service,syncQuota:stage?.syncQuota,mutationLimiter:env.BOR_LIBRARY_LIMITER,storageAttested:!!stage,enabled})(request,env);
+      const enabled=!!stage?.library && (request.method==='GET'||mutations);
+      return createLibraryFileRoute({getSession,service:stage?.library?.service,syncQuota:stage?.syncQuota,mutationLimiter:env.BOR_LIBRARY_LIMITER,storageAttested:!!stage,enabled})(request,env);
     }
     if (url.pathname === "/api/account/library") {
-      const stage=createDokuStagingRuntime(env);
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
       return createLibraryRoute({getSession,db:stage?.db,syncQuota:stage?.syncQuota,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname.startsWith("/api/billing/doku/")) {
-      // Isolated staging sandbox only; null unless stage, storage and sandbox secrets are all present.
-      const response = await createDokuSandboxBilling(env,{getSession})?.route(request);
+      // Explicit production path never falls back to the sandbox merchant.
+      const billing=dokuProductionRequested(env)?await createDokuProductionBilling(env,{getSession}):createDokuSandboxBilling(env,{getSession});
+      if(dokuProductionRequested(env)&&!billing)return json({error:'doku_production_unavailable'},503);
+      const response=await billing?.route(request);
       if (response) return response;
     }
     if (url.pathname === "/api/account/payments") {
       // No commercial database binding or release authorization yet.
-      const stage=createDokuStagingRuntime(env);
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
       return createPaymentHistoryRoute({getSession,db:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname === "/api/account/plan") {
       // Registered but deliberately disabled until isolated storage attestation,
       // rate limiting and commercial release gates are independently verified.
-      const stage=createDokuStagingRuntime(env);
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
       return createDokuAccountRoute({getSession,commercialDb:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname === "/api/billing/account") {

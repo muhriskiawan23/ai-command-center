@@ -11,7 +11,7 @@ function element(tag='div'){
  Object.defineProperty(e,'textContent',{get(){return this.children.map(x=>x.textContent).join('');},set(v){this.children=[{nodeType:3,textContent:v}];}});
  Object.defineProperty(e,'firstChild',{get(){return this.children[0];}});return e;
 }
-function page(checkout, pendingUrl=checkoutUrl, prior=null,blocked=false){
+function page(checkout, pendingUrl=checkoutUrl, prior=null,blocked=false,live=false){
  const ids=Object.fromEntries(['openBillingStatus','billingStatusPanel','billingStatusSummary','refreshBillingStatus','userProfile'].map(id=>[id,element()]));
  ids.billingStatusPanel.hidden=true;
  const calls=[],navigations=[];let stored=prior;
@@ -20,7 +20,7 @@ function page(checkout, pendingUrl=checkoutUrl, prior=null,blocked=false){
   if(url==='/api/billing/account')return Response.json({}, {status:404});
   if(url==='/api/account/plan')return Response.json({account:{authenticated:true,plan:'basic',quotaBytes:2000000000,expiresAtMs:Date.now()+86400000,creditsTotal:1000,creditsUsed:0,creditsReserved:0,creditsRemaining:1000}});
   if(url.startsWith('/api/account/payments?'))return Response.json({items:[],next:null});
-  if(url==='/api/billing/doku/checkout'&&method==='GET')return Response.json({enabled:true,sandbox:true});
+  if(url==='/api/billing/doku/checkout'&&method==='GET')return Response.json(live?{enabled:true,sandbox:false,production:true}:{enabled:true,sandbox:true});
   if(url==='/api/billing/doku/checkout')return Response.json(checkout.body,{status:checkout.status});
   if(url==='/api/billing/doku/reconcile')return Response.json({status:'pending',sku:'pro',checkoutUrl:pendingUrl});
   throw Error('unexpected path');
@@ -67,4 +67,13 @@ test('Settings does not automatically redirect to a different pending plan',asyn
  const p=page({status:409,body:{error:'payment_pending',invoiceId,sku:'basic',resumeAvailable:true}});
  p.ids.openBillingStatus.handlers.click();await tick();await p.find('button','Upgrade ke Pro').handlers.click();
  assert.deepEqual(p.navigations,[]);
+});
+
+test('Settings live mode opens only the production host and keeps the sandbox label out',async()=>{
+ const id='borprd1'+'b'.repeat(23),url='https://checkout.doku.com/checkout-link-v2/offline-example';
+ const p=page({status:201,body:{invoiceId:id,sku:'pro',sandbox:false,production:true,checkoutUrl:url}},url,null,false,true);
+ p.ids.openBillingStatus.handlers.click();await tick();assert.match(p.ids.billingStatusSummary.textContent,/Pembayaran nyata melalui DOKU/);
+ await p.find('button','Upgrade ke Pro').handlers.click();assert.deepEqual(p.navigations,[url]);assert.equal(p.stored(),id);
+ const bad=page({status:201,body:{invoiceId:id,sku:'pro',sandbox:false,production:true,checkoutUrl}},checkoutUrl,null,false,true);
+ bad.ids.openBillingStatus.handlers.click();await tick();await bad.find('button','Upgrade ke Pro').handlers.click();assert.deepEqual(bad.navigations,[]);
 });
