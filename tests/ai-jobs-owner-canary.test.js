@@ -62,7 +62,7 @@ test('registered trial explicitly admits registered accounts only, without paid 
  assert.equal(await resolveAiJobsPlan(owner,enabled),'registered_trial');
  assert.equal(await resolveAiJobsPlan(other,enabled),'registered_trial');
  assert.equal(await resolveAiJobsPlan(unknown,enabled),null);
- assert.deepEqual(planLimits('registered_trial'),{jobs:1,runsPerDay:1});
+ assert.deepEqual(planLimits('registered_trial'),{jobs:5,runsPerDay:5});
  assert.equal(planLimits('free').jobs,0);
  assert.equal(enabled.BOR_AI_JOBS_DAILY_USD_LIMIT,'0.10');
  assert.equal(enabled.BOR_AI_JOBS_OWNER_SEARCH_ENABLED,'false');

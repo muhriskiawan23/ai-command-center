@@ -2,7 +2,7 @@ import { parseReminderCommand, nextReminderOccurrence } from './reminder-schedul
 
 export const PLAN_LIMITS = Object.freeze({
   owner_pilot: Object.freeze({ jobs: 1, runsPerDay: 1 }),
-  registered_trial: Object.freeze({ jobs: 1, runsPerDay: 1 }),
+  registered_trial: Object.freeze({ jobs: 5, runsPerDay: 5 }),
   basic: Object.freeze({ jobs: 5, runsPerDay: 5 }),
   pro: Object.freeze({ jobs: 10, runsPerDay: 10 }),
 });
