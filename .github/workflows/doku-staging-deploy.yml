@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 30
     env:
       BOR_STAGING_SHARED_AUTH_D1: 'true'
+      BOR_DOKU_STAGE_METER_SCHEMA: 'true'
       BOR_STAGING_AUTH_D1_NAME: bor-ai-commercial-billing-staging
       BOR_STAGING_AUTH_D1_ID: 802872fb-25a6-4275-a9c7-08c1a2a744e2
       BOR_STAGING_GOOGLE_CLIENT_ID: ${{ vars.BOR_STAGING_GOOGLE_CLIENT_ID }}
