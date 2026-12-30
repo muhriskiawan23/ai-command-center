@@ -1,5 +1,5 @@
 import { tick, runJob } from './ai-jobs.js';
-import { automationOwner } from './ai-job-plan.js';
+import { automationOwner, accountAutomationAllowed, REGISTERED_TRIAL_MODE } from './ai-job-plan.js';
 import { consumeUsage, usageDay } from '../daily-limits.js';
 import { planLimits } from './ai-job-schedule.js';
 import { detectResearchMode, searchExternal, buildResearchContext } from '../research.js';
@@ -13,6 +13,7 @@ export const PILOT_JOB_ID = 'bor-ai-news-once';
 export const PILOT_CRON = '* * * * *';
 const MAX_PILOT_TEXT_MICRO_USD = 100_000n;
 const ACCOUNT_MODE = 'owner_canary_v1';
+const isAccountMode = env => [ACCOUNT_MODE, REGISTERED_TRIAL_MODE].includes(env.BOR_AI_JOBS_RUNTIME_MODE);
 export function automationTextBudget(env) {
   try {
     const global = parseUsdMicro(env.BOR_TEXT_AI_DAILY_USD_LIMIT);
@@ -23,7 +24,7 @@ export function automationTextBudget(env) {
   throw Error('budget_not_configured');
 }
 function textBudget(env) {
-  if (env.BOR_AI_JOBS_RUNTIME_MODE === ACCOUNT_MODE) return automationTextBudget(env);
+  if (isAccountMode(env)) return automationTextBudget(env);
   try {
     const amount = parseUsdMicro(env.BOR_TEXT_AI_DAILY_USD_LIMIT);
     if (amount > 0n && amount <= MAX_PILOT_TEXT_MICRO_USD) return amount;
@@ -33,7 +34,7 @@ function textBudget(env) {
 // Pilot tetap dikunci tepat 2 percobaan; multi-user boleh lebih tapi wajib angka bulat.
 function searchAttemptsAllowed(env) {
   const raw = env.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY;
-  if (!['multi_user_v1',ACCOUNT_MODE].includes(env.BOR_AI_JOBS_RUNTIME_MODE)) return raw === '2';
+  if (!['multi_user_v1',ACCOUNT_MODE,REGISTERED_TRIAL_MODE].includes(env.BOR_AI_JOBS_RUNTIME_MODE)) return raw === '2';
   return /^[1-9]\d{0,3}$/.test(raw ?? '') && Number(raw) >= 2;
 }
 function searchBudget(env) {
@@ -45,10 +46,11 @@ function searchBudget(env) {
 }
 export async function executeAiJob(env, { prompt, userId, beforeSearch, beforeModel }, { search = searchExternal, resolvePlan } = {}) {
   const budget = textBudget(env);
-  const accountMode = env.BOR_AI_JOBS_RUNTIME_MODE === ACCOUNT_MODE;
+  const accountMode = isAccountMode(env);
   const authorize = async () => {
     if (!accountMode) return null;
-    if (userId!==automationOwner(env)||typeof resolvePlan!=='function'||await resolvePlan(userId,env)!=='owner_pilot')throw Error('plan_not_eligible');
+    const expected = env.BOR_AI_JOBS_RUNTIME_MODE===REGISTERED_TRIAL_MODE ? 'registered_trial' : 'owner_pilot';
+    if (!accountAutomationAllowed(userId,env)||typeof resolvePlan!=='function'||await resolvePlan(userId,env)!==expected)throw Error('plan_not_eligible');
   };
   if (!env.AI?.run || !env.DB?.prepare) throw Error('provider_not_configured');
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) throw Error('invalid_prompt');
@@ -105,7 +107,7 @@ export async function runAiJobs(env, now = Math.floor(Date.now() / 1000)) {
 }
 
 export async function runMultiUserAiJobs(env, { now = Math.floor(Date.now() / 1000), resolvePlan, execute = executeAiJob, userIds = null, clock = () => Math.floor(Date.now() / 1000) } = {}) {
-  if (env.BOR_AI_JOBS_ENABLED !== 'true' || !['multi_user_v1',ACCOUNT_MODE].includes(env.BOR_AI_JOBS_RUNTIME_MODE)) return;
+  if (env.BOR_AI_JOBS_ENABLED !== 'true' || !['multi_user_v1',ACCOUNT_MODE,REGISTERED_TRIAL_MODE].includes(env.BOR_AI_JOBS_RUNTIME_MODE)) return;
   if (typeof resolvePlan !== 'function' || !env.DB?.prepare) throw Error('plan_resolver_not_configured');
   if (userIds !== null && (!Array.isArray(userIds) || !userIds.length || userIds.length > 10 || userIds.some(id => typeof id !== 'string' || !id))) throw Error('invalid_user_scope');
   if(env.BOR_AI_JOBS_RUNTIME_MODE===ACCOUNT_MODE && (userIds?.length!==1 || userIds[0]!==automationOwner(env)))throw Error('invalid_owner_scope');
@@ -135,10 +137,10 @@ export function scheduleAiJobs(event, env, ctx) {
 
 // Reuse the existing minute cron. No new cron and no synthetic account grants.
 export function scheduleAccountAiJobs(event, env, ctx, {resolvePlan} = {}) {
-  const owner=automationOwner(env);
+  const owner=automationOwner(env), publicTrial=env.BOR_AI_JOBS_RUNTIME_MODE===REGISTERED_TRIAL_MODE;
   if (event?.cron !== PILOT_CRON || env.BOR_AI_JOBS_ENABLED !== 'true' ||
-      env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED !== 'true' || !owner ||
+      env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED !== 'true' || (!owner && !publicTrial) ||
       typeof resolvePlan !== 'function') return;
-  ctx.waitUntil(runMultiUserAiJobs(env,{resolvePlan,userIds:[owner],execute:(current,job)=>executeAiJob(current,job,{resolvePlan})})
+  ctx.waitUntil(runMultiUserAiJobs(env,{resolvePlan,userIds:publicTrial?null:[owner],execute:(current,job)=>executeAiJob(current,job,{resolvePlan})})
     .catch(()=>console.error(JSON.stringify({event:'account_ai_jobs_tick_failed'}))));
 }
