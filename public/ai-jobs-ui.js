@@ -15,7 +15,7 @@
   function configure(options){reset();active=options.active;enabled=options.enabled===true&&active();}
   dialog.addEventListener('cancel',()=>{view++;body.replaceChildren();});
   dialog.addEventListener('close',()=>{if(!dialog.open){view++;body.replaceChildren();}});
-  const errors={plan_job_limit:'Batas jadwal paket sudah penuh.',plan_not_eligible:'Akun belum memenuhi syarat untuk menjalankan Automation.',auth_required:'Masuk ulang.',proposal_invalid_or_expired:'Konfirmasi kedaluwarsa. Buat ulang jadwal.',rate_limited:'Terlalu sering. Coba lagi sebentar.',automation_state_changed:'Status jadwal berubah atau tugas masih berjalan. Muat ulang.'};
+  const errors={not_automation_command:'Awali dengan Jadwalkan, lalu sebutkan hari atau tanggal, jam, dan instruksi.',quota_exceeded:'Batas eksekusi 24 jam sudah tercapai.',plan_job_limit:'Batas jadwal paket sudah penuh.',plan_not_eligible:'Akun belum memenuhi syarat untuk menjalankan Automation.',auth_required:'Masuk ulang.',proposal_invalid_or_expired:'Konfirmasi kedaluwarsa. Buat ulang jadwal.',rate_limited:'Terlalu sering. Coba lagi sebentar.',automation_state_changed:'Status jadwal berubah atau tugas masih berjalan. Muat ulang.'};
   async function api(path,data){
     const res=await fetch('/api/automations'+path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),...(data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});
     const out=await res.json().catch(()=>({}));
@@ -30,7 +30,7 @@
     const v=++view;show(v,el('p','Memuat hasil…'));
     try{
       const {runs}=await api('/runs?jobId='+encodeURIComponent(job.id));
-      show(v,el('button','Kembali',list),el('h3',job.prompt),...(runs.length?runs.map(r=>{const p=el('p',when(r.due_at)+' · '+(label[r.status]||r.status)+'\n'+(r.result||r.error||''));p.style.whiteSpace='pre-wrap';return p;}):[el('p','Belum ada hasil.')]));
+      show(v,el('button','Kembali',list),el('h3',job.prompt),...(runs.length?runs.map(r=>{const p=el('p',when(r.due_at)+' · '+(label[r.status]||r.status)+'\n'+(r.result||errors[r.error]||r.error||''));p.style.whiteSpace='pre-wrap';return p;}):[el('p','Belum ada hasil.')]));
     }catch(e){fail(v,e);}
   }
   function form(job){
