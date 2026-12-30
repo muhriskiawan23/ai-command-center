@@ -17,7 +17,8 @@ test("pricing presents Free, Basic and Pro, Free costs $0 / Rp0", () => {
   assert.match(pricing, /US\$11,99/);
   assert.match(pricing, /href="\/\?plan=free#\/"/);
   assert.match(pricing, /tidak perlu kartu/i);
-  assert.match(pricing, /belum dapat dibeli/i);
+  assert.match(pricing, /data-doku-sku="basic" disabled/);
+  assert.match(pricing, /data-doku-sku="pro" disabled/);
 });
 
 test("Free entry respects existing auth before entering Guest without checkout", () => {
@@ -39,13 +40,14 @@ test("Free quotas are accurately described as units, not credits or tokens", () 
 });
 
 
-test('official price cards and comparison show consistent IDR and flexible credits without enabling checkout', () => {
+test('official price cards and comparison show consistent IDR and flexible credits with fail-closed checkout controls', () => {
   assert.equal(DOKU_PLAN_CATALOG.basic.amountIdr, 91771);
   assert.equal(DOKU_PLAN_CATALOG.pro.amountIdr, 220508);
   for (const amount of ['Rp91.771', 'Rp220.508']) assert.equal(pricing.split(amount).length - 1, 2);
   assert.match(pricing, /1\.000 kredit AI fleksibel per 30 hari/);
   assert.match(pricing, /2\.500 kredit AI fleksibel per 30 hari/);
   assert.doesNotMatch(pricing, /US\$1,99|US\$6,99|US\$3,99|US\$9,99|Rp36\.622|Rp128\.637|harga sementara|estimasi rupiah|sekitar Rp/i);
-  assert.match(pricing, /checkout belum aktif/i);
-  assert.match(pricing, /belum tersedia untuk pembelian/i);
+  assert.match(pricing, /id="dokuServiceNotice"/);
+  assert.match(pricing, /id="dokuModeNotice" hidden/);
+  assert.doesNotMatch(pricing, /checkout belum aktif|belum tersedia untuk pembelian|belum dapat dibeli|setelah diluncurkan/i);
 });
