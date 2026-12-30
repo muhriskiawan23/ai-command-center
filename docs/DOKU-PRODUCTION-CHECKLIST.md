@@ -1,13 +1,20 @@
-# Checklist DOKU Production — PR #855 (DO NOT ACTIVATE)
+# Checklist DOKU Production — PR #855
 
-**Status: NO-GO.** This is a release gate document only. No production credentials, routes, bindings, deployment, price change, merge or real payment are authorized by this document. Each unchecked item requires evidence and explicit owner approval for production activation.
+**Status: NO-GO for public checkout pending implementation and release gates.** Owner approved continuing toward DOKU Production activation on 2026-12-30; this document does not authorize a real test payment or price changes. Do not enable public checkout before the production-specific runtime and release gates are verified.
 
 ## Evidence from isolated staging (2026-12-30)
 - [x] Main merged into feature branch only (2955a906); PR remains unmerged.
 - [x] Staging D1 backup, restore rehearsal, schema verification and metering deployment completed in run 52747985100 (staging Worker only).
 - [x] Verified Basic test account read 1,000 available credits before provider test.
-- [ ] Live provider settlement: test chat failed; refreshed balance showed 990 available, 0 used, 10 reserved. Outcome uncertain. Do not blindly retry or release the hold. Reconcile against authoritative provider receipt/status first. No production payment made.
+- [x] Staging live provider settlement verified on 2026-12-30: exact provider model alias fix `f7a8de3d551ae3bb7bc7af4bb22ede16917726e9`, deployment run 52764532287. Three measured debit rows (1 + 2 + 2 credits), Basic available balance 979 → 974; two pre-existing pending reservations totaling 21 (including the original 10) remain untouched. Outstanding holds are separate from confirmed usage. No production payment made.
 - [ ] Automation 1/5/10: require passing full CI and live isolated account tests for Free, Basic, Pro before release.
+
+## Production merchant and infrastructure evidence (2026-12-30)
+- [x] Signed-in DOKU Production dashboard for BOR AI reports account verified; BRI VA Non-SNAP and SNAP both display Active. Existing checkout uses BRI VA and Non-SNAP signing.
+- [ ] BRI VA Non-SNAP Payment Notification URL is empty. Set it only to the reviewed, deployed production webhook after the dedicated runtime is ready; never point to staging.
+- [x] Provisioned empty D1 `bor-ai-commercial-billing-production` (`d5834173-1608-402e-ba89-9f09c316e0f9`), separate from staging and the production chat DB. Cloudflare free database quota increased from 9/10 to 10/10. No paid upgrade; database contains zero tables and is not bound to a Worker. No production migration or deployment performed.
+- [ ] API credentials for the verified live merchant must be configured as protected production secrets without copying into chat, code, or logs; official live checkout endpoint: `https://api.doku.com/checkout/v1/payment`.
+- [ ] Current code is sandbox-only: `src/doku-sandbox-client.js` uses sandbox host and allowed origins; `src/doku-staging-runtime.js`, billing, metering and account routes enforce isolated-staging. Implement and independently review a production-only path before public activation; do not set staging flags on the production Worker.
 
 ## Release gates (all unchecked until independently verified)
 - [ ] Confirm owner approves exact commit, production release window, rollback and operator roles. Keep PR draft/unmerged until approval.
