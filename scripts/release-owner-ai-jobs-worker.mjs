@@ -4,12 +4,11 @@ import {readFileSync,writeFileSync,rmSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
 import {buildActiveProductionWranglerConfig,assertActiveSnapshotRoutineParity} from './build-active-production-config.mjs';
-import {resolveOwnerAutomationEnv,automationOwner} from '../src/automations/ai-job-plan.js';
+import {resolveCompactReleaseEnv} from '../src/core/compact-release-config.js';
 const account='1698b70193eb133044e9fb07e39b7740',database='d71231a9-9a04-471c-b904-d1bc843940aa';
 const main='/workers/scripts/ai-command-center',origin='https://ai-command-center.muhriskiawan23.workers.dev';
-const flag='BOR_AI_JOBS_OWNER_CONFIG',secret='BOR_AI_JOBS_PROPOSAL_SECRET';
+const flag='BOR_CORE_RELEASE_CONFIG',root='BOR_GUEST_SESSION_SECRET',derived='BOR_AI_JOBS_OWNER_CONFIG';
 const need=(x,label)=>{if(!x)throw Error(label)};
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s);
 const sha=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
@@ -19,31 +18,35 @@ function ownerConfig(v){
  need(/^\d{6,255}$/.test(owner??''),'owner not verified');
  need(/^\d+(?:\.\d{1,6})?$/.test(e.BOR_TEXT_AI_DAILY_USD_LIMIT??'')&&Number(e.BOR_TEXT_AI_DAILY_USD_LIMIT)>=0.10,'existing global budget insufficient; no increase');
  const search=e.SEARCH_PROVIDER==='tavily'&&e.SEARCH_SHARED_BUDGET_ENABLED==='true'&&/^[1-9]\d{0,3}$/.test(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY??'')&&Number(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY)>=2&&v.resources.bindings.some(b=>b.name==='TAVILY_API_KEY'&&b.type==='secret_text');
- // Explicit owner-only cap; no new shared provider budget.
- return JSON.stringify({version:1,ownerId:owner,dailyUsd:'0.10',search});
+ // Preserve the existing profile exactly; no additional binding.
+ const base=JSON.parse(e[flag]);need([1,2,3,4,5].includes(base?.version),'baseline profile invalid or already enabled');
+ need(v.resources.bindings.filter(x=>x.name===root&&x.type==='secret_text').length===1,'signing root unavailable');
+ const packed=JSON.stringify({version:6,base,automation:{version:1,ownerId:owner,dailyUsd:'0.10',search}});
+ const before=resolveCompactReleaseEnv(e), after=resolveCompactReleaseEnv({...e,[flag]:packed});
+ const { [flag]:_a,[derived]:policy,...remaining }=after, {[flag]:_b,...original}=before;
+ need(policy===JSON.stringify({version:1,ownerId:owner,dailyUsd:'0.10',search})&&JSON.stringify(remaining)===JSON.stringify(original),'core profile parity failed');
+ return packed;
 }
 function parity(a,b){
  const list=b.resources?.bindings;
- need(Array.isArray(list)&&list.length===a.resources.bindings.length+2&&!a.resources.bindings.some(x=>x.name.startsWith('BOR_AI_JOBS_')),'unexpected added bindings');
+ need(Array.isArray(list)&&list.length===a.resources.bindings.length&&!a.resources.bindings.some(x=>x.name.startsWith('BOR_AI_JOBS_')),'unexpected added bindings');
  need(list.filter(x=>x.name===flag&&x.type==='plain_text'&&x.text===ownerConfig(a)).length===1,'owner config mismatch');
- need(list.filter(x=>x.name===secret&&x.type==='secret_text').length===1,'proposal secret missing');
- const stripped={...b,resources:{...b.resources,bindings:list.filter(x=>![flag,secret].includes(x.name))}};
+ const original=a.resources.bindings.find(x=>x.name===flag);
+ const stripped={...b,resources:{...b.resources,bindings:list.map(x=>x.name===flag?original:x)}};
  assertActiveSnapshotRoutineParity(a,stripped);
- const owner=vars(a).BOR_FEEDBACK_REPORT_OWNER_ID;
- need(automationOwner(resolveOwnerAutomationEnv(vars(b)))===owner,'owner canary config invalid');
 }
 function sourceCommit(v){const m=v?.annotations?.['workers/message'];return typeof m==='string'&&/^github-sha:[a-f0-9]{40}$/.test(m)?m.slice(11):null;}
 function git(...args){const r=spawnSync('git',args,{encoding:'utf8'});need(r.status===0,'Git command failed');return r.stdout.trim();}
 const phase=process.argv[2];
 if(phase==='self-test'){
  const rt={compatibility_date:'2026-10-28',compatibility_flags:[],assets:{}};
- const a={resources:{bindings:[{type:'plain_text',name:'BOR_FEEDBACK_REPORT_OWNER_ID',text:'123456'},{type:'plain_text',name:'BOR_TEXT_AI_DAILY_USD_LIMIT',text:'0.10'}],script_runtime:rt}};
- const b={resources:{...a.resources,bindings:[...a.resources.bindings,{type:'plain_text',name:flag,text:ownerConfig(a)},{type:'secret_text',name:secret}]}};
+ const a={resources:{bindings:[{type:'plain_text',name:'BOR_FEEDBACK_REPORT_OWNER_ID',text:'123456'},{type:'plain_text',name:'BOR_TEXT_AI_DAILY_USD_LIMIT',text:'0.10'},{type:'plain_text',name:'BOR_CORE_CLEANUP_SCHEMA_READY',text:'memory-studio-v1'},{type:'plain_text',name:flag,text:'{"version":1,"enabled":[]}'},{type:'secret_text',name:root}],script_runtime:rt}};
+ const b={resources:{...a.resources,bindings:a.resources.bindings.map(x=>x.name===flag?{...x,text:ownerConfig(a)}:x)}};
  parity(a,b);
  for(const candidate of [a,{resources:{...b.resources,bindings:[...b.resources.bindings,{type:'secret_text',name:'other'}]}},{resources:{...b.resources,bindings:b.resources.bindings.map(x=>x.name===flag?{...x,text:'bad'}:x)}}]){
   let refused=false;try{parity(a,candidate)}catch{refused=true}need(refused,'negative parity check failed');
  }
- console.log('PASS exact owner config plus secret, no other binding/runtime change');
+ console.log('PASS exact owner profile, no added binding or unrelated runtime change');
 }else{
  need(['plan','upload','promote'].includes(phase)&&process.env.GITHUB_REF==='refs/heads/main'&&process.env.CLOUDFLARE_ACCOUNT_ID===account,'release scope invalid');
  const token=process.env.CLOUDFLARE_API_TOKEN;need(token,'credential missing');
@@ -88,21 +91,25 @@ if(phase==='self-test'){
   const fresh=async()=>{need((await snapshot()).id===s.id,'Worker drift');await schema();};
   if(phase==='upload'){
    need(process.env.CONFIRMATION==='CONFIRM_OWNER_AI_JOBS_INACTIVE_UPLOAD','upload not confirmed');
-   const folder=mkdtempSync(join(tmpdir(),'bor-ai-jobs-release-')),file='wrangler.owner-ai-jobs.generated.json',output=join(folder,'upload.jsonl'),secrets=join(folder,'secrets.json');
+   const folder=mkdtempSync(join(tmpdir(),'bor-ai-jobs-release-')),file='wrangler.owner-ai-jobs.generated.json',output=join(folder,'upload.jsonl');
    function cli(...args){
     const r=spawnSync('npx',['--yes','wrangler@4.172.1',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:16*1024*1024,env:{...process.env,WRANGLER_SEND_METRICS:'false',WRANGLER_OUTPUT_FILE_PATH:output}});
-    need(r.status===0,'Wrangler '+(args.includes('--dry-run')?'dry-run':'inactive upload')+' failed');
+    if(r.status!==0){
+     const log=(r.stderr||'')+'\n'+(r.stdout||'');
+     const kind=/limit|too many|quota/i.test(log)?'capacity':/authentication|unauthorized|forbidden/i.test(log)?'authorization':/configuration|config file|invalid binding|invalid config/i.test(log)?'configuration':/build failed|build error/i.test(log)?'build':'unclassified';
+     const codes=[...new Set([...log.matchAll(/\[code:\s*(\d{3,8})\]/gi)].map(m=>m[1]))].join(',');
+     throw Error('Wrangler '+(args.includes('--dry-run')?'dry-run':'inactive upload')+' failed: '+kind+(codes?' codes '+codes:''));
+    }
    }
    try{
     writeFileSync(file,JSON.stringify(config),{flag:'wx',mode:0o600});
-    writeFileSync(secrets,JSON.stringify({[secret]:randomBytes(32).toString('hex')}),{flag:'wx',mode:0o600});
-    cli('versions','upload','--config',file,'--keep-vars','--secrets-file',secrets,'--dry-run','--outdir',join(folder,'dry-run'));
+    cli('versions','upload','--config',file,'--keep-vars','--dry-run','--outdir',join(folder,'dry-run'));
     rmSync(output,{force:true});await fresh();
-    cli('versions','upload','--config',file,'--keep-vars','--secrets-file',secrets,'--message','github-sha:'+process.env.GITHUB_SHA);
+    cli('versions','upload','--config',file,'--keep-vars','--message','github-sha:'+process.env.GITHUB_SHA);
     const candidate=readFileSync(output,'utf8').trim().split('\n').map(x=>JSON.parse(x)).find(x=>x.type==='version-upload')?.version_id;
     need(uuid(candidate)&&candidate!==s.id,'candidate missing');const v=await metadata(candidate);
     need(sourceCommit(v)===process.env.GITHUB_SHA,'source drift');parity(s.version,v);await fresh();
-    console.log(JSON.stringify({candidate,activeUnchanged:s.id,source:process.env.GITHUB_SHA,additiveBindings:2}));
+    console.log(JSON.stringify({candidate,activeUnchanged:s.id,source:process.env.GITHUB_SHA,additiveBindings:0}));
    }finally{rmSync(file,{force:true});rmSync(folder,{recursive:true,force:true});}
   }else{
    const candidate=process.env.REVIEWED_CANDIDATE;

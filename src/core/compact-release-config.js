@@ -105,7 +105,13 @@ export function resolveCompactReleaseEnv(env) {
   if (dispatcherReady) overrides[DISPATCH_CHAT_OWNER_DURABLE] = 'true';
   if (schemaReady && !controlled.some(key => key in env) && typeof raw === 'string' && raw.length <= 4096) {
     try {
-      const envelope = JSON.parse(raw);
+      let envelope = JSON.parse(raw), ownerAutomation = null;
+      // V6 wraps the exact previous profile, with a single owner-only policy.
+      if (envelope?.version === 6 && Object.getPrototypeOf(envelope) === Object.prototype &&
+          Object.keys(envelope).length === 3 && Object.hasOwn(envelope,'base') && Object.hasOwn(envelope,'automation')) {
+        ownerAutomation = envelope.automation;
+        envelope = envelope.base;
+      }
       let parsed = envelope, reminderMode = 'off';
       // The inner profile goes through precisely the original validator and
       // retains its version-specific semantics, including review attempt caps.
@@ -129,6 +135,8 @@ export function resolveCompactReleaseEnv(env) {
         if (parsed.version >= 3 && parsed.enabled.includes(REVIEW_TICK_FLAG)) overrides[SINGLE_ATTEMPT_FLAG] = 'true';
         if (reminderMode !== 'off') overrides[REMINDER_TICK_FLAG] = 'true';
         if (reminderMode === 'enabled') overrides[REMINDER_UI_FLAG] = 'true';
+        if (ownerAutomation)
+          overrides.BOR_AI_JOBS_OWNER_CONFIG = 'BOR_AI_JOBS_OWNER_CONFIG' in env ? 'invalid' : JSON.stringify(ownerAutomation);
       }
     } catch { /* malformed feature config leaves only latched safety controls on */ }
   }

@@ -24,9 +24,27 @@ test('main cron cannot run synthetic pilot or unscoped ownership',async()=>{
 });
 test('packed owner settings require exact owner scope and refuse mixed flags',async()=>{
  const {resolveOwnerAutomationEnv}=await import('../src/automations/ai-job-plan.js');
- const config={BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_AI_JOBS_OWNER_CONFIG:JSON.stringify({version:1,ownerId:owner,dailyUsd:'0.10',search:true})};
- const resolved=resolveOwnerAutomationEnv(config);
+ const config={BOR_GUEST_SESSION_SECRET:'synthetic-test-only-32-character-root-key',BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_AI_JOBS_OWNER_CONFIG:JSON.stringify({version:1,ownerId:owner,dailyUsd:'0.10',search:true})};
+ const resolved=await resolveOwnerAutomationEnv(config);
+ assert.match(resolved.BOR_AI_JOBS_PROPOSAL_SECRET,/^[a-f0-9]{64}$/);
+ assert.notEqual(resolved.BOR_AI_JOBS_PROPOSAL_SECRET,config.BOR_GUEST_SESSION_SECRET);
+ assert.equal((await resolveOwnerAutomationEnv(config)).BOR_AI_JOBS_PROPOSAL_SECRET,resolved.BOR_AI_JOBS_PROPOSAL_SECRET);
+ assert.notEqual((await resolveOwnerAutomationEnv({...config,BOR_GUEST_SESSION_SECRET:'different-synthetic-test-root-key-32'})).BOR_AI_JOBS_PROPOSAL_SECRET,resolved.BOR_AI_JOBS_PROPOSAL_SECRET);
  assert.equal(automationOwner(resolved),owner);assert.equal(resolved.BOR_AI_JOBS_ENABLED,'true');
  for(const e of [{...config,BOR_AI_JOBS_ENABLED:'true'},{...config,BOR_FEEDBACK_REPORT_OWNER_ID:'999999'},{...config,BOR_AI_JOBS_OWNER_CONFIG:'bad'}])
-  assert.equal(resolveOwnerAutomationEnv(e).BOR_AI_JOBS_ENABLED,'false');
+  assert.equal((await resolveOwnerAutomationEnv(e)).BOR_AI_JOBS_ENABLED,'false');
+ for(const e of [{...config,BOR_GUEST_SESSION_SECRET:''},{...config,BOR_AI_JOBS_PROPOSAL_SECRET:'untrusted override'}]) assert.equal((await resolveOwnerAutomationEnv(e)).BOR_AI_JOBS_ENABLED,'false');
+});
+
+test('v6 wraps previous v5 profile without changing reminder, push or core flags',async()=>{
+ const {resolveCompactReleaseEnv:r}=await import('../src/core/compact-release-config.js');
+ const base={version:5,base:{version:4,enabled:['BOR_CORE_TASKS_READ_ENABLED','BOR_CORE_DISPATCH_CHAT_ENABLED']},reminders:'enabled'};
+ const e={BOR_CORE_RELEASE_CONFIG:JSON.stringify(base),BOR_CORE_CLEANUP_SCHEMA_READY:'memory-studio-v1',BOR_CORE_DISPATCH_CHAT_SCHEMA_READY:'dispatcher-chat-v1',BOR_FEEDBACK_REPORT_OWNER_ID:owner,BOR_GUEST_SESSION_SECRET:'synthetic-32-character-root-secret'};
+ const policy={version:1,ownerId:owner,dailyUsd:'0.10',search:false};
+ const old=r(e), next=r({...e,BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:6,base,automation:policy})});
+ const {BOR_CORE_RELEASE_CONFIG:_a,BOR_AI_JOBS_OWNER_CONFIG:packed,...rest}=next;
+ const {BOR_CORE_RELEASE_CONFIG:_b,...before}=old;
+ assert.deepEqual(rest,before);assert.deepEqual(JSON.parse(packed),policy);
+ assert.equal((await (await import('../src/automations/ai-job-plan.js')).resolveOwnerAutomationEnv(next)).BOR_AI_JOBS_ENABLED,'true');
+ assert.equal(r({...e,BOR_CORE_RELEASE_CONFIG:JSON.stringify({version:6,base,automation:policy,extra:1})}).BOR_AI_JOBS_OWNER_CONFIG,undefined);
 });
