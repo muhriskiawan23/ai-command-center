@@ -28,3 +28,64 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           AI_JOBS_STAGING_APPROVED: create-disabled-turso-worker-v1
         run: node staging/automations/provision-ai-jobs-turso-worker.mjs
+
+  verify_staging_cron:
+    if: github.event.head_commit.message == 'Verify isolated AI jobs staging cron API'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify cron API with AI disabled; restore empty schedule
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const {GITHUB_REF,CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:token}=process.env;
+          if(GITHUB_REF!=='refs/heads/bor-ai/isolated-ai-jobs-pilot-v3'||!/^[a-f0-9]{32}$/.test(account??'')||!token)throw Error('not_authorized');
+          const name='bor-ai-jobs-staging',path='/workers/scripts/'+name,cron='* * * * *';
+          const api=async (suffix,method='GET',body)=>{
+            const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+suffix,{
+              method,headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},
+              ...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(15000)
+            });
+            if(!r.ok)throw Error('cloudflare_'+method+'_'+r.status);
+            const j=await r.json();if(!j.success)throw Error('cloudflare_api_failed');return j.result;
+          };
+          const expected={
+            BOR_AI_JOBS_ENABLED:'false',BOR_AI_JOBS_RUNTIME_MODE:'isolated_pilot_v1',
+            BOR_AI_JOBS_STORAGE:'isolated_turso_v1',
+            BOR_AI_JOBS_TURSO_URL:'libsql://bor-ai-jobs-staging-muhriskiawan23.aws-ap-southeast-1.turso.io',
+            BOR_AI_JOBS_DAILY_LIMIT:'1',BOR_TEXT_AI_DAILY_USD_LIMIT:'0.10',
+            SEARCH_PROVIDER:'tavily',SEARCH_SHARED_BUDGET_ENABLED:'true',SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY:'2'
+          };
+          async function guard(){
+            const [settings,subdomain,domains]=await Promise.all([api(path+'/settings'),api(path+'/subdomain'),api('/workers/domains')]);
+            const b=settings?.bindings;
+            if(!Array.isArray(b)||b.length!==Object.keys(expected).length+3||
+              !Object.entries(expected).every(([name,text])=>b.some(x=>x.name===name&&x.type==='plain_text'&&x.text===text))||
+              !b.some(x=>x.name==='AI'&&x.type==='ai')||
+              !['TAVILY_API_KEY','BOR_AI_JOBS_TURSO_TOKEN'].every(name=>b.some(x=>x.name===name&&x.type==='secret_text'))||
+              subdomain?.enabled!==false||subdomain?.previews_enabled!==false||
+              !Array.isArray(domains)||domains.some(d=>(d.service??d.service_name)===name))throw Error('isolation_guard');
+          }
+          async function schedules(){const result=await api(path+'/schedules');if(!Array.isArray(result?.schedules))throw Error('unexpected_schedule_response');return result.schedules;}
+          const isPilotOnly=s=>s.length===1&&s[0].cron===cron;
+          await guard();if((await schedules()).length!==0)throw Error('refuse_existing_schedules');
+          let changed=false;
+          try{
+            changed=true;await api(path+'/schedules','PUT',[{cron}]);
+            if(!isPilotOnly(await schedules()))throw Error('cron_readback_failed');
+            await new Promise(r=>setTimeout(r,15000));
+            await guard();if(!isPilotOnly(await schedules()))throw Error('cron_persistence_failed');
+            console.log('PASS schedule persisted on isolated staging Worker with AI disabled');
+          }finally{
+            if(changed){
+              const current=await schedules();
+              if(current.length&& !isPilotOnly(current))throw Error('unexpected_schedule_change_manual_review');
+              if(current.length)await api(path+'/schedules','PUT',[]);
+              if((await schedules()).length)throw Error('cleanup_failed');
+              await guard();console.log('PASS restored zero schedules; AI remains disabled');
+            }
+          }
+          NODE
