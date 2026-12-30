@@ -72,6 +72,27 @@ test('refund revokes quota and credits, and permits a new purchase',async()=>{
  const again=await s.buy('basic');await s.notify(again);
  assert.equal(s.status(again),'paid');assert.equal(s.quota(),2e9);
 });
+test('operator-recorded sandbox refund stays revoked when provider still reports success',async()=>{
+ const s=setup(),id=await s.buy('basic');
+ s.provider.status='SUCCESS';assert.equal((await s.notify(id)).status,200);
+ const purchase=s.db.raw.prepare('SELECT * FROM doku_verified_purchase WHERE invoice_id=?').get(id);
+ assert.equal(purchase.provider_reference,'sandbox:'+id);
+ assert.equal(s.quota(),2e9);
+ // Isolated simulation of an operator recording an externally confirmed refund.
+ // No payment is moved and no public refund or administrator endpoint is created.
+ await s.db.batch([
+  s.db.prepare("INSERT INTO doku_revocation(invoice_id,account_id,reason,revoked_at_ms) VALUES(?,?,'refund',?)").bind(id,account,Date.now()),
+  s.db.prepare("UPDATE doku_sandbox_orders SET status='refunded' WHERE invoice_id=? AND status='paid'").bind(id)
+ ]);
+ assert.equal(s.status(id),'refunded');
+ assert.equal(await s.stage.readSubscription(account),null);
+ assert.equal((await s.notify(id)).status,200);
+ assert.equal(s.quota(),1e8);
+ assert.equal(s.count('doku_revocation'),1);
+ assert.equal(s.count('doku_verified_purchase'),1);
+ assert.deepEqual(s.db.raw.prepare('SELECT * FROM doku_verified_purchase WHERE invoice_id=?').get(id),purchase);
+ assert.throws(()=>s.db.raw.prepare('INSERT INTO doku_credit_reservation VALUES(?,?,?,?,?)').run('manual-refund-test',id,account,1,Date.now()),/reservation unavailable/);
+});
 test('failed payment grants nothing; a later confirmed success still activates',async()=>{
  const s=setup(),id=await s.buy();
  s.provider.status='FAILED';
