@@ -10,6 +10,7 @@ concurrency:
   group: doku-production-ledger-init
 jobs:
   init:
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -25,7 +26,7 @@ jobs:
       - name: Verified target, encrypted backup and local restore
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.BOR_PRIVATE_D1_EXPORT_TOKEN }}
           PASS: ${{ secrets.BOR_BACKUP_PASSPHRASE }}
         shell: bash
         run: |
@@ -67,7 +68,7 @@ jobs:
       - name: Initialize dedicated empty D1 and verify marker
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
