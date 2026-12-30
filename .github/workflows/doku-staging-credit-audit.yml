@@ -1,0 +1,69 @@
+name: DOKU staging measured credit audit (read only)
+on:
+  push:
+    branches: [feat/doku-pricing-849]
+    paths: ['.github/workflows/doku-staging-credit-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/feat/doku-pricing-849'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.BOR_STAGING_CLOUDFLARE_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Read isolated staging ledger totals
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
+          db=802872fb-25a6-4275-a9c7-08c1a2a744e2
+          sql="SELECT (SELECT count(*) FROM doku_credit_usage) AS usage_rows,(SELECT coalesce(sum(credits),0) FROM doku_credit_usage) AS used_credits,count(*) AS pending_reservations,coalesce(sum(r.credits),0) AS reserved_credits FROM doku_credit_reservation r LEFT JOIN doku_credit_resolution x USING(operation_id) WHERE x.operation_id IS NULL"
+          payload=$(jq -cn --arg sql "$sql" '{sql:$sql}')
+          response=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data "$payload" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$db/query")
+          jq -e '.success == true and .result[0].success == true' <<< "$response" >/dev/null
+          jq -c '.result[0].results[0] | {usage_rows,used_credits,pending_reservations,reserved_credits}' <<< "$response"
+      - name: Read only staging diagnostic events after measured release
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
+          from=$(date -u -d '2026-12-30 12:49:04 UTC' +%s%3N)
+          to=$(date -u +%s%3N)
+          # Ad-hoc dry query scoped to one service and exactly the diagnostic marker.
+          payload=$(jq -cn --argjson from "$from" --argjson to "$to" '{queryId:"doku-staging-credit-audit-855",dry:true,view:"events",limit:20,timeframe:{from:$from,to:$to},parameters:{datasets:["cloudflare-workers"],filterCombination:"and",filters:[{key:"$metadata.service",operation:"eq",type:"string",value:"bor-ai-doku-library-staging"},{key:"$metadata.message",operation:"includes",type:"string",value:"DOKU_WORKERS_METERED_RESPONSE_REJECTED"}]}}')
+          umask 077
+          f=$(mktemp)
+          trap 'rm -f "$f"' EXIT
+          code=$(curl -sS --max-time 60 -o "$f" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data "$payload" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/observability/telemetry/query")
+          echo "Observability HTTP status: $code"
+          test "$code" = 200
+          jq -e '.success == true' "$f" >/dev/null
+          # Never print raw event messages, source payloads, metadata, IDs or any strings outside a fixed allowlist.
+          python3 - "$f" <<'PY'
+          import json,re,sys
+          data=json.load(open(sys.argv[1]))
+          events=data.get("result",{}).get("events",{}).get("events",[])
+          print("Matching diagnostic events:",len(events))
+          reasons=("not_native_response","http_not_ok","content_type_not_json","invalid_json","request_id_missing","request_id_invalid","model_mismatch","missing_authenticated_provider_usage","invalid_provider_text_usage","unpriced_modality_must_reconcile","provider_total_tokens_mismatch","provider_zero_usage_requires_reconciliation","response_text_empty","response_text_missing_or_non_string","provider_call_threw","settlement_threw","settlement_not_confirmed")
+          for event in events:
+              meta=event.get("$metadata",{})
+              if meta.get("service")!="bor-ai-doku-library-staging":
+                  continue
+              source=event.get("source",{})
+              raw=json.dumps(source,ensure_ascii=True)+" "+str(meta.get("message",""))
+              if "DOKU_WORKERS_METERED_RESPONSE_REJECTED" not in raw:
+                  continue
+              safe={"timestamp":event.get("timestamp") if isinstance(event.get("timestamp"),int) else None,"reason_codes":[r for r in reasons if re.search(r"\b"+re.escape(r)+r"\b",raw)]}
+              # Strings must be exact fixed enum values; numeric fields contain no response text.
+              clean=raw.replace(chr(92)+chr(34),chr(34))
+              for key,values in {"requestId":("missing","valid","invalid"),"bodyRequestId":("missing","valid","invalid"),"headerRequestId":("missing","valid","invalid"),"model":("missing","matches","mismatch"),"usage":("valid",)+reasons,"responseText":("present","empty","missing_or_non_string")}.items():
+                  m=re.search(r'\b'+key+r'["\x27]?\s*:\s*["\x27]?([a-z_]+)',clean)
+                  if m and m.group(1) in values: safe[key]=m.group(1)
+              for key in ("httpStatus","promptTokens","completionTokens","totalTokens"):
+                  m=re.search(r'\b'+key+r'["\x27]?\s*:\s*(\d{1,10})\b',clean)
+                  if m:safe[key]=int(m.group(1))
+              print(json.dumps(safe))
+          PY
