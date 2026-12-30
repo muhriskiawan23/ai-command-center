@@ -1963,7 +1963,7 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
     env = resolveCompactReleaseEnv(env);
-    env = resolveOwnerAutomationEnv(env);
+    env = await resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
     scheduleAccountAiJobs(event, env, ctx, {resolvePlan:resolveAiJobsPlan});
     if (maybeHandleLibraryReminderScheduled(event, env, ctx,
@@ -1976,7 +1976,7 @@ export default {
   },
   async fetch(request, env) {
     env = resolveCompactReleaseEnv(env);
-    env = resolveOwnerAutomationEnv(env);
+    env = await resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
     const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
