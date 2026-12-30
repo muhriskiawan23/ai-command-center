@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'scripts/release-owner-ai-jobs-worker.mjs'
+      - 'scripts/verify-doku-profile-release-lineage.mjs'
+      - 'scripts/build-active-production-config.mjs'
+      - 'tests/doku-profile-release-lineage.test.mjs'
+      - 'tests/production-active-config-preservation.test.js'
       - '.github/workflows/bor-ai-owner-jobs-worker-release.yml'
       - 'src/automations/ai-job-plan.js'
   workflow_dispatch:
@@ -42,7 +46,7 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/release-owner-ai-jobs-worker.mjs self-test
-      - run: node --test tests/ai-jobs-owner-canary.test.js tests/ai-job-route.test.js tests/ai-job-pilot-safety.test.js
+      - run: node --test tests/ai-jobs-owner-canary.test.js tests/ai-job-route.test.js tests/ai-job-pilot-safety.test.js tests/doku-profile-release-lineage.test.mjs tests/production-active-config-preservation.test.js
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: proof

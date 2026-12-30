@@ -386,3 +386,22 @@ test('preserves an already-approved exact private Push service without changing 
  assert.deepEqual(built.config.services,[...base.config.services,{binding:'BOR_PUSH_SERVICE',service:'bor-ai-push-private-live',environment:'production'}]);
  after.version.resources.bindings.at(-1).service='wrong-service';assert.throws(()=>buildActiveProductionWranglerConfig(SOURCE,after,{preserveReader:true}));
 });
+
+test('routine release preserves exact active DOKU profile and scoped bindings, never introduces them',()=>{
+ const s=make62BindingSnapshot();
+ const keys=['SEARCH_DAILY_ATTEMPT_LIMIT_EXA','SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY','SEARCH_PROVIDER','SEARCH_SHARED_BUDGET_ENABLED'];
+ const search=Object.fromEntries(s.version.resources.bindings.filter(b=>keys.includes(b.name)).map(b=>[b.name,b.text]));
+ s.version.resources.bindings=s.version.resources.bindings.filter(b=>!keys.includes(b.name));
+ const profile=JSON.stringify({version:1,search,checkout:'public'});
+ s.version.resources.bindings.push({name:'BOR_DOKU_PRODUCTION_PROFILE',type:'plain_text',text:profile},{name:'BOR_DOKU_PRODUCTION_DB',type:'d1',database_id:'d5834173-1608-402e-ba89-9f09c316e0f9'},{name:'BOR_CHECKOUT_LIMITER',type:'ratelimit',namespace_id:'947231855',simple:{limit:5,period:60}},{name:'DOKU_PRODUCTION_CLIENT_ID',type:'secret_text'},{name:'DOKU_PRODUCTION_SECRET_KEY',type:'secret_text'});
+ const built=buildActiveProductionWranglerConfig(SOURCE,s,{preserveReader:true});
+ assert.equal(built.config.vars.BOR_DOKU_PRODUCTION_PROFILE,profile);
+ assert.ok(keys.every(k=>!(k in built.config.vars)));
+ assert.ok(built.config.d1_databases.some(b=>b.binding==='BOR_DOKU_PRODUCTION_DB'));
+ assert.ok(built.config.ratelimits.some(b=>b.name==='BOR_CHECKOUT_LIMITER'));
+ assert.ok(built.config.secrets.required.includes('DOKU_PRODUCTION_SECRET_KEY'));
+ const bad=structuredClone(s);bad.version.resources.bindings.find(b=>b.name==='BOR_DOKU_PRODUCTION_DB').database_id='wrong';
+ assert.throws(()=>buildActiveProductionWranglerConfig(SOURCE,bad,{preserveReader:true}),/Unsupported active binding/);
+ const missing=structuredClone(s);missing.version.resources.bindings=missing.version.resources.bindings.filter(b=>b.name!=='DOKU_PRODUCTION_SECRET_KEY');
+ assert.throws(()=>buildActiveProductionWranglerConfig(SOURCE,missing,{preserveReader:true}),/DOKU infrastructure/);
+});

@@ -2,6 +2,8 @@
 // production Worker snapshot so routine releases preserve all 62+ bindings
 // (compact release profile, free quota profile, R2, Queue, D1, secrets, vars).
 import { resolveCompactReleaseEnv } from '../src/core/compact-release-config.js';
+import {DOKU_PROFILE_BINDING,resolveDokuProductionProfile} from '../src/doku-production-profile.js';
+import {DOKU_PRODUCTION_LEDGER_ID} from '../src/doku-production-runtime.js';
 import { assertRoutineBindingParity } from './routine-release-binding-parity.mjs';
 import { assertTextBudgetParity, chooseTextBudget } from './text-budget-release.mjs';
 
@@ -115,6 +117,7 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
   const crons = activeCronSchedules(snapshot?.schedules);
   const bindings = version.resources?.bindings;
   const byName = indexBindings(bindings);
+  const hasDoku=byName.has(DOKU_PROFILE_BINDING);
   const vars = {};
   const secretNames = [];
   const d1Databases = [];
@@ -138,6 +141,10 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
     } else if (b.type === 'd1' && b.name === 'DB' && b.database_id === PROD_DB_ID) {
       // Match Wrangler's remote metadata mapper so --strict sees no local-only diff.
       d1Databases.push({ binding: 'DB', database_id: b.database_id });
+    } else if (hasDoku && b.type === 'd1' && b.name === 'BOR_DOKU_PRODUCTION_DB' && b.database_id === DOKU_PRODUCTION_LEDGER_ID) {
+      d1Databases.push({ binding: b.name, database_id: b.database_id });
+    } else if (hasDoku && b.type === 'ratelimit' && b.name === 'BOR_CHECKOUT_LIMITER' && String(b.namespace_id)==='947231855' && b.simple?.limit===5 && b.simple?.period===60) {
+      ratelimits.push({ name: b.name, namespace_id: String(b.namespace_id), simple: { limit: b.simple.limit, period: b.simple.period } });
     } else if (b.type === 'service' && ((b.name === 'BOR_VOICE_STATUS' && typeof b.service === 'string' && b.service) || (b.name === 'BOR_PUSH_SERVICE' && b.service === 'bor-ai-push-private-live' && (!b.environment || b.environment === 'production')))) {
       services.push({ binding: b.name, service: b.service, environment: b.environment || 'production' });
     } else if (b.type === 'ratelimit' && b.name === 'CHAT_LIMITER' && b.simple?.limit === 20 && b.simple?.period === 60) {
@@ -154,8 +161,13 @@ export function buildActiveProductionWranglerConfig(source, snapshot, options = 
   // Production inference must never bypass D1 quotas or the required rate limiter.
   vars.BOR_REQUIRE_USAGE_BINDINGS = "true";
 
-  if (!hasAi || !hasAssets || d1Databases.length !== 1 || (!services.some(s=>s.binding==='BOR_VOICE_STATUS') || services.length>2) || ratelimits.length !== 1) {
+  if (!hasAi || !hasAssets || d1Databases.length !== (hasDoku?2:1) || (!services.some(s=>s.binding==='BOR_VOICE_STATUS') || services.length>2) || ratelimits.length !== (hasDoku?2:1)) {
     throw new Error('Required core infrastructure bindings missing from active version');
+  }
+  if(hasDoku){
+    resolveDokuProductionProfile(vars);
+    if(!d1Databases.some(b=>b.binding==='BOR_DOKU_PRODUCTION_DB')||!ratelimits.some(b=>b.name==='BOR_CHECKOUT_LIMITER')||
+      !['DOKU_PRODUCTION_CLIENT_ID','DOKU_PRODUCTION_SECRET_KEY'].every(n=>secretNames.includes(n)))throw new Error('Active DOKU infrastructure is incomplete');
   }
   // Routine releases may preserve, never introduce, an already-active image
   // feature, and only in the capped daily-budget mode.
