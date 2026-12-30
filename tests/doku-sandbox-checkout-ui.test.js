@@ -6,17 +6,17 @@ const source=readFileSync(new URL('../public/doku-sandbox-checkout.js',import.me
 const tick=()=>new Promise(r=>setTimeout(r,10));
 function page(routes,prior=null,blocked=false){
  const element=(attrs={})=>({hidden:true,textContent:'',handlers:{},addEventListener(e,f){this.handlers[e]=f;},getAttribute:n=>attrs[n]});
- const buy=element({'data-doku-sku':'basic'}),ids={};
- for(const id of ['dokuSandbox','dokuPayLink','dokuCheck','dokuStatus','dokuPlan','dokuResume'])ids[id]=element();
+ const buy=element({'data-doku-sku':'basic'}),ids={};buy.disabled=true;
+ for(const id of ['dokuSandbox','dokuPayLink','dokuCheck','dokuStatus','dokuPlan','dokuResume','dokuServiceNotice','dokuLogin','dokuSandboxTitle','dokuModeNotice','dokuPackageCaption'])ids[id]=element();
  ids.dokuSandbox.querySelectorAll=()=>[buy];
  const navigations=[],calls=[];let stored=prior;
  const fetch=async(url,init)=>{calls.push([init.method??'GET',url]);const [status,body]=routes[(init.method??'GET')+' '+url]??[404,{}];return Response.json(body,{status});};
- vm.runInNewContext(source,{document:{getElementById:id=>ids[id]},fetch,URL,window:{location:{assign:url=>{if(blocked)throw Error('blocked');navigations.push(url);}}},localStorage:{getItem:()=>stored,setItem:(k,v)=>stored=v,removeItem:()=>stored=null}});
+ vm.runInNewContext(source,{document:{getElementById:id=>ids[id],querySelectorAll:s=>s==='[data-doku-sku]'?[buy]:[]},fetch,URL,window:{location:{assign:url=>{if(blocked)throw Error('blocked');navigations.push(url);}}},localStorage:{getItem:()=>stored,setItem:(k,v)=>stored=v,removeItem:()=>stored=null}});
  return {ids,buy,navigations,calls,stored:()=>stored};
 }
 test('stays hidden when the server does not offer sandbox checkout',async()=>{
  const {ids}=page({});await tick();
- assert.equal(ids.dokuSandbox.hidden,true);
+ assert.equal(ids.dokuSandbox.hidden,true);assert.equal(ids.dokuLogin.hidden,false);
 });
 test('buy redirects directly and verified status refreshes the plan',async()=>{
  const routes={
@@ -82,7 +82,7 @@ test('production checkout uses live mode, rejects sandbox links and does not cro
  const invoiceId='borprd1'+'c'.repeat(23);
  for(const [checkoutUrl,expected] of [['https://checkout.doku.com/checkout-link-v2/offline-example',true],['https://staging.doku.com/checkout-link-v2/offline-example',false]]){
   const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:false,production:true}],'POST /api/billing/doku/checkout':[201,{invoiceId,sandbox:false,production:true,sku:'basic',checkoutUrl}]};
-  const p=page(routes,'borsbx1'+'a'.repeat(23));await tick();assert.equal(p.ids.dokuSandbox.hidden,false);assert.equal(p.ids.dokuCheck.hidden,true);
+  const p=page(routes,'borsbx1'+'a'.repeat(23));await tick();assert.equal(p.ids.dokuSandbox.hidden,false);assert.equal(p.ids.dokuCheck.hidden,true);assert.equal(p.ids.dokuModeNotice.hidden,true);assert.equal(p.ids.dokuSandboxTitle.textContent,'Pembayaran DOKU');assert.equal(p.buy.disabled,false);
   p.buy.handlers.click();await tick();assert.equal(p.navigations.length,expected?1:0);
  }
 });

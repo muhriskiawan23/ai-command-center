@@ -206,7 +206,7 @@
       if(!document.getElementById("userProfile")?.hidden){
         const statusText=summary.firstChild;
         const sandbox=await appendMyPlan(()=>loadStatus());
-        if(response.status===404&&sandbox&&statusText?.nodeType===3)statusText.textContent=live?"Status langganan DOKU tersedia di bawah.":"Status langganan DOKU Sandbox tersedia di bawah.";
+        if(response.status===404&&sandbox&&statusText?.nodeType===3)statusText.textContent=live?"":"Status langganan DOKU Sandbox tersedia di bawah.";
         appendPaymentHistory();
       }
     }catch{summary.textContent="Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.";}

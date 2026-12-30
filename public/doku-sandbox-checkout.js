@@ -6,7 +6,10 @@
   const root = $("dokuSandbox");
   if (!root) return;
   const link = $("dokuPayLink"), check = $("dokuCheck"), status = $("dokuStatus"), plan = $("dokuPlan");
-  const buttons = [...root.querySelectorAll("[data-doku-sku]")];
+  const buttons = [...document.querySelectorAll("[data-doku-sku]")];
+  const notice = $("dokuServiceNotice"), login = $("dokuLogin");
+  const availability = [...document.querySelectorAll("[data-doku-availability]")];
+  let available = false;
   const resume = $("dokuResume");
   let resumeSku;
   const store = {
@@ -81,7 +84,8 @@
     if (resume) resume.hidden = !resumeSku;
   }
   async function buy(sku, retry = false) {
-    if (buying) return;
+    if (!available || buying) return;
+    root.scrollIntoView?.({block:"nearest",behavior:"smooth"});
     buying = true;
     buttons.forEach(b => { b.disabled = true; });
     if (resume) resume.disabled = true;
@@ -138,17 +142,29 @@
   (async () => {
     try {
       const response = await fetch(CHECKOUT, { credentials: "same-origin", cache: "no-store" });
-      if (!response.ok) return;
+      if (!response.ok) throw Error("unavailable");
       const body = await response.json();
-      if (body.enabled !== true || !(body.sandbox === true && body.production !== true || body.sandbox === false && body.production === true)) return;
+      if (body.enabled !== true || !(body.sandbox === true && body.production !== true || body.sandbox === false && body.production === true)) throw Error("unavailable");
+      available = true;
       live = body.production === true;
       if (live) { KEY = "borDokuProductionInvoice"; invoice = store.get(); if (!validInvoice(invoice)) invoice = null; }
-      const notice = $("dokuServiceNotice");
+      const title = $("dokuSandboxTitle"), mode = $("dokuModeNotice");
+      if (title) title.textContent = live ? "Pembayaran DOKU" : "Uji pembayaran DOKU Sandbox";
+      if (mode) { mode.hidden = live; mode.textContent = live ? "" : "Lingkungan uji. Jangan bayar dengan uang asli."; }
+      for (const cell of availability) cell.textContent = live ? "Checkout tersedia" : "Uji coba saja";
       if (notice) notice.textContent = live ? "Pembelian Basic dan Pro tersedia melalui pembayaran DOKU." : "Staging: pembelian uji Basic dan Pro tersedia melalui DOKU Sandbox. Pembayaran nyata belum aktif.";
       const caption = $("dokuPackageCaption");
-      if (caption) caption.textContent = live ? "Free tersedia tanpa pembayaran. Pilih Basic atau Pro untuk pembayaran DOKU." : "Free tersedia tanpa pembayaran. Gunakan tombol uji di atas untuk Basic dan Pro; transaksi nyata belum aktif."
-      if (live) { for (const b of buttons) b.textContent = "Pilih " + String(b.getAttribute("data-doku-sku")).toUpperCase(); if (link) link.textContent = "Lanjutkan pembayaran DOKU"; if (resume) resume.textContent = "Buka kembali tagihan"; };
-    } catch { return; }
+      if (caption) caption.textContent = live ? "Free tersedia tanpa pembayaran. Pilih Basic atau Pro untuk pembayaran DOKU." : "Free tersedia tanpa pembayaran. Gunakan tombol uji pada kartu paket untuk Basic dan Pro; transaksi nyata belum aktif."
+      for (const b of buttons) { b.disabled = false; b.textContent = (live ? "Pilih " : "Uji beli ") + String(b.getAttribute("data-doku-sku")).toUpperCase(); }
+      if (live) { if (link) link.textContent = "Lanjutkan pembayaran DOKU"; if (resume) resume.textContent = "Buka kembali tagihan"; }
+    } catch {
+      available = false;
+      if (notice) notice.textContent = "Checkout belum tersedia untuk sesi ini. Masuk ke akun BOR AI untuk memeriksa akses pembayaran.";
+      if (login) login.hidden = false;
+      for (const cell of availability) cell.textContent = "Belum tersedia untuk sesi ini";
+      for (const b of buttons) b.disabled = true;
+      return;
+    }
     root.hidden = false;
     buttons.forEach(b => b.addEventListener("click", () => buy(b.getAttribute("data-doku-sku"))));
     check.addEventListener("click", () => checkStatus());
