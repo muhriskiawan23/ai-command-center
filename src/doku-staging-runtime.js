@@ -1,3 +1,4 @@
+import {createDokuAutomationPlanResolver} from './doku-automation-plan.js';
 import {selectedPaymentProvider} from './doku-payment-policy.js';
 import {createLibraryRuntime} from './doku-library-runtime.js';
 import {createCommercialSubscriptionReader} from './doku-commercial-read.js';
@@ -8,5 +9,5 @@ export function createDokuStagingRuntime(env){
  const readSubscription=createCommercialSubscriptionReader({db,attested:true});
  const syncQuota=createLibraryQuotaSync({db,readSubscription,enabled:true,storageAttested:true});
  const library=createLibraryRuntime({db,bucket:env.BOR_LIBRARY_BUCKET,enabled:true,storageAttested:true});
- return Object.freeze({db,readSubscription,syncQuota,library});
+ return Object.freeze({db,readSubscription,resolveAutomationPlan:createDokuAutomationPlanResolver({readSubscription}),syncQuota,library});
 }
