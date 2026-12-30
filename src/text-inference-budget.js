@@ -1,6 +1,7 @@
 import { calculateProviderCostMicroUsd, parseUsdMicro } from "./credit-metering.js";
 import { usageDay, consumeUsage } from "./daily-limits.js";
 import { reserveProviderBudget } from "./provider-budget-pools.js";
+import { readWorkersMeteredResponse } from "./doku-workers-metered-response.js";
 import { settleMeasuredTextUsage } from "./provider-usage-receipt.js";
 import { DEFAULT_MODEL_ID } from "./model-gateway.js";
 import { GPT_OSS_MODEL_ID } from "./gpt-oss.js";
@@ -103,8 +104,41 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null, 
           throw options.signal.reason;
         }
         paidHold?.markDispatched();
-        const result = await env.AI.run(model, payload, options);
-        await paidHold?.complete(result);
+        // Isolated staging: capture the receipt from the same native provider response.
+        let result;
+        try {
+          const stagingMeter=paidHold && env.BOR_DOKU_STAGE === "isolated-staging" && env.BOR_DOKU_CREDIT_METERING_ENABLED === "true";
+          if(stagingMeter){
+            let raw;
+            try{raw=await env.AI.run(model,payload,{...options,returnRawResponse:true});}
+            catch(error){
+              console.warn("DOKU_WORKERS_METERED_RESPONSE_REJECTED",{reason:"provider_call_threw",httpStatus:null});
+              throw error;
+            }
+            result=await readWorkersMeteredResponse(raw,model);
+          }else result=await env.AI.run(model,payload,options);
+          if(paidHold){
+            let completed;
+            try{completed=await paidHold.complete(result);}
+            catch(error){
+              if(stagingMeter)console.warn("DOKU_WORKERS_METERED_RESPONSE_REJECTED",{reason:"settlement_threw",httpStatus:null});
+              throw error;
+            }
+            if(!completed){
+              if(stagingMeter)console.warn("DOKU_WORKERS_METERED_RESPONSE_REJECTED",{reason:"settlement_not_confirmed",httpStatus:null});
+              throw new TextInferenceBudgetError("provider_reconciliation_required");
+            }
+            // Confirmed settlement only; no prompt, answer or receipt identifier.
+            if(stagingMeter)console.info("DOKU_WORKERS_METERED_RESPONSE_SETTLED",{
+              model:result.model,promptTokens:result.usage.prompt_tokens,
+              completionTokens:result.usage.completion_tokens,totalTokens:result.usage.total_tokens
+            });
+          }
+        } catch(error) {
+          // Dispatch already started: never present an uncertain debit as retryable.
+          if(paidHold)throw new TextInferenceBudgetError("provider_reconciliation_required");
+          throw error;
+        }
         if (trackReceipt && !options?.signal?.aborted && typeof result?.response === "string" && result.response.trim()) {
           await settleMeasuredTextUsage(env, total, result, model, bytes + TEMPLATE_ALLOWANCE, outputTokens, rates);
         }

@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createLibraryFileRoute} from '../src/doku-library-file-route.js';
+const origin='https://bor.example',base=origin+'/api/account/library/files',id='a'.repeat(32);
+test('file route denies unauthorized requests and scopes operations',async()=>{
+ const calls=[];
+ const service={async upload(...a){calls.push(a);return {fileId:id}},async download(...a){calls.push(a);return {body:new Uint8Array([1]),sizeBytes:1,displayName:'test.html'}},async remove(...a){calls.push(a);return true}};
+ const route=createLibraryFileRoute({service,getSession:async()=>({id:'123456'}),enabled:true,storageAttested:true});
+ assert.equal((await createLibraryFileRoute()(new Request(base))).status,404);
+ assert.equal((await route(new Request(base+'/'+id,{method:'DELETE'}))).status,403);
+ assert.equal((await route(new Request(base+'/'+id,{headers:{Origin:'https://other.example'}}))).status,403);
+ assert.equal(calls.length,0);
+ const uploaded=await route(new Request(base,{method:'POST',headers:{Origin:origin,'X-Library-Filename':'test.html'},body:new Uint8Array([1])}));
+ assert.equal(uploaded.status,201);assert.equal(calls[0][0],'123456');
+ const downloaded=await route(new Request(base+'/'+id));
+ assert.equal(downloaded.status,200);assert.match(downloaded.headers.get('Content-Disposition'),/^attachment/);assert.equal(downloaded.headers.get('Content-Type'),'application/octet-stream');
+ assert.equal((await route(new Request(base+'/'+id,{method:'DELETE',headers:{Origin:origin}}))).status,200);
+ assert.deepEqual(calls[2],['123456',id]);
+ const guest=createLibraryFileRoute({service,getSession:async()=>null,enabled:true,storageAttested:true});
+ assert.equal((await guest(new Request(base+'/'+id))).status,401);
+});

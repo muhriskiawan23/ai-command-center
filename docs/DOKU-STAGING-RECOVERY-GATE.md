@@ -1,0 +1,6 @@
+# Staging recovery gate
+Target: bor-ai-commercial-billing-staging only. Preflight run 51798059984 passed (167 schema objects, zero candidate prefix conflicts).
+Before migration, the operator must establish a recoverable backup for this exact database. Use Cloudflare D1 Time Travel to record a pre-migration bookmark, and verify retention and recovery procedure. A bookmark alone is not a tested backup.
+Because the account has ten D1 databases, do not create an extra remote database or delete an existing one to test recovery. Use an authorized private export and isolated local SQLite restore if supported; never publish SQL dumps or signed export URLs in GitHub logs or artifacts. Verify integrity, foreign keys, schema and row counts without exposing row values. If export or local restore is unavailable, stop and obtain a safe recovery environment.
+Record only non-sensitive evidence: target name, timestamp, schema count, integrity result, recovery test outcome and reviewed migration commit. Keep recovery credentials and bookmarks private.
+Do not run Time Travel restore against the live staging target merely to test recovery. Do not apply candidate SQL until recovery evidence and isolation are reviewed.

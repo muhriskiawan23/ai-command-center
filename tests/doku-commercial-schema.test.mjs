@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+test('candidate ledger rejects duplicate purchases, overlapping terms and overspending',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(readFileSync(new URL('../sql/doku-commercial-candidate.sql',import.meta.url),'utf8'));
+ const purchase=db.prepare('INSERT INTO doku_verified_purchase VALUES(?,?,?,?,?,?,?,?)');
+ const term=db.prepare('INSERT INTO doku_subscription_term VALUES(?,?,?,?)');
+ const usage=db.prepare('INSERT INTO doku_credit_usage VALUES(?,?,?,?,?)');
+ purchase.run('i1','a','ref1','doku-20261225-v1','basic',91771,1000,100);
+ assert.throws(()=>purchase.run('i2','a','ref1','doku-20261225-v1','basic',91771,1000,100));
+ assert.throws(()=>purchase.run('i3','a','ref3','doku-20261225-v1','basic',91771,2500,100));
+ term.run('i1','a',100,2592000100);
+ purchase.run('i2','a','ref2','doku-20261225-v1','pro',220508,2500,100);
+ assert.throws(()=>term.run('i2','a',101,2592000101));
+ assert.throws(()=>usage.run('u0','i1','b',1,101));
+ usage.run('u1','i1','a',999,101);
+ assert.throws(()=>usage.run('u2','i1','a',2,102));
+ assert.throws(()=>usage.run('u1','i1','a',1,102));
+ assert.throws(()=>usage.run('u3','i1','a',1,2592000100));
+ usage.run('u4','i1','a',1,102);
+ assert.throws(()=>db.exec("DELETE FROM doku_credit_usage"));
+});

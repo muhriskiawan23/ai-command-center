@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+test('reservations cannot overspend and resolve exactly once',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ for(const file of ['doku-commercial-candidate.sql','doku-credit-reservation-candidate.sql'])db.exec(readFileSync(new URL('../sql/'+file,import.meta.url),'utf8'));
+ db.prepare('INSERT INTO doku_verified_purchase VALUES(?,?,?,?,?,?,?,?)').run('i1','123456','ref','doku-20261225-v1','basic',91771,1000,100);
+ db.prepare('INSERT INTO doku_subscription_term VALUES(?,?,?,?)').run('i1','123456',100,2592000100);
+ const reserve=db.prepare('INSERT INTO doku_credit_reservation VALUES(?,?,?,?,?)');
+ const resolve=db.prepare('INSERT INTO doku_credit_resolution VALUES(?,?,?)');
+ reserve.run('op1','i1','123456',700,101);
+ assert.throws(()=>reserve.run('op2','i1','123456',301,102));
+ assert.throws(()=>reserve.run('bad','i1','654321',1,102));
+ resolve.run('op1','released',103);
+ reserve.run('op2','i1','123456',1000,104);
+ resolve.run('op2','settled',105);
+ assert.throws(()=>resolve.run('op2','released',106));
+ assert.throws(()=>reserve.run('op3','i1','123456',1,107));
+ assert.equal(db.prepare('SELECT SUM(credits) AS n FROM doku_credit_usage').get().n,1000);
+ assert.throws(()=>db.prepare('INSERT INTO doku_credit_usage VALUES(?,?,?,?,?)').run('bypass','i1','123456',1,108));
+});

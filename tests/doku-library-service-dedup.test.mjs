@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createLibraryService} from '../src/doku-library-service.js';
+test('duplicate upload consumes quota once and remains owner scoped',async()=>{
+ const sql=new DatabaseSync(':memory:');
+ sql.exec(readFileSync(new URL('../sql/doku-library-candidate.sql',import.meta.url),'utf8'));
+ sql.exec("INSERT INTO library_account_quota VALUES ('123456',100000000),('654321',100000000)");
+ const db={prepare(query){return {bind(...args){return {async first(){return sql.prepare(query).get(...args)??null},async run(){return {success:true,meta:{changes:Number(sql.prepare(query).run(...args).changes)}}}}}}}};
+ const objects=new Map();
+ const storage={async put(key,bytes){assert.ok(!objects.has(key));objects.set(key,bytes.slice())},async get(key){const bytes=objects.get(key);return bytes?{size:bytes.length,body:bytes}:null},async remove(key){objects.delete(key)}};
+ const service=createLibraryService({db,storage,withExclusiveObject:async(account,id,operation)=>operation(),enabled:true});
+ const bytes=new Uint8Array([1,2,3]);
+ const first=await service.upload('123456','first.png',bytes);
+ const duplicate=await service.upload('123456','second.png',bytes);
+ assert.deepEqual(first,duplicate);assert.equal(objects.size,1);
+ assert.equal(sql.prepare("SELECT SUM(size_bytes) AS used FROM library_object WHERE account_id='123456'").get().used,3);
+ assert.equal(await service.download('654321',first.fileId),null);
+ const other=await service.upload('654321','other.png',bytes);
+ assert.notEqual(other.fileId,first.fileId);assert.equal(objects.size,2);
+ await service.remove('123456',first.fileId);
+ assert.equal(objects.size,1);assert.ok(await service.download('654321',other.fileId));
+ sql.close();
+});

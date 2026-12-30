@@ -1,3 +1,4 @@
+import {resolveDokuProductionProfile} from '../doku-production-profile.js';
 // Compact non-secret production configuration. No packed secrets or arbitrary env overrides.
 export const COMPACT_RELEASE_BINDING = 'BOR_CORE_RELEASE_CONFIG';
 export const CLEANUP_SCHEMA_BINDING = 'BOR_CORE_CLEANUP_SCHEMA_READY';
@@ -88,7 +89,7 @@ export function resolveFreeQuotaEnv(env) {
 }
 
 export function resolveCompactReleaseEnv(env) {
-  env = resolveFreeQuotaEnv(env);
+  env = resolveFreeQuotaEnv(resolveDokuProductionProfile(env));
   if (!(COMPACT_RELEASE_BINDING in env) && !(CLEANUP_SCHEMA_BINDING in env)) return env;
   const raw = env[COMPACT_RELEASE_BINDING];
   const schemaReady = env[CLEANUP_SCHEMA_BINDING] === CLEANUP_SCHEMA_VERSION;
@@ -150,3 +151,4 @@ export function scopeDispatcherChatAdmission(env,user) {
       !user || user.id !== env.BOR_FEEDBACK_REPORT_OWNER_ID) return env;
   return {...env, BOR_CORE_DURABLE_CHAT_ADMISSION: 'true'};
 }
+

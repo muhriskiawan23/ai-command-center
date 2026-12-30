@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createLibraryReader} from '../src/doku-library-read.js';
+test('Library reader accounts for pending bytes and isolates files',async t=>{
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
+ raw.exec(readFileSync(new URL('../sql/doku-library-candidate.sql',import.meta.url),'utf8'));
+ raw.exec("INSERT INTO library_account_quota VALUES ('123456',2000000000),('654321',100000000)");
+ const insert=raw.prepare("INSERT INTO library_object VALUES (?,?,?,?,?,?,'reserved')");
+ insert.run('a','123456','key-a','Report.pdf',650000000,1);
+ insert.run('b','123456','key-b','Pending.pdf',50000000,2);
+ insert.run('c','654321','key-c','Private.pdf',100,3);
+ raw.exec("UPDATE library_object SET state='ready' WHERE file_id IN ('a','c')");
+ const db={prepare(sql){return {bind(...args){return {async first(){return raw.prepare(sql).get(...args)},async all(){return {success:true,results:raw.prepare(sql).all(...args)}}}}}}};
+ const read=createLibraryReader({db,enabled:true});
+ const view=await read('123456',{search:'REPORT'});
+ assert.equal(view.usedBytes,700000000);assert.equal(view.pendingBytes,50000000);assert.equal(view.availableBytes,1300000000);
+ assert.deepEqual(view.files.map(f=>f.fileId),['a']);
+ assert.equal((await read('123456',{search:'Private'})).files.length,0);
+ raw.exec("UPDATE library_account_quota SET quota_bytes=100000000 WHERE account_id='123456'");
+ const downgraded=await read('123456');
+ assert.equal(downgraded.overQuota,true);assert.equal(downgraded.availableBytes,0);assert.equal(downgraded.files.length,1);
+ await assert.rejects(()=>read('999999'),/quota unavailable/);
+});

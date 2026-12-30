@@ -1,3 +1,5 @@
+> HISTORICAL ONLY — superseded for new offers by [2026-12-25 pricing](BOR-AI-PRICE-CATALOG-20261225.md). Retain for invoice reconciliation.
+
 # BOR AI — owner-approved list pricing 2026-12-09
 
 Supersedes the old public USD 1.99/6.99 list prices only. Free USD 0/IDR 0; Basic USD 3.99/IDR 73,381 and 500 credits; Pro USD 9.99/IDR 183,727 and 2,000 credits. Paid term 30 days; credits flexible within the term, no daily expiry. USD is the primary accounting currency. IDR list amounts are rounded up to a whole rupiah using Bank Indonesia JISDOR 2026-12-09 (IDR 18,391/USD): https://www.bi.go.id/id/statistik/informasi-kurs/jisdor/Default.aspx . Changes to the list price require a new approved catalog revision. Taxes/fees, if applicable, must be disclosed before any payment and total locked at checkout.

@@ -1,3 +1,12 @@
+import {createDokuProductionRuntime,dokuProductionRequested} from './doku-production-runtime.js';
+import {createDokuProductionBilling} from './doku-production-billing.js';
+import {dokuOnlyPaymentBoundary,dokuCommercialMeteringEnabled,getDokuCommercialTextMeter} from './doku-payment-policy.js';
+import {createDokuStagingRuntime} from './doku-staging-runtime.js';
+import {createDokuSandboxBilling,DOKU_RECONCILE_CRON} from './doku-sandbox-billing.js';
+import {createLibraryFileRoute} from './doku-library-file-route.js';
+import {createLibraryRoute} from './doku-library-route.js';
+import {createPaymentHistoryRoute} from './doku-payment-history-route.js';
+import {createDokuAccountRoute} from './doku-account-route.js';
 import { blockedName, BLOCKED_MESSAGE, ANY_FILE_MAX_BYTES, TEXT_FILE_MAX_CHARS } from "../public/file-kinds.js";
 import { attachmentOnlyLanguage, requestLanguageHint, responseLanguageInstruction, userRequestText } from "./chat-language.js";
 import { loadChatFiles, mergeChatFiles, saveChatFiles, buildChatFileContext, CHAT_FILE_STORE_CHARS } from "./chat-files.js";
@@ -6,12 +15,6 @@ import {handleWorkspaceModules} from './core/workspace-modules.js';
 import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
 import { resolveCompactReleaseEnv, scopeDispatcherChatAdmission, DISPATCH_CHAT_OWNER_DURABLE } from './core/compact-release-config.js';
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
-import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
-import {handleDanaCommercialPages} from './dana-commercial-pages.js';
-import {danaCommercialMeteringEnabled,getDanaCommercialTextMeter} from './dana-commercial-metering.js';
-import {handleDanaCommercialNotify} from './dana-commercial-notify-runtime.js';
-import {handleDanaRegistrationPreflight} from './dana-registration-preflight-routes.js';
-import {handleDanaReviewReturn} from './dana-review-return-status.js';
 import {maybeHandleCompanyFinanceMonthlyScheduled} from './company-finance-monthly-close.js';
 import {runCompanyFinanceDailyCheckpoint} from './company-finance-daily-checkpoint.js';
 import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
@@ -66,7 +69,7 @@ import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
 import { handleAiJobRoute } from "./automations/ai-job-route.js";
 import { scheduleAccountAiJobs } from "./automations/ai-job-runtime.js";
-import { accountAutomationAllowed, resolveAiJobsPlan, resolveOwnerAutomationEnv } from "./automations/ai-job-plan.js";
+import { accountAutomationAllowed, resolveAccountAiJobsPlan, resolveOwnerAutomationEnv } from "./automations/ai-job-plan.js";
 import { handlePushRoute } from "./notifications/push-route.js";
 import { runCandidatePushDelivery } from "./notifications/push-transport.js";
 import { withPrivatePushService, privatePushConfigAllowed, forwardPrivatePush, forwardPrivatePushTick } from "./notifications/push-private-service.js";
@@ -1374,7 +1377,7 @@ async function aiJobsAvailable(request,env) {
   try {
     const user=await getSession(request,env);
     if(!user||!accountAutomationAllowed(user.id,env))return false;
-    return Boolean(await resolveAiJobsPlan(user.id,env));
+    return Boolean(await resolveAccountAiJobsPlan(user.id,env));
   } catch {return false;}
 }
 async function handleAuthRoute(request, env, url) {
@@ -1963,9 +1966,11 @@ export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
     env = resolveCompactReleaseEnv(env);
+    const dokuBilling = event.cron === DOKU_RECONCILE_CRON ? (dokuProductionRequested(env)?await createDokuProductionBilling(env):createDokuSandboxBilling(env)) : null;
+    if (dokuBilling) { ctx.waitUntil(dokuBilling.reconcilePending()); }
     env = await resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
-    scheduleAccountAiJobs(event, env, ctx, {resolvePlan:resolveAiJobsPlan});
+    scheduleAccountAiJobs(event, env, ctx, {resolvePlan:resolveAccountAiJobsPlan});
     if (maybeHandleLibraryReminderScheduled(event, env, ctx,
       current => createLibraryService({ db: current.DB, bucket: current.BOR_LIBRARY_BUCKET }).sweep(),
       current => current.BOR_CORE_RELEASE_CONFIG && current.BOR_PUSH_SERVICE ? forwardPrivatePushTick(current) : runCandidatePushDelivery(current, {fetcher:fetch,enabledSince:Number(current.BOR_PUSH_ENABLED_SINCE_MS)}))) return;
@@ -1976,33 +1981,23 @@ export default {
   },
   async fetch(request, env) {
     env = resolveCompactReleaseEnv(env);
+    const paymentBoundary = dokuOnlyPaymentBoundary(request,env);
+    if(paymentBoundary)return paymentBoundary;
     env = await resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
-    const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
+    const libraryResponse = env.BOR_DOKU_STAGE === 'isolated-staging' || (dokuProductionRequested(env)&&env.BOR_DOKU_PRODUCTION_LIBRARY_BUCKET) ? null : await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
     const tasksResponse = await handleTasks(request, env, () => getSession(request, env));
     if (tasksResponse) return tasksResponse;
     const reminderResponse = await handleUserReminderRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin });
     if (reminderResponse) return reminderResponse;
-    const aiJobResponse = await handleAiJobRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin, resolvePlan: resolveAiJobsPlan, allowOwner: owner=>env.BOR_AI_JOBS_ENABLED==="true"&&env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED==="true"&&accountAutomationAllowed(owner,env) });
+    const aiJobResponse = await handleAiJobRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin, resolvePlan: resolveAccountAiJobsPlan, allowOwner: owner=>env.BOR_AI_JOBS_ENABLED==="true"&&env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED==="true"&&accountAutomationAllowed(owner,env) });
     if (aiJobResponse) return aiJobResponse;
     if (env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true") {
       if (env.BOR_CORE_RELEASE_CONFIG && env.BOR_PUSH_SERVICE && new URL(request.url).pathname.startsWith('/api/push/')) return forwardPrivatePush(request,env,{getSession,activeSessionHash:activeChatSessionHash});
       const pushResponse = await handlePushRoute(request, env, {getSession,activeSessionHash:activeChatSessionHash,readJsonRequest});
       if (pushResponse) return pushResponse;
     }
-    if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' && env.DANA_COMMERCIAL_NOTIFY_ENABLED === 'true') {
-      const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
-      if (danaCommercialNotify) return danaCommercialNotify;
-    }
-    const danaCheckout = await handleDanaCommercialCheckout(request, env, {getSession,sameOrigin,readJsonRequest});
-    if (danaCheckout) return danaCheckout;
-    const danaPage = await handleDanaCommercialPages(request, env, {getSession});
-    if (danaPage) return danaPage;
-    const danaReviewStatus = await handleDanaReviewReturn(request, env, {getSession});
-    if (danaReviewStatus) return danaReviewStatus;
-    const danaPreflight = handleDanaRegistrationPreflight(request, env);
-    if (danaPreflight) return danaPreflight;
     if (new URL(request.url).pathname === "/api/core/agent/plan") return handleCoreAgentPlan(request,env,{
       getSession,activeSessionHash:activeChatSessionHash,readJsonRequest,
       protectResponse:(response,routeEnv,prompt)=>protectSavedResponse(response,routeEnv,"id",prompt)
@@ -2032,6 +2027,35 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
     }
     if (url.pathname.startsWith('/api/voice/creative/')) {
       return handleCreativeVoice(request, env, { getSession, sameOrigin, readJsonRequest, readRequestBytesWithinLimit });
+    }
+    if (url.pathname === "/api/account/library/files" || /^\/api\/account\/library\/files\/[a-f0-9]{32}$/.test(url.pathname)) {
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
+      // Mutations require a separate staging opt-in and a dedicated limiter.
+      const mutations=env.BOR_LIBRARY_MUTATIONS==='true' && typeof env.BOR_LIBRARY_LIMITER?.limit==='function';
+      const enabled=!!stage?.library && (request.method==='GET'||mutations);
+      return createLibraryFileRoute({getSession,service:stage?.library?.service,syncQuota:stage?.syncQuota,mutationLimiter:env.BOR_LIBRARY_LIMITER,storageAttested:!!stage,enabled})(request,env);
+    }
+    if (url.pathname === "/api/account/library") {
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
+      return createLibraryRoute({getSession,db:stage?.db,syncQuota:stage?.syncQuota,storageAttested:!!stage,enabled:!!stage})(request,env);
+    }
+    if (url.pathname.startsWith("/api/billing/doku/")) {
+      // Explicit production path never falls back to the sandbox merchant.
+      const billing=dokuProductionRequested(env)?await createDokuProductionBilling(env,{getSession}):createDokuSandboxBilling(env,{getSession});
+      if(dokuProductionRequested(env)&&!billing)return json({error:'doku_production_unavailable'},503);
+      const response=await billing?.route(request);
+      if (response) return response;
+    }
+    if (url.pathname === "/api/account/payments") {
+      // No commercial database binding or release authorization yet.
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
+      return createPaymentHistoryRoute({getSession,db:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
+    }
+    if (url.pathname === "/api/account/plan") {
+      // Registered but deliberately disabled until isolated storage attestation,
+      // rate limiting and commercial release gates are independently verified.
+      const stage=dokuProductionRequested(env)?await createDokuProductionRuntime(env):createDokuStagingRuntime(env);
+      return createDokuAccountRoute({getSession,commercialDb:stage?.db,storageAttested:!!stage,enabled:!!stage})(request,env);
     }
     if (url.pathname === "/api/billing/account") {
       // Read-only readiness shadow. OFF unless separately enabled and a
@@ -2103,8 +2127,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       catch (error) { console.error("Developer key request failed:", safeError(error)); return json({ error: "Pengelolaan API key gagal diproses." }, 503); }
     }
     if (url.pathname === "/api/public/chat") {
-      const commercialTextEnvironment = danaCommercialMeteringEnabled(rawTextEnv) ? async ({keyId,keyHash,userId}) => {
-        const meter=await getDanaCommercialTextMeter(rawTextEnv,userId);
+      const commercialTextEnvironment = dokuCommercialMeteringEnabled(rawTextEnv) ? async ({keyId,keyHash,userId}) => {
+        const meter=await getDokuCommercialTextMeter(rawTextEnv,userId);
         if (!meter) return env;
         return withTextInferenceBudget({...rawTextEnv,BOR_TEXT_LUNA_PRIMARY:"false",BOR_TEXT_BACKUP_ENABLED:"false"}, "user", "user:"+userId, async () => {
           const live=await rawTextEnv.DB.prepare("SELECT 1 AS ok FROM public_api_keys WHERE id=? AND key_hash=? AND user_id=? AND revoked_at IS NULL").bind(keyId,keyHash,userId).first();
@@ -2354,7 +2378,7 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
                   if(!await sessionActive())throw Error("task_session_changed");
                   // Do not allow a task-specific unmetered text fallback.
                   if(typeof rawTextEnv.BOR_TEXT_AI_DAILY_USD_LIMIT!=="string")return {ok:false,message:taskText("Anggaran AI belum tersedia.","The AI budget is unavailable.")};
-                  const commercialMeter=danaCommercialMeteringEnabled(rawTextEnv)?await getDanaCommercialTextMeter(rawTextEnv,user.id):null;
+                  const commercialMeter=dokuCommercialMeteringEnabled(rawTextEnv)?await getDokuCommercialTextMeter(rawTextEnv,user.id):null;
                   usage=await enforceDailyLimits(env,request,user,1,null,null,0);
                   if(!usage.ok)return {ok:false,message:taskText("Kuota chat atau kapasitas harian tidak tersedia.","Chat quota or daily capacity is unavailable.")};
                   const admission=await reserveFairChatAttempt(env,user,usage,body.requestId);
@@ -2430,8 +2454,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const capabilityOverview = agentId === "coordinator" && !hasAttachments && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
       let commercialMeter = null;
-      if (user && danaCommercialMeteringEnabled(rawTextEnv)) {
-        try { commercialMeter = await getDanaCommercialTextMeter(rawTextEnv,user.id); }
+      if (user && dokuCommercialMeteringEnabled(rawTextEnv)) {
+        try { commercialMeter = await getDokuCommercialTextMeter(rawTextEnv,user.id); }
         catch { return json({error:"Status kredit berbayar belum bisa diperiksa.",code:"paid_meter_unavailable"},503); }
       }
       // Every inference in metered text, including specialist and multi-agent

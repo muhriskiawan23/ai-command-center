@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+test('live entitlement prevents stale paid quota from admitting new files',()=>{
+ const db=new DatabaseSync(':memory:');
+ for(const file of ['doku-commercial-candidate.sql','doku-library-candidate.sql','doku-library-entitlement-fence-candidate.sql'])db.exec(readFileSync(new URL('../sql/'+file,import.meta.url),'utf8'));
+ const now=Date.now(),owner='123456',other='654321';
+ const quota=db.prepare('INSERT INTO library_account_quota VALUES (?,?)');
+ quota.run(owner,5000000000);quota.run(other,5000000000);
+ const purchase=db.prepare('INSERT INTO doku_verified_purchase VALUES (?,?,?,?,?,?,?,?)');
+ purchase.run('activeinvoice0001',owner,'ref1','doku-20261225-v1','basic',91771,1000,now-1000);
+ purchase.run('expiredinvoice001',other,'ref2','doku-20261225-v1','pro',220508,2500,now-2592001000);
+ const term=db.prepare('INSERT INTO doku_subscription_term VALUES (?,?,?,?)');
+ term.run('activeinvoice0001',owner,now-1000,now-1000+2592000000);
+ term.run('expiredinvoice001',other,now-2592001000,now-1000);
+ const insert=db.prepare("INSERT INTO library_object VALUES (?,?,?,?,?,?,'reserved')");
+ insert.run('a',owner,'key-a','a.bin',2000000000,now);
+ assert.throws(()=>insert.run('b',owner,'key-b','b.bin',1,now),/live library entitlement exceeded/);
+ insert.run('c',other,'key-c','c.bin',100000000,now);
+ assert.throws(()=>insert.run('d',other,'key-d','d.bin',1,now),/live library entitlement exceeded/);
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM library_object').get().n,2);
+ db.close();
+});

@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+test('Library quota includes reservations and pending deletions',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec('PRAGMA foreign_keys=ON;');
+ db.exec(readFileSync(new URL('../sql/doku-library-candidate.sql',import.meta.url),'utf8'));
+ db.exec("INSERT INTO library_account_quota VALUES ('a',100000000),('b',2000000000)");
+ const insert=db.prepare("INSERT INTO library_object VALUES (?,?,?,?,?,?,?)");
+ const reserve=(id,owner,size,state='reserved')=>insert.run(id,owner,'key-'+id,'file',size,1,state);
+ reserve('one','a',90000000);
+ assert.throws(()=>reserve('two','a',10000001),/quota/);
+ assert.throws(()=>reserve('guest','guest',1),/quota/);
+ assert.throws(()=>reserve('bypass','b',1,'ready'),/quota/);
+ reserve('other','b',100000001);
+ db.exec("UPDATE library_object SET state='ready' WHERE file_id='one'");
+ assert.throws(()=>db.exec("UPDATE library_object SET account_id='b' WHERE file_id='one'"),/transition/);
+ assert.throws(()=>db.exec("DELETE FROM library_object WHERE file_id='one'"),/staged/);
+ db.exec("UPDATE library_object SET state='deleting' WHERE file_id='one'");
+ assert.throws(()=>reserve('two','a',10000001),/quota/);
+ db.exec("DELETE FROM library_object WHERE file_id='one'");
+ reserve('two','a',100000000);
+ assert.throws(()=>reserve('three','a',1),/quota/);
+ db.exec("UPDATE library_account_quota SET quota_bytes=100000000 WHERE account_id='b'");
+ assert.throws(()=>reserve('four','b',1),/quota/);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM library_object WHERE account_id='b'").get().n,1);
+});

@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createPaymentHistoryReader} from '../src/doku-payment-history.js';
+test('history isolates owners and paginates verified purchases',async t=>{
+ const raw=new DatabaseSync(':memory:');t.after(()=>raw.close());
+ raw.exec(readFileSync(new URL('../sql/doku-staging-bundle-candidate.sql',import.meta.url),'utf8'));
+ const insert=raw.prepare('INSERT INTO doku_verified_purchase VALUES(?,?,?,?,?,?,?,?)');
+ for(const [id,owner,ref,time] of [['invoice000000001','123456','r1',100],['invoice000000002','123456','r2',100],['invoice000000003','654321','r3',101]])insert.run(id,owner,ref,'doku-20261225-v1','basic',91771,1000,time);
+ const db={prepare(sql){return {bind(...args){return {async all(){return {success:true,results:raw.prepare(sql).all(...args)}}}}}}};
+ const read=createPaymentHistoryReader({db,enabled:true,storageAttested:true});
+ const first=await read('123456',{limit:1});
+ assert.equal(first.items[0].invoiceId,'invoice000000002');
+ assert.equal(first.items[0].status,'payment_verified');
+ assert.equal(Object.hasOwn(first.items[0],'providerReference'),false);
+ const second=await read('123456',{limit:1,...first.next});
+ assert.equal(second.items[0].invoiceId,'invoice000000001');
+ assert.equal(second.next,null);
+ raw.prepare("INSERT INTO doku_revocation VALUES(?,?,'refund',?)").run('invoice000000001','123456',200);
+ assert.equal((await read('123456')).items[1].status,'refunded');
+ assert.equal((await read('999999')).items.length,0);
+ await assert.rejects(()=>read('123456',{limit:51}),/invalid/);
+ await assert.rejects(()=>createPaymentHistoryReader({db})('123456'),/disabled/);
+});
