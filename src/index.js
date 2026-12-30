@@ -1,3 +1,4 @@
+import {dokuOnlyPaymentBoundary,dokuCommercialMeteringEnabled,getDokuCommercialTextMeter} from './doku-payment-policy.js';
 import {createDokuStagingRuntime} from './doku-staging-runtime.js';
 import {createDokuSandboxBilling,DOKU_RECONCILE_CRON} from './doku-sandbox-billing.js';
 import {createLibraryFileRoute} from './doku-library-file-route.js';
@@ -9,12 +10,6 @@ import {handleWorkspaceModules} from './core/workspace-modules.js';
 import {handleCoreAgentPlan} from './core/dispatcher-agent-route.js';
 import { resolveCompactReleaseEnv, scopeDispatcherChatAdmission, DISPATCH_CHAT_OWNER_DURABLE } from './core/compact-release-config.js';
 import {formatAgentFindings} from "./core/agent-context-dedup.js";
-import {handleDanaCommercialCheckout} from './dana-commercial-checkout.js';
-import {handleDanaCommercialPages} from './dana-commercial-pages.js';
-import {danaCommercialMeteringEnabled,getDanaCommercialTextMeter} from './dana-commercial-metering.js';
-import {handleDanaCommercialNotify} from './dana-commercial-notify-runtime.js';
-import {handleDanaRegistrationPreflight} from './dana-registration-preflight-routes.js';
-import {handleDanaReviewReturn} from './dana-review-return-status.js';
 import {maybeHandleCompanyFinanceMonthlyScheduled} from './company-finance-monthly-close.js';
 import {runCompanyFinanceDailyCheckpoint} from './company-finance-daily-checkpoint.js';
 import {isCompanyFinanceRoute,dispatchCompanyFinance} from './company-finance-dispatch.js';
@@ -1952,18 +1947,8 @@ export default {
   },
   async fetch(request, env) {
     env = resolveCompactReleaseEnv(env);
-    if (env.DANA_COMMERCIAL_MODE === 'production-authorized-v1' && env.DANA_COMMERCIAL_NOTIFY_ENABLED === 'true') {
-      const danaCommercialNotify = await handleDanaCommercialNotify(request, env);
-      if (danaCommercialNotify) return danaCommercialNotify;
-    }
-    const danaCheckout = await handleDanaCommercialCheckout(request, env, {getSession,sameOrigin,readJsonRequest});
-    if (danaCheckout) return danaCheckout;
-    const danaPage = await handleDanaCommercialPages(request, env, {getSession});
-    if (danaPage) return danaPage;
-    const danaReviewStatus = await handleDanaReviewReturn(request, env, {getSession});
-    if (danaReviewStatus) return danaReviewStatus;
-    const danaPreflight = handleDanaRegistrationPreflight(request, env);
-    if (danaPreflight) return danaPreflight;
+    const paymentBoundary = dokuOnlyPaymentBoundary(request,env);
+    if(paymentBoundary)return paymentBoundary;
     if (new URL(request.url).pathname === "/api/core/agent/plan") return handleCoreAgentPlan(request,env,{
       getSession,activeSessionHash:activeChatSessionHash,readJsonRequest,
       protectResponse:(response,routeEnv,prompt)=>protectSavedResponse(response,routeEnv,"id",prompt)
@@ -2091,8 +2076,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       catch (error) { console.error("Developer key request failed:", safeError(error)); return json({ error: "Pengelolaan API key gagal diproses." }, 503); }
     }
     if (url.pathname === "/api/public/chat") {
-      const commercialTextEnvironment = danaCommercialMeteringEnabled(rawTextEnv) ? async ({keyId,keyHash,userId}) => {
-        const meter=await getDanaCommercialTextMeter(rawTextEnv,userId);
+      const commercialTextEnvironment = dokuCommercialMeteringEnabled(rawTextEnv) ? async ({keyId,keyHash,userId}) => {
+        const meter=await getDokuCommercialTextMeter(rawTextEnv,userId);
         if (!meter) return env;
         return withTextInferenceBudget({...rawTextEnv,BOR_TEXT_LUNA_PRIMARY:"false",BOR_TEXT_BACKUP_ENABLED:"false"}, "user", "user:"+userId, async () => {
           const live=await rawTextEnv.DB.prepare("SELECT 1 AS ok FROM public_api_keys WHERE id=? AND key_hash=? AND user_id=? AND revoked_at IS NULL").bind(keyId,keyHash,userId).first();
@@ -2336,8 +2321,8 @@ async function handleWorkerRequest(request, env, onSearch, onActivity, onDraft) 
       const capabilityOverview = agentId === "coordinator" && !hasAttachments && chatCapabilityOverview(message, env, Boolean(user));
       const configuredSearchMode = searchMode(env);
       let commercialMeter = null;
-      if (user && danaCommercialMeteringEnabled(rawTextEnv)) {
-        try { commercialMeter = await getDanaCommercialTextMeter(rawTextEnv,user.id); }
+      if (user && dokuCommercialMeteringEnabled(rawTextEnv)) {
+        try { commercialMeter = await getDokuCommercialTextMeter(rawTextEnv,user.id); }
         catch { return json({error:"Status kredit berbayar belum bisa diperiksa.",code:"paid_meter_unavailable"},503); }
       }
       // Every inference in metered text, including specialist and multi-agent
