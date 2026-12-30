@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {buildActiveProductionWranglerConfig,assertActiveSnapshotRoutineParity} from './build-active-production-config.mjs';
 import {resolveCompactReleaseEnv} from '../src/core/compact-release-config.js';
 import {resolveDokuProductionProfile} from '../src/doku-production-profile.js';
-import {verifyDokuProfileOnlyLineage,DOKU_PROFILE_UPDATE_VERSION,DOKU_ATTESTED_UPLOAD_VERSION} from './verify-doku-profile-release-lineage.mjs';
+import {verifyDokuProfileOnlyLineage,combineDokuModuleEvidence,DOKU_PROFILE_UPDATE_VERSION,DOKU_ATTESTED_UPLOAD_VERSION} from './verify-doku-profile-release-lineage.mjs';
 const account='1698b70193eb133044e9fb07e39b7740',database='d71231a9-9a04-471c-b904-d1bc843940aa';
 const main='/workers/scripts/ai-command-center',origin='https://ai-command-center.muhriskiawan23.workers.dev';
 const flag='BOR_CORE_RELEASE_CONFIG',root='BOR_GUEST_SESSION_SECRET',derived='BOR_AI_JOBS_OWNER_CONFIG';
@@ -92,7 +92,14 @@ if(phase==='self-test'){
  const s=await snapshot();
  let previousSource=sourceCommit(s.version);
  if(!previousSource&&s.id===DOKU_PROFILE_UPDATE_VERSION){
-  const [prior,live]=await Promise.all([api(main+'/versions/'+DOKU_ATTESTED_UPLOAD_VERSION+'?include=modules'),api(main+'/versions/'+s.id+'?include=modules')]);
+  // The legacy script API returns version bindings, not module bodies.
+  // Pin the modern Worker identity and fetch its exact version module bytes.
+  const worker='/workers/workers/67f8e31e57a4460d8ce6cbf87f9c4b24';
+  const identity=await api(worker);
+  need(identity.id===worker.split('/').at(-1)&&identity.name==='ai-command-center','modern Worker identity mismatch');
+  const [priorMeta,priorModules,liveModules]=await Promise.all([
+   metadata(DOKU_ATTESTED_UPLOAD_VERSION),api(worker+'/versions/'+DOKU_ATTESTED_UPLOAD_VERSION+'?include=modules'),api(worker+'/versions/'+s.id+'?include=modules')]);
+  const prior=combineDokuModuleEvidence(priorMeta,priorModules),live=combineDokuModuleEvidence(s.version,liveModules);
   previousSource=verifyDokuProfileOnlyLineage(prior,live);
   // Ensure the separately fetched active metadata is the same version and profile.
   assertActiveSnapshotRoutineParity(s.version,live);

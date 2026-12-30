@@ -17,6 +17,14 @@ function digest(v){
  assert.ok(bytes.length>0&&bytes.toString('base64')===m.content_base64,'invalid module content');
  return createHash('sha256').update(bytes).digest('hex');
 }
+// Keep authoritative binding metadata from the legacy lookup, attach only
+// the module evidence from the modern lookup for the same immutable version.
+export function combineDokuModuleEvidence(metadata,moduleData){
+ assert.ok(metadata?.id&&metadata.id===moduleData?.id,'version identity mismatch between metadata and modules');
+ assert.equal(moduleData.main_module,'index.js','modern main module mismatch');
+ assert.ok(Array.isArray(moduleData.modules)&&moduleData.modules.length===1,'modern module inventory mismatch');
+ return {...metadata,main_module:moduleData.main_module,modules:moduleData.modules};
+}
 export function verifyDokuProfileOnlyLineage(prior,live){
  assert.equal(prior?.id,DOKU_ATTESTED_UPLOAD_VERSION,'unexpected original upload');
  assert.equal(live?.id,DOKU_PROFILE_UPDATE_VERSION,'unexpected live version');
