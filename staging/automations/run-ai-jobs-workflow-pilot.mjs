@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 const {GITHUB_REF,AI_JOBS_STAGING_APPROVED,CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:token}=process.env;
 if(GITHUB_REF!=='refs/heads/bor-ai/isolated-ai-jobs-pilot-v3'||AI_JOBS_STAGING_APPROVED!=='one-delayed-workflow-pilot-v1'||!/^[a-f0-9]{32}$/.test(account??'')||!token)throw Error('not_authorized');
-const worker='bor-ai-jobs-staging',workflow='bor-ai-jobs-staging-once',instance='bor-ai-news-once-v1';
+const worker='bor-ai-jobs-staging',workflow='bor-ai-jobs-staging-once',instance='bor-ai-news-once-v2';
 const path='/workers/scripts/'+worker, wp='/workflows/'+workflow, ip=wp+'/instances/'+instance;
 const configPath='wrangler.ai-jobs-workflow-tmp.json';
 const vars={
@@ -40,7 +40,7 @@ async function guard(enabled,withWorkflow){
 const deploy=(enabled,dryRun=false)=>{
  const cfg={name:worker,main:'staging/automations/ai-jobs-workflow-worker.mjs',compatibility_date:base.compatibility_date,
   workers_dev:false,preview_urls:false,ai:{binding:'AI'},vars:{...vars,BOR_AI_JOBS_ENABLED:enabled},
-  triggers:{crons:[]},workflows:[{name:workflow,binding:'AI_JOBS_PILOT_WORKFLOW',class_name:'BorAiJobsPilotWorkflow'}]};
+  triggers:{crons:[]},exports:{BorAiJobsPilotWorkflow:{type:'workflow',name:workflow}},workflows:[{name:workflow,binding:'AI_JOBS_PILOT_WORKFLOW',class_name:'BorAiJobsPilotWorkflow'}]};
  writeFileSync(configPath,JSON.stringify(cfg));
  const r=spawnSync('npx',['--yes','wrangler@4.172.1','deploy',...(dryRun?['--dry-run']:[]),'--config',configPath],
  {stdio:'inherit',env:{...process.env,WRANGLER_SEND_METRICS:'false'},timeout:120000});
@@ -48,12 +48,22 @@ const deploy=(enabled,dryRun=false)=>{
 };
 const terminal=s=>['complete','errored','terminated'].includes(s);
 const safeError=e=>typeof e==='string'&&/^workflow_pilot_[a-z_]+$/.test(e)?e:'workflow_execution_failed';
-await guard('false',false);
-if(await api(wp,'GET',undefined,true)!==null)throw Error('workflow_already_exists');
+await guard('false',true);
+const existing=await api(wp);
+const first=await api(wp+'/instances/bor-ai-news-once-v1');
+if(existing?.script_name!==worker||existing?.class_name!=='BorAiJobsPilotWorkflow'||(existing.schedules?.length??0)!==0||
+ first?.status!=='errored'||first?.step_count!==0||!(first?.error?.message??'').includes('entrypoint name BorAiJobsPilotWorkflow was not found')||
+ await api(ip,'GET',undefined,true)!==null)throw Error('retry_not_authorized');
 let deployed=false,created=false;
 try{
  deploy('false',true);
  deployed=true;deploy('true');await guard('true',true);
+ const uploaded=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+path+'/content/v2',{
+ headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});
+ if(!uploaded.ok)throw Error('uploaded_entrypoint_unverified');
+ const bundle=await uploaded.text();
+ if(!/export\s*\{[^}]*\bBorAiJobsPilotWorkflow\b[^}]*\}|export\s+class\s+BorAiJobsPilotWorkflow\b/s.test(bundle))throw Error('uploaded_entrypoint_missing');
+ console.log('PASS named Workflow entrypoint present in uploaded bundle');
  const meta=await api(wp);
  if(meta?.script_name!==worker||meta?.class_name!=='BorAiJobsPilotWorkflow'||(meta.schedules?.length??0)!==0)throw Error('workflow_identity_unverified');
  const at=Date.now()+60_000;
