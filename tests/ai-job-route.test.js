@@ -113,3 +113,16 @@ test('invalid recurring schedule does not block another user',async()=>{
   assert.equal(t.s.prepare("SELECT status FROM ai_jobs WHERE user_id='bad'").get().status,'paused');
   assert.equal(t.s.prepare("SELECT count(*) n FROM ai_job_runs WHERE user_id='good'").get().n,1);
 });
+
+test('edit only paused automation, explicit signed confirmation, no other owner',async()=>{
+ const t=setup();const {automation}=await t.make(CMD);
+ const req=()=>({message:'Setiap pagi jam 09.00, tulis ringkasan',timezone:'Asia/Jakarta',requestId:crypto.randomUUID(),editId:automation.id});
+ assert.equal((await t.call('/preview',req())).status,409);
+ await t.call('/pause',{id:automation.id});
+ assert.equal((await t.call('/preview',req(),'u2')).status,409);
+ const p=await t.call('/preview',req());
+ assert.equal(p.kind,'automation_proposal');
+ assert.equal((await t.call('/confirm',{proposal:p.proposal,confirm:true})).status,200);
+ const row=t.s.prepare('SELECT prompt,status FROM ai_jobs').get();
+ assert.equal(row.prompt,'tulis ringkasan');assert.equal(row.status,'paused');
+});

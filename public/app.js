@@ -380,7 +380,7 @@ function clearUserTasks(){
   $("userTasksList").replaceChildren();$("userTasksStatus").textContent="";
 }
 function resetCoreTasks(){
-  userRemindersEnabled=false;window.BORReminders?.reset();resetPushSettings();
+  userRemindersEnabled=false;window.BORReminders?.reset();window.BORAutomations?.reset();resetPushSettings();
   closeStudioEvidence();
   closeWorkspaceModules();workspaceModulesEnabled=false;
   for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"])$(id).disabled=true;
@@ -403,6 +403,7 @@ async function refreshCoreTasksAvailability(){
     coreTasksEnabled=config.coreTasksReadEnabled===true;
     userTasksEnabled=config.userTasksEnabled===true;
     userRemindersEnabled=config.userRemindersEnabled===true;
+    window.BORAutomations?.configure({enabled:config.aiJobsEnabled===true,active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner});
     if(userRemindersEnabled)window.BORReminders?.configure({active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner,locale:()=>window.BORLocale?.current||"en",tick:config.userReminderTickEnabled===true,push:config.userPushEnabled===true,toast,expire:expireSession});
     if(userRemindersEnabled&&config.userPushEnabled===true)void configurePushSettings(()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner);else resetPushSettings();
     workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
@@ -1167,7 +1168,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
-  window.BORReminders?.close();
+  window.BORReminders?.close();window.BORAutomations?.close();
   closeStudioEvidence();
   clearDraftQueue();
   resetComposerIntent();
@@ -2777,6 +2778,15 @@ async function submit(options={}){
     finally{routingImageRequest=false;}
     return;
   }
+  if(state===AppState.AUTH&&!selectedAttachments.length&&!options.replaceLastTurn&&!options.requestId&&!options.imageApproved&&composeImageMode==="auto"&&window.BORAutomations?.enabled()&&window.BORAutomations?.matches(text)){
+    const owner=currentUser?.id,originalNav=navSeq,originalId=activeId;
+    const active=()=>state===AppState.AUTH&&currentUser?.id===owner&&navSeq===originalNav&&activeId===originalId;
+    let handled=true;
+    routingImageRequest=true;
+    try{handled=await window.BORAutomations.preview(text,{active,onSaved:()=>{if(promptEl.value.trim()===text){promptEl.value="";resizePrompt();}}});}
+    finally{routingImageRequest=false;}
+    if(handled||!active())return;
+  }
   let taskChatIntent=null;
   if(userTasksEnabled&&state===AppState.AUTH&&!selectedAttachments.length){
     routingImageRequest=true;
@@ -2999,6 +3009,7 @@ $("continueGuest").addEventListener("click",()=>{writeGuestFlag(true);currentUse
 $("gateRetry").addEventListener("click",boot);
 $("googleRetry").addEventListener("click",()=>loadGoogle(true));
 $("chatForm").addEventListener("submit",e=>{e.preventDefault();submit()});
+$("sidebarAiJobs")?.addEventListener("click",()=>{if(!window.BORAutomations?.enabled()||state!==AppState.AUTH||!currentUser?.id)return;if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}window.BORAutomations.open();});
 $("sidebarReminders")?.addEventListener("click",()=>{if(!userRemindersEnabled||state!==AppState.AUTH||!currentUser?.id)return;if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}window.BORReminders?.open();});
 
 // A native <label for="pdfFile"> opens the browser's file picker directly.

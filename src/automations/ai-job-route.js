@@ -1,4 +1,4 @@
-// Adapter HTTP. Belum dipasang di src/index.js.
+// Adapter HTTP, mati kecuali BOR_AI_JOBS_API_ENABLED=true.
 import { normalizeReminderSchedule, nextReminderOccurrence } from './reminder-schedule.js';
 import { parseAutomationCommand, planLimits, nextRun } from './ai-job-schedule.js';
 
@@ -27,7 +27,7 @@ async function openProposal(secret, owner, sessionHash, token, now) {
   } catch { return null; }
 }
 
-export async function handleAiJobRoute(request, env, { getSession, activeSessionHash, readJsonRequest, sameOrigin, resolvePlan, now = Date.now }) {
+export async function handleAiJobRoute(request, env, { getSession, activeSessionHash, readJsonRequest, sameOrigin, resolvePlan, allowOwner = () => true, now = Date.now }) {
   const url = new URL(request.url), path = url.pathname;
   if (path !== '/api/automations' && !path.startsWith('/api/automations/')) return null;
   if (env.BOR_AI_JOBS_API_ENABLED !== 'true') return err('automations_disabled', 404);
@@ -39,6 +39,7 @@ export async function handleAiJobRoute(request, env, { getSession, activeSession
   if (!sameOrigin(request) && !trustedRead) return err('origin_invalid', 403);
   const user = await getSession(request, env);
   if (!user?.id) return err('auth_required', 401);
+  if (!allowOwner(user.id)) return err('automations_disabled',404);
   const owner = user.id, hash = await activeSessionHash(request, env, owner);
   if (!/^[a-f0-9]{64}$/i.test(hash || '')) return err('auth_required', 401);
   if (!(await env.CHAT_LIMITER?.limit({ key: 'ai-jobs:' + owner }))?.success) return err('rate_limited', 429);
@@ -48,8 +49,10 @@ export async function handleAiJobRoute(request, env, { getSession, activeSession
   if (['preview', 'confirm'].includes(action) && (typeof secret !== 'string' || secret.length < 32)) return err('automations_unavailable', 503);
 
   if (action === '') {
-    const { results } = await db.prepare("SELECT id,prompt,status,schedule_json,next_run_at FROM ai_jobs WHERE user_id=? ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, next_run_at LIMIT 50").bind(owner).all();
-    return json({ automations: results });
+    const { results } = await db.prepare("SELECT id,prompt,status,schedule_json,next_run_at,(SELECT r.status FROM ai_job_runs r WHERE r.job_id=ai_jobs.id AND r.user_id=ai_jobs.user_id ORDER BY r.due_at DESC LIMIT 1) AS latest_status FROM ai_jobs WHERE user_id=? ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, next_run_at LIMIT 50").bind(owner).all();
+    let limits = planLimits(null);
+    try { limits = planLimits(await resolvePlan(owner,env)); } catch {}
+    return json({ automations: results, limits });
   }
   if (action === 'runs') {
     const { results } = await db.prepare('SELECT id,due_at,status,result,error FROM ai_job_runs WHERE user_id=? AND job_id=? ORDER BY due_at DESC LIMIT 20').bind(owner, url.searchParams.get('jobId') || '').all();
@@ -66,7 +69,13 @@ export async function handleAiJobRoute(request, env, { getSession, activeSession
     const proposal = parseAutomationCommand(body.message, { timezone: body.timezone, nowMs: now() });
     if (!proposal) return err('not_automation_command', 400);
     if (proposal.kind === 'clarify') return json(proposal);
-    const payload = JSON.stringify({ id: body.requestId.toLowerCase(), prompt: proposal.prompt, schedule: proposal.schedule, nextDue: proposal.nextDue, expires: now() + TTL });
+    let edit = null;
+    if (body.editId !== undefined) {
+      if (!UUID.test(body.editId || '')) return err('invalid_request',400);
+      edit = await db.prepare("SELECT id,prompt,schedule_json,next_run_at FROM ai_jobs WHERE id=? AND user_id=? AND status='paused'").bind(body.editId,owner).first();
+      if (!edit) return err('automation_state_changed',409);
+    }
+    const payload = JSON.stringify({ edit, id: body.requestId.toLowerCase(), prompt: proposal.prompt, schedule: proposal.schedule, nextDue: proposal.nextDue, expires: now() + TTL });
     return json({ ...proposal, proposal: payload + '.' + await sign(secret, owner, hash, payload) });
   }
   if (action === 'confirm') {
@@ -77,6 +86,18 @@ export async function handleAiJobRoute(request, env, { getSession, activeSession
     try { schedule = normalizeReminderSchedule(r.schedule);
       if (nextReminderOccurrence(schedule, now()) !== r.nextDue) return err('proposal_invalid_or_expired', 409);
     } catch { return err('proposal_invalid_or_expired', 409); }
+    if (r.edit) {
+      let limits;
+      try { limits=planLimits(await resolvePlan(owner,env)); } catch { return err('plan_unavailable',503); }
+      if (!limits.jobs) return err('plan_not_eligible',403);
+      if (await activeSessionHash(request,env,owner)!==hash) return err('auth_required',401);
+      const changed=await db.prepare(`UPDATE ai_jobs SET prompt=?,kind=?,schedule_json=?,next_run_at=?
+        WHERE id=? AND user_id=? AND status='paused' AND prompt=? AND schedule_json IS ? AND next_run_at IS ?
+        AND NOT EXISTS(SELECT 1 FROM ai_job_runs WHERE job_id=ai_jobs.id AND status IN ('queued','running'))`)
+        .bind(r.prompt,schedule.frequency==='once'?'once':'daily',JSON.stringify(schedule),Math.floor(r.nextDue/1000),
+          r.edit.id,owner,r.edit.prompt,r.edit.schedule_json,r.edit.next_run_at).run();
+      return changed.meta.changes ? json({automation:{id:r.edit.id,status:'paused'}}) : err('automation_state_changed',409);
+    }
     const existing = () => db.prepare('SELECT id,status FROM ai_jobs WHERE id=? AND user_id=?').bind(r.id, owner).first();
     if (await existing()) return json({ automation: await existing() });
     let jobs;
