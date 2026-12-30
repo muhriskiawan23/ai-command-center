@@ -14,7 +14,11 @@ function isolated(env) {
 export async function runWorkflowPilot(event, step, env, {
   clock = Date.now, dbFactory = createAiJobsTursoDB, execute = runAiJobs
 } = {}) {
-  const { pilot, runAt, expiresAt } = event?.payload ?? {};
+  let payload = event?.payload;
+  if (typeof payload === 'string' && payload.length <= 512) {
+    try { payload = JSON.parse(payload); } catch { throw Error('workflow_pilot_not_authorized'); }
+  }
+  const { pilot, runAt, expiresAt } = payload ?? {};
   const now = clock();
   if (!isolated(env) || pilot !== PILOT_JOB_ID ||
       !Number.isSafeInteger(runAt) || !Number.isSafeInteger(expiresAt) ||
