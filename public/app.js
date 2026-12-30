@@ -380,7 +380,7 @@ function clearUserTasks(){
   $("userTasksList").replaceChildren();$("userTasksStatus").textContent="";
 }
 function resetCoreTasks(){
-  userRemindersEnabled=false;window.BORReminders?.reset();window.BORAutomations?.reset();resetPushSettings();
+  userRemindersEnabled=false;window.BORReminders?.reset();window.BORAutomations?.reset();resetAutomationNav();resetPushSettings();
   closeStudioEvidence();
   closeWorkspaceModules();workspaceModulesEnabled=false;
   for(const id of ["sidebarProjects","sidebarWorkspace","sidebarForge"])$(id).disabled=true;
@@ -405,6 +405,8 @@ async function refreshCoreTasksAvailability(){
     userRemindersEnabled=config.userRemindersEnabled===true;
     window.BORAutomations?.configure({enabled:config.aiJobsEnabled===true,active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner});
     if(userRemindersEnabled)window.BORReminders?.configure({active:()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner,locale:()=>window.BORLocale?.current||"en",tick:config.userReminderTickEnabled===true,push:config.userPushEnabled===true,toast,expire:expireSession});
+    else window.BORReminders?.reset();
+    syncAutomationNav();
     if(userRemindersEnabled&&config.userPushEnabled===true)void configurePushSettings(()=>epoch===coreTasksEpoch&&state===AppState.AUTH&&currentUser?.id===owner);else resetPushSettings();
     workspaceMemoryEnabled=config.coreChatWorkspaceMemoryEnabled===true;
     if(memoryOpen)void loadWorkspaceMemory();
@@ -1168,7 +1170,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
-  window.BORReminders?.close();window.BORAutomations?.close();
+  window.BORReminders?.close();window.BORAutomations?.close();closeAutomationHub();
   closeStudioEvidence();
   clearDraftQueue();
   resetComposerIntent();
@@ -1686,7 +1688,7 @@ async function openRemoteChat(cid){
    Projects keep their own history entries; these dialogs get one here. */
 {
   let closingOwnEntry=false;
-  const ids=["imageDialog","pluginsDialog","githubReposDialog","creativeVoice","aboutDialog","coreTasksDialog","studioEvidenceDialog","reminderDialog"];
+  const ids=["imageDialog","pluginsDialog","githubReposDialog","creativeVoice","aboutDialog","coreTasksDialog","studioEvidenceDialog","automationHubDialog","reminderDialog","aiJobsDialog"];
   const dialogs=ids.map(id=>$(id)).filter(Boolean),stack=[];
   window.addEventListener("popstate",event=>{
     if(closingOwnEntry){closingOwnEntry=false;event.stopImmediatePropagation();return;}
@@ -3032,8 +3034,36 @@ $("continueGuest").addEventListener("click",()=>{writeGuestFlag(true);currentUse
 $("gateRetry").addEventListener("click",boot);
 $("googleRetry").addEventListener("click",()=>loadGoogle(true));
 $("chatForm").addEventListener("submit",e=>{e.preventDefault();submit()});
-$("sidebarAiJobs")?.addEventListener("click",()=>{if(!window.BORAutomations?.enabled()||state!==AppState.AUTH||!currentUser?.id)return;if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}window.BORAutomations.open();});
-$("sidebarReminders")?.addEventListener("click",()=>{if(!userRemindersEnabled||state!==AppState.AUTH||!currentUser?.id)return;if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}window.BORReminders?.open();});
+function closeAutomationHub(){if($("automationHubDialog").open)$("automationHubDialog").close();}
+function resetAutomationNav(){closeAutomationHub();$("sidebarAiJobs").hidden=true;}
+function automationAvailability(){
+  const signedIn=state===AppState.AUTH&&Boolean(currentUser?.id);
+  return {ai:signedIn&&Boolean(window.BORAutomations?.enabled()),reminders:signedIn&&userRemindersEnabled&&Boolean(window.BORReminders)};
+}
+function syncAutomationNav(){
+  const {ai,reminders}=automationAvailability(),nav=$("sidebarAiJobs");
+  nav.hidden=!(ai||reminders);
+  if(!(ai&&reminders))closeAutomationHub();
+  nav.setAttribute("aria-controls",ai&&reminders?"automationHubDialog":ai?"aiJobsDialog":"reminderDialog");
+}
+$("sidebarAiJobs").addEventListener("click",()=>{
+  const {ai,reminders}=automationAvailability();
+  if(!ai&&!reminders)return;
+  if(drawerOpen){closeDrawerDom(false);replaceRoute(currentRoute());menuBtn.focus();}
+  if(ai&&reminders){
+    const id=window.BORLocale?.current==="id";
+    $("automationHubAi").firstElementChild.textContent=id?"Tugas AI":"AI Jobs";
+    $("automationHubAi").lastElementChild.textContent=id?"Jalankan tugas AI terjadwal dan lihat hasilnya":"Run scheduled AI tasks and view results";
+    $("automationHubReminders").firstElementChild.textContent=id?"Pengingat":"Reminders";
+    $("automationHubReminders").lastElementChild.textContent=id?"Kelola pengingat dan notifikasi":"Manage reminders and notifications";
+    $("automationHubClose").setAttribute("aria-label",id?"Tutup":"Close");
+    if(!$("automationHubDialog").open)$("automationHubDialog").showModal();
+  }else if(ai)window.BORAutomations.open();
+  else window.BORReminders.open();
+});
+$("automationHubClose").addEventListener("click",closeAutomationHub);
+$("automationHubAi").addEventListener("click",()=>{if(automationAvailability().ai)window.BORAutomations.open();});
+$("automationHubReminders").addEventListener("click",()=>{if(automationAvailability().reminders)window.BORReminders.open();});
 
 // A native <label for="pdfFile"> opens the browser's file picker directly.
 // Programmatic .click() on a hidden input can be blocked on mobile WebViews.
