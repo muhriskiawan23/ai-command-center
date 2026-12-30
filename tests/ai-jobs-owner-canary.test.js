@@ -62,7 +62,14 @@ test('registered trial explicitly admits registered accounts only, without paid 
  assert.equal(await resolveAiJobsPlan(owner,enabled),'registered_trial');
  assert.equal(await resolveAiJobsPlan(other,enabled),'registered_trial');
  assert.equal(await resolveAiJobsPlan(unknown,enabled),null);
- assert.deepEqual(planLimits('registered_trial'),{jobs:5,runsPerDay:5});
+ assert.deepEqual(planLimits('registered_trial'),{jobs:1,runsPerDay:1});
+ assert.deepEqual(planLimits('basic'),{jobs:5,runsPerDay:5});
+ assert.deepEqual(planLimits('pro'),{jobs:10,runsPerDay:10});
+ assert.equal(await resolveAiJobsPlan(owner,enabled,{resolveDokuPlan:async id=>{assert.equal(id,owner);return 'basic';}}),'basic');
+ assert.equal(await resolveAiJobsPlan(other,enabled,{resolveDokuPlan:async id=>{assert.equal(id,other);return 'pro';}}),'pro');
+ assert.equal(await resolveAiJobsPlan(other,enabled,{resolveDokuPlan:async()=>null}),'registered_trial');
+ await assert.rejects(resolveAiJobsPlan(other,enabled,{resolveDokuPlan:async()=> 'unknown'}),/invalid_doku_plan/);
+ assert.equal(await resolveAiJobsPlan(unknown,enabled,{resolveDokuPlan:async()=>assert.fail('unknown account')}),null);
  assert.equal(planLimits('free').jobs,0);
  assert.equal(enabled.BOR_AI_JOBS_DAILY_USD_LIMIT,'0.10');
  assert.equal(enabled.BOR_AI_JOBS_OWNER_SEARCH_ENABLED,'false');
