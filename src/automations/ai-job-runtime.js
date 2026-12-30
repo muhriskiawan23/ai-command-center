@@ -49,8 +49,8 @@ export async function executeAiJob(env, { prompt, userId, beforeSearch, beforeMo
   const accountMode = isAccountMode(env);
   const authorize = async () => {
     if (!accountMode) return null;
-    const expected = env.BOR_AI_JOBS_RUNTIME_MODE===REGISTERED_TRIAL_MODE ? 'registered_trial' : 'owner_pilot';
-    if (!accountAutomationAllowed(userId,env)||typeof resolvePlan!=='function'||await resolvePlan(userId,env)!==expected)throw Error('plan_not_eligible');
+    const eligible = env.BOR_AI_JOBS_RUNTIME_MODE===REGISTERED_TRIAL_MODE ? ['registered_trial','basic','pro'] : ['owner_pilot'];
+    if (!accountAutomationAllowed(userId,env)||typeof resolvePlan!=='function'||!eligible.includes(await resolvePlan(userId,env)))throw Error('plan_not_eligible');
   };
   if (!env.AI?.run || !env.DB?.prepare) throw Error('provider_not_configured');
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) throw Error('invalid_prompt');
