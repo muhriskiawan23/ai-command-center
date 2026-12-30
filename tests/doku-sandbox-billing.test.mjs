@@ -407,3 +407,32 @@ test('cancelled subscription expires to Free without deleting files',async()=>{
  const sync=createLibraryQuotaSync({db:s.db,readSubscription:futureReader,enabled:true,storageAttested:true,clock:()=>term.expires_at_ms});
  await sync(account);assert.equal(s.quota(),1e8);assert.equal(s.count('library_object'),1);
 });
+
+// Staging-only measured debit and verified subscription quota policy.
+import {DOKU_PARTIAL_SETTLEMENT_SQL,createDokuTextMeter,readDokuAutomationLimit} from '../src/doku-metering-candidate.js';
+const meterContext=s=>({db:s.db,accountId:account,attested:true,normalizeReceipt:(r,m)=>r?.model===m?r:null});
+const textRequest={model:'test-model',payload:{messages:[{role:'user',content:'hello'}]},inputBound:10000,outputBound:1000,minimumRates:[293000n,2253000n]};
+test('DOKU measured settlement releases unused hold and preserves immutable receipt',async()=>{
+ const s=setup(),id=await s.buy();s.provider.status='SUCCESS';await s.notify(id);
+ await assert.rejects(createDokuTextMeter(meterContext(s)),/schema unavailable/);
+ s.db.raw.exec(DOKU_PARTIAL_SETTLEMENT_SQL);
+ const meter=await createDokuTextMeter(meterContext(s));
+ const hold=await meter.reserve(textRequest);assert.ok(hold);
+ assert.equal((await s.stage.readSubscription(account)).creditsReserved,6);
+ hold.markDispatched();assert.equal(await hold.complete({model:'test-model',requestId:'synthetic-1',inputTokens:1000,outputTokens:300}),true);
+ const after=await s.stage.readSubscription(account);assert.equal(after.creditsUsed,1);assert.equal(after.creditsReserved,0);assert.equal(after.creditsRemaining,999);
+ await assert.rejects(hold.complete({}),/invalid settlement/);
+ const next=await meter.reserve(textRequest);next.markDispatched();
+ assert.equal(await next.complete({model:'wrong-model',requestId:'synthetic-2',inputTokens:1000,outputTokens:300}),false);
+ const retained=await s.stage.readSubscription(account);assert.equal(retained.creditsReserved,6);assert.equal(retained.creditsUsed,1);
+ const release=await meter.reserve(textRequest);await release.releaseUndispatched();assert.equal((await s.stage.readSubscription(account)).creditsReserved,6);
+ const duplicate=await meter.reserve(textRequest);duplicate.markDispatched();await assert.rejects(duplicate.complete({model:'test-model',requestId:'synthetic-1',inputTokens:1000,outputTokens:300}),/UNIQUE/);assert.equal((await s.stage.readSubscription(account)).creditsUsed,1);
+ assert.equal(s.db.raw.prepare('SELECT COUNT(*) n FROM doku_credit_measured_amount').get().n,1);
+});
+test('DOKU Automation limit follows verified Free Basic Pro and refund state',async()=>{
+ const s=setup();const limit=()=>readDokuAutomationLimit(meterContext(s));assert.equal(await limit(),1);
+ const basic=await s.buy('basic');s.provider.status='SUCCESS';await s.notify(basic);assert.equal(await limit(),5);
+ const pro=await s.buy('pro');await s.notify(pro);assert.equal(await limit(),10);
+ s.provider.status='REFUNDED';await s.notify(pro);assert.equal(await limit(),1);
+ await assert.rejects(readDokuAutomationLimit({...meterContext(s),attested:false}),/unavailable/);
+});
