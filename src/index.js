@@ -66,7 +66,7 @@ import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
 import { handleAiJobRoute } from "./automations/ai-job-route.js";
 import { scheduleAccountAiJobs } from "./automations/ai-job-runtime.js";
-import { automationOwner, resolveAiJobsPlan, resolveOwnerAutomationEnv } from "./automations/ai-job-plan.js";
+import { accountAutomationAllowed, resolveAiJobsPlan, resolveOwnerAutomationEnv } from "./automations/ai-job-plan.js";
 import { handlePushRoute } from "./notifications/push-route.js";
 import { runCandidatePushDelivery } from "./notifications/push-transport.js";
 import { withPrivatePushService, privatePushConfigAllowed, forwardPrivatePush, forwardPrivatePushTick } from "./notifications/push-private-service.js";
@@ -1373,7 +1373,7 @@ async function aiJobsAvailable(request,env) {
   if(env.BOR_AI_JOBS_API_ENABLED!=="true"||env.BOR_AI_JOBS_ENABLED!=="true"||env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED!=="true"||typeof env.BOR_AI_JOBS_PROPOSAL_SECRET!=="string"||env.BOR_AI_JOBS_PROPOSAL_SECRET.length<32)return false;
   try {
     const user=await getSession(request,env);
-    if(!user||user.id!==automationOwner(env))return false;
+    if(!user||!accountAutomationAllowed(user.id,env))return false;
     return Boolean(await resolveAiJobsPlan(user.id,env));
   } catch {return false;}
 }
@@ -1984,7 +1984,7 @@ export default {
     if (tasksResponse) return tasksResponse;
     const reminderResponse = await handleUserReminderRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin });
     if (reminderResponse) return reminderResponse;
-    const aiJobResponse = await handleAiJobRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin, resolvePlan: resolveAiJobsPlan, allowOwner: owner=>env.BOR_AI_JOBS_ENABLED==="true"&&env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED==="true"&&owner===automationOwner(env) });
+    const aiJobResponse = await handleAiJobRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin, resolvePlan: resolveAiJobsPlan, allowOwner: owner=>env.BOR_AI_JOBS_ENABLED==="true"&&env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED==="true"&&accountAutomationAllowed(owner,env) });
     if (aiJobResponse) return aiJobResponse;
     if (env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true") {
       if (env.BOR_CORE_RELEASE_CONFIG && env.BOR_PUSH_SERVICE && new URL(request.url).pathname.startsWith('/api/push/')) return forwardPrivatePush(request,env,{getSession,activeSessionHash:activeChatSessionHash});

@@ -1,4 +1,4 @@
-// Exact owner canary release. Upload inactive version first; promote only after
+// Registered-account trial release from the existing owner canary. Promote only after
 // reviewed source, D1 schema and version parity. No payment or new cron.
 import {readFileSync,writeFileSync,rmSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -19,12 +19,15 @@ function ownerConfig(v){
  need(/^\d+(?:\.\d{1,6})?$/.test(e.BOR_TEXT_AI_DAILY_USD_LIMIT??'')&&Number(e.BOR_TEXT_AI_DAILY_USD_LIMIT)>=0.10,'existing global budget insufficient; no increase');
  const search=e.SEARCH_PROVIDER==='tavily'&&e.SEARCH_SHARED_BUDGET_ENABLED==='true'&&/^[1-9]\d{0,3}$/.test(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY??'')&&Number(e.SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY)>=2&&v.resources.bindings.some(b=>b.name==='TAVILY_API_KEY'&&b.type==='secret_text');
  // Preserve the existing profile exactly; no additional binding.
- const base=JSON.parse(e[flag]);need([1,2,3,4,5].includes(base?.version),'baseline profile invalid or already enabled');
+ const old=JSON.parse(e[flag]);
+ need(old?.version===6&&old.automation?.version===1&&old.automation.ownerId===owner&&old.automation.dailyUsd==='0.10'&&typeof old.automation.search==='boolean'&&[1,2,3,4,5].includes(old.base?.version),'active owner profile required');
+ need(!old.automation.search||search,'existing search budget unavailable');
+ const base=old.base;
  need(v.resources.bindings.filter(x=>x.name===root&&x.type==='secret_text').length===1,'signing root unavailable');
- const packed=JSON.stringify({version:6,base,automation:{version:1,ownerId:owner,dailyUsd:'0.10',search}});
+ const packed=JSON.stringify({version:6,base,automation:{...old.automation,version:2}});
  const before=resolveCompactReleaseEnv(e), after=resolveCompactReleaseEnv({...e,[flag]:packed});
- const { [flag]:_a,[derived]:policy,...remaining }=after, {[flag]:_b,...original}=before;
- need(policy===JSON.stringify({version:1,ownerId:owner,dailyUsd:'0.10',search})&&JSON.stringify(remaining)===JSON.stringify(original),'core profile parity failed');
+ const { [flag]:_a,[derived]:policy,...remaining }=after, {[flag]:_b,[derived]:previousPolicy,...original}=before;
+ need(previousPolicy===JSON.stringify(old.automation)&&policy===JSON.stringify({...old.automation,version:2})&&JSON.stringify(remaining)===JSON.stringify(original),'core profile parity failed');
  return packed;
 }
 function parity(a,b){
@@ -40,7 +43,7 @@ function git(...args){const r=spawnSync('git',args,{encoding:'utf8'});need(r.sta
 const phase=process.argv[2];
 if(phase==='self-test'){
  const rt={compatibility_date:'2026-10-28',compatibility_flags:[],assets:{}};
- const a={resources:{bindings:[{type:'plain_text',name:'BOR_FEEDBACK_REPORT_OWNER_ID',text:'123456'},{type:'plain_text',name:'BOR_TEXT_AI_DAILY_USD_LIMIT',text:'0.10'},{type:'plain_text',name:'BOR_CORE_CLEANUP_SCHEMA_READY',text:'memory-studio-v1'},{type:'plain_text',name:flag,text:'{"version":1,"enabled":[]}'},{type:'secret_text',name:root}],script_runtime:rt}};
+ const a={resources:{bindings:[{type:'plain_text',name:'BOR_FEEDBACK_REPORT_OWNER_ID',text:'123456'},{type:'plain_text',name:'BOR_TEXT_AI_DAILY_USD_LIMIT',text:'0.10'},{type:'plain_text',name:'BOR_CORE_CLEANUP_SCHEMA_READY',text:'memory-studio-v1'},{type:'plain_text',name:flag,text:'{"version":6,"base":{"version":1,"enabled":[]},"automation":{"version":1,"ownerId":"123456","dailyUsd":"0.10","search":false}}'},{type:'secret_text',name:root}],script_runtime:rt}};
  const b={resources:{...a.resources,bindings:a.resources.bindings.map(x=>x.name===flag?{...x,text:ownerConfig(a)}:x)}};
  parity(a,b);
  for(const candidate of [a,{resources:{...b.resources,bindings:[...b.resources.bindings,{type:'secret_text',name:'other'}]}},{resources:{...b.resources,bindings:b.resources.bindings.map(x=>x.name===flag?{...x,text:'bad'}:x)}}]){
@@ -72,7 +75,7 @@ if(phase==='self-test'){
   need(rows.length===7&&rows.filter(x=>x.type==='table').length===3,'owner schema not applied');
   const l=await read('SELECT name FROM bor_ai_jobs_migrations ORDER BY id');need(l.length===1&&l[0].name==='0001_owner_ai_jobs.sql','schema ledger mismatch');
   need((await read('SELECT COUNT(*) AS n FROM pragma_foreign_key_check'))[0].n===0,'D1 FK failure');
-  for(const table of ['ai_jobs','ai_job_runs'])need((await read('SELECT COUNT(*) AS n FROM '+table))[0].n===0,'unexpected existing automation data');
+  // Existing owner schedules and runs are retained unchanged.
  }
  async function guestSmoke(){
   const headers={Origin:origin,'Sec-Fetch-Site':'same-origin','Cache-Control':'no-cache'};
@@ -90,7 +93,7 @@ if(phase==='self-test'){
   need(process.env.REVIEWED_SHA===process.env.GITHUB_SHA&&process.env.REVIEWED_ACTIVE===s.id&&process.env.REVIEWED_SOURCE===previousSource,'reviewed version drift');
   const fresh=async()=>{need((await snapshot()).id===s.id,'Worker drift');await schema();};
   if(phase==='upload'){
-   need(process.env.CONFIRMATION==='CONFIRM_OWNER_AI_JOBS_INACTIVE_UPLOAD','upload not confirmed');
+   need(process.env.CONFIRMATION==='CONFIRM_REGISTERED_AI_JOBS_INACTIVE_UPLOAD','upload not confirmed');
    const folder=mkdtempSync(join(tmpdir(),'bor-ai-jobs-release-')),file='wrangler.owner-ai-jobs.generated.json',output=join(folder,'upload.jsonl');
    function cli(...args){
     const r=spawnSync('npx',['--yes','wrangler@4.172.1',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:16*1024*1024,env:{...process.env,WRANGLER_SEND_METRICS:'false',WRANGLER_OUTPUT_FILE_PATH:output}});
@@ -113,7 +116,7 @@ if(phase==='self-test'){
    }finally{rmSync(file,{force:true});rmSync(folder,{recursive:true,force:true});}
   }else{
    const candidate=process.env.REVIEWED_CANDIDATE;
-   need(process.env.CONFIRMATION==='CONFIRM_OWNER_AI_JOBS_LIVE_PROMOTION'&&uuid(candidate)&&candidate!==s.id,'promotion not confirmed');
+   need(process.env.CONFIRMATION==='CONFIRM_REGISTERED_AI_JOBS_LIVE_PROMOTION'&&uuid(candidate)&&candidate!==s.id,'promotion not confirmed');
    const v=await metadata(candidate);need(sourceCommit(v)===process.env.GITHUB_SHA,'candidate source mismatch');parity(s.version,v);
    const baseline=await guestSmoke();await fresh();
    const move=id=>api(main+'/deployments',{strategy:'percentage',versions:[{version_id:id,percentage:100}]});
@@ -128,7 +131,7 @@ if(phase==='self-test'){
     }
     need(verified,'guest denial/new app not observed');
     const cron=await api(main+'/schedules');need(cron.schedules?.length===1&&cron.schedules[0].cron==='* * * * *','cron drift');
-    console.log(JSON.stringify({live:candidate,previous:s.id,guestDenied:true,ownerUatRequired:true}));
+    console.log(JSON.stringify({live:candidate,previous:s.id,guestDenied:true,registeredAccountUatRequired:true}));
    }catch(e){if((await deployment()).versions[0].version_id===candidate){await move(s.id);need((await deployment()).versions[0].version_id===s.id,'rollback not observed');console.log('previous Worker restored; additive schema retained');}throw e;}
   }
  }

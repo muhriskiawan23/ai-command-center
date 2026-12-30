@@ -14,7 +14,7 @@
   function reset(){epoch++;enabled=false;active=()=>false;nav.hidden=true;close();}
   function configure(options){reset();active=options.active;enabled=options.enabled===true&&active();nav.hidden=!enabled;}
   dialog.addEventListener('cancel',()=>{view++;body.replaceChildren();});
-  const errors={plan_job_limit:'Batas jadwal paket sudah penuh.',plan_not_eligible:'Paket aktif Basic atau Pro diperlukan.',auth_required:'Masuk ulang.',proposal_invalid_or_expired:'Konfirmasi kedaluwarsa. Buat ulang jadwal.',rate_limited:'Terlalu sering. Coba lagi sebentar.',automation_state_changed:'Status jadwal berubah atau tugas masih berjalan. Muat ulang.'};
+  const errors={plan_job_limit:'Batas jadwal paket sudah penuh.',plan_not_eligible:'Akun belum memenuhi syarat untuk menjalankan Automation.',auth_required:'Masuk ulang.',proposal_invalid_or_expired:'Konfirmasi kedaluwarsa. Buat ulang jadwal.',rate_limited:'Terlalu sering. Coba lagi sebentar.',automation_state_changed:'Status jadwal berubah atau tugas masih berjalan. Muat ulang.'};
   async function api(path,data){
     const res=await fetch('/api/automations'+path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),...(data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});
     const out=await res.json().catch(()=>({}));
@@ -43,7 +43,7 @@
     try{
       const {automations,limits}=await api('');
       if(!valid(v))return;
-      show(v,el('p',limits?.jobs?'Paket: '+limits.jobs+' jadwal · '+limits.runsPerDay+' eksekusi per 24 jam':'Tidak ada paket aktif. Riwayat tetap tersedia.'),...(limits?.jobs?[el('button','Buat jadwal',()=>form())]:[]),...(automations.length?automations.map(job=>{
+      show(v,el('p',limits?.jobs?'Batas akun: '+limits.jobs+' jadwal · '+limits.runsPerDay+' eksekusi per 24 jam. Eksekusi bergantung pada kapasitas harian layanan.':'Tidak ada paket aktif. Riwayat tetap tersedia.'),...(limits?.jobs?[el('button','Buat jadwal',()=>form())]:[]),...(automations.length?automations.map(job=>{
         const row=el('section');
         row.className='ai-job-row';
         let tz;try{tz=JSON.parse(job.schedule_json)?.timezone;}catch{}
