@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 const {GITHUB_REF,AI_JOBS_STAGING_APPROVED,CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:token}=process.env;
 if(GITHUB_REF!=='refs/heads/bor-ai/isolated-ai-jobs-pilot-v3'||AI_JOBS_STAGING_APPROVED!=='api-delayed-workflow-pilot-v1'||!/^[a-f0-9]{32}$/.test(account??'')||!token)throw Error('not_authorized');
-const worker='bor-ai-jobs-staging',workflow='bor-ai-jobs-staging-once',instance='bor-ai-api-v1';
+const worker='bor-ai-jobs-staging',workflow='bor-ai-jobs-staging-once',instance='bor-ai-api-v2';
 const path='/workers/scripts/'+worker, wp='/workflows/'+workflow, ip=wp+'/instances/'+instance;
 const configPath='wrangler.ai-jobs-multi-workflow-tmp.json';
 const vars={
@@ -66,6 +66,9 @@ try{
  console.log('PASS named Workflow entrypoint present in uploaded bundle');
  const meta=await api(wp);
  if(meta?.script_name!==worker||meta?.class_name!=='BorAiJobsPilotWorkflow'||(meta.schedules?.length??0)!==0)throw Error('workflow_identity_unverified');
+ // Workflow execution may resolve a previous script version briefly after deploy.
+ await new Promise(r=>setTimeout(r,30000));
+ await guard('true',true);
  const at=Date.now()+60_000;
  created=true;
  const newInstance=await api(wp+'/instances','POST',{instance_id:instance,params:JSON.stringify({pilot:'bor-ai-api-v1',runAt:at,expiresAt:at+480_000})});
