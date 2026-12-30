@@ -6,23 +6,29 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
+import {DOKU_PARTIAL_SETTLEMENT_SQL} from '../src/doku-metering-candidate.js';
 
 const root=p=>new URL('../'+p,import.meta.url);
 const file=name=>readFileSync(root('sql/'+name),'utf8');
 // Upgrade from commit 191090d: drop its one replaced trigger, then apply the lifecycle file.
 const UPGRADE='upgrade-191090d';
-const read=name=>name===UPGRADE?'DROP TRIGGER doku_revocation_promotes_scheduled;\n'+file('doku-refund-promotion-candidate.sql'):file(name);
+const METER='doku-measured-settlement-v1';
+const read=name=>name===METER?DOKU_PARTIAL_SETTLEMENT_SQL:name===UPGRADE?'DROP TRIGGER doku_revocation_promotes_scheduled;\n'+file('doku-refund-promotion-candidate.sql'):file(name);
 const names=db=>new Set(db.prepare('SELECT name FROM sqlite_schema').all().map(r=>r.name));
 
-export function planSchema(found){
+export function planSchema(found,{metering=false}={}){
  const has=n=>found.has(n);
+ const meterObjects=['doku_credit_measured_amount','doku_measured_amount_guard','doku_measured_amount_no_update','doku_measured_amount_no_delete'];
+ const count=meterObjects.filter(has).length;
+ if(count!==0&&count!==meterObjects.length)throw Error('Partial DOKU meter schema found; stop and review');
+ const meterMigration=metering&&count===0?[METER]:[];
  const linkMigration=has('doku_sandbox_checkout_link')?[]:['doku-sandbox-checkout-link.sql'];
  if(!has('doku_verified_purchase')){
   if([...found].some(n=>/^(doku|library)_/.test(n)))throw Error('Partial DOKU schema found; stop and review');
-  return ['doku-staging-bundle-candidate.sql','doku-sandbox-ledger.sql',...linkMigration];
+  return ['doku-staging-bundle-candidate.sql','doku-sandbox-ledger.sql',...linkMigration,...meterMigration];
  }
- if(has('doku_subscription_schedule')&&has('doku_subscription_transition')&&has('doku_sandbox_orders'))return linkMigration;
- if(!has('doku_subscription_schedule')&&!has('doku_subscription_transition')&&has('doku_revocation_promotes_scheduled')&&has('doku_sandbox_orders'))return [UPGRADE,...linkMigration];
+ if(has('doku_subscription_schedule')&&has('doku_subscription_transition')&&has('doku_sandbox_orders'))return [...linkMigration,...meterMigration];
+ if(!has('doku_subscription_schedule')&&!has('doku_subscription_transition')&&has('doku_revocation_promotes_scheduled')&&has('doku_sandbox_orders'))return [UPGRADE,...linkMigration,...meterMigration];
  throw Error('Unknown DOKU schema state; stop and review');
 }
 
@@ -62,13 +68,13 @@ function assertNoFutureTerm(db){
 }
 
 // Applies everything that is about to run remotely to the restored copy first.
-export function rehearse(dump,{auth=true,commercial=true}={}){
+export function rehearse(dump,{auth=true,commercial=true,metering=false}={}){
  const db=restore(dump),before=snapshot(db);
  db.exec('PRAGMA foreign_keys=ON');
  if(auth)for(const m of pendingMigrations(db))db.exec(readFileSync(root('migrations/'+m),'utf8'));
  let files=[];
  if(commercial){
-  files=planSchema(names(db));
+  files=planSchema(names(db),{metering});
   if(files[0]===UPGRADE)assertNoFutureTerm(db);
   for(const f of files)db.exec(read(f));
  }
@@ -94,7 +100,8 @@ function main(){
   return readFileSync(path,'utf8');
  };
  // 1. Back up every database, then restore and rehearse. Nothing remote is written before all pass.
- const targets=shared?[[commercial,{auth:true,commercial:true}]]:[[auth,{auth:true,commercial:false}],[commercial,{auth:false,commercial:true}]];
+ const metering=process.env.BOR_DOKU_STAGE_METER_SCHEMA==='true';
+ const targets=shared?[[commercial,{auth:true,commercial:true,metering}]]:[[auth,{auth:true,commercial:false}],[commercial,{auth:false,commercial:true,metering}]];
  const checked=targets.map(([name,scope])=>{
   const dump=backup(name,'before');
   const files=rehearse(dump,scope);
@@ -117,7 +124,7 @@ function main(){
   // Sessions and usage counters can move while the old Worker is still serving.
   const stable=Object.fromEntries(Object.entries(data).filter(([t])=>/^(users|conversations|messages|doku_|library_|dana_)/.test(t)));
   assertPreserved(stable,db);
-  if(scope.commercial&&planSchema(names(db)).length)throw Error('Remote schema is not current after migration');
+  if(scope.commercial&&planSchema(names(db),{metering:scope.metering}).length)throw Error('Remote schema is not current after migration');
   if(scope.auth&&pendingMigrations(db).length)throw Error('Remote migrations are incomplete');
   db.close();
  }
