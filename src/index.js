@@ -1962,7 +1962,8 @@ async function handleUsageRoute(request, env) {
 export default {
   async queue(batch, env) { await consumeImageQueue(batch, resolveCompactReleaseEnv(env)); },
   async scheduled(event, env, ctx) {
-    env = resolveOwnerAutomationEnv(resolveCompactReleaseEnv(env));
+    env = resolveCompactReleaseEnv(env);
+    env = resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
     scheduleAccountAiJobs(event, env, ctx, {resolvePlan:resolveAiJobsPlan});
     if (maybeHandleLibraryReminderScheduled(event, env, ctx,
@@ -1974,7 +1975,8 @@ export default {
     if(env.BOR_COMPANY_FINANCE_RUNTIME_MODE==='isolated_synthetic_v1' && env.BOR_COMPANY_FINANCE_DAILY_ENABLED==='true') ctx.waitUntil(runCompanyFinanceDailyCheckpoint(env,event.scheduledTime));
   },
   async fetch(request, env) {
-    env = resolveOwnerAutomationEnv(resolveCompactReleaseEnv(env));
+    env = resolveCompactReleaseEnv(env);
+    env = resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
     const libraryResponse = await handleLibrary(request, { DB: env.DB, BOR_LIBRARY_BUCKET: env.BOR_LIBRARY_BUCKET, BOR_LIBRARY_ENABLED: env.BOR_LIBRARY_ENABLED, BOR_LIBRARY_LIMITER: env.CHAT_LIMITER }, () => getSession(request, env));
     if (libraryResponse) return libraryResponse;
