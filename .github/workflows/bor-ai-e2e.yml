@@ -43,6 +43,7 @@ jobs:
           tests/e2e/core-dispatcher-chat.spec.js
           tests/e2e/task-chat.spec.js
           tests/e2e/reminder-flow.spec.js
+          tests/e2e/ai-jobs-flow.spec.js
           tests/e2e/push-candidate.spec.js
           --workers=2
           --project=phone-390x844

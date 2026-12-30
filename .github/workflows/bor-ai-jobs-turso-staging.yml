@@ -1,0 +1,212 @@
+name: BOR AI jobs Turso staging (disabled provisioning)
+on:
+  push:
+    branches: [bor-ai/isolated-ai-jobs-pilot-v3]
+permissions:
+  contents: read
+concurrency:
+  group: bor-ai-jobs-turso-staging
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.event.head_commit.message == 'Authorize new disabled AI jobs Turso staging Worker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/ai-jobs.test.js tests/ai-job-pilot-safety.test.js tests/ai-jobs-turso-adapter.test.mjs
+      - name: Create only the new private disabled staging Worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AI_JOBS_STAGING_APPROVED: create-disabled-turso-worker-v1
+        run: node staging/automations/provision-ai-jobs-turso-worker.mjs
+
+  verify_staging_cron:
+    if: github.event.head_commit.message == 'Verify isolated AI jobs staging cron API'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify cron API with AI disabled; restore empty schedule
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const {GITHUB_REF,CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:token}=process.env;
+          if(GITHUB_REF!=='refs/heads/bor-ai/isolated-ai-jobs-pilot-v3'||!/^[a-f0-9]{32}$/.test(account??'')||!token)throw Error('not_authorized');
+          const name='bor-ai-jobs-staging',path='/workers/scripts/'+name,cron='* * * * *';
+          const api=async (suffix,method='GET',body)=>{
+            const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+suffix,{
+              method,headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},
+              ...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(15000)
+            });
+            if(!r.ok){
+              let safe=[];try{const j=await r.json();safe=(j.errors??[]).map(e=>({code:Number(e.code)||0,category:/limit|maximum|quota|exceed|too many/i.test(e.message??'')?'limit':/invalid|malformed|validation/i.test(e.message??'')?'validation':/permission|unauthorized|forbidden/i.test(e.message??'')?'permission':'other'}));}catch{}
+              console.log('Cloudflare error metadata: '+JSON.stringify(safe));
+              throw Error('cloudflare_'+method+'_'+r.status);
+            }
+            const j=await r.json();if(!j.success)throw Error('cloudflare_api_failed');return j.result;
+          };
+          const expected={
+            BOR_AI_JOBS_ENABLED:'false',BOR_AI_JOBS_RUNTIME_MODE:'isolated_pilot_v1',
+            BOR_AI_JOBS_STORAGE:'isolated_turso_v1',
+            BOR_AI_JOBS_TURSO_URL:'libsql://bor-ai-jobs-staging-muhriskiawan23.aws-ap-southeast-1.turso.io',
+            BOR_AI_JOBS_DAILY_LIMIT:'1',BOR_TEXT_AI_DAILY_USD_LIMIT:'0.10',
+            SEARCH_PROVIDER:'tavily',SEARCH_SHARED_BUDGET_ENABLED:'true',SEARCH_DAILY_ATTEMPT_LIMIT_TAVILY:'2'
+          };
+          async function guard(){
+            const [settings,subdomain,domains]=await Promise.all([api(path+'/settings'),api(path+'/subdomain'),api('/workers/domains')]);
+            const b=settings?.bindings;
+            if(!Array.isArray(b)||b.length!==Object.keys(expected).length+3||
+              !Object.entries(expected).every(([name,text])=>b.some(x=>x.name===name&&x.type==='plain_text'&&x.text===text))||
+              !b.some(x=>x.name==='AI'&&x.type==='ai')||
+              !['TAVILY_API_KEY','BOR_AI_JOBS_TURSO_TOKEN'].every(name=>b.some(x=>x.name===name&&x.type==='secret_text'))||
+              subdomain?.enabled!==false||subdomain?.previews_enabled!==false||
+              !Array.isArray(domains)||domains.some(d=>(d.service??d.service_name)===name))throw Error('isolation_guard');
+          }
+          async function schedules(){const result=await api(path+'/schedules');if(!Array.isArray(result?.schedules))throw Error('unexpected_schedule_response');return result.schedules;}
+          const isPilotOnly=s=>s.length===1&&s[0].cron===cron;
+          await guard();if((await schedules()).length!==0)throw Error('refuse_existing_schedules');
+          let changed=false;
+          try{
+            changed=true;await api(path+'/schedules','PUT',[{cron}]);
+            if(!isPilotOnly(await schedules()))throw Error('cron_readback_failed');
+            await new Promise(r=>setTimeout(r,15000));
+            await guard();if(!isPilotOnly(await schedules()))throw Error('cron_persistence_failed');
+            console.log('PASS schedule persisted on isolated staging Worker with AI disabled');
+          }finally{
+            if(changed){
+              const current=await schedules();
+              if(current.length&& !isPilotOnly(current))throw Error('unexpected_schedule_change_manual_review');
+              if(current.length)await api(path+'/schedules','PUT',[]);
+              if((await schedules()).length)throw Error('cleanup_failed');
+              await guard();console.log('PASS restored zero schedules; AI remains disabled');
+            }
+          }
+          NODE
+
+  audit_scheduler_capacity:
+    if: github.event.head_commit.message == 'Audit isolated staging scheduler capacity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read only Worker schedule inventory
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const {GITHUB_REF,CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:token}=process.env;
+          if(GITHUB_REF!=='refs/heads/bor-ai/isolated-ai-jobs-pilot-v3'||!/^[a-f0-9]{32}$/.test(account??'')||!token)throw Error('not_authorized');
+          const api=async path=>{
+            const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+path,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});
+            if(!r.ok)throw Error('inventory_http_'+r.status);
+            const j=await r.json();if(!j.success)throw Error('inventory_failed');return j.result;
+          };
+          const workers=await api('/workers/scripts');
+          if(!Array.isArray(workers)||workers.length>100||workers.some(w=>!/^[a-z0-9][a-z0-9_-]*$/.test(w.id??'')))throw Error('inventory_unverified');
+          let total=0,nonStaging=0;
+          for(const worker of workers){
+            const r=await api('/workers/scripts/'+worker.id+'/schedules');
+            if(!Array.isArray(r?.schedules))throw Error('invalid_schedules');
+            total+=r.schedules.length;
+            if(/(?:^|[-_])(staging|stage|test|pilot|dev)(?:$|[-_])/.test(worker.id)){
+              if(r.schedules.length)console.log('STAGING_CANDIDATE '+JSON.stringify({name:worker.id,schedules:r.schedules.map(s=>s.cron)}));
+            }else nonStaging+=r.schedules.length;
+          }
+          console.log('INVENTORY '+JSON.stringify({workers:workers.length,total,nonStaging}));
+          NODE
+
+  delayed_workflow_pilot:
+    if: github.event.head_commit.message == 'Run one isolated delayed AI workflow pilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/ai-jobs.test.js tests/ai-job-pilot-safety.test.js tests/ai-jobs-turso-adapter.test.mjs tests/ai-jobs-workflow-runner.test.mjs
+      - name: Run one delayed isolated AI job and restore disabled state
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AI_JOBS_STAGING_APPROVED: one-delayed-workflow-pilot-v1
+        run: node staging/automations/run-ai-jobs-workflow-pilot.mjs
+
+  inspect_delayed_workflow:
+    if: github.event.head_commit.message == 'Inspect isolated workflow failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read only error metadata for the isolated instance
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const {GITHUB_REF,CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:token}=process.env;
+          if(GITHUB_REF!=='refs/heads/bor-ai/isolated-ai-jobs-pilot-v3'||!/^[a-f0-9]{32}$/.test(account??'')||!token)throw Error('not_authorized');
+          const url='https://api.cloudflare.com/client/v4/accounts/'+account+'/workflows/bor-ai-jobs-staging-once/instances/bor-ai-news-once-v1';
+          const r=await fetch(url,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});
+          const j=await r.json();if(!r.ok||!j.success)throw Error('inspect_failed');
+          const e=j.result;
+          const safe=x=>typeof x==='string'?x.replace(/https?:\/\/\S+|[A-Za-z0-9_\-]{25,}|\b(?:Bearer|token|secret|password|api.?key)\b[^\n]*/gi,'[redacted]').slice(0,250):null;
+          const err=x=>({name:safe(x?.name),message:safe(x?.message)});
+          console.log('DIAG '+JSON.stringify({status:e.status,error:err(e.error),stepCount:e.step_count,steps:e.steps?.map(s=>({name:safe(s.name),type:s.type,attempts:s.attempts?.map(a=>({success:a.success,error:err(a.error)}))})),payloadType:typeof e.params}));
+          NODE
+
+  multi_user_delayed_pilot:
+    if: github.event.head_commit.message == 'Run isolated multi-user delayed AI jobs pilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/ai-jobs.test.js tests/ai-job-pilot-safety.test.js tests/ai-jobs-turso-adapter.test.mjs tests/ai-jobs-workflow-runner.test.mjs tests/ai-job-route.test.js tests/ai-jobs-multi-workflow-runner.test.mjs
+      - name: Run two isolated synthetic users and restore disabled staging
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AI_JOBS_STAGING_APPROVED: multi-user-delayed-workflow-pilot-v1
+        run: node staging/automations/run-ai-jobs-multi-workflow-pilot.mjs
+
+  api_delayed_pilot:
+    if: github.event.head_commit.message == 'Run isolated API automation acceptance pilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/ai-jobs.test.js tests/ai-job-pilot-safety.test.js tests/ai-jobs-turso-adapter.test.mjs tests/ai-jobs-workflow-runner.test.mjs tests/ai-job-route.test.js tests/ai-jobs-multi-workflow-runner.test.mjs tests/ai-jobs-api-workflow-runner.test.mjs tests/ai-jobs-owner-canary.test.js
+      - name: Run one authenticated synthetic API task and restore disabled staging
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AI_JOBS_STAGING_APPROVED: api-delayed-workflow-pilot-v1
+        run: node staging/automations/run-ai-jobs-api-workflow-pilot.mjs

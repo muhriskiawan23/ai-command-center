@@ -1,0 +1,83 @@
+name: BOR AI owner automation D1 schema release
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/release-owner-ai-jobs-schema.mjs'
+      - 'staging/automations/ai-jobs-release/**'
+      - '.github/workflows/bor-ai-owner-jobs-schema-release.yml'
+  push:
+    branches: [bor-ai/isolated-ai-jobs-pilot-v3]
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'PLAN read-only; APPLY exact reviewed owner AI jobs schema only'
+        type: choice
+        options: [plan, apply]
+        default: plan
+      confirmation:
+        description: 'APPLY: CONFIRM_OWNER_AI_JOBS_SCHEMA_ONLY'
+        type: string
+      reviewed_sha:
+        description: 'Reviewed main SHA'
+        type: string
+      reviewed_active:
+        description: 'Reviewed active Worker version'
+        type: string
+      reviewed_schema_digest:
+        description: 'Reviewed database schema digest'
+        type: string
+      recovery_attestation:
+        description: 'APPLY: PRIVATE_D1_RECOVERY_EVIDENCE_REVIEWED'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('owner-jobs-schema-pr-{0}', github.event.pull_request.number) || 'bor-ai-production-deploy' }}
+  cancel-in-progress: false
+jobs:
+  local-proof:
+    if: github.event_name != 'push' || github.event.head_commit.message == 'Plan owner AI jobs production readiness'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - run: node scripts/release-owner-ai-jobs-schema.mjs self-test
+  production-plan:
+    if: (github.event_name == 'push' && github.event.head_commit.message == 'Plan owner AI jobs production readiness') || (github.event_name == 'workflow_dispatch' && inputs.phase == 'plan')
+    needs: local-proof
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Read-only production readiness
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/release-owner-ai-jobs-schema.mjs plan
+  production-apply:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.phase == 'apply'
+    needs: local-proof
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: Apply reviewed isolated schema only
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_MIGRATION_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+          REVIEWED_PLAN_SHA: ${{ inputs.reviewed_sha }}
+          REVIEWED_ACTIVE: ${{ inputs.reviewed_active }}
+          REVIEWED_SCHEMA_DIGEST: ${{ inputs.reviewed_schema_digest }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          RECOVERY_ATTESTATION: ${{ inputs.recovery_attestation }}
+        run: node scripts/release-owner-ai-jobs-schema.mjs apply
