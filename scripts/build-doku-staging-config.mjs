@@ -26,6 +26,8 @@ const meter=process.env.BOR_DOKU_STAGE_METER_ENABLE==='true';
 if(meter){
  if(sandbox!=='true'||process.env.BOR_DOKU_STAGE_METER_SCHEMA!=='true')throw Error('Sandbox and measured schema opt-ins required');
  config.ai={binding:'AI'};
+ // Persist staging-only diagnostic console events; omit invocation logs and traces.
+ config.observability={enabled:true,logs:{enabled:true,head_sampling_rate:1,invocation_logs:false,persist:true},traces:{enabled:false}};
  config.vars.BOR_DOKU_CREDIT_METERING_ENABLED='true';
  config.vars.BOR_TEXT_AI_DAILY_USD_LIMIT='0.05';
  config.vars.BOR_VISION_ENABLED='false';

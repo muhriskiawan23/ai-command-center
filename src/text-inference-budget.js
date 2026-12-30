@@ -107,10 +107,28 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null, 
         // Isolated staging: capture the receipt from the same native provider response.
         let result;
         try {
-          result = paidHold && env.BOR_DOKU_STAGE === "isolated-staging" && env.BOR_DOKU_CREDIT_METERING_ENABLED === "true"
-            ? await readWorkersMeteredResponse(await env.AI.run(model, payload, {...options,returnRawResponse:true}),model)
-            : await env.AI.run(model, payload, options);
-          if(paidHold && !await paidHold.complete(result))throw new TextInferenceBudgetError("provider_reconciliation_required");
+          const stagingMeter=paidHold && env.BOR_DOKU_STAGE === "isolated-staging" && env.BOR_DOKU_CREDIT_METERING_ENABLED === "true";
+          if(stagingMeter){
+            let raw;
+            try{raw=await env.AI.run(model,payload,{...options,returnRawResponse:true});}
+            catch(error){
+              console.warn("DOKU_WORKERS_METERED_RESPONSE_REJECTED",{reason:"provider_call_threw",httpStatus:null});
+              throw error;
+            }
+            result=await readWorkersMeteredResponse(raw,model);
+          }else result=await env.AI.run(model,payload,options);
+          if(paidHold){
+            let completed;
+            try{completed=await paidHold.complete(result);}
+            catch(error){
+              if(stagingMeter)console.warn("DOKU_WORKERS_METERED_RESPONSE_REJECTED",{reason:"settlement_threw",httpStatus:null});
+              throw error;
+            }
+            if(!completed){
+              if(stagingMeter)console.warn("DOKU_WORKERS_METERED_RESPONSE_REJECTED",{reason:"settlement_not_confirmed",httpStatus:null});
+              throw new TextInferenceBudgetError("provider_reconciliation_required");
+            }
+          }
         } catch(error) {
           // Dispatch already started: never present an uncertain debit as retryable.
           if(paidHold)throw new TextInferenceBudgetError("provider_reconciliation_required");
