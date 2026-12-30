@@ -75,3 +75,10 @@ test('registered trial explicitly admits registered accounts only, without paid 
  assert.equal(enabled.BOR_AI_JOBS_OWNER_SEARCH_ENABLED,'false');
  assert.equal((await resolveOwnerAutomationEnv({...config,BOR_AI_JOBS_OWNER_CONFIG:JSON.stringify({version:3,ownerId:owner,dailyUsd:'0.10',search:false})})).BOR_AI_JOBS_ENABLED,'false');
 });
+
+test('shared runtime resolver fails closed on missing staging attestation and retains registered Free outside staging',async()=>{
+  const {resolveAccountAiJobsPlan}=await import('../src/automations/ai-job-plan.js');
+  const e={BOR_AI_JOBS_RUNTIME_MODE:'registered_trial_v1',DB:{prepare:()=>({bind:id=>({first:async()=>({id})})})}};
+  assert.equal(await resolveAccountAiJobsPlan(owner,e),'registered_trial');
+  await assert.rejects(resolveAccountAiJobsPlan(owner,{...e,BOR_DOKU_STAGE:'isolated-staging'}),/doku_automation_plan_unavailable/);
+});

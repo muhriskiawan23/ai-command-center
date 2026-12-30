@@ -67,7 +67,7 @@ import { handleTasks } from "./tasks/handler.js";
 import { handleUserReminderRoute } from "./automations/reminder-route.js";
 import { handleAiJobRoute } from "./automations/ai-job-route.js";
 import { scheduleAccountAiJobs } from "./automations/ai-job-runtime.js";
-import { accountAutomationAllowed, resolveAiJobsPlan, resolveOwnerAutomationEnv } from "./automations/ai-job-plan.js";
+import { accountAutomationAllowed, resolveAccountAiJobsPlan, resolveOwnerAutomationEnv } from "./automations/ai-job-plan.js";
 import { handlePushRoute } from "./notifications/push-route.js";
 import { runCandidatePushDelivery } from "./notifications/push-transport.js";
 import { withPrivatePushService, privatePushConfigAllowed, forwardPrivatePush, forwardPrivatePushTick } from "./notifications/push-private-service.js";
@@ -1375,7 +1375,7 @@ async function aiJobsAvailable(request,env) {
   try {
     const user=await getSession(request,env);
     if(!user||!accountAutomationAllowed(user.id,env))return false;
-    return Boolean(await resolveAiJobsPlan(user.id,env));
+    return Boolean(await resolveAccountAiJobsPlan(user.id,env));
   } catch {return false;}
 }
 async function handleAuthRoute(request, env, url) {
@@ -1968,7 +1968,7 @@ export default {
     if (dokuBilling) { ctx.waitUntil(dokuBilling.reconcilePending()); }
     env = await resolveOwnerAutomationEnv(env);
     env = withPrivatePushService(env);
-    scheduleAccountAiJobs(event, env, ctx, {resolvePlan:resolveAiJobsPlan});
+    scheduleAccountAiJobs(event, env, ctx, {resolvePlan:resolveAccountAiJobsPlan});
     if (maybeHandleLibraryReminderScheduled(event, env, ctx,
       current => createLibraryService({ db: current.DB, bucket: current.BOR_LIBRARY_BUCKET }).sweep(),
       current => current.BOR_CORE_RELEASE_CONFIG && current.BOR_PUSH_SERVICE ? forwardPrivatePushTick(current) : runCandidatePushDelivery(current, {fetcher:fetch,enabledSince:Number(current.BOR_PUSH_ENABLED_SINCE_MS)}))) return;
@@ -1989,7 +1989,7 @@ export default {
     if (tasksResponse) return tasksResponse;
     const reminderResponse = await handleUserReminderRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin });
     if (reminderResponse) return reminderResponse;
-    const aiJobResponse = await handleAiJobRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin, resolvePlan: resolveAiJobsPlan, allowOwner: owner=>env.BOR_AI_JOBS_ENABLED==="true"&&env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED==="true"&&accountAutomationAllowed(owner,env) });
+    const aiJobResponse = await handleAiJobRoute(request, env, { getSession, activeSessionHash: activeChatSessionHash, readJsonRequest, sameOrigin, resolvePlan: resolveAccountAiJobsPlan, allowOwner: owner=>env.BOR_AI_JOBS_ENABLED==="true"&&env.BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED==="true"&&accountAutomationAllowed(owner,env) });
     if (aiJobResponse) return aiJobResponse;
     if (env.BOR_USER_REMINDERS_ENABLED === "true" && env.BOR_USER_PUSH_ENABLED === "true") {
       if (env.BOR_CORE_RELEASE_CONFIG && env.BOR_PUSH_SERVICE && new URL(request.url).pathname.startsWith('/api/push/')) return forwardPrivatePush(request,env,{getSession,activeSessionHash:activeChatSessionHash});

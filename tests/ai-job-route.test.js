@@ -126,3 +126,20 @@ test('edit only paused automation, explicit signed confirmation, no other owner'
  const row=t.s.prepare('SELECT prompt,status FROM ai_jobs').get();
  assert.equal(row.prompt,'tulis ringkasan');assert.equal(row.status,'paused');
 });
+
+test('registered Free/Basic/Pro creation caps and downgrade resume/dispatch',async()=>{
+  const {runMultiUserAiJobs}=await import('../src/automations/ai-job-runtime.js');
+  const t=setup();
+  for(const [owner,plan,max] of [['trial','registered_trial',1],['basic','basic',5],['pro','pro',10]]){
+    for(let i=0;i<max;i++)assert.equal((await t.make(CMD,owner,plan)).status,201);
+    assert.equal((await t.make(CMD,owner,plan)).error,'plan_job_limit');
+  }
+  const owner='basic', id=t.s.prepare("SELECT id FROM ai_jobs WHERE user_id=? LIMIT 1").get(owner).id;
+  await t.call('/pause',{id},owner,'basic');
+  assert.equal((await t.call('/resume',{id},owner,'registered_trial')).error,'plan_job_limit');
+  Object.assign(t.env,{BOR_AI_JOBS_ENABLED:'true',BOR_AI_JOBS_RUNTIME_MODE:'multi_user_v1',BOR_TEXT_AI_DAILY_USD_LIMIT:'0.10'});
+  const now=T0/1000+3600;
+  await runMultiUserAiJobs(t.env,{now,clock:()=>now,userIds:[owner],resolvePlan:async()=> 'registered_trial',execute:async()=>assert.fail('downgrade must block dispatch')});
+  assert.ok(t.s.prepare("SELECT count(*) n FROM ai_job_runs WHERE user_id=? AND error='plan_job_limit'").get(owner).n>0);
+  assert.equal(t.s.prepare("SELECT count(*) n FROM ai_jobs WHERE user_id=? AND status='active'").get(owner).n,4);
+});

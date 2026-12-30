@@ -105,10 +105,17 @@ export function withTextInferenceBudget(env, bucket = "other", identity = null, 
         }
         paidHold?.markDispatched();
         // Isolated staging: capture the receipt from the same native provider response.
-        const result = paidHold && env.BOR_DOKU_STAGE === "isolated-staging" && env.BOR_DOKU_CREDIT_METERING_ENABLED === "true"
-          ? await readWorkersMeteredResponse(await env.AI.run(model, payload, {...options,returnRawResponse:true}),model)
-          : await env.AI.run(model, payload, options);
-        if(paidHold && !await paidHold.complete(result))throw new TextInferenceBudgetError("provider_reconciliation_required");
+        let result;
+        try {
+          result = paidHold && env.BOR_DOKU_STAGE === "isolated-staging" && env.BOR_DOKU_CREDIT_METERING_ENABLED === "true"
+            ? await readWorkersMeteredResponse(await env.AI.run(model, payload, {...options,returnRawResponse:true}),model)
+            : await env.AI.run(model, payload, options);
+          if(paidHold && !await paidHold.complete(result))throw new TextInferenceBudgetError("provider_reconciliation_required");
+        } catch(error) {
+          // Dispatch already started: never present an uncertain debit as retryable.
+          if(paidHold)throw new TextInferenceBudgetError("provider_reconciliation_required");
+          throw error;
+        }
         if (trackReceipt && !options?.signal?.aborted && typeof result?.response === "string" && result.response.trim()) {
           await settleMeasuredTextUsage(env, total, result, model, bytes + TEMPLATE_ALLOWANCE, outputTokens, rates);
         }

@@ -37,7 +37,7 @@ export async function tick(db, queue, now, { userId = null, jobId = null, limit 
 }
 
 // Dipanggil consumer queue. execute = pemanggil AI + tools; dailyLimit = kuota plan user.
-export async function runJob(db, runId, { execute, notify, dailyLimit, now, clock = () => now }) {
+export async function runJob(db, runId, { execute, notify, dailyLimit, jobLimit, now, clock = () => now }) {
   const lease = crypto.randomUUID();
   const claim = await db.prepare(
     `UPDATE ai_job_runs SET status='running', attempts=attempts+1, lease=?, lease_until=?, started_at=COALESCE(started_at,?)
@@ -65,10 +65,26 @@ export async function runJob(db, runId, { execute, notify, dailyLimit, now, cloc
     "SELECT count(*) AS n FROM ai_job_runs WHERE user_id=? AND id<>? AND started_at>? AND status IN ('running','succeeded','failed') AND (error IS NULL OR error<>'quota_exceeded')")
     .bind(run.user_id, runId, now - 86400).first();
   if (!Number.isSafeInteger(limit) || limit <= 0 || !(used.n < limit)) return finish('failed', null, 'quota_exceeded');
+  // Downgrade: preserve existing schedules, but fail closed while active jobs exceed current entitlement.
+  async function withinJobLimit() {
+    if(!jobLimit)return true;
+    const max=await jobLimit(run.user_id);
+    if(!Number.isSafeInteger(max)||max<1)return false;
+    const row=await db.prepare("SELECT count(*) AS n FROM ai_jobs WHERE user_id=? AND status='active'").bind(run.user_id).first();
+    return Number.isSafeInteger(row?.n)&&row.n<=max;
+  }
+  if(!await withinJobLimit())return finish('skipped',null,'plan_job_limit');
   let dispatched = false;
   // Only a matching current lease and a still-authorized job can cross either
   // paid boundary. An uncertain dispatch is terminal, not retried.
   async function markDispatch(column) {
+    if(jobLimit){
+      const current=await jobLimit(run.user_id);
+      const quota=await dailyLimit(run.user_id);
+      if(!Number.isSafeInteger(current)||current<1||!Number.isSafeInteger(quota)||quota<1)throw Error('dispatch_not_authorized');
+      const usage=await db.prepare("SELECT count(*) AS n FROM ai_job_runs WHERE user_id=? AND id<>? AND started_at>? AND status IN ('running','succeeded','failed') AND (error IS NULL OR error<>'quota_exceeded')").bind(run.user_id,runId,clock()-86400).first();
+      if(!(usage?.n<quota)||!await withinJobLimit())throw Error('dispatch_not_authorized');
+    }
     const u = await db.prepare(`UPDATE ai_job_runs SET ${column}=1
       WHERE id=? AND lease=? AND status='running' AND lease_until>? AND ${column}=0
       AND EXISTS(SELECT 1 FROM ai_jobs j WHERE j.id=ai_job_runs.job_id

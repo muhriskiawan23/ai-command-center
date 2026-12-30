@@ -116,14 +116,23 @@ export async function handleAiJobRoute(request, env, { getSession, activeSession
   const [from, to] = { pause: [['active'], 'paused'], resume: [['paused'], 'active'], cancel: [['active', 'paused'], 'cancelled'] }[action];
   if (!from.includes(job.status)) return err('automation_state_changed', 409);
   // Resume menghitung dari sekarang: jadwal yang terlewat tidak dikejar.
-  let next = job.next_run_at;
+  let next = job.next_run_at, resumeLimit = 0;
   if (action === 'resume') {
     let plan; try { plan = planLimits(await resolvePlan(owner, env)); } catch { return err('plan_unavailable', 503); }
     if (!plan.jobs) return err('plan_not_eligible', 403);
+    resumeLimit = plan.jobs;
     try { next = nextRun(job.schedule_json, Math.floor(now() / 1000)); } catch { return err('invalid_schedule', 409); }
   }
   if (await activeSessionHash(request, env, owner) !== hash) return err('auth_required', 401);
   if (action === 'resume' && next === null) return err('no_future_occurrence', 409);
-  const u = await db.prepare('UPDATE ai_jobs SET status=?, next_run_at=? WHERE id=? AND user_id=? AND status=?').bind(to, next, job.id, owner, job.status).run();
+  const u = action === 'resume'
+    ? await db.prepare(`UPDATE ai_jobs SET status=?,next_run_at=? WHERE id=? AND user_id=? AND status=?
+      AND (SELECT count(*) FROM ai_jobs WHERE user_id=? AND status='active')<?`)
+      .bind(to,next,job.id,owner,job.status,owner,resumeLimit).run()
+    : await db.prepare('UPDATE ai_jobs SET status=?, next_run_at=? WHERE id=? AND user_id=? AND status=?').bind(to,next,job.id,owner,job.status).run();
+  if(action==='resume'&&!u.meta.changes){
+    const current=await db.prepare('SELECT status FROM ai_jobs WHERE id=? AND user_id=?').bind(job.id,owner).first();
+    if(current?.status==='paused')return err('plan_job_limit',403);
+  }
   return u.meta.changes ? json({ automation: { id: job.id, status: to } }) : err('automation_state_changed', 409);
 }
