@@ -84,6 +84,11 @@ test.describe('automation management on a phone',()=>{
   await dialog.getByRole('button',{name:'Confirm schedule'}).click();
   await dialog.getByRole('button',{name:'Schedules',exact:true}).click();
   await expect(dialog.getByText('Check project',{exact:true})).toBeVisible();
+  const scheduleDetails=dialog.locator('.reminder-item .reminder-disclosure');
+  await expect(scheduleDetails).not.toHaveAttribute('open','');
+  await scheduleDetails.locator('summary').click();
+  await expect(scheduleDetails.locator('dl')).toBeVisible();
+  await scheduleDetails.locator('summary').click();
   await dialog.getByRole('button',{name:'Edit',exact:true}).click();
   await dialog.locator('textarea').fill('Updated project');
   await dialog.locator('button[type=submit]').click();
