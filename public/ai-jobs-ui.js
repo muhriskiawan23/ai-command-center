@@ -7,8 +7,8 @@
   const status=(id,en)=>{const n=el('p',t(id,en));n.className='automation-status';n.setAttribute('role','status');return n;};
   const el=(tag,text,onClick)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(onClick){n.type='button';n.className='reminder-button';n.addEventListener('click',onClick);}return n;};
   const dialog=el('dialog');dialog.id='aiJobsDialog';dialog.className='plugins-dialog core-tasks-dialog';dialog.setAttribute('aria-label','AI Jobs');
-  const head=el('header');head.className='core-tasks-head';head.append(el('h2','AI Jobs'),el('button','×',()=>close()));
-  head.lastElementChild.setAttribute('aria-label',t('Tutup','Close'));
+  const head=el('header'),closeButton=el('button','×',()=>close());head.className='core-tasks-head';
+  closeButton.setAttribute('aria-label',t('Tutup','Close'));head.append(el('h2','AI Jobs'),closeButton);
   const body=el('div');body.className='core-tasks-body';
   dialog.append(head,body);document.body.append(dialog);
   let epoch=0,view=0,active=()=>false,enabled=false;
@@ -27,7 +27,7 @@
     if(!res.ok)throw Object.assign(Error(errorText(out.error)),{code:out.error});
     return out;
   }
-  const show=(v,...nodes)=>{if(!valid(v))return;head.lastElementChild.setAttribute('aria-label',t('Tutup','Close'));body.replaceChildren(...nodes);if(!dialog.open)dialog.showModal();};
+  const show=(v,...nodes)=>{if(!valid(v))return;closeButton.setAttribute('aria-label',t('Tutup','Close'));body.replaceChildren(...nodes);if(!dialog.open)dialog.showModal();};
   const fail=(v,e)=>show(v,status(e.message,e.code?errorText(e.code):'The change or request could not be confirmed. Refresh schedules before retrying.'),el('button',t('Lihat jadwal','View schedules'),list));
   const when=(s,tz)=>s?new Date(s*1000).toLocaleString(window.BORLocale?.current==='id'?'id-ID':'en',tz?{timeZone:tz}:{}):'-';
   const label={active:'Aktif',paused:'Dijeda',cancelled:'Dibatalkan',done:'Selesai',succeeded:'Berhasil',failed:'Gagal',queued:'Menunggu',running:'Berjalan',skipped:'Dilewati'};
