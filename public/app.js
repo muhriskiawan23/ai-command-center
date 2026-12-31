@@ -90,7 +90,8 @@ function markdown(input) {
     }
     row.append(avatar,body);messagesEl.append(row);if(scroll)jumpChatBottom();else updateJumpButton();
   }
-function showTyping(){clearDraftQueue();draftStats={paintFrames:0,bufferDrains:0,maxBatchChars:0,finalTailChars:0};draftFollow=true;const row=document.createElement("article");row.className="message assistant";row.id="typing";row.innerHTML='<div class="avatar">✳</div><div class="message-body"><span class="typing"><span></span><span></span><span></span></span></div>' ;messagesEl.append(row);jumpChatBottom()}
+function setChatStatus(message){const status=$("chatStatus");if(status)status.textContent=window.BORLocale?.translate(message)||message;}
+function showTyping(){setChatStatus("Preparing response…");clearDraftQueue();draftStats={paintFrames:0,bufferDrains:0,maxBatchChars:0,finalTailChars:0};draftFollow=true;const row=document.createElement("article");row.className="message assistant";row.id="typing";row.innerHTML='<div class="avatar">✳</div><div class="message-body"><span class="typing"><span aria-hidden="true"></span><span class="typing-label">Preparing response…</span></span></div>' ;messagesEl.append(row);jumpChatBottom()}
 const LIVE_TOOL_LABELS = Object.freeze({
   web_search:["search","Menelusuri web","Searching the web"],
   read_links:["link","Memeriksa tautan","Reading links"],
@@ -102,7 +103,7 @@ const LIVE_TOOL_LABELS = Object.freeze({
   compose:["write","Menyusun jawaban","Preparing answer"]
 });
 let draftFrame=0,draftQueue="",draftNode=null,draftFollow=true,lastChatTop=0;
-let draftLastArrival=null,draftLastPaint=null,draftCredit=0,draftRate=65,draftFinalUntil=0,draftStats=null;
+let draftStats=null;
 function nearChatBottom(){return conversation.scrollHeight-conversation.scrollTop-conversation.clientHeight<100;}
 function jumpChatBottom(){conversation.scrollTo({top:conversation.scrollHeight,behavior:"instant"});lastChatTop=conversation.scrollTop;updateJumpButton();}
 function reconcileChatScroll(){
@@ -113,67 +114,36 @@ function reconcileChatScroll(){
 }
 function followIncomingText(){reconcileChatScroll();return draftFollow&&nearChatBottom();}
 function updateJumpButton(){const button=$("jumpToLatest");if(button)button.hidden=messagesEl.hidden||nearChatBottom();}
-function clearDraftQueue(){if(draftFrame)cancelAnimationFrame(draftFrame);draftFrame=0;draftQueue="";draftNode=null;draftLastArrival=null;draftLastPaint=null;draftCredit=0;draftRate=65;draftFinalUntil=0;}
-// Render only server-approved text. Use elapsed time rather than characters
-// per frame, and absorb small delivery bursts instead of draining each one
-// immediately. No synthetic tokens and no waiting for the whole response.
-function paintDraft(now){
+function clearDraftQueue(){if(draftFrame)cancelAnimationFrame(draftFrame);draftFrame=0;draftQueue="";draftNode=null;}
+// Coalesce server-approved deltas once per display frame. The network, not a
+// synthetic typing clock, controls cadence. Never defer the canonical result.
+function paintDraft(){
   draftFrame=0;
   if(!draftNode?.isConnected){clearDraftQueue();return;}
-  if(!draftQueue){draftLastPaint=null;draftCredit=0;return;}
-  const dt=draftLastPaint===null?16:Math.max(0,Math.min(100,now-draftLastPaint));
-  draftLastPaint=now;
-  const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const secondsLeft=Math.max(0.05,(draftFinalUntil-now)/1000);
-  const rate=draftFinalUntil?Math.max(65,draftQueue.length/secondsLeft):Math.max(24,draftRate*0.85,draftQueue.length/2.4);
-  draftCredit+=dt*Math.min(1800,rate)/1000;
-  const allowance=reduced?draftQueue.length:Math.floor(draftCredit);
-  if(allowance>0){
-    const follow=followIncomingText();
-    let take=Math.min(draftQueue.length,allowance);
-    if(take<draftQueue.length&&/[\uD800-\uDBFF]/.test(draftQueue[take-1]))take++;
-    draftNode.appendData(draftQueue.slice(0,take));draftQueue=draftQueue.slice(take);
-    draftCredit=Math.max(0,draftCredit-take);
-    if(draftStats)draftStats.paintFrames++;
-    if(follow)jumpChatBottom();else {draftFollow=false;updateJumpButton();}
-  }
-  if(draftQueue)draftFrame=requestAnimationFrame(paintDraft);
-  else {draftLastPaint=null;draftCredit=0;if(!draftFinalUntil&&draftStats)draftStats.bufferDrains++;}
+  if(!draftQueue)return;
+  const follow=followIncomingText();
+  const batch=draftQueue;draftQueue="";
+  draftNode.appendData(batch);
+  if(draftStats){draftStats.paintFrames++;draftStats.bufferDrains++;draftStats.maxBatchChars=Math.max(draftStats.maxBatchChars,batch.length);}
+  if(follow)jumpChatBottom();else updateJumpButton();
 }
-function enqueueDraft(text,now=performance.now()){
-  if(draftLastArrival!==null){
-    const interval=Math.max(100,Math.min(4000,now-draftLastArrival));
-    const observed=Math.max(20,Math.min(900,text.length*1000/interval));
-    draftRate=0.7*draftRate+0.3*observed;
-  }
-  draftLastArrival=now;
-  if(draftStats)draftStats.maxBatchChars=Math.max(draftStats.maxBatchChars,text.length);
+function enqueueDraft(text){
   draftQueue+=text;
   if(!draftFrame)draftFrame=requestAnimationFrame(paintDraft);
 }
-async function finishDraftAnimation(response,stillActive){
-  // The canonical response is already validated by the server. Only extend
-  // an existing matching live preview; never animate a final-only response,
-  // a reset, or a changed answer.
-  if(!draftNode?.isConnected||!draftNode.data||document.hidden||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
-  const received=draftNode.data+draftQueue;
-  if(!response.startsWith(received))return;
-  const tail=response.slice(received.length);
-  if(tail.length>4096)return;
-  if(draftStats)draftStats.finalTailChars=tail.length;
-  draftQueue+=tail;
-  if(!draftQueue)return;
-  const start=performance.now();
-  draftFinalUntil=start+1800;
-  if(!draftFrame)draftFrame=requestAnimationFrame(paintDraft);
-  while(stillActive()&&!activeChatController?.signal.aborted&&draftQueue&&draftNode?.isConnected&&!document.hidden&&performance.now()-start<1900){await new Promise(resolve=>setTimeout(resolve,16));}
+function pendingDraftText(){
+  return draftNode?.isConnected?draftNode.data+draftQueue:"";
+}
+function recordFinalDraft(response){
+  const received=pendingDraftText();
+  if(draftStats&&received&&response.startsWith(received))draftStats.finalTailChars=response.length-received.length;
 }
 function updateChatDraft(event){
   const body=$("typing")?.querySelector(".message-body");if(!body)return;
   let draft=body.querySelector(".live-answer-draft");
-  if(event.type==="draft_reset"){clearDraftQueue();draft?.remove();const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=false;return;}
+  if(event.type==="draft_reset"){setChatStatus("Preparing response…");clearDraftQueue();draft?.remove();const indicator=body.querySelector(".typing");if(indicator)indicator.hidden=false;return;}
   if(event.type!=="draft_delta"||typeof event.text!=="string"||!event.text)return;
-  if(!draft){draft=document.createElement("div");draft.className="message-text live-answer-draft";draft.style.whiteSpace="pre-wrap";draft.setAttribute("aria-label","Jawaban sedang dibuat");body.append(draft);}
+  if(!draft){setChatStatus("Response started");draft=document.createElement("div");draft.className="message-text live-answer-draft";draft.style.whiteSpace="pre-wrap";draft.setAttribute("aria-label","Response preview");body.append(draft);}
   if(draft.textContent.length+draftQueue.length+event.text.length>160000)return;
   if(!draftNode||draftNode.parentNode!==draft){clearDraftQueue();draftNode=document.createTextNode("");draft.append(draftNode);}
   enqueueDraft(event.text);
@@ -201,7 +171,7 @@ function renderWorkflow(steps){const items=$("workflowItems");items.replaceChild
 function resizePrompt(){
   const viewportHeight=Math.min(window.innerHeight,window.visualViewport?.height||window.innerHeight);
   promptEl.style.height="auto";
-  const max=Math.min(220,viewportHeight*0.4);
+  const max=Math.max(32, Math.min(220,viewportHeight*(viewportHeight<=500?0.3:0.4),viewportHeight<=500?156:220));
   const needed=promptEl.scrollHeight;
   promptEl.style.height=Math.min(needed,max)+"px";
   promptEl.style.overflowY=needed>max?"auto":"hidden";
@@ -1170,6 +1140,7 @@ function setState(next,notice=""){
   syncInert();renderAuth();
 }
 function resetChatView(){
+  setChatStatus("");
   window.BORReminders?.close();window.BORAutomations?.close();closeAutomationHub();
   closeStudioEvidence();
   clearDraftQueue();
@@ -2158,7 +2129,7 @@ async function showChat(cid){
     finally{if(seq===navSeq){loadingChat=false;lockComposer()}}
   }
   if(seq!==navSeq)return null;
-  clearDraftQueue();resetComposerIntent();
+  clearDraftQueue();setChatStatus("");resetComposerIntent();
   attachmentSequence++;releaseUnsentThumbnail();attachmentPending=null;activePdf=null;activeCsv=null;activeAttachments=[];renderPdfAttachment();renderCsvAttachment();activeId=cid;$("exportConversation").hidden=false;$("printConversation").hidden=false;welcomeEl.hidden=true;messagesEl.hidden=false;messagesEl.replaceChildren();
   for(let i=0;i<c.messages.length;i++){const m=c.messages[i];if(m.imageJob){appendImageResultMessage(m.imageJob);watchImageJob(m.imageJob);continue;}const last=i===c.messages.length-1;const previous=i===c.messages.length-2;appendMessage(m.role,m.content,false,{edit:m.role==="user"&&previous&&c.messages.at(-1)?.role==="assistant"&&!c.messages.at(-1)?.imageJob,regenerate:m.role==="assistant"&&last&&c.messages.at(-2)?.role==="user"&&!m.imageJob,responseId:m.role==="assistant"?m.id:null,conversationId:c.serverId||c.id,feedback:m.feedback||null,researchEvidenceAvailable:m.researchEvidenceAvailable,previewUrl:m.previewUrl||null});if(m.role==="assistant"&&m.links?.length)appendSources(m.links);if(m.role==="assistant"&&m.pdf)appendPdfSource(m.pdf);if(m.role==="assistant"&&m.spreadsheet)appendSpreadsheetSource(m.spreadsheet);if(m.role==="assistant"&&m.wordDocument)appendWordDocumentSource(m.wordDocument);}
   $("workflow").hidden=true;renderHistory();draftFollow=true;jumpChatBottom();
@@ -2922,9 +2893,10 @@ async function submit(options={}){
     if(typeof data.response!=="string"||!data.response.trim())throw new Error("AI tidak menghasilkan jawaban.");
     if(pendingRetryRequest?.requestId===requestId)pendingRetryRequest=null;
     chat.messages.push({role:"assistant",content:data.response,id:data.responseId||null,feedback:null,researchEvidenceAvailable:data.researchEvidenceAvailable===true,links:data.links||[],pdf:data.pdf||null,spreadsheet:data.spreadsheet||null,wordDocument:selectedCsv?.kind==="word-document"?{name:selectedCsv.name,paragraphCount:selectedCsv.paragraphCount,truncated:selectedCsv.truncated}:null});chat.updated=Date.now();
-    if(stillActive())await finishDraftAnimation(data.response,stillActive);
+    if(stillActive())recordFinalDraft(data.response);
     void saveToLibrary(selectedAttachments,requestOwner);
     if(stillActive()){const follow=followIncomingText();clearDraftQueue();$("typing")?.remove();appendMessage("assistant",data.response,follow,{regenerate:data.workflow!=="user-task",responseId:data.saved?data.responseId:null,conversationId:data.saved?data.conversationId:null,researchEvidenceAvailable:data.researchEvidenceAvailable});if(data.workflow!=="user-task")addEditActionToLastUser();appendSources(data.links);appendToolActivity(data.toolActivity);appendGoogleGrounding(data.googleGrounding);appendFormDraft(data.formDraft);const pdfFiles=selectedAttachments.filter(file=>file.kind==="pdf"),spreadsheets=selectedAttachments.filter(file=>file.kind==="spreadsheet"),presentations=selectedAttachments.filter(file=>file.kind==="presentation"),wordDocuments=selectedAttachments.filter(file=>file.kind==="word-document"),imageOcrFiles=selectedAttachments.filter(file=>file.kind==="image-ocr");if(pdfFiles.length)pdfFiles.forEach(appendPdfSource);else if(data.pdf)appendPdfSource(data.pdf);const spreadsheetMetadata=Array.isArray(data.spreadsheets)?data.spreadsheets:(data.spreadsheet?[data.spreadsheet]:[]);if(spreadsheets.length)spreadsheets.forEach((file,index)=>appendSpreadsheetSource(spreadsheetMetadata[index]||file));else spreadsheetMetadata.forEach(appendSpreadsheetSource);if(presentations.length)presentations.forEach(appendPresentationSource);else if(data.presentation)appendPresentationSource(data.presentation);if(wordDocuments.length)wordDocuments.forEach(appendWordDocumentSource);else if(selectedCsv?.kind==="word-document")appendWordDocumentSource(selectedCsv);if(imageOcrFiles.length)imageOcrFiles.forEach(appendImageOcrSource);else if(selectedCsv?.kind==="image-ocr")appendImageOcrSource(selectedCsv);renderWorkflow(data.steps);
+      if(follow)jumpChatBottom();
       if(data.streamDiagnostics){
         const d=data.streamDiagnostics;
         const details=document.createElement("details");details.className="stream-diagnostic";
@@ -2940,16 +2912,18 @@ async function submit(options={}){
     }
     if(data.saveWarning)toast(data.saveWarning);
     else if(!stillActive())toast("Jawaban untuk \""+chat.title+"\" sudah siap");
-    else toast("Selesai dalam "+((Date.now()-start)/1000).toFixed(1)+" detik");
+    else setChatStatus("Response ready");
     /* Server memperlakukan sesi kedaluwarsa sebagai guest (chat tetap jalan, tidak tersimpan): deteksi di sini. */
     if(state===AppState.AUTH&&!data.saved&&!data.saveWarning)verifySession();
   }catch(e){
     if(e.cancelled||e.name==="AbortError"){
+      const partial=stillActive()&&!replacing?pendingDraftText():"";
+      clearDraftQueue();
       const at=chat.messages.indexOf(userEntry);if(at>=0)chat.messages.splice(at,1);
       if(replacing&&previousTurn){chat.messages.push(previousTurn.user,previousTurn.assistant);if(stillActive()){$("typing")?.remove();messagesEl.lastElementChild?.remove();appendMessage("user",previousTurn.user.content,true,{edit:true});appendMessage("assistant",previousTurn.assistant.content,true,{regenerate:true})}}
-      else if(stillActive()){$("typing")?.remove();messagesEl.lastElementChild?.remove()}
+      else if(stillActive()){$("typing")?.remove();messagesEl.lastElementChild?.remove();if(partial){const row=document.createElement("article");row.className="message assistant stopped-preview";const body=document.createElement("div");body.className="message-body";const label=document.createElement("p");label.className="interrupted-label";label.textContent="Response stopped · not saved";const preview=document.createElement("div");preview.className="message-text interrupted-preview";preview.textContent=partial;const copy=document.createElement("button");copy.type="button";copy.className="message-action";copy.textContent="Salin";copy.addEventListener("click",()=>copyText(partial));body.append(label,preview,copy);row.append(body);messagesEl.append(row);updateJumpButton();}}
       if(stillActive()){promptEl.value=text;resizePrompt();if(!activeAttachments.length){activeAttachments=selectedAttachments;activePdf=selectedPdf;activeCsv=selectedCsv;attachmentThumbnailUrl=activeAttachments.find(file=>file.previewUrl)?.previewUrl||null;sentImageUrls=sentImageUrls.filter(url=>!sentPreviewUrls.includes(url));renderAttachmentPreview();}}
-      toast("Generasi dihentikan.");
+      if(stillActive())setChatStatus("Response stopped");toast("Generasi dihentikan.");
       return;
     }
     const reconciliation=["ai_provider_reconciliation_required","ai_provider_in_flight"].includes(e.code);
@@ -2958,7 +2932,7 @@ async function submit(options={}){
     const message="Maaf, permintaan gagal diproses. "+(e.message||(noRetry?"Permintaan ini tidak boleh dikirim ulang.":"Periksa koneksi lalu coba lagi."));
     // Only already-rendered guarded text, never queued or raw provider data.
     // A reset (including security rejection) always removes the preview.
-    const partial=stillActive()&&e.streamInterrupted&&!replacing?$("typing")?.querySelector(".live-answer-draft")?.textContent||"":"";
+    const partial=stillActive()&&e.streamInterrupted&&!replacing?pendingDraftText():"";
     clearDraftQueue();
     const at=chat.messages.indexOf(userEntry);if(at>=0)chat.messages.splice(at,1); /* giliran gagal tidak disimpan */
     if(replacing&&previousTurn){
@@ -2972,7 +2946,7 @@ async function submit(options={}){
       if(stillActive()&&!noRetry){promptEl.value=text;resizePrompt();}toast(message);
     }else{
       if(stillActive()){$("typing")?.remove();appendFailedTurn(message,text,noRetry,requestId,{attachments:selectedAttachments},sentPreviewUrls,agent,partial,reconciliation?requestOwner:null);if(e.data?.links?.length)appendSources(e.data.links)}
-      toast("Permintaan gagal");
+      if(stillActive())setChatStatus("Response failed");toast("Permintaan gagal");
     }
   }finally{clearDraftQueue();busy=false;activeChatController=null;lockComposer();renderHistory();updateJumpButton();if(!isDrawerMode())promptEl.focus({preventScroll:true})}
 }
@@ -3179,9 +3153,27 @@ $("pdfFile").addEventListener("change",event=>{const files=Array.from(event.targ
 $("attachmentChips").addEventListener("click",event=>{const button=event.target.closest("[data-remove-attachment]");if(!button)return;const index=Number(button.dataset.removeAttachment),file=activeAttachments[index];if(!file)return;if(file.previewUrl){URL.revokeObjectURL(file.previewUrl);sentImageUrls=sentImageUrls.filter(url=>url!==file.previewUrl);}activeAttachments.splice(index,1);activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;attachmentThumbnailUrl=activeAttachments.find(item=>item.previewUrl)?.previewUrl||null;renderAttachmentPreview();lockComposer();});
 $("stopGeneration").addEventListener("click",()=>{if(busy)activeChatController?.abort()});
 promptEl.addEventListener("input",resizePrompt);
-/* Enter sengaja TIDAK mengirim: Enter = baris baru di semua perangkat. Satu-satunya cara kirim lewat UI adalah tombol panah. */
-window.addEventListener("resize",resizePrompt);
-window.visualViewport?.addEventListener("resize",resizePrompt);
+/* Enter sengaja TIDAK mengirim: Enter = baris baru di semua perangkat. Satu-satunya cara kirim lewat UI adalah tombol kirim. */
+let composerViewportFrame=0;
+function refreshComposerViewport(){
+  if(composerViewportFrame)return;
+  composerViewportFrame=requestAnimationFrame(()=>{
+    composerViewportFrame=0;
+    const follow=draftFollow&&nearChatBottom();
+    const viewport=window.visualViewport;
+    const keyboard=viewport&&viewport.scale===1&&matchMedia("(max-width: 1024px)").matches&&document.activeElement===promptEl&&window.innerHeight-viewport.height>80;
+    const app=$("app");
+    if(keyboard)app.style.setProperty("--chat-viewport-height",Math.round(viewport.height)+"px");
+    else app.style.removeProperty("--chat-viewport-height");
+    resizePrompt();
+    if(follow&&!messagesEl.hidden)jumpChatBottom();
+    else updateJumpButton();
+  });
+}
+window.addEventListener("resize",refreshComposerViewport,{passive:true});
+window.visualViewport?.addEventListener("resize",refreshComposerViewport,{passive:true});
+promptEl.addEventListener("focus",refreshComposerViewport);
+promptEl.addEventListener("blur",refreshComposerViewport);
 $("newChat").addEventListener("click",newChat);
 $("topbarNewChat").addEventListener("click",newChat);
 $("sidebarProjects").addEventListener("click",()=>openWorkspaceModules("projects"));

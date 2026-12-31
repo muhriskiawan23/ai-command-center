@@ -648,13 +648,15 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .settings-launcher{display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:44px;width:100%;border:0;border-radius:8px;background:transparent;color:var(--text);text-align:start;font-weight:600;font-size:13px}
 .settings-launcher:hover{background:var(--hover)}
 .settings-launcher .ui-icon{color:var(--muted)}
-#accountDialog{
+:is(#accountDialog,#workspace){
  --bg:#F8F7F4;--surface:#FFFFFF;--panel:#F8F7F4;--panel2:#E8E6E1;--line:#E8E6E1;--border:#E8E6E1;
  --text:#20252D;--muted:#626A74;--accent:#2468DB;--accentText:#FFFFFF;--soft-accent:#E8EFFC;--hover:#EEEEE9;
+}
+#accountDialog{
  width:min(860px,calc(100% - 40px));max-width:860px;height:min(740px,88dvh);max-height:88dvh;border-radius:16px;
  font-family:Inter,system-ui,sans-serif;box-shadow:0 12px 40px #14243a24;
 }
-:root[data-theme="dark"] #accountDialog{
+:root[data-theme="dark"] :is(#accountDialog,#workspace){
  --bg:#14171D;--surface:#1D222A;--panel:#14171D;--panel2:#303640;--line:#303640;--border:#303640;
  --text:#F0F2F4;--muted:#A8B0BD;--accent:#73A8FF;--accentText:#14243A;--soft-accent:#24344E;--hover:#252B34;
 }
@@ -718,3 +720,97 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  #accountDialog .account-scroll{padding-inline:12px}
 }
 @media(prefers-reduced-motion:reduce){#accountDialog *,#accountDialog *::before,#accountDialog *::after{animation:none!important;transition:none!important}}
+
+/* Quiet Focus: Chat Experience & Composer. Reuse the Settings semantic palette
+   scoped to the conversation workspace; the sidebar and other modules retain
+   their existing styles. Plain text previews never interpret incomplete markup. */
+#workspace{
+ --user:var(--soft-accent);
+ --chat-reading-width:800px;--chat-structured-width:1040px;
+ font-family:Inter,system-ui,sans-serif;
+}
+#app{height:100vh;height:var(--chat-viewport-height,100dvh)}
+#workspace .topbar{flex-shrink:0}
+#workspace .welcome h1{font-family:Geist,Inter,system-ui,sans-serif;font-weight:600;letter-spacing:-.035em}
+#workspace .messages{width:100%;max-width:var(--chat-structured-width);padding:32px 24px 40px;gap:32px}
+#workspace .message{width:100%;max-width:var(--chat-reading-width);margin-inline:auto;gap:12px}
+#workspace .message.assistant:has(.message-text :is(pre,.md-table-scroll)){max-width:var(--chat-structured-width)}
+#workspace .message.assistant .avatar{width:28px;height:28px;flex:0 0 28px;background-color:var(--surface);border-radius:8px}
+#workspace .message-body{font-size:16px;line-height:1.75;min-width:0}
+#workspace .message.user .message-body{font-size:15px;padding:12px 16px;border-radius:16px 16px 6px 16px}
+#workspace .message-text :is(p,ul,ol,blockquote,pre){margin-block-end:16px}
+#workspace .message-text>:last-child{margin-block-end:0}
+#workspace .message-text :is(h1,h2,h3,h4,h5,h6){font-family:Geist,Inter,system-ui,sans-serif;font-weight:600}
+#workspace .message-text :is(pre,code){font-family:"Geist Mono",ui-monospace,SFMono-Regular,Consolas,monospace}
+#workspace .message-text pre{border-radius:8px}
+#workspace .message-text .md-table-scroll{margin-block:16px;max-width:100%}
+#workspace .message-actions{gap:2px;margin-top:12px}
+#workspace .message-action{font-size:12px;min-height:36px;padding:6px 8px;margin:0;border-radius:8px}
+#workspace .composer-area{padding-inline:24px;background:var(--bg)}
+#workspace .composer{max-width:var(--chat-reading-width);padding:12px 14px 8px;border-radius:16px;background:var(--surface);box-shadow:0 3px 12px #14243A0A}
+#workspace .composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 10%,transparent)}
+#workspace .composer textarea{font-size:16px;min-height:44px;line-height:1.55}
+#workspace .composer-bottom{align-items:center;gap:6px}
+#workspace .composer-tools{gap:4px}
+#workspace .composer-menu>summary{min-height:44px;min-width:44px;border-radius:8px}
+#workspace #attachmentMenu>summary{border:0}
+#workspace .model-picker{min-width:0;max-width:100%}
+#workspace .model-picker>summary{padding-inline:10px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:13px;white-space:normal;text-align:start}
+#workspace .model-picker>summary:hover,#workspace .model-picker[open]>summary{background:var(--hover);border-color:var(--line)}
+#workspace .model-picker-panel{inset-inline-start:0;inset-inline-end:auto;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px #14243A16;max-height:min(320px,45dvh);overflow:auto}
+#workspace .model-option{min-height:44px;color:var(--text);border-radius:8px;text-align:start}
+#workspace .model-option:is(.is-current,:not(:disabled):hover){background:var(--soft-accent)}
+#workspace .model-option:disabled{opacity:1;color:var(--muted)}
+#workspace .model-option :is(small,.model-option-state),#workspace .model-picker-note{color:var(--muted)}
+#workspace .model-option.is-current .model-option-state{color:var(--accent)}
+#workspace .model-picker-divider{background:var(--line)}
+#workspace .send{width:44px;height:44px;flex:0 0 44px;background:var(--accent);color:var(--accentText);border-radius:12px;box-shadow:none}
+#workspace .send::after{display:none}
+#workspace .send:hover:not(:disabled){filter:brightness(.94)}
+#workspace .stop-generation{background:var(--text);color:var(--bg)}
+#workspace .jump-to-latest{width:44px;height:44px;top:-52px;border-radius:12px}
+#workspace .creative-voice-mic{min-width:44px;min-height:44px}
+#workspace .unified-starters{max-width:var(--chat-reading-width);gap:8px}
+#workspace .unified-starters .suggestion{min-height:44px;border-radius:8px;background:transparent}
+#workspace .unified-starters .suggestion:hover{background:var(--hover)}
+#workspace .footnote{font-size:11px}
+#workspace .typing{align-items:center;gap:8px;min-height:30px;padding:0;color:var(--muted);font-size:13px}
+#workspace .typing[hidden]{display:none!important}
+#workspace .typing>span:first-child{width:7px;height:7px;flex:0 0 7px;background:var(--accent);animation:none}
+#workspace .typing>.typing-label{display:inline;width:auto;height:auto;border-radius:0;background:transparent;animation:none}
+#workspace .live-tool-row[data-status="running"] .ui-icon{animation:none}
+#workspace .chat-status{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#workspace .live-answer-draft{white-space:pre-wrap;overflow-wrap:anywhere}
+#workspace .attachment-preview{max-height:min(140px,24dvh);overflow:auto}
+@media(max-width:1024px){
+ #workspace .composer-area{padding-inline:12px}
+ #workspace .messages{padding:24px 16px 32px;gap:24px}
+ #workspace .composer-tools .model-picker-panel{inset-inline-start:0;inset-inline-end:auto}
+}
+@media(max-width:760px){
+ #workspace .message.assistant .avatar{width:24px;height:24px;flex-basis:24px}
+ #workspace .message{gap:8px}
+ #workspace .message-action,#workspace .feedback-vote,#workspace .retry-btn{min-height:44px}
+ #workspace .message-body{font-size:16px;line-height:1.7}
+ #workspace .composer{padding:8px 10px}
+ #workspace .composer-tools{gap:4px}
+ #workspace .composer textarea{max-height:min(220px,40dvh)}
+ #workspace .model-picker>summary{gap:4px;padding-inline:8px}
+}
+@media(max-width:360px){
+ #workspace .messages{padding-inline:12px}
+ #workspace .composer-area{padding-inline:8px}
+ #workspace .model-picker>summary{font-size:12px;padding-inline:6px}
+ #workspace .composer-menu#attachmentMenu>summary{padding:4px}
+}
+@media(max-height:500px){
+ #workspace .composer-area{padding-block:4px}
+ #workspace .unified-starters{display:none!important}
+ #workspace .footnote{display:none}
+ #workspace .composer textarea{min-height:32px;max-height:min(156px,30dvh)}
+ #workspace .composer-tools{display:flex}
+ #workspace .composer-tools :is(.composer-menu-panel,.model-picker-panel){max-height:min(240px,45dvh)}
+}
+@media(prefers-reduced-motion:reduce){
+ #workspace :is(.composer,.send,.suggestion,.typing,.live-tool-row,.message-action){animation:none!important;transition:none!important}
+}

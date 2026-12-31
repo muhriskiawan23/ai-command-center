@@ -180,13 +180,13 @@
     for(let i=2;i<keys.length;i++)locales[keys[i]].messages[english]=row[i];
     locales.id.messages[english]=source;
   }
-  const settingsLabels={"Pengaturan cepat":"Quick settings","Kategori pengaturan":"Settings categories","Tutup pengaturan":"Close settings","Kembali ke pengaturan":"Back to settings","Umum":"General","Akun":"Account","Penggunaan & tagihan":"Usage & billing","Privasi & memori":"Privacy & memory","Izin & akses":"Permissions & access","Tentang":"About","Tampilan dan bahasa":"Appearance & language","Personalisasi":"Personalization","Kelola koneksi dan akses layanan yang tersedia.":"Manage connections and access to available services."};
+  const settingsLabels={"Menyiapkan jawaban…":"Preparing response…","Jawaban mulai ditampilkan":"Response started","Pratinjau jawaban":"Response preview","Jawaban siap":"Response ready","Jawaban dihentikan":"Response stopped","Jawaban dihentikan · tidak tersimpan":"Response stopped · not saved","Jawaban gagal":"Response failed","Pengaturan cepat":"Quick settings","Kategori pengaturan":"Settings categories","Tutup pengaturan":"Close settings","Kembali ke pengaturan":"Back to settings","Umum":"General","Akun":"Account","Penggunaan & tagihan":"Usage & billing","Privasi & memori":"Privacy & memory","Izin & akses":"Permissions & access","Tentang":"About","Tampilan dan bahasa":"Appearance & language","Personalisasi":"Personalization","Kelola koneksi dan akses layanan yang tersedia.":"Manage connections and access to available services."};
   Object.assign(idToEnglish,settingsLabels);
   Object.assign(locales.en.messages,settingsLabels);
   for(const [id,en] of Object.entries(settingsLabels))locales.id.messages[en]=id;
   const titleKeywords=new Set(["ringkas","rangkum","summarize","resume","résumer","resumir","analisis","analysis","buat cv"]);
   const supported = Object.keys(locales);
-  const preference = () => { try { return localStorage.getItem(STORAGE_KEY) || "auto"; } catch { return "auto"; } };
+  const preference = () => { try { return localStorage.getItem(STORAGE_KEY) || "en"; } catch { return "en"; } };
   const detect = () => {
     const candidates = navigator.languages?.length ? navigator.languages : [navigator.language || "en"];
     for (const candidate of candidates) {
