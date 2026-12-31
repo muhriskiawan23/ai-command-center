@@ -648,7 +648,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .settings-launcher{display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:44px;width:100%;border:0;border-radius:8px;background:transparent;color:var(--text);text-align:start;font-weight:600;font-size:13px}
 .settings-launcher:hover{background:var(--hover)}
 .settings-launcher .ui-icon{color:var(--muted)}
-:is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog){
+:is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog,#coreTasksDialog,#automationHubDialog,#aiJobsDialog,#reminderDialog){
  --bg:#F8F7F4;--surface:#FFFFFF;--panel:#F8F7F4;--panel2:#E8E6E1;--line:#E8E6E1;--border:#E8E6E1;
  --text:#20252D;--muted:#626A74;--accent:#2468DB;--accentText:#FFFFFF;--soft-accent:#E8EFFC;--hover:#EEEEE9;
 }
@@ -656,7 +656,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  width:min(860px,calc(100% - 40px));max-width:860px;height:min(740px,88dvh);max-height:88dvh;border-radius:16px;
  font-family:Inter,system-ui,sans-serif;box-shadow:0 12px 40px #14243a24;
 }
-:root[data-theme="dark"] :is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog){
+:root[data-theme="dark"] :is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog,#coreTasksDialog,#automationHubDialog,#aiJobsDialog,#reminderDialog){
  --bg:#14171D;--surface:#1D222A;--panel:#14171D;--panel2:#303640;--line:#303640;--border:#303640;
  --text:#F0F2F4;--muted:#A8B0BD;--accent:#73A8FF;--accentText:#14243A;--soft-accent:#24344E;--hover:#252B34;
 }

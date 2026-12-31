@@ -47,7 +47,7 @@
       const list=el('ul',undefined,'reminder-list');
       for(const row of rows){
         if(typeof row.note!=='string'||row.note.length>500)throw Error('invalid reminder');
-        const detail=which==='inbox'?l.inApp:[l[row.state]||'—',l[row.schedule?.frequency]||'—',row.schedule?.timezone||''].filter(Boolean).join(' · ');
+        const detail=which==='inbox'?[l.inApp,row.read_at===null?'':l.read].filter(Boolean).join(' · '):[l[row.state]||'—',l[row.schedule?.frequency]||'—',Number.isSafeInteger(row.next_due)?l.next+': '+format(row.next_due,row.schedule?.timezone,c.locale?.()):''].filter(Boolean).join(' · ');
         const li=item(row.note,detail),actions=el('div',undefined,'reminder-actions');
         const meta=el('dl',undefined,'reminder-meta');
         const add=(label,value)=>meta.append(el('dt',label),el('dd',value));
@@ -63,7 +63,7 @@
           if(Number.isSafeInteger(row.last_due))add(l.last,format(row.last_due,schedule.timezone,c.locale?.()));
           add(l.channel,l.inApp);
         }
-        if(which==='inbox'){const disclosure=el('details',undefined,'reminder-disclosure');disclosure.append(el('summary',l.details),meta);li.append(disclosure);}else li.append(meta);
+        const disclosure=el('details',undefined,'reminder-disclosure');disclosure.append(el('summary',l.details),meta);li.append(disclosure);
         const mutate=async(action,body)=>{if(!shown(c,e,v)||operation)return;operation=true;for(const b of list.querySelectorAll('button'))b.disabled=true;setStatus(l.loading);try{await call(action,{body});if(shown(c,e,v)){operation=false;await render(which);}}catch(error){if(shown(c,e,v)){if(error.status===401)c.expire?.();else setStatus(l.failure);}}finally{if(shown(c,e,v)){operation=false;for(const b of list.querySelectorAll('button'))b.disabled=b.dataset.permanentDisabled==='true';}}};
         if(which==='inbox'){
           if(row.read_at===null)actions.append(button(l.mark,()=>mutate('/acknowledge',{id:row.reminder_id,dueAt:row.due_at})));else actions.append(el('span',l.read,'reminder-detail'));
