@@ -8,6 +8,7 @@ async function openMemoryPanel(page) {
     await page.locator("#userProfile").click();
     await expect(page.locator("#accountDialog")).toBeVisible();
   }
+  await page.locator('[data-settings-page="data"]').click();
   await page.locator("#openMemory").click();
   await expect(page.locator("#memoryPanel")).toBeVisible();
 }

@@ -5,7 +5,7 @@ async function openSidebar(page) {
  if (drawerMode(page)) await page.locator("#menuBtn").click();
 }
 
-test("settings only contain language, appearance, archive and delete-history controls", async ({page,app})=>{
+test("legacy quick settings retain preferences and history shortcuts", async ({page,app})=>{
  await page.goto(app.url);await page.locator("#continueGuest").click();await openSettings(page);
  await expect(page.locator("#workspaceSettings #themePreference")).toBeVisible();
  await expect(page.locator("#workspaceSettings .language-picker")).toBeVisible();
@@ -31,14 +31,16 @@ test("signed-in account opens accessible profile and privacy center on every vie
  await page.locator("#profileForm button[type=submit]").click();
  await expect(page.locator("#accountTitle")).toHaveText("Boris");
  await expect(page.locator("#userProfile")).toContainText("Boris");
- await expect(page.locator("#openMemory")).toBeVisible();
+ await page.locator('[data-settings-page="billing"]').click();
  await expect(page.locator("#openUsage")).toBeVisible();
+ await page.locator('[data-settings-page="data"]').click();
+ await expect(page.locator("#openMemory")).toBeVisible();
  await page.locator("#openPrivacy").click();
  await expect(page.locator("#privacyTitle")).toBeVisible();
  await expect(page.locator(".privacy-cards article")).toHaveCount(4);
  await expect(page.locator("#accountDialog")).toContainText(/External AI services|Layanan AI eksternal/);
  await page.locator("#accountBack").click();
- await expect(page.locator("#accountHome")).toBeVisible();
+ await expect(page.locator("#accountData")).toBeVisible();
  await page.locator("#accountClose").click();
  await expect(page.locator("#accountDialog")).toBeHidden();
  const size=await page.evaluate(()=>({width:innerWidth,document:document.documentElement.scrollWidth}));
@@ -49,6 +51,7 @@ test("signed-in account opens accessible profile and privacy center on every vie
 test("personalization is saved for the account and reaches AI only as lower-priority hint",async({page,context,app})=>{
  await loginAs(context,app,ALICE);await page.goto(app.url);await openSidebar(page);
  await page.locator("#userProfile").click();
+ await page.locator('[data-settings-page="general"]').click();
  await page.locator("#openCustomization").click();
  await page.locator("#customNickname").fill("Budi");
  await page.locator("#customTone").selectOption("professional");
@@ -95,11 +98,12 @@ test("Plugins hub opens from the sidebar and About returns to Profile without er
  await expect(page.locator("#pluginsDialog")).toBeHidden();
  await openSidebar(page);
  await page.locator("#userProfile").click();
+ await page.locator('[data-settings-page="information"]').click();
  await page.locator("#about").click();
  await expect(page.locator("#aboutDialog")).toBeVisible();
  await page.locator("#aboutClose").click();
  await expect(page.locator("#accountDialog")).toBeVisible();
- await expect(page.locator("#accountHome")).toBeVisible();
+ await expect(page.locator("#accountInformation")).toBeVisible();
  expect(exceptions).toEqual([]);
  expect(app.aiCalls).toHaveLength(0);
 });
@@ -122,10 +126,63 @@ test("English and Indonesian account labels plus known generic history titles fo
  await expect(page.locator(".history-item")).toContainText("summarize");
  await page.locator("#userProfile").click();
  await expect(page.locator("#accountTitle")).toHaveText("Alice");
- await page.locator("#openPrivacy").click();await expect(page.locator("#privacyTitle")).toHaveText("Privacy center");
+ await page.locator('[data-settings-page="data"]').click();await page.locator("#openPrivacy").click();await expect(page.locator("#privacyTitle")).toHaveText("Privacy center");
  await page.locator("#accountClose").click();
  await openSidebar(page);await openSettings(page);
  await selectLanguageAndAwaitReload(page,"id");await openSidebar(page);await openSettings(page);
  await expect(page.locator("#toggleArchived")).toContainText("Lihat arsip");
  await expect(page.locator(".history-item")).toContainText("ringkas");
+});
+
+
+test("Quiet Focus Settings categories switch in one dialog; preferences keep existing handlers",async({page,context,app})=>{
+ await loginAs(context,app,ALICE);await page.goto(app.url);
+ await expect(page.locator("#prompt")).toBeVisible();await openSidebar(page);
+ await page.locator("#openSettings").click();
+ const dialog=page.locator("#accountDialog");
+ await expect(dialog).toBeVisible();
+ const pages={general:"accountGeneral",home:"accountHome",billing:"accountBilling",data:"accountData",permissions:"accountPermissions",information:"accountInformation"};
+ for(const [key,id] of Object.entries(pages)){
+   await dialog.locator('[data-settings-page="'+key+'"]').click();
+   await expect(dialog.locator("#"+id)).toBeVisible();
+   await expect(dialog.locator('[data-settings-page="'+key+'"]')).toHaveAttribute("aria-current","page");
+   await expect(dialog.locator(".account-view:visible")).toHaveCount(1);
+ }
+ await dialog.locator('[data-settings-page="general"]').click();
+ await expect(dialog.locator("#themePreference")).toHaveCount(1);
+ await expect(dialog.locator("#languagePreference")).toBeVisible();
+ await dialog.locator("#themePreference").selectOption("dark");
+ await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+ await dialog.locator("#themePreference").selectOption("light");
+ await expect(page.locator("html")).toHaveAttribute("data-theme","light");
+ await dialog.locator('[data-settings-page="billing"]').click();
+ await dialog.locator("#openUsage").click();
+ await expect(dialog.locator("#usagePanel")).toBeVisible();
+ await dialog.locator('[data-settings-page="data"]').click();
+ await dialog.locator("#openPrivacy").click();
+ await expect(dialog.locator("#accountPrivacy")).toBeVisible();
+ await dialog.locator("#accountBack").click();
+ await expect(dialog.locator("#accountData")).toBeVisible();
+ await page.locator("#accountClose").click();
+ await expect(dialog).toBeHidden();
+ await expect(page.locator("#quickSettingsContent #themePreference")).toHaveCount(1);
+ expect(app.aiCalls).toHaveLength(0);
+});
+
+test("Guest Settings hides account-only categories and restores preferences when closed",async({page,app})=>{
+ await page.goto(app.url);await page.locator("#continueGuest").click();await openSidebar(page);
+ await page.locator("#openSettings").click();
+ const dialog=page.locator("#accountDialog");
+ await expect(dialog.locator("#accountGeneral")).toBeVisible();
+ await expect(dialog.locator('[data-settings-page="home"]')).toBeHidden();
+ await expect(dialog.locator('[data-settings-page="billing"]')).toBeHidden();
+ await dialog.locator('[data-settings-page="data"]').click();
+ await expect(dialog.locator("#accountData")).toBeVisible();
+ await expect(dialog.locator("#openMemory")).toBeHidden();
+ await dialog.locator('[data-settings-page="information"]').click();
+ await expect(dialog.locator("#accountInformation")).toBeVisible();
+ await dialog.locator("#accountClose").click();
+ await expect(dialog).toBeHidden();
+ await expect(page.locator("#quickSettingsContent #themePreference")).toHaveCount(1);
+ expect(app.aiCalls).toHaveLength(0);
 });

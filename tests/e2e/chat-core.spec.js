@@ -22,6 +22,7 @@ test("akun dapat melihat ringkasan kuota harian dari sidebar, termasuk di mobile
   if (page.viewportSize().width <= 1024) await page.locator("#menuBtn").click();
   await page.locator("#userProfile").click();
   await expect(page.locator("#accountDialog")).toBeVisible();
+  await page.locator('[data-settings-page="billing"]').click();
   await page.locator("#openUsage").click();
   await expect(page.locator("#usagePanel")).toBeVisible();
   await expect(page.locator("#usageSummary")).toContainText("Akun Google");
@@ -40,6 +41,7 @@ test("akun melihat jatah Web Search terpisah ketika fitur diaktifkan", async ({ 
   if (page.viewportSize().width <= 1024) await page.locator("#menuBtn").click();
   await page.locator("#userProfile").click();
   await expect(page.locator("#accountDialog")).toBeVisible();
+  await page.locator('[data-settings-page="billing"]').click();
   await page.locator("#openUsage").click();
   await expect(page.locator("#usageRemaining")).toContainText("Web Search: 0 / 3 giliran.");
   await expect(page.locator("#usageSummary")).toContainText("/ 150 unit");
@@ -59,6 +61,7 @@ test("tiered search displays only the combined Web Search quota, not the interna
   const usage=await page.evaluate(async()=>{const r=await fetch("/api/usage");return r.json();});
   expect(usage.features.exaSearch.limit).toBe(3);
   expect(usage.features.webSearch.limit).toBe(10);
+  await page.locator('[data-settings-page="billing"]').click();
   await page.locator("#openUsage").click();
   await expect(page.locator("#usageRemaining")).toContainText("Web Search: 0 / 10 giliran.");
   await expect(page.locator("#usageRemaining")).not.toContainText("Exa:");
