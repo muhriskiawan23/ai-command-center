@@ -648,7 +648,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .settings-launcher{display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:44px;width:100%;border:0;border-radius:8px;background:transparent;color:var(--text);text-align:start;font-weight:600;font-size:13px}
 .settings-launcher:hover{background:var(--hover)}
 .settings-launcher .ui-icon{color:var(--muted)}
-:is(#accountDialog,#workspace,#sidebar){
+:is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog){
  --bg:#F8F7F4;--surface:#FFFFFF;--panel:#F8F7F4;--panel2:#E8E6E1;--line:#E8E6E1;--border:#E8E6E1;
  --text:#20252D;--muted:#626A74;--accent:#2468DB;--accentText:#FFFFFF;--soft-accent:#E8EFFC;--hover:#EEEEE9;
 }
@@ -656,7 +656,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  width:min(860px,calc(100% - 40px));max-width:860px;height:min(740px,88dvh);max-height:88dvh;border-radius:16px;
  font-family:Inter,system-ui,sans-serif;box-shadow:0 12px 40px #14243a24;
 }
-:root[data-theme="dark"] :is(#accountDialog,#workspace,#sidebar){
+:root[data-theme="dark"] :is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog){
  --bg:#14171D;--surface:#1D222A;--panel:#14171D;--panel2:#303640;--line:#303640;--border:#303640;
  --text:#F0F2F4;--muted:#A8B0BD;--accent:#73A8FF;--accentText:#14243A;--soft-accent:#24344E;--hover:#252B34;
 }
@@ -889,3 +889,60 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  #backdrop{background:rgba(20,36,58,.36)}
 }
 @media(prefers-reduced-motion:reduce){#sidebar,#sidebar *{animation:none!important;transition:none!important}}
+
+
+/* Quiet Focus: shared Workspace / Projects list, inline project expansion. */
+#workspaceModulesDialog[open]{display:flex;flex-direction:column;width:min(880px,calc(100% - 40px));max-width:880px;height:min(760px,88dvh);max-height:88dvh;margin:auto;padding:0;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 40px #14243a24;font-family:Inter,system-ui,sans-serif;overflow:hidden}
+#workspaceModulesDialog::backdrop{background:rgba(20,36,58,.36);backdrop-filter:none}
+#workspaceModulesDialog .core-tasks-head{flex:none;padding:12px 20px;background:var(--bg);gap:8px}
+#workspaceModulesDialog .core-tasks-head h2{flex:1;text-align:start;font-family:Geist,Inter,system-ui,sans-serif;font-size:19px;font-weight:600}
+#workspaceModulesDialog .core-tasks-head button{min-width:44px;min-height:44px;border-radius:8px}
+#workspaceModulesDialog #projectsNew,#workspaceModulesDialog #projectCreate,#workspaceModulesDialog #projectSend{background:var(--accent);color:var(--accentText);border-color:var(--accent);font-weight:600}
+#workspaceModulesDialog .core-tasks-body{display:flex;flex:1;flex-direction:column;gap:12px;min-height:0;max-height:none;overflow:auto;padding:20px clamp(16px,4vw,40px)}
+#workspaceModulesDialog [hidden]{display:none!important}
+#workspaceModulesDialog #workspaceModulesStatus{margin:0;font-size:13px;line-height:1.5}
+#workspaceModulesDialog #workspaceModulesList{flex:none;overflow:visible;list-style:none;margin:0;padding:0}
+#workspaceModulesDialog #workspaceModulesList>li{padding:8px 0;border-bottom:1px solid var(--line);min-width:0}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:center}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li>strong{grid-column:1;font-size:15px;font-weight:600}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li>span{grid-column:1;color:var(--muted);font-size:12px}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li>button{grid-column:2;grid-row:1/span 2}
+#workspaceModulesDialog button{min-height:44px;cursor:pointer;border-radius:8px}
+#workspaceModulesDialog button:disabled{cursor:wait;opacity:.64}
+#workspaceModulesDialog :is(button,summary,input,textarea,select):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#workspaceModulesDialog :is(input:not([type=checkbox]),textarea,select){border-color:var(--line);background:var(--surface);color:var(--text)}
+#workspaceModulesDialog #projectSearch{min-height:44px;border-radius:8px}
+#workspaceModulesDialog #workspaceModulesList>.project-list-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 4px;padding:4px 0}
+#workspaceModulesDialog .project-row{gap:12px;min-height:56px;padding:8px 10px;border-radius:8px}
+#workspaceModulesDialog .project-row:hover,#workspaceModulesDialog .project-menu summary:hover{background:var(--hover)}
+#workspaceModulesDialog .project-row[aria-expanded="true"]{background:var(--soft-accent)}
+#workspaceModulesDialog .project-row>span:not(.project-chevron){flex:1;gap:3px}
+#workspaceModulesDialog .project-row strong{font-size:14px;font-weight:600}
+#workspaceModulesDialog .project-row small{font-size:12px;opacity:1;color:var(--muted)}
+#workspaceModulesDialog .project-chevron{flex:none;width:8px;height:8px;border-inline-end:1.6px solid currentColor;border-block-end:1.6px solid currentColor;transform:rotate(45deg);margin-inline:8px}
+#workspaceModulesDialog .project-row[aria-expanded="true"] .project-chevron{transform:rotate(225deg)}
+#workspaceModulesDialog .project-inline{grid-column:1/-1;min-width:0;margin:6px 0 10px 20px;padding:4px 0 4px 16px;border-inline-start:1px solid var(--line)}
+#workspaceModulesDialog .project-inline ul{list-style:none;margin:0;padding:0}
+#workspaceModulesDialog .project-tools{display:grid;gap:0}
+#workspaceModulesDialog .project-tools>li{display:block}
+#workspaceModulesDialog .project-instructions{border:0;border-bottom:1px solid var(--line);border-radius:0;padding:0 0 4px;margin:0}
+#workspaceModulesDialog .project-instructions summary{min-height:44px;padding:12px 6px;font-size:14px}
+#workspaceModulesDialog .project-instructions textarea{min-height:104px;resize:vertical}
+#workspaceModulesDialog .project-chats>li{border-bottom:1px solid var(--line)}
+#workspaceModulesDialog .project-chats .project-row{min-height:48px}
+#workspaceModulesDialog .project-menu summary{border-radius:8px}
+#workspaceModulesDialog .project-menu div{box-shadow:0 6px 20px #14243a1a}
+#workspaceModulesDialog #projectComposer:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0 0;padding:8px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+#workspaceModulesDialog #projectComposer #projectMessage{flex:1;min-width:0;width:auto;border:0;border-radius:6px;padding:10px 4px}
+#workspaceModulesDialog #projectComposer button{min-width:44px;border-radius:8px}
+#workspaceModulesDialog #projectFilesNote{flex:1 1 100%;white-space:normal;overflow-wrap:anywhere;font-size:12px;color:var(--muted)}
+#workspaceModulesDialog #workspaceModulesRefresh{align-self:flex-start;margin-top:8px}
+#projectComposerMount:empty{display:none}
+@media(max-width:680px){
+ #workspaceModulesDialog[open]{width:100%;max-width:none;height:100%;max-height:100%;height:100dvh;margin:0;border:0;border-radius:0}
+ #workspaceModulesDialog .core-tasks-head{padding:8px 12px}
+ #workspaceModulesDialog .core-tasks-body{padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px))}
+ #workspaceModulesDialog .project-inline{margin-inline-start:8px;padding-inline-start:9px}
+ #workspaceModulesDialog #projectsNew{font-size:12px;padding-inline:8px}
+}
+@media(prefers-reduced-motion:reduce){#workspaceModulesDialog,#workspaceModulesDialog *{scroll-behavior:auto!important;transition:none!important;animation:none!important}}

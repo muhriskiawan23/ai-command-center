@@ -537,7 +537,7 @@ async function loadCoreAutomationSchedules(active){
       label.append(select);item.append(label,create);fragment.append(item);
     }
     list.replaceChildren(fragment);status.textContent=view.status+(workspaces.length?"":" Belum ada workspace Core untuk jadwal baru.")+(data.workspacesTruncated?" Sebagian workspace belum ditampilkan.":"");
-  }catch{if(active()){list.replaceChildren();status.textContent="Daftar jadwal belum tersedia. Coba lagi.";}}
+  }catch{if(active()){parkProjectComposer();projectRows.clear();list.replaceChildren();status.textContent="Daftar jadwal belum tersedia. Coba lagi.";}}
 }
 async function loadUserTasks(active){
   clearUserTasks();if(!userTasksEnabled||!active())return;
@@ -659,19 +659,28 @@ async function loadCoreTasks(){
    to execute external Forge actions. Clear views on logout/back navigation. */
 function closeWorkspaceModules(){
   workspaceModuleSeq++;workspaceModuleMode=null;workspaceArtifacts=[];
+  parkProjectComposer();projectRows.clear();projectDrafts.clear();projectCreating=null;modulesProjectId=null;$("projectSearch").value="";$("projectSearchEmpty").hidden=true;
   $("workspaceModulesList").replaceChildren();$("workspaceModulesStatus").textContent="";
   $("projectCreateForm").reset();$("forgeReviewForm").reset();$("forgeArtifact").replaceChildren();
   $("projectCreateForm").hidden=true;$("forgeReviewForm").hidden=true;
   $("projectCreate").disabled=false;$("forgeReviewCreate").disabled=false;$("workspaceModulesRefresh").disabled=false;
   if($("workspaceModulesDialog").open)$("workspaceModulesDialog").close();
 }
-let modulesProjectId=null; // project page to show once the list has loaded
+let modulesProjectId=null; // expanded project in the list
+const projectRows=new Map(),projectDrafts=new Map();
+let projectComposerId=null,projectComposerFiles=[],projectCreating=null;
+function parkProjectComposer(){
+  const composer=$("projectComposer");
+  if(projectComposerId)projectDrafts.set(projectComposerId,{text:$("projectMessage").value,files:projectComposerFiles});
+  $("projectComposerMount").append(composer);composer.hidden=true;composer.onsubmit=null;
+  projectComposerId=null;projectComposerFiles=[];$("projectMessage").value="";$("projectFiles").value="";$("projectFilesNote").textContent="";
+}
 function moduleActive(owner,epoch,seq){return state===AppState.AUTH&&currentUser?.id===owner&&coreTasksEpoch===epoch&&workspaceModuleSeq===seq&&$("workspaceModulesDialog").open;}
 async function loadWorkspaceModules(){
-  if(!workspaceModulesEnabled||!workspaceModuleMode||state!==AppState.AUTH||!currentUser?.id)return;
+  if(!workspaceModulesEnabled||!workspaceModuleMode||state!==AppState.AUTH||!currentUser?.id||projectCreating)return;
   const owner=currentUser.id,epoch=coreTasksEpoch,seq=++workspaceModuleSeq,mode=workspaceModuleMode;
   const active=()=>moduleActive(owner,epoch,seq),status=$("workspaceModulesStatus"),list=$("workspaceModulesList");
-  list.replaceChildren();resetProjectsView();$("workspaceModulesStatus").hidden=false;$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
+  parkProjectComposer();projectRows.clear();list.replaceChildren();resetProjectsView();$("workspaceModulesStatus").hidden=false;$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
   $("workspaceModulesRefresh").disabled=true;status.textContent="Memuat data…";
   try{
     const response=await fetch(API+"/api/core/workspaces",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
@@ -701,6 +710,7 @@ async function loadWorkspaceModules(){
             open.addEventListener("click",()=>{
               if(!active())return;closeWorkspaceModules();
               history.replaceState(modulesState("projects"),"",location.href);
+              history.pushState(modulesState("projects",cid),"",location.href);
               openWorkspaceModules("projects",{fromHistory:true,project:cid});
             });li.append(open);
           }else li.append(button);
@@ -720,7 +730,8 @@ async function loadWorkspaceModules(){
     }else status.textContent=entries.length?"Menampilkan "+entries.length+" "+(mode==="projects"?"proyek.":"workspace."):(mode==="projects"?"Belum ada proyek.":"Belum ada workspace.");
     if(data.truncated)status.textContent+=" Sebagian data belum ditampilkan.";
     const wanted=mode==="projects"&&entries.find(entry=>entry.conversationId===modulesProjectId);
-    if(wanted)openProjectPage(wanted,owner,active);
+    if(wanted){$("projectSearch").value="";filterProjectRows();openProjectPage(wanted,owner,active,{recordHistory:false});}
+    else if(mode==="projects"){modulesProjectId=null;projectDrafts.forEach((_,id)=>{if(!projectRows.has(id))projectDrafts.delete(id);});}
   }catch{if(active()){list.replaceChildren();status.textContent="Data tidak dapat dimuat. Coba lagi.";}}
   finally{if(active())$("workspaceModulesRefresh").disabled=false;}
 }
@@ -737,7 +748,7 @@ async function openProjectChat(cid,owner,active,firstMessage="",files=[]){
     }
   }
 }
-// Projects screen: a searchable list, then one page per project with its chats.
+// Projects: a compact searchable list with one inline expansion.
 function projectRow(icon,title,note,onClick){
   const li=document.createElement("li"),button=document.createElement("button"),text=document.createElement("span"),name=document.createElement("strong");
   button.type="button";button.className="project-row";name.textContent=title;text.append(name);
@@ -790,22 +801,40 @@ async function deleteProject(project,active){
   if(active())await loadWorkspaceModules();
 }
 function resetProjectsView(){
-  $("projectsBack").hidden=true;$("projectComposer").hidden=true;$("projectSearch").hidden=true;$("projectsNew").hidden=true;
+  $("projectsBack").hidden=true;$("projectComposer").hidden=true;$("projectSearch").hidden=true;$("projectsNew").hidden=true;$("projectSearchEmpty").hidden=true;
+}
+function filterProjectRows(){
+  const query=$("projectSearch").value.trim().toLocaleLowerCase();let count=0;
+  for(const {project,row} of projectRows.values()){
+    row.hidden=!project.title.toLocaleLowerCase().includes(query);
+    if(!row.hidden)count++;
+  }
+  $("projectSearchEmpty").hidden=!query||count>0;
 }
 function renderProjects(projects,owner,active){
   const list=$("workspaceModulesList"),search=$("projectSearch");
-  const show=()=>{
-    const query=search.value.trim().toLocaleLowerCase();list.replaceChildren();
-    for(const project of projects){
-      if(typeof project.title!=="string"||!project.title.toLocaleLowerCase().includes(query))continue;
-      const count=Array.isArray(project.chats)?project.chats.length:0;
-      list.append(withProjectMenu(projectRow("folder",project.title,count+" chat",()=>openProjectPage(project,owner,active)),project.title,
-        [["Ganti nama",()=>renameProject(project,active)],["Hapus",()=>deleteProject(project,active)]]));
-    }
-  };
-  resetProjectsView();$("workspaceModulesTitle").textContent="Proyek";$("workspaceModulesStatus").hidden=false;
+  resetProjectsView();$("workspaceModulesTitle").textContent="Projects";$("workspaceModulesStatus").hidden=false;
   $("projectsNew").hidden=false;search.hidden=projects.length===0;$("projectCreateForm").dataset.open=projects.length?"":"1";
-  search.oninput=show;show();
+  projects.forEach((project,index)=>{
+    if(typeof project.title!=="string"||typeof project.conversationId!=="string")return;
+    const id=project.conversationId,count=Array.isArray(project.chats)?project.chats.length:0;
+    const row=withProjectMenu(projectRow("folder",project.title,count+" chat",()=>{
+      if(!active()||projectCreating)return;
+      if(modulesProjectId===id){if(history.state?.project)history.back();else collapseProjectRow();}
+      else openProjectPage(project,owner,active);
+    }),project.title,[["Ganti nama",()=>renameProject(project,active)],["Hapus",()=>deleteProject(project,active)]]);
+    row.className="project-list-item";const button=row.querySelector(".project-row"),panel=document.createElement("section");
+    panel.className="project-inline";panel.id="project-inline-"+index;panel.hidden=true;
+    panel.setAttribute("aria-label",project.title);button.setAttribute("aria-expanded","false");button.setAttribute("aria-controls",panel.id);
+    const indicator=document.createElement("span");indicator.className="project-chevron";indicator.setAttribute("aria-hidden","true");button.append(indicator);
+    row.append(panel);list.append(row);projectRows.set(id,{project,row,button,panel,owner,active});
+  });
+  search.oninput=filterProjectRows;filterProjectRows();
+}
+function collapseProjectRow(){
+  parkProjectComposer();
+  for(const {button,panel} of projectRows.values()){panel.hidden=true;button.setAttribute("aria-expanded","false");}
+  modulesProjectId=null;$("projectsBack").hidden=true;
 }
 function instructionEditor(project,active){
   const li=document.createElement("li"),box=document.createElement("details"),title=document.createElement("summary"),
@@ -876,35 +905,54 @@ function sourcesEditor(project,active){
   });
   show();box.append(title,files,input,note);li.append(box);return li;
 }
-function openProjectPage(project,owner,active){
-  if(!active())return;
-  modulesProjectId=project.conversationId;
-  if(history.state?.overlay==="modules"&&!history.state.project)history.pushState(modulesState("projects",project.conversationId),"",location.href);
-  const list=$("workspaceModulesList");list.replaceChildren();resetProjectsView();
-  $("workspaceModulesTitle").textContent=project.title;$("workspaceModulesStatus").hidden=true;$("projectCreateForm").hidden=true;
-  $("projectsBack").hidden=false;$("projectsBack").onclick=()=>{
-    if(history.state?.overlay==="modules"&&history.state.project)history.back();else{modulesProjectId=null;void loadWorkspaceModules();}
-  };
-  list.append(instructionEditor(project,active),sourcesEditor(project,active));
-  for(const chat of Array.isArray(project.chats)?project.chats:[])
+function renderProjectChats(entry){
+  const {project,owner,active}=entry,list=entry.chatsList;
+  list.replaceChildren();const chats=Array.isArray(project.chats)?project.chats:[];
+  entry.button.querySelector("small").textContent=chats.length+" chat";
+  for(const chat of chats)
     list.append(withProjectMenu(projectRow("chat",chat.title,chat.snippet||"",()=>void openProjectChat(chat.conversationId,owner,active)),chat.title,[
-      ["Ganti nama",async()=>{const title=await renameProjectChat(chat.conversationId,chat.title,active);if(title){chat.title=title;openProjectPage(project,owner,active);}}],
+      ["Ganti nama",async()=>{const title=await renameProjectChat(chat.conversationId,chat.title,active);if(title){chat.title=title;renderProjectChats(entry);}}],
       ["Hapus",async()=>{
         if(!window.confirm("Hapus percakapan ini?")||!active())return;
         try{await removeProjectChat(chat.conversationId);}catch{if(active())projectError("Chat belum terhapus. Coba lagi.");return;}
-        project.chats=project.chats.filter(item=>item!==chat);openProjectPage(project,owner,active);
+        project.chats=project.chats.filter(item=>item!==chat);renderProjectChats(entry);
       }]]));
-  const composer=$("projectComposer"),input=$("projectMessage"),send=$("projectSend");
-  const picker=$("projectFiles"),note=$("projectFilesNote");
-  composer.hidden=false;input.value="";picker.value="";note.textContent="";send.disabled=false;
-  $("projectAttach").onclick=()=>picker.click();
-  picker.onchange=()=>{note.textContent=Array.from(picker.files,file=>file.name).join(", ");};
+}
+function openProjectPage(project,owner,active,{recordHistory=true}={}){
+  const id=project.conversationId,entry=projectRows.get(id);
+  if(!active()||!entry||projectCreating)return;
+  collapseProjectRow();modulesProjectId=id;
+  if(recordHistory&&history.state?.overlay==="modules"){
+    if(history.state.project)history.replaceState(modulesState("projects",id),"",location.href);
+    else history.pushState(modulesState("projects",id),"",location.href);
+  }
+  const {button,panel}=entry;panel.hidden=false;button.setAttribute("aria-expanded","true");
+  $("projectsBack").hidden=false;$("projectsBack").onclick=()=>{
+    if(projectCreating)return;
+    if(history.state?.overlay==="modules"&&history.state.project)history.back();else collapseProjectRow();
+  };
+  if(!entry.chatsList){
+    const tools=document.createElement("ul");tools.className="project-tools";
+    tools.append(instructionEditor(project,active),sourcesEditor(project,active));
+    entry.chatsList=document.createElement("ul");entry.chatsList.className="project-chats";
+    panel.append(tools,entry.chatsList);renderProjectChats(entry);
+  }
+  const composer=$("projectComposer"),input=$("projectMessage"),send=$("projectSend"),picker=$("projectFiles"),note=$("projectFilesNote");
+  projectComposerId=id;const draft=projectDrafts.get(id);projectComposerFiles=draft?.files||[];
+  panel.append(composer);composer.hidden=false;input.value=draft?.text||"";picker.value="";send.disabled=false;
+  const showFiles=()=>{note.textContent=projectComposerFiles.map(file=>file.name).join(", ");$("projectClearFiles").hidden=!projectComposerFiles.length;};
+  showFiles();$("projectAttach").onclick=()=>picker.click();
+  $("projectClearFiles").onclick=()=>{projectComposerFiles=[];picker.value="";showFiles();};
+  picker.onchange=()=>{projectComposerFiles=Array.from(picker.files);showFiles();};
   composer.onsubmit=async event=>{
-    event.preventDefault();const text=input.value.trim(),files=Array.from(picker.files);if((!text&&!files.length)||send.disabled||!active())return;send.disabled=true;
+    event.preventDefault();const text=input.value.trim(),files=[...projectComposerFiles];
+    if((!text&&!files.length)||send.disabled||projectCreating||!active())return;
+    send.disabled=true;const pending=Symbol();projectCreating=pending;
     try{
-      const made=await postJson("/api/core/projects/chats",{projectId:project.conversationId,requestId:crypto.randomUUID()});
+      const made=await postJson("/api/core/projects/chats",{projectId:id,requestId:crypto.randomUUID()});
       await openProjectChat(made.conversationId,owner,active,text,files);
-    }catch{if(active()){send.disabled=false;$("workspaceModulesStatus").hidden=false;$("workspaceModulesStatus").textContent="Chat belum dibuat. Coba lagi.";}}
+    }catch{if(active()){send.disabled=false;projectError("Chat belum dibuat. Coba lagi.");}}
+    finally{if(projectCreating===pending)projectCreating=null;}
   };
 }
 const modulesState=(mode,project)=>({borai:1,overlay:"modules",mode,project:project||null,depth:project?2:1,route:currentRoute()});
@@ -919,6 +967,7 @@ function openWorkspaceModules(mode,{fromHistory=false,project=null}={}){
     closeDrawerDom(false);menuBtn.focus();
     if(!fromHistory)history.replaceState(modulesState(mode),"",location.href);
   }else if(!fromHistory)history.pushState(modulesState(mode),"",location.href);
+  if(project&&!fromHistory)history.pushState(modulesState(mode,project),"",location.href);
   modulesProjectId=project;
   workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
   $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
@@ -1745,8 +1794,15 @@ async function openRemoteChat(cid){
 }
 window.addEventListener("popstate",e=>{
   if($("coreTasksDialog").open)closeCoreTasks();
-  closeWorkspaceModules();closeStudioEvidence();
   const s=e.state;
+  if(s?.overlay==="modules"&&s.mode==="projects"&&workspaceModuleMode==="projects"&&$("workspaceModulesDialog").open&&projectRows.size&&!projectCreating){
+    if(s.project&&projectRows.has(s.project)){
+      const entry=projectRows.get(s.project);$("projectSearch").value="";filterProjectRows();
+      openProjectPage(entry.project,entry.owner,entry.active,{recordHistory:false});
+    }else collapseProjectRow();
+    return;
+  }
+  closeWorkspaceModules();closeStudioEvidence();
   syncMenuButton();
   if(s?.overlay==="modules"){
     if(drawerOpen)closeDrawerDom(false);
@@ -3275,7 +3331,7 @@ promptEl.addEventListener("blur",refreshComposerViewport);
 $("newChat").addEventListener("click",newChat);
 $("topbarNewChat").addEventListener("click",newChat);
 $("sidebarProjects").addEventListener("click",()=>openWorkspaceModules("projects"));
-$("projectsNew").addEventListener("click",()=>{const form=$("projectCreateForm");form.hidden=!form.hidden;if(!form.hidden)$("projectTitle").focus();});
+$("projectsNew").addEventListener("click",()=>{const form=$("projectCreateForm");form.hidden=!form.hidden;form.dataset.open=form.hidden?"":"1";if(!form.hidden)$("projectTitle").focus();});
 $("sidebarWorkspace").addEventListener("click",()=>openWorkspaceModules("workspace"));
 $("sidebarForge").addEventListener("click",()=>openWorkspaceModules("forge"));
 $("workspaceModulesClose").addEventListener("click",dismissWorkspaceModules);

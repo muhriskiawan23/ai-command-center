@@ -386,7 +386,7 @@
 </dialog>
 
 <dialog class="plugins-dialog core-tasks-dialog" id="workspaceModulesDialog" closedby="none" aria-labelledby="workspaceModulesTitle">
-  <header class="core-tasks-head"><button id="projectsBack" type="button" aria-label="Kembali ke daftar proyek" hidden>←</button><h2 id="workspaceModulesTitle">Workspace</h2><button id="projectsNew" type="button" aria-label="Proyek baru" hidden>+</button><button id="workspaceModulesClose" type="button" aria-label="Tutup">✕</button></header>
+  <header class="core-tasks-head"><button id="projectsBack" type="button" aria-label="Kembali ke daftar proyek" hidden>←</button><h2 id="workspaceModulesTitle">Workspace</h2><button id="projectsNew" type="button" aria-label="New project" hidden>+ New project</button><button id="workspaceModulesClose" type="button" aria-label="Tutup">✕</button></header>
   <div class="core-tasks-body">
     <p id="workspaceModulesStatus" role="status" aria-live="polite"></p>
     <form id="projectCreateForm" hidden>
@@ -395,8 +395,9 @@
       <button id="projectCreate" type="submit">Buat proyek</button>
     </form>
     <input id="projectSearch" type="search" placeholder="Cari proyek" aria-label="Cari proyek" autocomplete="off" hidden>
+    <p id="projectSearchEmpty" role="status" hidden>No matching projects.</p>
     <ul id="workspaceModulesList"></ul>
-    <form id="projectComposer" hidden><small id="projectFilesNote" role="status"></small><button id="projectAttach" type="button" aria-label="Lampirkan file">+</button><input id="projectFiles" type="file" multiple hidden><input id="projectMessage" maxlength="4000" placeholder="Obrolan baru" aria-label="Obrolan baru di proyek ini" autocomplete="off"><button id="projectSend" type="submit" aria-label="Kirim">↑</button></form>
+    <div id="projectComposerMount"><form id="projectComposer" hidden><small id="projectFilesNote" role="status"></small><button id="projectClearFiles" type="button" hidden aria-label="Remove attachments">Clear</button><button id="projectAttach" type="button" aria-label="Lampirkan file">+</button><input id="projectFiles" type="file" multiple hidden><input id="projectMessage" maxlength="4000" placeholder="Obrolan baru" aria-label="Obrolan baru di proyek ini" autocomplete="off"><button id="projectSend" type="submit" aria-label="Kirim"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button></form></div>
     <form id="forgeReviewForm" hidden>
       <h3>Siapkan draft review</h3>
       <p>Gunakan artefak kode tersimpan dan byte yang sesuai. Draft menunggu persetujuan; tidak membuat pull request.</p>
