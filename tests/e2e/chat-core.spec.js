@@ -504,7 +504,7 @@ test("guarded browser stream renders early text, resets draft and renders canoni
   await expect(page.locator("#typing")).toHaveCount(0);
 });
 
-test("live draft is painted incrementally, preserves manual scrolling, and jump-to-latest returns to bottom",async({page,app,context})=>{
+test("live draft renders received bursts promptly, preserves manual scrolling, and jump-to-latest returns to bottom",async({page,app,context})=>{
   await loginAs(context,app,ALICE);
   await page.addInitScript(()=>{
     const original=window.fetch.bind(window);
@@ -526,7 +526,7 @@ test("live draft is painted incrementally, preserves manual scrolling, and jump-
   await page.goto(app.url);
   await send(page,"Jelaskan secara lengkap.");
   const draft=page.locator("#typing .live-answer-draft");
-  await expect.poll(()=>page.evaluate(()=>{const n=document.querySelector(".live-answer-draft")?.textContent.length||0;return n>0&&n<window.__firstDraftLength;})).toBe(true);
+  await expect.poll(()=>page.evaluate(()=>{const n=document.querySelector(".live-answer-draft")?.textContent.length||0;return n===window.__firstDraftLength;})).toBe(true);
   await expect.poll(()=>page.evaluate(()=>{const c=document.querySelector("#conversation");return c.scrollHeight-c.clientHeight>400&&c.scrollHeight-c.scrollTop-c.clientHeight<100;})).toBe(true);
   await page.evaluate(()=>document.querySelector("#conversation").scrollTo({top:0,behavior:"instant"}));
   await expect.poll(()=>page.evaluate(()=>document.querySelector("#conversation").scrollTop)).toBeLessThan(100);
@@ -566,7 +566,7 @@ test("interrupted NDJSON keeps already visible preview labelled unsaved without 
   await expect(page.locator("#typing")).toHaveCount(0);
 });
 
-test("stream cadence spreads a provider burst over time and progressively drains the matching final tail",async({page,app,context})=>{
+test("stream cadence displays each received burst promptly and commits the canonical final answer",async({page,app,context})=>{
   await loginAs(context,app,ALICE);
   await page.addInitScript(()=>{
     const original=window.fetch.bind(window);
@@ -591,14 +591,10 @@ test("stream cadence spreads a provider burst over time and progressively drains
   await send(page,"Jelaskan contoh secara lengkap.");
   const draft=page.locator("#typing .live-answer-draft");
   const count=()=>page.evaluate(()=>document.querySelector(".live-answer-draft")?.textContent.length||0);
-  await expect.poll(count).toBeGreaterThan(0);
-  const before=await count();
-  await expect.poll(count).toBeGreaterThan(before);
-  expect(await count()).toBeLessThan(await page.evaluate(()=>window.__cadenceFirst));
+  await expect.poll(count).toBe(await page.evaluate(()=>window.__cadenceFirst));
   await page.evaluate(()=>window.__cadenceSecond());
-  await expect.poll(count).toBeGreaterThan(await page.evaluate(()=>window.__cadenceFirst));
+  await expect.poll(count).toBe(await page.evaluate(()=>window.__cadenceReceived));
   await page.evaluate(()=>window.__cadenceFinish());
-  await expect.poll(count).toBeGreaterThan(await page.evaluate(()=>window.__cadenceReceived));
   await expect(page.locator(".message.assistant:not(#typing) .message-text")).toHaveText((await page.evaluate(()=>window.__cadenceFull)).trim());
   await expect(draft).toHaveCount(0);
 });

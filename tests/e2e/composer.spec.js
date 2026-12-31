@@ -11,7 +11,7 @@ const metrics = (page) => page.evaluate(() => {
 });
 const lines = (n) => Array.from({ length: n }, (_, i) => `baris ${i + 1}`).join("\n");
 
-test.describe("INPUT — Enter = baris baru, tombol panah = kirim", () => {
+test.describe("INPUT — Enter = baris baru, tombol kirim = kirim", () => {
   test("Enter (dan Shift+Enter) membuat baris baru dan TIDAK mengirim pesan", async ({ page, app }) => {
     await enterGuest(page, app);
     const posts = [];
@@ -41,7 +41,7 @@ test.describe("INPUT — Enter = baris baru, tombol panah = kirim", () => {
     expect(posts.length).toBe(0);
   });
 
-  test("tombol panah mengirim satu kali dan baris baru tetap utuh", async ({ page, app }) => {
+  test("tombol kirim mengirim satu kali dan baris baru tetap utuh", async ({ page, app }) => {
     await enterGuest(page, app);
     const posts = [];
     page.on("request", (r) => { if (r.url().endsWith("/api/chat") && r.method() === "POST") posts.push(JSON.parse(r.postData())); });
@@ -53,7 +53,7 @@ test.describe("INPUT — Enter = baris baru, tombol panah = kirim", () => {
     await expect(page.locator(".message.user")).toHaveCount(1);
   });
 
-  test("tombol panah di kolom kosong atau hanya spasi tidak mengirim apa pun", async ({ page, app }) => {
+  test("tombol kirim di kolom kosong atau hanya spasi tidak mengirim apa pun", async ({ page, app }) => {
     await enterGuest(page, app);
     const posts = [];
     page.on("request", (r) => { if (r.url().endsWith("/api/chat")) posts.push(r); });
@@ -274,4 +274,31 @@ test("core UI translations cover forms, AI modes, privacy, and usage in every no
     }
     expect(await page.locator("html").getAttribute("dir")).toBe(locale === "ar" ? "rtl" : "ltr");
   }
+});
+
+test("Quiet Focus exposes the real model picker and send control at narrow and short viewports", async ({page,app})=>{
+  await enterGuest(page,app);
+  const send=page.locator("#send");
+  await expect(send.locator("svg path")).toHaveCount(1);
+  await expect(page.locator("#chatForm #modelPicker")).toHaveCount(1);
+  for(const size of [{width:320,height:560},{width:390,height:300},{width:1440,height:900}]){
+    await page.setViewportSize(size);
+    await page.locator("#prompt").fill(lines(12));
+    await expect(send).toBeVisible();
+    await expect(page.locator("#modelPicker > summary")).toBeVisible();
+    const bounds=await send.boundingBox();
+    expect(bounds.width).toBeGreaterThanOrEqual(44);
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+    expect(bounds.y+bounds.height).toBeLessThanOrEqual(size.height+1);
+    expect(bounds.x+bounds.width).toBeLessThanOrEqual(size.width+1);
+  }
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await expect(page.locator("#chatForm")).toHaveCSS("animation-name","none");
+});
+test("English is the initial product language; explicit locale choice persists", async ({page,app})=>{
+  await enterGuest(page,app);
+  await expect(page.locator("html")).toHaveAttribute("lang","en");
+  await page.evaluate(()=>localStorage.setItem("borai-language-preference","id"));
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang","id");
 });
