@@ -393,6 +393,9 @@ test.describe('backend-connected workspace navigation',()=>{
   await expect(page.locator('#forgeReviewForm')).toBeVisible();
   await page.locator('#forgeBaseSha').fill('e'.repeat(40));
   await page.locator('#forgePatch').fill(patch);await page.locator('#forgeReviewConfirmed').check();
+  await page.locator('#forgePatch').fill(patch+" ");
+  await expect(page.locator('#forgeReviewConfirmed')).not.toBeChecked();
+  await page.locator('#forgePatch').fill(patch);await page.locator('#forgeReviewConfirmed').check();
   await page.locator('#forgeReviewCreate').click();
   await expect(page.locator('#workspaceModulesList')).toContainText('Menunggu persetujuan');
   expect(db.prepare('SELECT count(*) n FROM core_forge_reviewed_patches').get().n).toBe(1);
