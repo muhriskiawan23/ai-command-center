@@ -326,8 +326,11 @@ test("akun: judul percakapan dapat diubah dan tetap tersimpan setelah reload", a
 
   page.on("dialog", (dialog) => dialog.accept("Judul hasil edit"));
   await openHistoryOptions(page,"Judul awal percakapan");
+  const renameSaved=page.waitForResponse(response=>response.request().method()==="PATCH"&&response.url().includes("/api/conversations/")&&response.ok());
   await page.getByRole("button", { name: "Ubah judul Judul awal percakapan" }).click();
   await expect(page.locator(".history-item")).toContainText("Judul hasil edit");
+  await renameSaved;
+  await expect(page.locator("#historyStatus")).toContainText(/Change saved|Perubahan tersimpan/);
 
   await page.reload();
   await expect(page.locator(".history-item")).toContainText("Judul hasil edit");
