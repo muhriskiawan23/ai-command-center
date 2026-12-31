@@ -1166,7 +1166,7 @@ function setState(next,notice=""){
   $("app").hidden=!inChatView();
   const n=$("gateNotice");n.textContent=notice;n.hidden=!notice;
   $("gateRetry").hidden=next!==AppState.ERROR;
-  if(!inChatView()){closeMemoryDom(false);closeDrawerDom(false)}
+  if(!inChatView()){closeMemoryDom(false);closeDrawerDom(false);if(accountDialog.open)accountDialog.close()}
   syncInert();renderAuth();
 }
 function resetChatView(){
@@ -1236,6 +1236,26 @@ function renderAuth(){
 /* Account panel: a dedicated accessible page-like dialog, not extra sidebar settings. */
 const accountDialog=$("accountDialog");
 let returnToAccountOnChildClose=false;
+let accountLauncher=null,accountAfterClose=null;
+const settingsPages={general:"accountGeneral",home:"accountHome",billing:"accountBilling",data:"accountData",permissions:"accountPermissions",information:"accountInformation",customize:"accountCustomization",privacy:"accountPrivacy",recovery:"accountRecovery"};
+const settingsParents={customize:"general",privacy:"data",recovery:"home"};
+const settingsSignedInPages=new Set(["home","billing","customize","privacy","recovery"]);
+function syncSettingsAccess(){
+  const signedIn=state===AppState.AUTH&&Boolean(currentUser);
+  accountDialog.querySelectorAll("[data-settings-auth]").forEach(el=>el.hidden=!signedIn);
+}
+function restoreQuickPreferences(){
+  const root=$("workspacePreferences");
+  if(root.parentElement!==$("quickSettingsContent"))$("quickSettingsContent").prepend(root);
+}
+function mountSettingsPreferences(){
+  const root=$("workspacePreferences");
+  if(root.parentElement!==$("settingsPreferencesMount"))$("settingsPreferencesMount").append(root);
+}
+function focusSettingsPage(page){
+  const nav=accountDialog.querySelector('[data-settings-page="'+page+'"]');
+  (nav&&!nav.hidden?nav:$("accountBack")).focus();
+}
 function customizationKey(){return "borai-customization:v1:" + String(currentUser?.id||currentUser?.email||"guest");}
 function readCustomization(){
   if(state!==AppState.AUTH||!currentUser)return null;
@@ -1256,13 +1276,42 @@ function clearIssuedRecoveryCode(){
   $("issuedRecoveryCodeField").hidden=true;
   $("recoveryManageStatus").textContent="";
 }
-function accountView(page="home"){
+function accountView(page="home",focus=true){
   clearIssuedRecoveryCode();
-  for(const [name,id] of [["home","accountHome"],["customize","accountCustomization"],["privacy","accountPrivacy"],["recovery","accountRecovery"]])$(id).hidden=name!==page;
+  if(!Object.hasOwn(settingsPages,page)||settingsSignedInPages.has(page)&&!(state===AppState.AUTH&&currentUser))page="general";
+  syncSettingsAccess();
+  for(const [name,id] of Object.entries(settingsPages))$(id).hidden=name!==page;
   if(page==="home")renderProfileEditor();
+  const section=settingsParents[page]||page;
+  accountDialog.querySelectorAll("[data-settings-page]").forEach(el=>el.setAttribute("aria-current",el.dataset.settingsPage===section?"page":"false"));
   $("accountBack").dataset.page=page;
-  $("accountBack").setAttribute("aria-label",page==="home"?"Kembali ke chat":"Kembali ke profil");
-  $("accountBack").focus();
+  $("accountBack").setAttribute("aria-label",settingsParents[page]?"Kembali ke pengaturan":"Kembali ke chat");
+  if(history.state?.overlay==="account"&&!history.state?.dialog)history.replaceState({...history.state,accountPage:page},"",location.href);
+  if(accountDialog.open){
+    mountSettingsPreferences();
+    $("accountDialog").querySelector(".account-scroll").scrollTop=0;
+    if(focus)focusSettingsPage(page);
+  }
+}
+function showSettingsPage(page){
+  accountView(page,false);
+  mountSettingsPreferences();
+  if(!accountDialog.open)accountDialog.showModal();
+  focusSettingsPage($("accountBack").dataset.page);
+}
+function openSettingsPage(page,launcher){
+  if(!inChatView())return;
+  accountLauncher=launcher;
+  if(drawerOpen){
+    closeDrawerDom(false);
+    if(history.state?.overlay==="drawer")history.replaceState({borai:1,route:currentRoute()},"",location.href);
+  }
+  if(history.state?.overlay!=="account")history.pushState({borai:1,overlay:"account",accountPage:page,route:currentRoute()},"",location.href);
+  showSettingsPage(page);
+}
+function leaveSettingsFor(action){
+  accountAfterClose=action;
+  closeAccount();
 }
 function closeAccount(){
   if(!accountDialog.open)return;
@@ -1301,19 +1350,24 @@ $("removeProfilePhoto").addEventListener("click",()=>{
 });
 $("userProfile").addEventListener("click",()=>{
   if(state!==AppState.AUTH||!currentUser)return;
-  if(drawerOpen){
-    // Replace the transient drawer entry; no async history.back race with the account overlay.
-    closeDrawerDom(false);
-    if(history.state?.overlay==="drawer")history.replaceState({borai:1,route:currentRoute()},"",location.href);
-  }
-  history.pushState({borai:1,overlay:"account",route:currentRoute()},"",location.href);
-  if(!accountDialog.open)accountDialog.showModal();
-  accountView("home");
+  openSettingsPage("home",$("userProfile"));
 });
+$("openSettings").addEventListener("click",()=>openSettingsPage("general",$("openSettings")));
+for(const button of accountDialog.querySelectorAll("[data-settings-page]")){
+  button.addEventListener("click",()=>accountView(button.dataset.settingsPage));
+}
+$("settingsViewArchive").addEventListener("click",()=>leaveSettingsFor(()=>{
+  $("toggleArchived").click();
+  if(isDrawerMode())openDrawer();
+}));
+$("settingsDeleteHistory").addEventListener("click",()=>leaveSettingsFor(()=>$("clearHistory").click()));
+$("settingsIntegrations").addEventListener("click",()=>leaveSettingsFor(()=>$("openPlugins").click()));
 $("accountClose").addEventListener("click",closeAccount);
-$("accountBack").addEventListener("click",()=>{
-  if($("accountBack").dataset.page==="home")closeAccount();else accountView("home");
-});
+function settingsBack(){
+  const parent=settingsParents[$("accountBack").dataset.page];
+  if(parent)accountView(parent);else closeAccount();
+}
+$("accountBack").addEventListener("click",settingsBack);
 accountDialog.addEventListener("click",event=>{
   // Opening an existing account feature closes only the visible dialog; keep the
   // account history entry so Back from Memory can return to this account view.
@@ -1324,12 +1378,16 @@ accountDialog.addEventListener("click",event=>{
 },true);
 accountDialog.addEventListener("cancel",event=>{
   event.preventDefault();
-  // Back from an account sub-page returns to the account home first.
-  if($("accountBack").dataset.page&&$("accountBack").dataset.page!=="home")accountView("home");else closeAccount();
+  settingsBack();
 });
 accountDialog.addEventListener("close",()=>{
   clearIssuedRecoveryCode();
-  if(!returnToAccountOnChildClose && $("userProfile").isConnected&&!$("userProfile").hidden)$("userProfile").focus();
+  restoreQuickPreferences();
+  const next=accountAfterClose;accountAfterClose=null;
+  if(next&&inChatView()){next();return;}
+  if(returnToAccountOnChildClose||memoryOpen||!inChatView())return;
+  if(isDrawerMode()&&!drawerOpen)menuBtn.focus();
+  else if(accountLauncher?.isConnected&&!accountLauncher.hidden)accountLauncher.focus();
 });
 $("openRecoveryCode").addEventListener("click",()=>accountView("recovery"));
 async function manageRecoveryCode(action){
@@ -1724,12 +1782,12 @@ window.addEventListener("popstate",e=>{
   }
   if(memoryOpen&&s?.overlay!=="memory"){
     closeMemoryDom(s?.overlay!=="account");
-    if(s?.overlay==="account"&&state===AppState.AUTH&&!accountDialog.open){accountDialog.showModal();accountView("home");}
+    if(s?.overlay==="account"&&inChatView()&&!accountDialog.open){showSettingsPage(s.accountPage||"data");}
     return;
   }
   if(s?.overlay==="memory"){if(state===AppState.AUTH&&!memoryOpen)openMemoryDom();return}
   if(s?.overlay==="account"){
-    if(state===AppState.AUTH&&!accountDialog.open){accountDialog.showModal();accountView("home");}
+    if(inChatView()&&!accountDialog.open){showSettingsPage(s.accountPage||"general");}
     return;
   }
   if(accountDialog.open){accountDialog.close();return}
@@ -2034,6 +2092,7 @@ function renderHistory(){
   const archiveLabel=archivedView?"Lihat riwayat":"Lihat arsip";
   archiveToggle.querySelector("use").setAttribute("href",archivedView?"/workspace-icons.svg#clock":"/workspace-icons.svg#archive");
   archiveToggle.querySelector("span").textContent=window.BORLocale?.translate?.(archiveLabel)||archiveLabel;
+  $("settingsArchiveLabel").textContent=window.BORLocale?.translate?.(archiveLabel)||archiveLabel;
   archiveToggle.setAttribute("aria-pressed",String(archivedView));
   const query=historyQuery.toLocaleLowerCase();
   const visible=sortedConversations().filter(c=>listed.includes(c)&&Boolean(c.archived)===archivedView&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||(state===AppState.GUEST&&c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query)))));
@@ -3202,8 +3261,8 @@ $("githubReposDialog").addEventListener("click",event=>{const dialog=$("githubRe
 function restoreAccountAfterChildDialog(){
   if(!returnToAccountOnChildClose)return;
   returnToAccountOnChildClose=false;
-  if(history.state?.overlay==="account"&&state===AppState.AUTH&&currentUser&&!accountDialog.open){
-    accountDialog.showModal();accountView("home");
+  if(history.state?.overlay==="account"&&inChatView()&&!accountDialog.open){
+    showSettingsPage(history.state?.accountPage||"information");
   }
 }
 const pluginsDialog=$("pluginsDialog");

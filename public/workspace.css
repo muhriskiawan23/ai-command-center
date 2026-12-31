@@ -642,3 +642,79 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .projects-screen #projectComposer:not([hidden]){flex-wrap:wrap}
 .projects-screen #projectFilesNote{flex-basis:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .projects-screen #projectFilesNote:empty{display:none}
+
+/* Quiet Focus, Settings phase. Scoped tokens preserve all other workspace
+   surfaces and their current feature contracts. No runtime font/network dependency. */
+.settings-launcher{display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:44px;width:100%;border:0;border-radius:8px;background:transparent;color:var(--text);text-align:start;font-weight:600;font-size:13px}
+.settings-launcher:hover{background:var(--hover)}
+.settings-launcher .ui-icon{color:var(--muted)}
+#accountDialog{
+ --bg:#F8F7F4;--surface:#FFFFFF;--panel:#F8F7F4;--panel2:#E8E6E1;--line:#E8E6E1;--border:#E8E6E1;
+ --text:#20252D;--muted:#626A74;--accent:#2468DB;--accentText:#FFFFFF;--soft-accent:#E8EFFC;--hover:#EEEEE9;
+ width:min(860px,calc(100% - 40px));max-width:860px;height:min(740px,88dvh);max-height:88dvh;border-radius:16px;
+ font-family:Inter,system-ui,sans-serif;box-shadow:0 12px 40px #14243a24;
+}
+:root[data-theme="dark"] #accountDialog{
+ --bg:#14171D;--surface:#1D222A;--panel:#14171D;--panel2:#303640;--line:#303640;--border:#303640;
+ --text:#F0F2F4;--muted:#A8B0BD;--accent:#73A8FF;--accentText:#14243A;--soft-accent:#24344E;--hover:#252B34;
+}
+#accountDialog::backdrop{background:rgba(20,36,58,.36);backdrop-filter:none}
+#accountDialog .account-shell{height:100%;max-height:100%;min-height:0}
+#accountDialog .account-header{flex:0 0 64px;padding:8px 16px;background:var(--bg)}
+#accountDialog :is(.account-close,.account-back){width:44px;height:44px;border-radius:8px;font-weight:400}
+#accountDialog .account-header-brand{font-family:Geist,Inter,system-ui,sans-serif;font-size:16px}
+#accountDialog .settings-layout{display:grid;grid-template-columns:198px minmax(0,1fr);flex:1;min-height:0}
+#accountDialog .settings-nav{display:flex;flex-direction:column;gap:4px;padding:16px 10px;border-inline-end:1px solid var(--line);overflow:auto;min-width:0}
+#accountDialog .settings-nav>button{display:flex;align-items:center;gap:10px;text-align:start;min-height:44px;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+#accountDialog .settings-nav>button:hover{background:var(--hover);color:var(--text)}
+#accountDialog .settings-nav>button[aria-current="page"]{background:var(--soft-accent);color:var(--accent);font-weight:650}
+#accountDialog [hidden]{display:none!important}
+#accountDialog .account-scroll{padding:24px 28px 32px;min-width:0;background:var(--bg)}
+#accountDialog .account-view{max-width:690px;margin-inline:auto}
+#accountDialog .account-view>h2,#accountDialog .account-hero h2{font-family:Geist,Inter,system-ui,sans-serif;font-size:26px;line-height:1.2;letter-spacing:-.5px;overflow-wrap:anywhere}
+#accountDialog .account-view>h2{margin:0 0 20px}
+#accountDialog .account-section-title{font-size:14px;margin:24px 0 10px;font-weight:650}
+#accountDialog .account-links{border-radius:12px;margin-top:12px}
+#accountDialog .account-link{min-height:56px;grid-template-columns:24px minmax(0,1fr) 18px;padding:12px 14px;font-size:14px}
+#accountDialog .account-link .account-link-symbol{width:24px;height:24px;background:transparent;color:var(--muted)}
+#accountDialog .account-link small{font-size:12px;line-height:1.5}
+#accountDialog .account-hero{display:grid;grid-template-columns:64px minmax(0,1fr);gap:4px 14px;align-items:center;text-align:start;padding:0 0 20px}
+#accountDialog .account-hero :is(.profile-photo-button,.account-hero-icon){grid-column:1;grid-row:1/span 2;width:64px;height:64px;margin:0;border-radius:50%}
+#accountDialog .account-hero h2{grid-column:2;align-self:end}
+#accountDialog .account-hero p{grid-column:2;margin:0;font-size:13px;align-self:start}
+#accountDialog .profile-editor{margin:16px 0;padding:0;background:transparent;border:0;border-radius:0}
+#accountDialog .profile-editor input,#accountDialog .customize-form :is(input,select){min-height:44px;border-radius:8px;background:var(--surface)}
+#accountDialog .profile-storage-note{font-size:12px}
+#accountDialog :is(.profile-save,.customize-form button){min-height:44px;border-radius:8px;background:var(--text);color:var(--bg)}
+#accountDialog .profile-remove-photo{min-height:44px;border-radius:8px}
+#accountDialog .account-identity{border-radius:12px;background:var(--surface)}
+#accountDialog .settings-preferences-mount .workspace-preferences{display:grid;gap:0;margin:0}
+#accountDialog .settings-preferences-mount{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:0 14px}
+#accountDialog .settings-preferences-mount :is(.theme-picker,.language-picker){display:flex;align-items:center;justify-content:space-between;min-height:58px;gap:12px;padding:8px 0;color:var(--text);font-size:14px}
+#accountDialog .settings-preferences-mount .language-picker{border-bottom:1px solid var(--line)}
+#accountDialog .settings-preferences-mount .language-picker::before{font-size:14px;color:var(--text)}
+#accountDialog .settings-preferences-mount select{width:auto;min-width:110px;max-width:60%;min-height:44px;font-size:14px;border-radius:8px;background:var(--surface)}
+#accountDialog .settings-destructive,#accountDialog .settings-destructive .account-link-symbol{color:var(--danger)}
+#accountDialog .settings-brand{display:flex;gap:12px;align-items:center;margin:0 0 22px}
+#accountDialog .settings-brand strong{font-size:18px}#accountDialog .settings-brand p{margin:3px 0 0;color:var(--muted);font-size:13px}
+#accountDialog .privacy-cards{gap:0;border-block-start:1px solid var(--line)}
+#accountDialog .privacy-cards article{background:transparent;padding:16px 0;border:0;border-block-end:1px solid var(--line);border-radius:0}
+#accountDialog .privacy-cards p{font-size:13px;line-height:1.65}
+#accountDialog .account-usage{background:var(--surface)}
+#accountDialog .account-signout{border-radius:8px}
+@media(max-width:760px){
+ #accountDialog{position:fixed;inset:0;margin:0;width:100%;height:100dvh;max-width:100%;max-height:100dvh;border:0;border-radius:0}
+ #accountDialog .account-header{padding:8px 12px;flex-basis:60px}
+ #accountDialog .settings-layout{display:flex;flex-direction:column}
+ #accountDialog .settings-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:8px 12px;border-inline-end:0;border-block-end:1px solid var(--line);overflow:visible;flex:0 0 auto}
+ #accountDialog .settings-nav>button{min-height:44px;justify-content:center;padding:7px 5px;font-size:12px;gap:4px;text-align:center}
+ #accountDialog .settings-nav>button .ui-icon{display:none}
+ #accountDialog .account-scroll{padding:18px 16px max(24px,env(safe-area-inset-bottom));flex:1;min-height:0}
+ #accountDialog .account-view>h2,#accountDialog .account-hero h2{font-size:24px}
+ #accountDialog .account-link small{font-size:12px}
+}
+@media(max-width:360px){
+ #accountDialog .settings-nav{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #accountDialog .account-scroll{padding-inline:12px}
+}
+@media(prefers-reduced-motion:reduce){#accountDialog *,#accountDialog *::before,#accountDialog *::after{animation:none!important;transition:none!important}}
