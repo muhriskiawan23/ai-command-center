@@ -694,7 +694,7 @@ async function loadWorkspaceModules(){
       const li=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
       if(mode==="forge"){
         if(!Object.hasOwn(coreJournalLabels,entry.status)||typeof entry.taskId!=="string")throw Error("review");
-        heading.textContent="BOR Forge — "+coreJournalLabels[entry.status];detail.textContent=entry.workspaceId+" · "+entry.taskId;
+        li.className="forge-review-row";heading.textContent="BOR Forge — "+coreJournalLabels[entry.status];detail.textContent=entry.workspaceId+" · "+entry.taskId;detail.className="forge-review-meta";
         li.append(heading,detail);
         addCoreJournalDetail(li,{id:entry.taskId,workspaceId:entry.workspaceId,status:entry.status,revision:entry.revision,capabilities:[...new Set(entry.steps.map(step=>step.capability))],kind:"journal"},active);
       }else{
@@ -721,6 +721,13 @@ async function loadWorkspaceModules(){
     $("projectCreateForm").hidden=mode!=="projects"||!$("projectCreateForm").dataset.open;
     if(mode==="forge"){
       workspaceArtifacts=data.artifacts;
+      const id=window.BORLocale?.current==="id";
+      $("forgeReviewTitle").textContent=id?"Siapkan draft review":"Prepare review draft";
+      $("forgeReviewHint").textContent=id?"Gunakan artefak kode tersimpan dan byte yang sesuai. Draft menunggu persetujuan; tidak membuat pull request.":"Use a stored code artifact and its matching content. The draft awaits approval; no pull request is created.";
+      $("forgeConfirmText").textContent=id?"Saya telah memeriksa isi ini.":"I have reviewed this content.";
+      $("forgeReviewCreate").textContent=id?"Simpan draft review":"Save review draft";
+      for(const [field,label] of [["forgeArtifact",id?"Artefak kode":"Code artifact"],["forgePatch",id?"Isi artefak yang telah diperiksa":"Reviewed artifact content"]])document.querySelector('label[for="'+field+'"]').textContent=label;
+      $("forgeReviewConfirmed").checked=false;
       $("forgeArtifact").replaceChildren();
       for(const [i,a] of workspaceArtifacts.entries()){
         const opt=document.createElement("option");opt.value=String(i);opt.textContent=a.workspaceId+" · "+a.artifactId+" v"+a.version;$("forgeArtifact").append(opt);
@@ -969,7 +976,7 @@ function openWorkspaceModules(mode,{fromHistory=false,project=null}={}){
   }else if(!fromHistory)history.pushState(modulesState(mode),"",location.href);
   if(project&&!fromHistory)history.pushState(modulesState(mode,project),"",location.href);
   modulesProjectId=project;
-  workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
+  workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesDialog").classList.toggle("forge-screen",mode==="forge");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
   $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
 }
 async function submitWorkspaceModule(event,mode){
@@ -978,7 +985,7 @@ async function submitWorkspaceModule(event,mode){
   const button=$(mode==="projects"?"projectCreate":"forgeReviewCreate");if(button.disabled)return;
   let body,path;
   if(mode==="projects"){path="/api/core/projects";body={title:$("projectTitle").value.trim(),requestId:crypto.randomUUID()};}
-  else{const chosen=workspaceArtifacts[Number($("forgeArtifact").value)];if(!chosen)return;path="/api/core/forge/review";
+  else{const chosen=workspaceArtifacts[Number($("forgeArtifact").value)];if(!chosen||!$("forgeReviewConfirmed").checked||$("forgeReviewForm").hidden)return;path="/api/core/forge/review";
     body={workspaceId:chosen.workspaceId,artifactId:chosen.artifactId,version:chosen.version,baseSha:$("forgeBaseSha").value,patch:$("forgePatch").value,confirmed:$("forgeReviewConfirmed").checked};}
   button.disabled=true;$("workspaceModulesRefresh").disabled=true;$("workspaceModulesStatus").textContent="Menyimpan…";
   try{
@@ -3264,39 +3271,51 @@ $("attachPdf").addEventListener("keydown",event=>{
 });
 // Library picker reuses the existing validated attachment pipeline.
 async function openLibraryAttachmentPicker(){
- if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
- const dialog=document.createElement("dialog"),title=document.createElement("h2"),status=document.createElement("p"),list=document.createElement("ul"),close=document.createElement("button");
- title.textContent="Ambil dari Library";status.textContent="Memuat file…";close.type="button";close.textContent="Tutup";
- dialog.append(title,status,list,close);document.body.append(dialog);
- const controller=new AbortController();
+ if(busy||loadingChat||attachmentPending||$("userProfile").hidden||$("libraryAttachmentDialog"))return;
+ const owner=currentUser?.id,epoch=coreTasksEpoch,chat=activeId;
+ if(state!==AppState.AUTH||!owner)return;
+ const id=window.BORLocale?.current==="id",t=(a,b)=>id?a:b;
+ const dialog=document.createElement("dialog"),head=document.createElement("header"),title=document.createElement("h2"),status=document.createElement("p"),list=document.createElement("ul"),close=document.createElement("button"),search=document.createElement("input"),body=document.createElement("div");
+ dialog.id="libraryAttachmentDialog";dialog.setAttribute("aria-labelledby","libraryAttachmentTitle");title.id="libraryAttachmentTitle";
+ title.textContent=t("Ambil dari Library","Choose from Library");status.textContent=t("Memuat file…","Loading files…");status.setAttribute("role","status");
+ close.type="button";close.textContent="×";close.setAttribute("aria-label",t("Tutup","Close"));
+ search.type="search";search.placeholder=t("Cari file yang dimuat","Search loaded files");search.setAttribute("aria-label",search.placeholder);search.hidden=true;
+ head.append(title,close);body.append(search,status,list);dialog.append(head,body);document.body.append(dialog);
+ const controller=new AbortController(),active=()=>state===AppState.AUTH&&currentUser?.id===owner&&epoch===coreTasksEpoch&&activeId===chat&&dialog.open&&!controller.signal.aborted&&!$("userProfile").hidden;
+ const observer=new MutationObserver(()=>{if(!active()&&dialog.open)dialog.close();});
  close.addEventListener("click",()=>dialog.close());
- dialog.addEventListener("close",()=>{controller.abort();dialog.remove()},{once:true});
- dialog.showModal();
+ dialog.addEventListener("close",()=>{controller.abort();observer.disconnect();dialog.remove()},{once:true});
+ dialog.showModal();observer.observe($("userProfile"),{attributes:true,attributeFilter:["hidden"]});
+ let selecting=false;const rows=[];
  try{
   const response=await fetch("/api/account/library?limit=100",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
-  if(!response.ok)throw Error("Library belum tersedia.");
-  const data=await response.json();
-  if(!Array.isArray(data.files)||data.files.length>100)throw Error("Respons Library tidak valid.");
+  if(!active())return;if(!response.ok)throw Error(t("Library belum tersedia.","Library unavailable."));
+  const data=await response.json();if(!active())return;
+  if(!Array.isArray(data.files)||data.files.length>100)throw Error(t("Respons Library tidak valid.","Invalid Library response."));
   for(const f of data.files){
    if(!f||!/^[a-f0-9]{32}$/.test(f.fileId)||typeof f.displayName!=="string"||!Number.isSafeInteger(f.sizeBytes)||f.sizeBytes<1||! /\.(pdf|jpe?g|png|webp|csv|xlsx|pptx|docx)$/i.test(f.displayName)||f.sizeBytes>(/\.pdf$/i.test(f.displayName)?8:5)*1024*1024)continue;
-   const li=document.createElement("li"),button=document.createElement("button");button.type="button";button.textContent=f.displayName;
+   const li=document.createElement("li"),button=document.createElement("button"),name=document.createElement("strong"),detail=document.createElement("small"),label=document.createElement("span");
+   name.textContent=f.displayName;detail.textContent=f.sizeBytes.toLocaleString()+" bytes";label.append(name,detail);button.type="button";button.append(sidebarIcon("file",20),label);
    button.addEventListener("click",async()=>{
-    if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
-    for(const b of list.querySelectorAll("button"))b.disabled=true;
+    if(!active()||selecting||busy||loadingChat||attachmentPending)return;
+    selecting=true;search.disabled=true;for(const b of list.querySelectorAll("button"))b.disabled=true;
+    status.textContent=t("Memuat file…","Loading file…");
     try{
      const res=await fetch("/api/account/library/files/"+f.fileId,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
-     if(!res.ok)throw Error("File tidak tersedia.");
+     if(!res.ok)throw Error(t("File tidak tersedia.","File unavailable."));
      const blob=await res.blob();
-     if(blob.size!==f.sizeBytes||controller.signal.aborted||$("userProfile").hidden)throw Error("File atau sesi berubah.");
+     if(blob.size!==f.sizeBytes||!active()||busy||loadingChat||attachmentPending)throw Error(t("File atau sesi berubah.","File or session changed."));
      dialog.close();await uploadAnyFile([new File([blob],f.displayName)],{fromLibrary:true});
-    }catch(error){status.textContent=error.message;for(const b of list.querySelectorAll("button"))b.disabled=false;}
-   });li.append(button);list.append(li);
+    }catch(error){if(active()){status.textContent=error.message;for(const b of list.querySelectorAll("button"))b.disabled=false;search.disabled=false;selecting=false;}}
+   });li.append(button);list.append(li);rows.push({li,name:f.displayName});
   }
-  status.textContent=list.children.length?"Pilih file yang akan dilampirkan.":"Tidak ada file yang kompatibel.";
- }catch(error){status.textContent=error.message;}
+  const filter=()=>{let shown=0;for(const row of rows){row.li.hidden=!row.name.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase());if(!row.li.hidden)shown++;}
+    status.textContent=shown?t("Pilih file yang akan dilampirkan.","Choose a file to attach.")+(data.nextOffset!=null?t(" Sebagian file belum dimuat."," More files exist in Library."):""):rows.length?t("Tidak ada file yang cocok.","No matching files."):t("Tidak ada file kompatibel yang dimuat.","No compatible files loaded.");};
+  search.hidden=!rows.length;search.addEventListener("input",filter);filter();
+ }catch(error){if(active())status.textContent=error.message;}
 }
 const libraryPickerButton=document.createElement("button");
-libraryPickerButton.type="button";libraryPickerButton.textContent="Ambil dari Library";libraryPickerButton.hidden=true;
+libraryPickerButton.type="button";libraryPickerButton.textContent=window.BORLocale?.current==="id"?"Ambil dari Library":"From Library";libraryPickerButton.hidden=true;
 $("attachmentMenu").append(libraryPickerButton);
 libraryPickerButton.addEventListener("click",openLibraryAttachmentPicker);
 const syncLibraryPicker=()=>{libraryPickerButton.hidden=$("sidebarLibrary")?.hidden!==false||$("userProfile").hidden;};
@@ -3349,6 +3368,7 @@ document.addEventListener("keydown",e=>{
 $("workspaceModulesRefresh").addEventListener("click",loadWorkspaceModules);
 $("projectCreateForm").addEventListener("submit",e=>submitWorkspaceModule(e,"projects"));
 $("forgeReviewForm").addEventListener("submit",e=>submitWorkspaceModule(e,"forge"));
+for(const field of ["forgeArtifact","forgeBaseSha","forgePatch"])$(field).addEventListener("input",()=>{$("forgeReviewConfirmed").checked=false;});
 $("sidebarTasks").addEventListener("click",openCoreTasks);
 $("coreTasksClose").addEventListener("click",closeCoreTasks);
 $("coreTasksRefresh").addEventListener("click",loadCoreTasks);

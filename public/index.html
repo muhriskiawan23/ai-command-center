@@ -398,14 +398,15 @@
     <p id="projectSearchEmpty" role="status" hidden>No matching projects.</p>
     <ul id="workspaceModulesList"></ul>
     <div id="projectComposerMount"><form id="projectComposer" hidden><small id="projectFilesNote" role="status"></small><button id="projectClearFiles" type="button" hidden aria-label="Remove attachments">Clear</button><button id="projectAttach" type="button" aria-label="Lampirkan file">+</button><input id="projectFiles" type="file" multiple hidden><input id="projectMessage" maxlength="4000" placeholder="Obrolan baru" aria-label="Obrolan baru di proyek ini" autocomplete="off"><button id="projectSend" type="submit" aria-label="Kirim"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button></form></div>
-    <form id="forgeReviewForm" hidden>
-      <h3>Siapkan draft review</h3>
-      <p>Gunakan artefak kode tersimpan dan byte yang sesuai. Draft menunggu persetujuan; tidak membuat pull request.</p>
-      <label for="forgeArtifact">Artefak kode</label><select id="forgeArtifact" required></select>
-      <label for="forgeBaseSha">Base commit SHA</label><input id="forgeBaseSha" required pattern="[a-f0-9]{40}" maxlength="40" autocomplete="off">
-      <label for="forgePatch">Isi artefak yang telah diperiksa</label><textarea id="forgePatch" required maxlength="60000" rows="5"></textarea>
-      <label><input type="checkbox" id="forgeReviewConfirmed" required> Saya telah memeriksa isi ini.</label>
-      <button type="submit" id="forgeReviewCreate">Simpan draft review</button>
+    <form id="forgeReviewForm" hidden aria-labelledby="forgeReviewTitle">
+      <header class="forge-form-heading"><h3 id="forgeReviewTitle">Prepare review draft</h3><p id="forgeReviewHint">Use a stored code artifact and its matching content. The draft awaits approval; no pull request is created.</p></header>
+      <div class="forge-fields">
+        <div class="forge-field"><label for="forgeArtifact">Code artifact</label><select id="forgeArtifact" required></select></div>
+        <div class="forge-field"><label for="forgeBaseSha">Base commit SHA</label><input id="forgeBaseSha" required pattern="[a-f0-9]{40}" maxlength="40" autocomplete="off" spellcheck="false" autocapitalize="none"></div>
+      </div>
+      <div class="forge-field"><label for="forgePatch">Reviewed artifact content</label><textarea id="forgePatch" required maxlength="60000" rows="8" spellcheck="false" autocapitalize="none"></textarea></div>
+      <label class="forge-confirm"><input type="checkbox" id="forgeReviewConfirmed" required> <span id="forgeConfirmText">I have reviewed this content.</span></label>
+      <button type="submit" id="forgeReviewCreate">Save review draft</button>
     </form>
     <button id="workspaceModulesRefresh" type="button">Muat ulang</button>
   </div>
