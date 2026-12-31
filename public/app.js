@@ -326,6 +326,7 @@ if(typeof ResizeObserver!=="undefined"){const scrollObserver=new ResizeObserver(
 const sidebar=$("sidebar"),backdrop=$("backdrop"),menuBtn=$("menuBtn"),workspace=$("workspace");
 let state=AppState.INIT,conversations=[],activeId=null,busy=false,currentUser=null,historyQuery="",archivedView=false,activePdf=null,activeCsv=null,activeAttachments=[],attachmentPending=null,attachmentSequence=0,attachmentThumbnailUrl=null,sentImageUrls=[];
 let historyCursor=null,historyHasMore=false,historyLoadingMore=false,historyRequestSeq=0;
+const historyMetadataPending=new Map();
 /* Shared Tasks: a read-only, session-bound view. No automatic polling. */
 let workspaceModulesEnabled=false,workspaceModuleMode=null,workspaceModuleSeq=0,workspaceArtifacts=[];
 let coreTasksEpoch=0,coreTasksLoadSeq=0,coreTasksEnabled=false,userTasksEnabled=false,coreAutomationsEnabled=false,workspaceMemoryEnabled=false;
@@ -1149,7 +1150,7 @@ function resetChatView(){
   resetWorkspaceMemory();activeId=null;$("exportConversation").hidden=true;$("printConversation").hidden=true;messagesEl.replaceChildren();messagesEl.hidden=true;welcomeEl.hidden=false;
   $("workflow").hidden=true;promptEl.value="";resizePrompt();
 }
-function clearSessionData(){resetCoreTasks();historyRequestSeq++;historyCursor=null;historyHasMore=false;historyLoadingMore=false;currentUser=null;conversations=[];resetChatView();renderHistory()}
+function clearSessionData(){resetCoreTasks();historyRequestSeq++;historyMetadataPending.clear();historyQuery="";$("historySearch").value="";$("historyStatus").textContent="";renderNavigationMatches();historyCursor=null;historyHasMore=false;historyLoadingMore=false;currentUser=null;conversations=[];resetChatView();renderHistory()}
 function expireSession(){
   if(state!==AppState.AUTH)return;
   clearSessionData();writeGuestFlag(false);
@@ -1191,7 +1192,7 @@ function renderAuth(){
   window.BORCreativeVoice?.setUser(logged?currentUser.id:null);
   $("authTitle").textContent=logged?"Masuk sebagai":"Guest Mode";
   $("authDescription").textContent=logged?"Riwayat chat tersimpan di akun Google.":"Chat guest hanya ada di halaman ini dan hilang saat dimuat ulang. Masuk dengan Google untuk menyimpan riwayat permanen.";
-  $("googleButton").hidden=logged;$("userProfile").hidden=!logged;$("signOut").hidden=!logged;
+  $("railSignIn").hidden=logged||state!==AppState.GUEST;$("googleButton").hidden=logged;$("userProfile").hidden=!logged;$("signOut").hidden=!logged;
   $("googleSideStatus").hidden=logged||!$("googleSideStatus").textContent;$("userProfile").replaceChildren();
   if(logged){
     const settings=readProfileSettings(),displayName=settings.username||String(currentUser.name||"Akun Google").trim()||"Akun Google",picture=settings.photo||currentUser.picture||"";
@@ -1329,7 +1330,7 @@ for(const button of accountDialog.querySelectorAll("[data-settings-page]")){
 }
 $("settingsViewArchive").addEventListener("click",()=>leaveSettingsFor(()=>{
   $("toggleArchived").click();
-  if(isDrawerMode())openDrawer();
+  if(isDrawerMode())openDrawer();else setSidebarCollapsed(false,{focus:"historyHeading"});
 }));
 $("settingsDeleteHistory").addEventListener("click",()=>leaveSettingsFor(()=>$("clearHistory").click()));
 $("settingsIntegrations").addEventListener("click",()=>leaveSettingsFor(()=>$("openPlugins").click()));
@@ -1771,9 +1772,34 @@ window.addEventListener("popstate",e=>{
 const mq=window.matchMedia("(max-width:1024px)");
 let drawerOpen=false,lastFocus=null;
 const isDrawerMode=()=>mq.matches;
+const SIDEBAR_PREF="borai-sidebar-collapsed";
+let sidebarCollapsed=false;
+try{sidebarCollapsed=localStorage.getItem(SIDEBAR_PREF)==="true";}catch{}
+function syncSidebarPresentation(){
+  const collapsed=!isDrawerMode()&&sidebarCollapsed;
+  $("app").dataset.sidebarCollapsed=String(collapsed);
+  const toggle=$("sidebarCollapse");
+  toggle.setAttribute("aria-expanded",String(!collapsed));
+  const label=collapsed?"Expand sidebar":"Collapse sidebar";
+  const name=window.BORLocale?.translate(label)||label;
+  toggle.setAttribute("aria-label",name);toggle.title=name;
+}
+function setSidebarCollapsed(collapsed,{persist=true,focus=null}={}){
+  sidebarCollapsed=Boolean(collapsed);
+  if(persist)try{localStorage.setItem(SIDEBAR_PREF,String(sidebarCollapsed));}catch{}
+  syncSidebarPresentation();
+  if(focus&&!isDrawerMode())$(focus)?.focus();
+}
+$("sidebarCollapse").addEventListener("click",()=>setSidebarCollapsed(!sidebarCollapsed));
+$("railSearch").addEventListener("click",()=>setSidebarCollapsed(false,{focus:"historySearch"}));
+$("railHistory").addEventListener("click",()=>setSidebarCollapsed(false,{focus:"historyHeading"}));
+$("railSignIn").addEventListener("click",()=>setSidebarCollapsed(false,{focus:"googleButton"}));
 function syncInert(){
   const dm=isDrawerMode();
   sidebar.inert=dm&&!drawerOpen;workspace.inert=dm&&drawerOpen;
+  if(dm&&drawerOpen){sidebar.setAttribute("role","dialog");sidebar.setAttribute("aria-modal","true");}
+  else{sidebar.removeAttribute("role");sidebar.removeAttribute("aria-modal");}
+  syncSidebarPresentation();
 }
 function openDrawerDom(){
   if(drawerOpen)return;
@@ -1811,8 +1837,28 @@ menuBtn.addEventListener("click",()=>{
 });
 $("drawerClose").addEventListener("click",closeDrawer);
 backdrop.addEventListener("click",closeDrawer);
-document.addEventListener("keydown",e=>{if(e.key!=="Escape"||$("coreTasksDialog").open||$("studioEvidenceDialog").open)return;if(memoryOpen){e.preventDefault();closeMemory()}else if(drawerOpen){e.preventDefault();closeDrawer()}});
-mq.addEventListener("change",()=>{if(!isDrawerMode())closeDrawerDom(false);syncInert()});
+document.addEventListener("keydown",e=>{
+  if(e.defaultPrevented||document.querySelector("dialog[open]"))return;
+  if(e.key==="Escape"){
+    if(memoryOpen){e.preventDefault();closeMemory();return;}
+    if(drawerOpen){e.preventDefault();closeDrawer();}
+    return;
+  }
+  if(e.key!=="Tab"||!drawerOpen||memoryOpen)return;
+  const targets=[...sidebar.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),summary,a[href],iframe,[tabindex]:not([tabindex="-1"])')].filter(el=>el.tabIndex>=0&&el.getClientRects().length&&!el.closest("[hidden],[inert]"));
+  const first=targets[0],last=targets.at(-1);
+  if(!first)return;
+  if(e.shiftKey&&(document.activeElement===first||!sidebar.contains(document.activeElement))){e.preventDefault();last.focus();}
+  else if(!e.shiftKey&&(document.activeElement===last||!sidebar.contains(document.activeElement))){e.preventDefault();first.focus();}
+});
+mq.addEventListener("change",()=>{
+  if(!isDrawerMode()&&drawerOpen){
+    closeDrawerDom(false);
+    if(history.state?.overlay==="drawer")history.replaceState({borai:1,route:currentRoute()},"",location.href);
+    $("sidebarCollapse").focus();
+  }
+  syncInert();
+});
 
 /* ---------- 5b. Memori (opsional, hanya akun login) ---------- */
 const memoryPanel=$("memoryPanel");let memoryOpen=false,memoryLastFocus=null;
@@ -2052,8 +2098,31 @@ function sidebarIcon(name,size=18){
   return icon;
 }
 const sortedConversations=()=>[...conversations].sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned))||(b.updated||0)-(a.updated||0)||String(b.id).localeCompare(String(a.id)));
+function renderNavigationMatches(){
+  const input=$("historySearch"),section=$("navigationMatches"),list=$("navigationMatchList");
+  const query=input.value.trim().toLocaleLowerCase();list.replaceChildren();section.hidden=true;
+  if(!query||!inChatView())return;
+  const ids=["newChat","sidebarLibrary","sidebarProjects","sidebarWorkspace","sidebarForge","sidebarTasks","sidebarAiJobs","openPlugins","sidebarMemory","openSettings"];
+  for(const key of ids){
+    const target=$(key);
+    if(!target||target.hidden||target.disabled||target.style.display==="none")continue;
+    const label=target.querySelector("span:last-of-type")?.textContent?.trim()||target.textContent.trim();
+    const aliases=key==="openPlugins"?" connections connectors plugins integrations mcp ":key==="sidebarMemory"?" memory memori ":key==="openSettings"?" settings pengaturan ":"";
+    if(!(label+" "+aliases).toLocaleLowerCase().includes(query))continue;
+    const button=document.createElement("button");button.type="button";button.className="navigation-match";
+    button.textContent=label;button.addEventListener("click",()=>{
+      if(target.hidden||target.disabled||target.style.display==="none")return;
+      target.focus();target.click();
+    });list.append(button);
+  }
+  section.hidden=!list.children.length;
+}
 function renderHistory(){
-  const nav=$("history");nav.replaceChildren();
+  const nav=$("history"),previousFocus=document.activeElement;
+  const focusedRow=nav.contains(previousFocus)?previousFocus.closest(".history-row"):null;
+  const focusedId=focusedRow?.dataset.conversationId;
+  const focusedOptions=Boolean(previousFocus?.closest?.(".history-menu"));
+  nav.replaceChildren();renderNavigationMatches();
   if(!inChatView()){$("historyCount").textContent="";return}
   $("historyLabel").textContent=archivedView?"Arsip":state===AppState.AUTH?"Riwayat akun":"Sesi ini · Guest Mode";
   // Project chats live on the Projects screen, not in the sidebar history.
@@ -2068,7 +2137,8 @@ function renderHistory(){
   const query=historyQuery.toLocaleLowerCase();
   const visible=sortedConversations().filter(c=>listed.includes(c)&&Boolean(c.archived)===archivedView&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||(state===AppState.GUEST&&c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query)))));
   for(const c of visible){
-    const row=document.createElement("div");row.className="history-row";
+    const row=document.createElement("div");row.className="history-row";row.dataset.conversationId=c.id;
+    const pending=historyMetadataPending.has(c.id);if(pending){row.dataset.pending="true";row.setAttribute("aria-busy","true");}
     const b=document.createElement("button");b.className="history-item"+(c.id===activeId?" active":"");b.type="button";
     if(c.id===activeId)b.setAttribute("aria-current","page");
     const icon=sidebarIcon(c.pinned?"pin":"messages-square",16);
@@ -2083,7 +2153,7 @@ function renderHistory(){
     const menu=document.createElement("details");menu.className="history-menu";
     const summary=document.createElement("summary");summary.append(sidebarIcon("dots"));summary.setAttribute("aria-label","Opsi percakapan "+(c.title||"chat"));
     const actions=document.createElement("div");actions.className="history-actions";
-    for(const [button,label] of [[pin,c.pinned?"Lepas sematan":"Sematkan"],[archive,archivedView?"Pulihkan dari arsip":"Arsipkan"],[rename,"Ubah judul"],[del,"Hapus chat"]]){button.textContent=label;actions.append(button);}
+    for(const [button,label] of [[pin,c.pinned?"Lepas sematan":"Sematkan"],[archive,archivedView?"Pulihkan dari arsip":"Arsipkan"],[rename,"Ubah judul"],[del,"Hapus chat"]]){button.textContent=label;button.disabled=pending;actions.append(button);}
     menu.append(summary,actions);row.append(b,menu);nav.append(row);
   }
   if(!visible.length){
@@ -2094,6 +2164,10 @@ function renderHistory(){
     more.textContent=historyLoadingMore?"Memuat…":"Muat lebih banyak";
     more.disabled=historyLoadingMore;more.setAttribute("aria-label","Muat lebih banyak percakapan");
     more.addEventListener("click",loadMoreHistory);nav.append(more);
+  }
+  if(focusedId){
+    const row=Array.from(nav.querySelectorAll(".history-row")).find(el=>el.dataset.conversationId===focusedId);
+    (row?.querySelector(focusedOptions?".history-menu > summary":".history-item")||$("historyHeading"))?.focus({preventScroll:true});
   }
 }
 /* Menampilkan chat tanpa menyentuh history; pemanggil yang menentukan rute.
@@ -2158,6 +2232,11 @@ async function syncUserHistory(query=historyQuery,append=false){
   const nextQuery=String(query||"").trim().slice(0,100);
   if(!append){historyRequestSeq++;historyQuery=nextQuery;historyCursor=null;historyHasMore=false;historyLoadingMore=false;}
   const requestSeq=historyRequestSeq;
+  const owner=currentUser?.id;
+  // A history read requested during a reversible mutation waits for its actual
+  // outcome so a stale archive/title response cannot erase the optimistic row.
+  if(historyMetadataPending.size)await Promise.all([...historyMetadataPending.values()].map(entry=>entry.completion));
+  if(requestSeq!==historyRequestSeq||state!==AppState.AUTH||currentUser?.id!==owner)return;
   const params=new URLSearchParams();
   if(historyQuery)params.set("q",historyQuery);
   if(archivedView)params.set("archived","1");
@@ -2170,6 +2249,12 @@ async function syncUserHistory(query=historyQuery,append=false){
   const d=await api("/api/conversations"+suffix);
   if(requestSeq!==historyRequestSeq)return;
   const incoming=(d.conversations||[]).map(c=>({id:c.id,serverId:c.id,title:c.title,pinned:Boolean(c.pinned),archived:Boolean(c.archived),messages:[],updated:(c.updated_at||0)*1000,loaded:false}));
+  for(const item of incoming){
+    const pending=historyMetadataPending.get(item.id);
+    if(pending&&pending.owner===currentUser?.id&&(!append||!conversations.some(c=>c.id===item.id))){
+      pending.row=item;pending.previous=item[pending.key];item[pending.key]=pending.value;
+    }
+  }
   if(append){
     const known=new Set(conversations.map(c=>c.id));
     conversations=conversations.concat(incoming.filter(c=>!known.has(c.id)));
@@ -2978,8 +3063,33 @@ function replaceLastTurn(action,content){
   promptEl.value=nextText;resizePrompt();
   submit({replaceLastTurn:true,previousTurn});
 }
+// Reversible metadata updates: one mutation per conversation, with owner
+// and object identity checks. No optimistic deletion or cross-account writes.
+async function updateHistoryMetadata(chat,key,value,success,failure){
+  if(historyMetadataPending.has(chat.id))return;
+  if(state!==AppState.AUTH||!chat.serverId){chat[key]=value;renderHistory();toast(success);return;}
+  const id=chat.id,owner=currentUser?.id;
+  if(!owner)return;
+  let finish;const completion=new Promise(resolve=>{finish=resolve;});
+  const mutation={key,value,owner,row:chat,previous:chat[key],completion};
+  historyMetadataPending.set(id,mutation);chat[key]=value;renderHistory();
+  const active=()=>state===AppState.AUTH&&currentUser?.id===owner&&historyMetadataPending.get(id)===mutation;
+  const current=()=>conversations.find(c=>c.id===id&&c.serverId===chat.serverId);
+  $("historyStatus").textContent="Saving change…";
+  try{
+    const data=await api("/api/conversations/"+encodeURIComponent(chat.serverId),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({[key]:value}),timeoutMs:15000});
+    if(!active())return;
+    if(data?.updated!==true||data.id!==chat.serverId||(key==="title"?typeof data[key]!=="string":typeof data[key]!=="boolean"))throw Error(failure);
+    const row=current();if(row)row[key]=data[key];
+    historyMetadataPending.delete(id);renderHistory();$("historyStatus").textContent="Change saved";toast(success);
+  }catch(error){
+    if(!active())return;
+    const row=current();if(row===mutation.row&&row[key]===value)row[key]=mutation.previous;
+    historyMetadataPending.delete(id);renderHistory();$("historyStatus").textContent="Change not confirmed";toast(error.message||failure);
+  }finally{finish();}
+}
 async function renameChat(cid){
-  if(busy||loadingChat)return;
+  if(busy||loadingChat||historyMetadataPending.has(cid))return;
   const chat=conversations.find(c=>c.id===cid);if(!chat)return;
   const proposed=window.prompt("Masukkan judul percakapan (maks. 72 karakter):",chat.title||"");
   if(proposed===null)return;
@@ -2987,16 +3097,10 @@ async function renameChat(cid){
   if(!title){toast("Judul tidak boleh kosong.");return}
   if(title.length>72){toast("Judul maksimal 72 karakter.");return}
   if(title===(chat.title||""))return;
-  try{
-    if(state===AppState.AUTH&&chat.serverId){
-      const data=await api("/api/conversations/"+encodeURIComponent(chat.serverId),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({title})});
-      chat.title=data.title||title;
-    }else chat.title=title;
-    renderHistory();toast("Judul chat diperbarui.");
-  }catch(e){toast(e.message||"Gagal mengubah judul chat")}
+  await updateHistoryMetadata(chat,"title",title,"Judul chat diperbarui.","Gagal mengubah judul chat");
 }
 async function pinChat(cid){
-  if(busy||loadingChat)return;
+  if(busy||loadingChat||historyMetadataPending.has(cid))return;
   const chat=conversations.find(c=>c.id===cid);if(!chat)return;
   const pinned=!Boolean(chat.pinned);
   try{
@@ -3008,20 +3112,14 @@ async function pinChat(cid){
   }catch(e){toast(e.message||"Gagal mengubah sematan chat")}
 }
 async function archiveChat(cid){
-  if(busy||loadingChat)return;
+  if(busy||loadingChat||historyMetadataPending.has(cid))return;
   const chat=conversations.find(c=>c.id===cid);if(!chat)return;
   const archived=!Boolean(chat.archived);
-  try{
-    if(state===AppState.AUTH){
-      if(!chat.serverId){toast("Chat belum tersimpan di akun.");return}
-      await api("/api/conversations/"+encodeURIComponent(chat.serverId),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({archived})});
-    }
-    chat.archived=archived;renderHistory();
-    toast(archived?"Chat dipindahkan ke arsip.":"Chat dipulihkan dari arsip.");
-  }catch(e){toast(e.message||"Gagal mengubah arsip chat")}
+  if(state===AppState.AUTH&&!chat.serverId){toast("Chat belum tersimpan di akun.");return;}
+  await updateHistoryMetadata(chat,"archived",archived,archived?"Chat dipindahkan ke arsip.":"Chat dipulihkan dari arsip.","Gagal mengubah arsip chat");
 }
 async function deleteChat(cid){
-  if(busy)return;const chat=conversations.find(c=>c.id===cid);if(!chat)return;
+  if(busy||historyMetadataPending.has(cid))return;const chat=conversations.find(c=>c.id===cid);if(!chat)return;
   if(!confirm("Hapus percakapan ini?"))return;
   try{
     if(state===AppState.AUTH&&chat.serverId)await api("/api/conversations/"+encodeURIComponent(chat.serverId),{method:"DELETE"});
@@ -3031,7 +3129,7 @@ async function deleteChat(cid){
   }catch(e){toast(e.message||"Gagal menghapus chat")}
 }
 async function clearHistory(){
-  if(busy||!conversations.length)return;if(!confirm("Hapus semua riwayat chat?"))return;
+  if(busy||historyMetadataPending.size||!conversations.length)return;if(!confirm("Hapus semua riwayat chat?"))return;
   try{
     if(state===AppState.AUTH)await api("/api/conversations",{method:"DELETE"});
     conversations=[];resetChatView();renderHistory();
@@ -3223,12 +3321,15 @@ $("toggleArchived").addEventListener("click",async()=>{
     catch(e){archivedView=!archivedView;toast(e.message||"Gagal memuat arsip")}
   }else renderHistory();
 });
+$("historySearch").addEventListener("input",renderNavigationMatches);
 $("historySearchForm").addEventListener("submit",async e=>{
   e.preventDefault();
   const query=$("historySearch").value.trim().slice(0,100);
+  renderNavigationMatches();
   if(state===AppState.AUTH){
-    try{await syncUserHistory(query);renderHistory()}
-    catch(err){toast(err.message||"Pencarian riwayat gagal")}
+    const status=$("historyStatus");status.textContent="Searching conversations…";
+    try{await syncUserHistory(query);renderHistory();status.textContent="Search complete";}
+    catch(err){status.textContent="Search failed";toast(err.message||"Pencarian riwayat gagal")}
   }else{
     historyQuery=query;
     renderHistory();
@@ -3236,7 +3337,7 @@ $("historySearchForm").addEventListener("submit",async e=>{
 });
 $("historySearch").addEventListener("keydown",e=>{
   if(e.key==="Escape"){
-    e.preventDefault();$("historySearch").value="";
+    e.preventDefault();e.stopPropagation();$("historySearch").value="";renderNavigationMatches();
     if(state===AppState.AUTH)syncUserHistory("").then(renderHistory).catch(err=>toast(err.message||"Gagal memuat riwayat"));
     else{historyQuery="";renderHistory()}
   }
