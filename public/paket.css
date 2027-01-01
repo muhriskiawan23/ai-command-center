@@ -74,3 +74,4 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:cen
 @media(max-width:850px){.grid,.feature-grid{grid-template-columns:1fr}.package{padding:24px}.package .benefits{max-width:760px}}
 @media(max-width:480px){main,footer{width:calc(100% - 32px)}.nav{padding:12px 16px;gap:8px}.back{font-size:.9rem;padding:8px 12px}.hero{padding:40px 0 24px}.package,#dokuSandbox{padding:20px}.details,.compare{padding-block:24px}#dokuSandbox button:not([hidden]),#dokuPayLink:not([hidden]){width:100%}.feature-grid{gap:16px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}

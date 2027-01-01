@@ -1078,3 +1078,36 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  #githubReposDialog.repo-selected #githubRepoDetailBack:not([hidden]){display:inline-flex}
 }
 @media(prefers-reduced-motion:reduce){:is(#pluginsDialog,#githubReposDialog),:is(#pluginsDialog,#githubReposDialog) *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* Quiet Focus audit: optional display density and motion, independent of AI and billing. */
+.workspace-preferences .display-picker{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;font-size:12px;color:var(--muted)}
+.workspace-preferences .display-picker select{width:138px;max-width:60%;min-height:44px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}
+#accountDialog .settings-preferences-mount .display-picker{min-height:58px;padding:8px 0;border-block-start:1px solid var(--line);color:var(--text);font-size:14px}
+/* Adaptive preserves existing context-specific spacing. Compact never reduces text or target sizes. */
+:root[data-density="compact"] #workspace .messages{gap:24px;padding-block:24px 32px}
+:root[data-density="comfortable"] #workspace .messages{gap:40px;padding-block:40px 48px}
+:root[data-density="compact"] #accountDialog .account-scroll{padding-block:16px 24px}
+:root[data-density="comfortable"] #accountDialog .account-link{min-height:64px;padding-block:16px}
+:root[data-density="compact"] #accountDialog .account-link{min-height:48px;padding-block:8px}
+:root[data-density="comfortable"] #workspaceModulesDialog .project-row{min-height:64px;padding-block:12px}
+:root[data-density="compact"] #workspaceModulesDialog .project-row{min-height:48px;padding-block:6px}
+:root[data-density="comfortable"] #workspaceModulesDialog #workspaceModulesList>li{padding-block:14px}
+:root[data-density="compact"] #workspaceModulesDialog #workspaceModulesList>li{padding-block:4px}
+:root[data-density="comfortable"] #pluginsDialog .plugin-card{padding-block:20px}
+:root[data-density="compact"] #pluginsDialog .plugin-card{padding-block:8px}
+:root[data-density="comfortable"] #coreTasksDialog :is(#userTasksList,#coreTasksList,#coreAutomationScheduleList)>li{padding-block:18px}
+:root[data-density="compact"] #coreTasksDialog :is(#userTasksList,#coreTasksList,#coreAutomationScheduleList)>li{padding-block:8px}
+:root[data-density="comfortable"] #aiJobsDialog .ai-job-row{padding-block-end:20px}
+:root[data-density="compact"] #aiJobsDialog .ai-job-row{padding-block-end:8px}
+@media(min-width:1025px){
+ :root[data-density="comfortable"] #app:not([data-sidebar-collapsed="true"]) #sidebar :is(.new-chat,.plugins-nav,.unified-nav-item,.settings-launcher,.history-item){min-height:48px}
+ :root[data-density="compact"] #app:not([data-sidebar-collapsed="true"]) #sidebar .unified-nav{gap:0}
+}
+@media(max-width:680px){
+ :root[data-density="comfortable"] #workspace .messages{gap:32px;padding-block:24px 32px}
+ :root[data-density="compact"] #workspace .messages{gap:20px;padding-block:16px 24px}
+}
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after{
+ animation:none!important;transition:none!important;scroll-behavior:auto!important
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
