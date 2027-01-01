@@ -1,9 +1,10 @@
 /* ==========================================================================
-   BOR AI — Obsidian Quantum Design System (Unified Surface & Theme Layer)
+   BOR AI — Obsidian Quantum Design System (Performance-Tuned Drop-In)
    Dark default: Obsidian Quantum (#07090F + Cobalt #0E4CFF + Cyan #38DDFF)
    Light option: Precision Daylight (#F6F8FC + Cobalt #0E4CFF)
-   Loaded after legacy stylesheets to unify every page & dialog without
-   changing DOM hooks, accessibility contracts, or CSP compliance.
+   Optimized for 60fps scrolling, typing, and dialog responsiveness on
+   Android/mobile GPUs while preserving the exact Obsidian Quantum look.
+   Loaded after legacy stylesheets to override heavy blur/repaint rules.
    ========================================================================== */
 
 :root {
@@ -29,12 +30,13 @@
   --warn: #b45309;
   --cta: linear-gradient(120deg, #0a2bf0 0%, #147bff 65%, #19b6f0 100%);
   --cta-ink: #ffffff;
-  --ambient-glow: radial-gradient(ellipse 75% 48% at 50% 0%, rgba(20, 168, 255, 0.13), rgba(14, 76, 255, 0.06) 44%, transparent 74%);
+  --ambient-glow: radial-gradient(ellipse 75% 48% at 50% 0%, rgba(20, 168, 255, 0.12), rgba(14, 76, 255, 0.05) 44%, transparent 72%);
   --grid-line: rgba(14, 76, 255, 0.045);
-  --glass-bg: rgba(255, 255, 255, 0.84);
-  --topbar-bg: rgba(246, 248, 252, 0.80);
-  --shadow: 0 18px 48px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(15, 23, 42, 0.05);
-  --shadow-lg: 0 28px 80px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  /* High-opacity crisp surfaces eliminate heavy GPU backdrop-filter on mobile */
+  --glass-bg: rgba(255, 255, 255, 0.96);
+  --topbar-bg: rgba(246, 248, 252, 0.96);
+  --shadow: 0 8px 24px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.06);
   --code-bg: #eef2f8;
   --radius-sm: 9px;
   --radius-md: 12px;
@@ -67,12 +69,12 @@
   --warn: #fbbf24;
   --cta: linear-gradient(120deg, #0e4cff 0%, #14a8ff 60%, #38ddff 100%);
   --cta-ink: #ffffff;
-  --ambient-glow: radial-gradient(ellipse 78% 48% at 50% 0%, rgba(20, 110, 255, 0.23), rgba(56, 221, 255, 0.08) 40%, transparent 74%);
+  --ambient-glow: radial-gradient(ellipse 78% 48% at 50% 0%, rgba(20, 110, 255, 0.21), rgba(56, 221, 255, 0.07) 40%, transparent 72%);
   --grid-line: rgba(148, 179, 255, 0.045);
-  --glass-bg: rgba(15, 21, 35, 0.80);
-  --topbar-bg: rgba(7, 9, 15, 0.76);
-  --shadow: 0 18px 50px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(148, 179, 255, 0.09);
-  --shadow-lg: 0 32px 90px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(148, 179, 255, 0.12);
+  --glass-bg: rgba(15, 21, 35, 0.96);
+  --topbar-bg: rgba(7, 9, 15, 0.95);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(148, 179, 255, 0.08);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(148, 179, 255, 0.12);
   --code-bg: #05070c;
 }
 
@@ -88,8 +90,9 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Compositor-friendly transitions only (no box-shadow/filter repaints) */
 button, a, summary, input, textarea, select {
-  transition: background-color 160ms var(--ease-ui), border-color 160ms var(--ease-ui), color 160ms var(--ease-ui), box-shadow 180ms var(--ease-ui), filter 160ms var(--ease-ui);
+  transition: background-color 120ms var(--ease-ui), border-color 120ms var(--ease-ui), color 120ms var(--ease-ui), opacity 120ms var(--ease-ui);
 }
 
 :focus-visible {
@@ -133,6 +136,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 
 .gate::after {
   content: "";
+  display: none;
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -152,8 +156,8 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   border: 1px solid var(--line);
   border-radius: 24px;
   background: var(--glass-bg);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: var(--shadow-lg);
 }
 
@@ -164,7 +168,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   border-radius: 18px;
   border: 1px solid var(--line-strong);
   background: var(--panel2);
-  box-shadow: 0 0 36px var(--soft-accent);
+  box-shadow: 0 0 18px var(--soft-accent);
   box-sizing: content-box;
 }
 
@@ -200,11 +204,11 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   background: var(--cta);
   color: var(--cta-ink);
   font-weight: 650;
-  box-shadow: 0 8px 24px rgba(14, 76, 255, 0.26);
+  box-shadow: 0 6px 16px rgba(14, 76, 255, 0.24);
 }
 
 .gate-btn:hover:not(:disabled) {
-  filter: brightness(1.07);
+  opacity: 0.92;
 }
 
 .gate-btn.secondary {
@@ -217,6 +221,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 .gate-btn.secondary:hover:not(:disabled) {
   background: var(--hover);
   border-color: var(--line-strong);
+  opacity: 1;
 }
 
 .gate-facts li {
@@ -257,14 +262,16 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   background: var(--panel);
   border-right: 1px solid var(--line);
   box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   gap: 10px;
 }
 
 :root[data-theme="dark"] .sidebar {
-  --sidebar-glow: rgba(14, 76, 255, 0.16);
+  --sidebar-glow: rgba(14, 76, 255, 0.14);
   --plugin-ink: #38ddff;
   --plugin-tint: rgba(56, 221, 255, 0.11);
-  background: radial-gradient(ellipse 130% 240px at top left, rgba(14, 76, 255, 0.16), transparent 65%), var(--panel);
+  background: radial-gradient(ellipse 130% 240px at top left, rgba(14, 76, 255, 0.14), transparent 65%), var(--panel);
 }
 
 .brand {
@@ -277,7 +284,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   width: 28px;
   height: 28px;
   flex-basis: 28px;
-  filter: drop-shadow(0 0 10px rgba(56, 221, 255, 0.25));
+  filter: none;
 }
 
 .new-chat {
@@ -287,13 +294,13 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   background: var(--cta);
   color: var(--cta-ink);
   font-weight: 650;
-  box-shadow: 0 6px 20px rgba(14, 76, 255, 0.24);
+  box-shadow: 0 4px 12px rgba(14, 76, 255, 0.22);
 }
 
 .new-chat:hover {
   background: var(--cta);
   color: var(--cta-ink);
-  filter: brightness(1.07);
+  opacity: 0.92;
 }
 
 .new-chat-icon {
@@ -311,7 +318,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 
 .history-search input:focus {
   border-color: var(--line-strong);
-  box-shadow: 0 0 0 3px var(--soft-accent);
+  box-shadow: 0 0 0 2px var(--soft-accent);
 }
 
 .unified-nav-item, .plugins-nav {
@@ -445,8 +452,10 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   z-index: 0;
 }
 
+/* Micro-grid with alpha mask enabled only on desktop to avoid mobile compositing lag */
 .workspace:has(#welcome:not([hidden]))::after {
   content: "";
+  display: none;
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -464,8 +473,8 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   z-index: 5;
   background: var(--topbar-bg);
   border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .model-label {
@@ -486,13 +495,12 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 
 .dot.ok {
   background: var(--ok);
-  box-shadow: 0 0 8px var(--ok);
-  animation: oqPulse 2.4s ease-in-out infinite;
+  box-shadow: none;
 }
 
 .dot.bad {
   background: var(--danger);
-  box-shadow: 0 0 8px var(--danger);
+  box-shadow: none;
 }
 
 @keyframes oqPulse {
@@ -535,14 +543,14 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 }
 
 .welcome-logo-img {
-  filter: drop-shadow(0 0 22px rgba(56, 221, 255, 0.35));
+  filter: none;
 }
 
 .unified-starters .suggestion {
-  background: var(--glass-bg);
+  background: var(--panel);
   border: 1px solid var(--line);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   color: var(--text);
   border-radius: 999px;
   padding: 8px 16px;
@@ -552,7 +560,6 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   background: var(--soft-accent);
   border-color: var(--line-strong);
   color: var(--accent);
-  box-shadow: 0 0 20px var(--soft-accent);
 }
 
 /* ---------- Messages, Code & Multi-Agent Pipeline ---------- */
@@ -566,7 +573,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 .message.assistant .avatar {
   background: var(--panel2) url(/logo-mark.svg) center/62% no-repeat;
   border: 1px solid var(--line-strong);
-  box-shadow: 0 0 18px var(--soft-accent);
+  box-shadow: none;
 }
 
 .message-body pre {
@@ -631,7 +638,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   color: var(--accent);
 }
 
-/* ---------- Floating Glass Composer & Model Picker ---------- */
+/* ---------- Floating Composer & Model Picker ---------- */
 .composer-area {
   position: relative;
   z-index: 4;
@@ -642,14 +649,14 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   background: var(--glass-bg);
   border: 1px solid var(--line);
   border-radius: 24px;
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: var(--shadow);
 }
 
 .composer:focus-within {
   border-color: var(--line-strong);
-  box-shadow: 0 0 0 3px var(--soft-accent), var(--shadow);
+  box-shadow: 0 0 0 2px var(--soft-accent), var(--shadow);
 }
 
 .composer textarea {
@@ -681,6 +688,8 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   border: 1px solid var(--line-strong);
   border-radius: 16px;
   box-shadow: var(--shadow-lg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .model-option.is-current {
@@ -697,11 +706,11 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 .send {
   background: var(--cta);
   color: var(--cta-ink);
-  box-shadow: 0 4px 16px rgba(14, 76, 255, 0.32);
+  box-shadow: 0 4px 10px rgba(14, 76, 255, 0.24);
 }
 
 .send:hover:not(:disabled) {
-  filter: brightness(1.08);
+  opacity: 0.92;
 }
 
 .stop-generation, .send.is-stop {
@@ -741,6 +750,8 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   border: 1px solid var(--line);
   border-radius: 22px;
   box-shadow: var(--shadow-lg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :is(
@@ -757,14 +768,14 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   #imageDialog
 )::backdrop,
 .memory-panel {
-  background: rgba(4, 7, 14, 0.68);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(4, 7, 14, 0.78);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :is(.account-header, .plugins-header, .github-repos-header, .core-tasks-head, .reminder-header, .about-header, .memory-head) {
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  background: var(--panel);
 }
 
 :is(.plugin-card, .about-feature-grid article, .privacy-cards article, .account-identity, .account-links, .profile-editor, .memory-item, .reminder-item, .usage-panel, .push-section, .email-draft-panel) {
@@ -775,7 +786,6 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 
 .plugin-card:hover, .plugin-card:focus-within {
   border-color: var(--line-strong);
-  box-shadow: 0 0 28px var(--soft-accent);
 }
 
 .plugin-state {
@@ -788,7 +798,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 
 .github-status-dot.is-connected {
   background: var(--ok);
-  box-shadow: 0 0 8px var(--ok);
+  box-shadow: none;
 }
 
 :is(.plugin-action, .reminder-primary, .push-primary, .profile-save, .memory-add button, .email-draft-prepare, .customize-form button, #projectCreate, #forgeReviewCreate) {
@@ -862,7 +872,7 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
 
 #workspaceModulesDialog :is(input:not([type=checkbox]), select, textarea):focus {
   border-color: var(--line-strong);
-  box-shadow: 0 0 0 3px var(--soft-accent);
+  box-shadow: 0 0 0 2px var(--soft-accent);
   outline: none;
 }
 
@@ -872,7 +882,32 @@ code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plug
   border: 1px solid var(--line-strong);
   color: var(--text);
   box-shadow: var(--shadow-lg);
-  backdrop-filter: blur(12px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Desktop-only progressive enhancement for subtle glass & micro-grid */
+@media (min-width: 960px) and (hover: hover) {
+  :root {
+    --glass-bg: rgba(255, 255, 255, 0.88);
+    --topbar-bg: rgba(246, 248, 252, 0.86);
+  }
+  :root[data-theme="dark"] {
+    --glass-bg: rgba(15, 21, 35, 0.88);
+    --topbar-bg: rgba(7, 9, 15, 0.86);
+  }
+  .gate::after,
+  .workspace:has(#welcome:not([hidden]))::after {
+    display: block;
+  }
+  .topbar,
+  .composer {
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .dot.ok {
+    animation: oqPulse 2.4s ease-in-out infinite;
+  }
 }
 
 /* Respect mobile bottom-sheet dialog edges */
