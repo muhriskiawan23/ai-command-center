@@ -1,0 +1,904 @@
+/* ==========================================================================
+   BOR AI — Obsidian Quantum Design System (Unified Surface & Theme Layer)
+   Dark default: Obsidian Quantum (#07090F + Cobalt #0E4CFF + Cyan #38DDFF)
+   Light option: Precision Daylight (#F6F8FC + Cobalt #0E4CFF)
+   Loaded after legacy stylesheets to unify every page & dialog without
+   changing DOM hooks, accessibility contracts, or CSP compliance.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+  --bg: #f6f8fc;
+  --panel: #eef2f8;
+  --panel2: #e5ecf6;
+  --surface: #ffffff;
+  --hover: #eaf0f8;
+  --line: rgba(15, 23, 42, 0.10);
+  --border: rgba(15, 23, 42, 0.10);
+  --line-strong: rgba(14, 76, 255, 0.34);
+  --text: #0b1220;
+  --muted: #4e5e78;
+  --dim: #7485a3;
+  --accent: #0e4cff;
+  --accent-2: #00a8d6;
+  --accentText: #ffffff;
+  --soft-accent: rgba(14, 76, 255, 0.08);
+  --user: #eaf0ff;
+  --danger: #be123c;
+  --ok: #059669;
+  --warn: #b45309;
+  --cta: linear-gradient(120deg, #0a2bf0 0%, #147bff 65%, #19b6f0 100%);
+  --cta-ink: #ffffff;
+  --ambient-glow: radial-gradient(ellipse 75% 48% at 50% 0%, rgba(20, 168, 255, 0.13), rgba(14, 76, 255, 0.06) 44%, transparent 74%);
+  --grid-line: rgba(14, 76, 255, 0.045);
+  --glass-bg: rgba(255, 255, 255, 0.84);
+  --topbar-bg: rgba(246, 248, 252, 0.80);
+  --shadow: 0 18px 48px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 28px 80px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --code-bg: #eef2f8;
+  --radius-sm: 9px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --sidebar-width: 256px;
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #07090f;
+  --panel: #0c101a;
+  --panel2: #121929;
+  --surface: #0f1523;
+  --hover: #172033;
+  --line: rgba(148, 179, 255, 0.14);
+  --border: rgba(148, 179, 255, 0.14);
+  --line-strong: rgba(56, 221, 255, 0.38);
+  --text: #f2f6ff;
+  --muted: #93a4c2;
+  --dim: #627392;
+  --accent: #38ddff;
+  --accent-2: #0e4cff;
+  --accentText: #04101a;
+  --soft-accent: rgba(56, 221, 255, 0.10);
+  --user: #14203b;
+  --danger: #fb7185;
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --cta: linear-gradient(120deg, #0e4cff 0%, #14a8ff 60%, #38ddff 100%);
+  --cta-ink: #ffffff;
+  --ambient-glow: radial-gradient(ellipse 78% 48% at 50% 0%, rgba(20, 110, 255, 0.23), rgba(56, 221, 255, 0.08) 40%, transparent 74%);
+  --grid-line: rgba(148, 179, 255, 0.045);
+  --glass-bg: rgba(15, 21, 35, 0.80);
+  --topbar-bg: rgba(7, 9, 15, 0.76);
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(148, 179, 255, 0.09);
+  --shadow-lg: 0 32px 90px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(148, 179, 255, 0.12);
+  --code-bg: #05070c;
+}
+
+/* ---------- Base Typography & Scrollbars ---------- */
+html, body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button, a, summary, input, textarea, select {
+  transition: background-color 160ms var(--ease-ui), border-color 160ms var(--ease-ui), color 160ms var(--ease-ui), box-shadow 180ms var(--ease-ui), filter 160ms var(--ease-ui);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+code, pre, kbd, .mono, #historyCount, #memoryCount, #workspaceMemoryCount, .plugin-state {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+}
+
+/* ---------- Boot & Gate / Login Screen ---------- */
+.gate {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.gate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--ambient-glow);
+}
+
+.gate::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 40px 40px;
+  -webkit-mask-image: radial-gradient(ellipse 80% 58% at 50% 20%, #000 20%, transparent 78%);
+  mask-image: radial-gradient(ellipse 80% 58% at 50% 20%, #000 20%, transparent 78%);
+}
+
+.gate-card {
+  position: relative;
+  z-index: 1;
+  max-width: 452px;
+  padding: 34px 28px 28px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: var(--shadow-lg);
+}
+
+.gate-logo {
+  width: 64px;
+  height: 64px;
+  padding: 12px;
+  border-radius: 18px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel2);
+  box-shadow: 0 0 36px var(--soft-accent);
+  box-sizing: content-box;
+}
+
+.gate-title {
+  letter-spacing: -0.04em;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.gate-title span {
+  background: var(--cta);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.gate-tagline {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  color: var(--accent);
+}
+
+.gate-lead {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.gate-btn {
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--cta);
+  color: var(--cta-ink);
+  font-weight: 650;
+  box-shadow: 0 8px 24px rgba(14, 76, 255, 0.26);
+}
+
+.gate-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.gate-btn.secondary {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.gate-btn.secondary:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.gate-facts li {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--muted);
+  padding: 12px 14px;
+}
+
+.gate-facts strong {
+  color: var(--text);
+}
+
+.gate-notice {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+  color: var(--danger);
+}
+
+.gate-fine a, .link-btn, .merchant-pricing-link {
+  color: var(--accent);
+}
+
+@media (max-width: 560px) {
+  .gate-card {
+    padding: 26px 18px 22px;
+    border-radius: 20px;
+  }
+}
+
+/* ---------- Main App Shell & Sidebar ---------- */
+.app {
+  background: var(--bg);
+}
+
+.sidebar {
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  box-shadow: none;
+  gap: 10px;
+}
+
+:root[data-theme="dark"] .sidebar {
+  --sidebar-glow: rgba(14, 76, 255, 0.16);
+  --plugin-ink: #38ddff;
+  --plugin-tint: rgba(56, 221, 255, 0.11);
+  background: radial-gradient(ellipse 130% 240px at top left, rgba(14, 76, 255, 0.16), transparent 65%), var(--panel);
+}
+
+.brand {
+  color: var(--text);
+  letter-spacing: -0.03em;
+  font-weight: 700;
+}
+
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  flex-basis: 28px;
+  filter: drop-shadow(0 0 10px rgba(56, 221, 255, 0.25));
+}
+
+.new-chat {
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--cta);
+  color: var(--cta-ink);
+  font-weight: 650;
+  box-shadow: 0 6px 20px rgba(14, 76, 255, 0.24);
+}
+
+.new-chat:hover {
+  background: var(--cta);
+  color: var(--cta-ink);
+  filter: brightness(1.07);
+}
+
+.new-chat-icon {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  color: #fff;
+}
+
+.history-search input {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  color: var(--text);
+}
+
+.history-search input:focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px var(--soft-accent);
+}
+
+.unified-nav-item, .plugins-nav {
+  border-radius: 10px;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.unified-nav-item:not(:disabled):hover, .plugins-nav:hover {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.unified-nav-item .ui-icon {
+  color: var(--muted);
+}
+
+.unified-nav-item:not(:disabled):hover .ui-icon {
+  color: var(--accent);
+}
+
+.plugins-nav-icon {
+  border-radius: 8px;
+  background: var(--plugin-tint);
+  color: var(--plugin-ink);
+}
+
+#reminderUnread:not(:empty) {
+  background: var(--soft-accent);
+  color: var(--accent);
+  border: 1px solid var(--line-strong);
+}
+
+.history-heading {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--dim);
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+#historyCount {
+  background: var(--panel2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.history-item {
+  border-radius: 9px;
+  color: var(--muted);
+}
+
+.history-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.history-row:has(.history-item.active) {
+  background: var(--soft-accent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.history-item.active {
+  color: var(--text);
+}
+
+.history-actions {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  border-radius: 12px;
+}
+
+.workspace-settings > summary {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text);
+}
+
+.workspace-settings > summary:hover {
+  background: var(--hover);
+  border-color: var(--line);
+}
+
+.workspace-settings > summary > .ui-icon:first-child {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.theme-picker select, .workspace-preferences .language-picker select {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 9px;
+}
+
+.auth-panel #userProfile {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+}
+
+.auth-panel #userProfile:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.account-launcher .account-initials {
+  background: var(--cta);
+  color: var(--cta-ink);
+}
+
+/* ---------- Workspace Canvas, Ambient Horizon & Topbar ---------- */
+.workspace {
+  position: relative;
+  background: var(--bg);
+}
+
+.workspace:has(#welcome:not([hidden]))::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--ambient-glow);
+  z-index: 0;
+}
+
+.workspace:has(#welcome:not([hidden]))::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 40px 40px;
+  -webkit-mask-image: radial-gradient(ellipse 80% 56% at 50% 14%, #000 18%, transparent 78%);
+  mask-image: radial-gradient(ellipse 80% 56% at 50% 14%, #000 18%, transparent 78%);
+  z-index: 0;
+}
+
+.topbar {
+  position: relative;
+  z-index: 5;
+  background: var(--topbar-bg);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.model-label {
+  color: var(--text);
+  letter-spacing: -0.025em;
+  font-weight: 650;
+}
+
+.health {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.dot.ok {
+  background: var(--ok);
+  box-shadow: 0 0 8px var(--ok);
+  animation: oqPulse 2.4s ease-in-out infinite;
+}
+
+.dot.bad {
+  background: var(--danger);
+  box-shadow: 0 0 8px var(--danger);
+}
+
+@keyframes oqPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.export-chat, .print-chat {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  border-radius: 9px;
+}
+
+.export-chat:hover:not(:disabled), .print-chat:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+/* ---------- Welcome & Quick Starters ---------- */
+.conversation {
+  position: relative;
+  z-index: 1;
+}
+
+.welcome h1 {
+  font-size: clamp(28px, 3.8vw, 42px);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.16;
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .welcome h1 {
+  background: linear-gradient(180deg, #ffffff 0%, #bdd4f8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.welcome-logo-img {
+  filter: drop-shadow(0 0 22px rgba(56, 221, 255, 0.35));
+}
+
+.unified-starters .suggestion {
+  background: var(--glass-bg);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 8px 16px;
+}
+
+.unified-starters .suggestion:hover {
+  background: var(--soft-accent);
+  border-color: var(--line-strong);
+  color: var(--accent);
+  box-shadow: 0 0 20px var(--soft-accent);
+}
+
+/* ---------- Messages, Code & Multi-Agent Pipeline ---------- */
+.message.user .message-body {
+  background: var(--user);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 18px 18px 5px 18px;
+}
+
+.message.assistant .avatar {
+  background: var(--panel2) url(/logo-mark.svg) center/62% no-repeat;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 0 18px var(--soft-accent);
+}
+
+.message-body pre {
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.message-body code {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+
+.message-body pre code {
+  border: 0;
+  background: transparent;
+}
+
+.message-body blockquote {
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+  background: var(--soft-accent);
+  border-radius: 0 10px 10px 0;
+  padding: 8px 14px;
+}
+
+.message-text .md-table th {
+  background: var(--panel2);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.message-text .md-table td {
+  border-color: var(--line);
+}
+
+.workflow > details, .tool-activity, .sources, .form-draft {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.workflow-step {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.live-tool-row[data-status="running"] .ui-icon {
+  color: var(--accent);
+}
+
+.sent-file-card, .attachment-preview .pdf-attachment {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.sent-file-type, .attachment-preview .pdf-attachment::before {
+  background: var(--soft-accent);
+  color: var(--accent);
+}
+
+/* ---------- Floating Glass Composer & Model Picker ---------- */
+.composer-area {
+  position: relative;
+  z-index: 4;
+  background: linear-gradient(180deg, transparent 0%, var(--bg) 34%);
+}
+
+.composer {
+  background: var(--glass-bg);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: var(--shadow);
+}
+
+.composer:focus-within {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px var(--soft-accent), var(--shadow);
+}
+
+.composer textarea {
+  color: var(--text);
+}
+
+.composer textarea::placeholder {
+  color: var(--dim);
+}
+
+#modelPicker > summary {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+#modelPicker > summary:hover, #modelPicker[open] > summary {
+  border-color: var(--line-strong);
+  background: var(--soft-accent);
+  color: var(--accent);
+}
+
+.composer-menu-panel, .model-picker-panel {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+}
+
+.model-option.is-current {
+  background: var(--soft-accent);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+}
+
+.model-option-state {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+}
+
+.send {
+  background: var(--cta);
+  color: var(--cta-ink);
+  box-shadow: 0 4px 16px rgba(14, 76, 255, 0.32);
+}
+
+.send:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.stop-generation, .send.is-stop {
+  background: var(--danger);
+  color: #190409;
+  box-shadow: none;
+}
+
+.jump-to-latest {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+}
+
+.footnote {
+  color: var(--dim);
+}
+
+/* ---------- Unified Dialogs & Modules (Projects, Forge, Tasks, Plugins, Memori, Account) ---------- */
+:is(
+  .account-dialog,
+  .plugins-dialog,
+  .github-repos-dialog,
+  .about-dialog,
+  .memory-card,
+  #reminderDialog,
+  #automationHubDialog,
+  #workspaceModulesDialog,
+  #coreTasksDialog,
+  #studioEvidenceDialog,
+  #creativeVoice,
+  #imageDialog
+) {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  box-shadow: var(--shadow-lg);
+}
+
+:is(
+  .account-dialog,
+  .plugins-dialog,
+  .github-repos-dialog,
+  .about-dialog,
+  #reminderDialog,
+  #automationHubDialog,
+  #workspaceModulesDialog,
+  #coreTasksDialog,
+  #studioEvidenceDialog,
+  #creativeVoice,
+  #imageDialog
+)::backdrop,
+.memory-panel {
+  background: rgba(4, 7, 14, 0.68);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:is(.account-header, .plugins-header, .github-repos-header, .core-tasks-head, .reminder-header, .about-header, .memory-head) {
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+}
+
+:is(.plugin-card, .about-feature-grid article, .privacy-cards article, .account-identity, .account-links, .profile-editor, .memory-item, .reminder-item, .usage-panel, .push-section, .email-draft-panel) {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+}
+
+.plugin-card:hover, .plugin-card:focus-within {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 28px var(--soft-accent);
+}
+
+.plugin-state {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel2);
+  color: var(--muted);
+}
+
+.github-status-dot.is-connected {
+  background: var(--ok);
+  box-shadow: 0 0 8px var(--ok);
+}
+
+:is(.plugin-action, .reminder-primary, .push-primary, .profile-save, .memory-add button, .email-draft-prepare, .customize-form button, #projectCreate, #forgeReviewCreate) {
+  background: var(--cta);
+  border: 1px solid transparent;
+  color: var(--cta-ink);
+  font-weight: 600;
+}
+
+.plugin-action.secondary {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.plugin-action:disabled {
+  background: var(--panel2);
+  border-color: var(--line);
+  color: var(--dim);
+}
+
+.account-signed-in {
+  background: var(--soft-accent);
+  color: var(--accent);
+  border: 1px solid var(--line-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+}
+
+.account-link .account-link-symbol {
+  background: var(--soft-accent);
+  color: var(--accent);
+  border: 1px solid var(--line);
+}
+
+.usage-track {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.usage-track span {
+  background: var(--cta);
+}
+
+/* Projects & BOR Forge polish */
+.projects-screen .project-row {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel);
+  padding: 12px 14px;
+  margin-bottom: 6px;
+}
+
+.projects-screen .project-row:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.projects-screen .project-instructions {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+#workspaceModulesDialog :is(input:not([type=checkbox]), select, textarea) {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 10px;
+}
+
+#workspaceModulesDialog :is(input:not([type=checkbox]), select, textarea):focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px var(--soft-accent);
+  outline: none;
+}
+
+/* Toast */
+.toast {
+  background: var(--panel2);
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(12px);
+}
+
+/* Respect mobile bottom-sheet dialog edges */
+@media (max-width: 760px) {
+  .account-dialog {
+    border-radius: 0;
+    border: 0;
+  }
+  .plugins-dialog {
+    border-radius: 22px 22px 0 0;
+  }
+  .health {
+    padding: 4px 7px;
+  }
+  .unified-starters .suggestion {
+    padding: 7px 12px;
+  }
+}
+
+@media (max-width: 600px) {
+  :is(#reminderDialog, #automationHubDialog) {
+    border-radius: 22px 22px 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.ok { animation: none; }
+  button, a, summary, input, textarea, select { transition: none; }
+}

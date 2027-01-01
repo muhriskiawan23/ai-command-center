@@ -3,9 +3,9 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
 async function enter(page,app){await page.goto(app.url);await page.locator('#continueGuest').click();await expect(page.locator('#prompt')).toBeVisible();}
-test('workspace uses the original logo, readable light surfaces and a bounded viewport',async({page,app})=>{
+test('workspace uses the original logo, readable dark default surfaces and a bounded viewport',async({page,app})=>{
  await enter(page,app);
- await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+ await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
  await expect(page.locator('#welcome h1')).toBeVisible();
  await expect(page.locator('.brand-logo')).toHaveAttribute('src','/logo-mark.svg');
  await expect(page.locator('.suggestion')).toHaveCount(4);
