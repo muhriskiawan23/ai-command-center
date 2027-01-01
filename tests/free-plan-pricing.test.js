@@ -51,3 +51,16 @@ test('official price cards and comparison show consistent IDR and flexible credi
   assert.match(pricing, /id="dokuModeNotice" hidden/);
   assert.doesNotMatch(pricing, /checkout belum aktif|belum tersedia untuk pembelian|belum dapat dibeli|setelah diluncurkan/i);
 });
+
+test("pricing appearance uses app theme preference without modifying checkout controls", async () => {
+  const {runInNewContext}=await import("node:vm");
+  const themeScript=readFileSync(new URL("../public/paket-theme.js",import.meta.url),"utf8");
+  assert.match(pricing, /src="\/workspace-theme\.js"/);
+  assert.match(pricing, /id="pricingAppearance"/);
+  assert.match(pricing, /value="auto">Sistem/);
+  let change,selected;
+  const choice={value:"",addEventListener(name,fn){assert.equal(name,"change");change=fn}};
+  runInNewContext(themeScript,{document:{getElementById(id){assert.equal(id,"pricingAppearance");return choice}},window:{BORTheme:{preference:"dark",set(v){selected=v}}}});
+  assert.equal(choice.value,"dark");
+  choice.value="auto";change();assert.equal(selected,"auto");
+});
