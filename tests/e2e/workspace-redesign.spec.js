@@ -1,4 +1,4 @@
-import {test,expect,openSettings,drawerMode,loginAs,seedSession} from './fixtures.js';
+import {test,expect,openSettings,drawerMode,loginAs,seedSession,choosePreference} from './fixtures.js';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
@@ -46,10 +46,10 @@ test('the plus menu gives access to attachments and image creation without dispa
  expect(app.aiCalls).toHaveLength(0);
 });
 test('appearance preference survives reload without persisting guest messages',async({page,app})=>{
- await enter(page,app);await openSettings(page);await page.locator('#themePreference').selectOption('dark');
+ await enter(page,app);await openSettings(page);await choosePreference(page,"themePreference","dark");
  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
  await page.reload();await expect(page.locator('html')).toHaveAttribute('data-theme','dark');await expect(page.locator('#messages')).toBeHidden();
- await openSettings(page);await page.locator('#themePreference').selectOption('light');
+ await openSettings(page);await choosePreference(page,"themePreference","light");
  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
  const saved=await page.evaluate(()=>Object.entries(localStorage));
  expect(saved.every(([key])=>['borai-theme-preference','borai-language-preference'].includes(key))).toBe(true);
