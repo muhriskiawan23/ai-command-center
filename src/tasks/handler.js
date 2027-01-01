@@ -36,7 +36,12 @@ export async function handleTasks(request, env, getUser) {
     }
     if (method === 'GET') return json({ task: await tasks.get(user.id, id) });
     if (method === 'PATCH') return json({ task: await tasks.update(user.id, id, await body()) });
-    if (method === 'DELETE') { await tasks.remove(user.id, id); return json({ deleted: true }); }
+    if (method === 'DELETE') {
+      const expected = url.searchParams.get('revision');
+      if (expected !== null && !/^\d{1,16}$/.test(expected)) return fail('task_invalid', 400);
+      await tasks.remove(user.id, id, expected === null ? {} : { revision: Number(expected) });
+      return json({ deleted: true });
+    }
     return fail('method_not_allowed', 405, { Allow: 'GET, PATCH, DELETE' });
   } catch (error) {
     if (error instanceof TaskError) return fail(error.code, error.status);
