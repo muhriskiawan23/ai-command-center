@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
-const sectionSource=source.slice(source.indexOf('function renderIntegrationCategory(){'),source.indexOf('function openIntegrations('));
+const sectionSource=source.slice(source.indexOf('function renderIntegrationCategory(){'),source.indexOf('function openIntegrationCatalog('));
 function setup(){
  const categories=['explore','connectors','mcp','plugins'];
  const buttons=categories.map(integrationCategory=>({dataset:{integrationCategory},setAttribute(name,value){this[name]=value}}));
