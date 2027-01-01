@@ -109,6 +109,21 @@ test('plugin search covers connected and upcoming services and resets on close',
  await expect(page.locator('#pluginSearch')).toHaveValue('');
  await expect(dialog.locator('[data-plugin-kind="search"]')).toBeVisible();
  await expect(dialog.locator('[data-plugin-kind="notion"]')).toBeVisible();
+ await dialog.locator('[data-integration-category="connectors"]').click();
+ await expect(dialog.locator('[data-integration-category="connectors"]')).toHaveAttribute('aria-pressed','true');
+ await expect(dialog.locator('[data-plugin-kind="search"]')).toBeHidden();
+ await expect(dialog.locator('[data-plugin-kind="github"]')).toBeVisible();
+ await page.locator('#pluginSearch').fill('Web search');
+ await expect(dialog.locator('#integrationEmpty')).toBeVisible();
+ await dialog.locator('[data-integration-category="mcp"]').click();
+ await expect(dialog.locator('#integrationMcp')).toBeVisible();
+ await expect(page.locator('#pluginSearch')).toBeHidden();
+ await dialog.locator('[data-integration-category="plugins"]').click();
+ await expect(dialog.locator('#integrationExtensions')).toBeVisible();
+ await expect(dialog.locator('#integrationMcp')).toBeHidden();
+ await dialog.locator('[data-integration-category="explore"]').click();
+ await expect(page.locator('#pluginSearch')).toHaveValue('');
+ await expect(dialog.locator('[data-plugin-kind="search"]')).toBeVisible();
  expect(app.aiCalls).toHaveLength(0);
 });
 
