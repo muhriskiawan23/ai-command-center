@@ -1389,7 +1389,7 @@ $("settingsViewArchive").addEventListener("click",()=>leaveSettingsFor(()=>{
   if(isDrawerMode())openDrawer();else setSidebarCollapsed(false,{focus:"historyHeading"});
 }));
 $("settingsDeleteHistory").addEventListener("click",()=>leaveSettingsFor(()=>$("clearHistory").click()));
-$("settingsIntegrations").addEventListener("click",()=>leaveSettingsFor(()=>openIntegrations("connectors")));
+$("settingsIntegrations").addEventListener("click",()=>leaveSettingsFor(()=>openIntegrationCatalog("connectors")));
 $("accountClose").addEventListener("click",closeAccount);
 function settingsBack(){
   const parent=settingsParents[$("accountBack").dataset.page];
@@ -3516,12 +3516,12 @@ function setIntegrationCategory(category){
   if(!["explore","connectors","mcp","plugins"].includes(category))return;
   integrationCategory=category;$("pluginSearch").value="";renderIntegrationCategory();
 }
-function openIntegrations(category="explore"){
+function openIntegrationCatalog(category="explore"){
   if(drawerOpen)closeDrawerDom(false);
   setIntegrationCategory(category);if(!pluginsDialog.open)pluginsDialog.showModal();
   void refreshPluginCapabilities();$("pluginsClose").focus();
 }
-$("openPlugins").addEventListener("click",()=>openIntegrations());
+$("openPlugins").addEventListener("click",()=>openIntegrationCatalog());
 for(const button of $("integrationCategories").querySelectorAll("[data-integration-category]"))button.addEventListener("click",()=>setIntegrationCategory(button.dataset.integrationCategory));
 $("integrationRefresh").addEventListener("click",()=>void refreshPluginCapabilities());
 $("pluginsClose").addEventListener("click",()=>pluginsDialog.close());
