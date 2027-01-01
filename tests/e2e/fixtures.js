@@ -44,10 +44,34 @@ export async function loginAs(context, app, user) {
 }
 export const drawerMode = (page) => page.viewportSize().width <= 1024;
 
-// Follow the compact workspace disclosures just as a user does.
-export async function openSettings(page) {
-  if(drawerMode(page)&&!(await page.locator("#sidebar").isVisible())) await page.locator("#menuBtn").click();
-  if(await page.locator("#workspaceSettings").evaluate(el=>!el.open)) await page.locator("#workspaceSettings > summary").click();
+// Follow the single Settings entry and the responsive category navigation.
+export async function settingsCategory(page, category) {
+  const dialog=page.locator("#accountDialog");
+  const target=dialog.locator('[data-settings-page="'+category+'"]');
+  if(page.viewportSize().width<=760){
+    for(let i=0;i<2&&!(await target.isVisible());i++){
+      const before=await dialog.getAttribute("data-settings-screen");
+      await dialog.locator("#accountBack").click();
+      await expect(dialog).not.toHaveAttribute("data-settings-screen",before);
+      if(await target.isVisible())break;
+    }
+    await expect(target).toBeVisible();
+  }
+  await target.click();
+}
+export async function openSettings(page,category="general") {
+  if(!(await page.locator("#accountDialog").isVisible())){
+    if(drawerMode(page)&&!(await page.locator("#sidebar").isVisible()))await page.locator("#menuBtn").click();
+    const profile=page.locator("#userProfile");
+    await (await profile.isVisible()?profile:page.locator("#openSettings")).click();
+    await expect(page.locator("#accountDialog")).toBeVisible();
+  }
+  if(category)await settingsCategory(page,category);
+}
+export async function choosePreference(page,id,value){
+  const row=page.locator(".qf-"+id);
+  if(id==="languagePreference"&&!(await row.locator("details").evaluate(el=>el.open)))await row.locator("summary").click();
+  await row.locator('.qf-choice[data-value="'+value+'"]').click();
 }
 export async function openHistoryOptions(page,title) {
   const row=page.locator(".history-row").filter({hasText:title}).first();
