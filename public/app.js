@@ -1389,7 +1389,7 @@ $("settingsViewArchive").addEventListener("click",()=>leaveSettingsFor(()=>{
   if(isDrawerMode())openDrawer();else setSidebarCollapsed(false,{focus:"historyHeading"});
 }));
 $("settingsDeleteHistory").addEventListener("click",()=>leaveSettingsFor(()=>$("clearHistory").click()));
-$("settingsIntegrations").addEventListener("click",()=>leaveSettingsFor(()=>$("openPlugins").click()));
+$("settingsIntegrations").addEventListener("click",()=>leaveSettingsFor(()=>openIntegrations("connectors")));
 $("accountClose").addEventListener("click",closeAccount);
 function settingsBack(){
   const parent=settingsParents[$("accountBack").dataset.page];
@@ -1470,6 +1470,7 @@ let githubConnection=null;
 let githubConnectionLoading=false;
 let githubConnectionRequest=0;
 let connectorReadinessEnabled=false,connectorReadinessRequest=0;
+let githubConnectConfigured=null;
 function resetConnectorReadiness(){
   connectorReadinessRequest++;
   const el=$("githubConnectorReadiness");
@@ -1516,40 +1517,43 @@ async function refreshConnectorReadiness(){
   }
 }
 function resetGitHubConnection(){
-  githubConnection=null;githubConnectionLoading=false;githubConnectionRequest++;
+  githubConnection=null;githubConnectionLoading=false;githubConnectionRequest++;githubConnectConfigured=null;
   resetConnectorReadiness();
+  if($("githubReposDialog").open)$("githubReposDialog").close();
   $("githubConnectionStatus").textContent="Sign in with Google to connect GitHub.";
   $("githubConnectionMessage").textContent=pluginText("Connect GitHub to browse repositories authorized for this app. GitHub actions in chat are not available yet.");
   $("githubStatusDot").className="github-status-dot";
-  $("githubConnect").textContent="Connect GitHub";$("githubConnect").disabled=false;$("githubConnect").hidden=false;$("githubDisconnect").hidden=true;$("openGithubRepos").hidden=true;
+  $("githubConnect").textContent="Connect GitHub";$("githubConnect").disabled=state===AppState.AUTH;$("githubConnect").hidden=false;$("githubDisconnect").hidden=true;$("openGithubRepos").hidden=true;
 }
 async function refreshGitHubConnection(){
   if(state!==AppState.AUTH||!currentUser)return;
-  const request=++githubConnectionRequest;githubConnectionLoading=true;
+  const request=++githubConnectionRequest,owner=currentUser.id;githubConnectionLoading=true;
   $("githubConnectionStatus").textContent="Checking connection…";$("githubConnect").disabled=true;
   try{
     const data=await api("/api/github/connection");
-    if(request!==githubConnectionRequest||state!==AppState.AUTH)return;
+    if(request!==githubConnectionRequest||state!==AppState.AUTH||currentUser?.id!==owner)return;
     githubConnection=Boolean(data.connected);
     $("githubConnectionStatus").textContent=githubConnection?(data.account?.login?"Connected · @"+data.account.login:"Connected"):"Not connected";
     $("githubConnectionMessage").textContent=pluginText(githubConnection
       ?githubChatToolsEnabled?"GitHub is connected. BOR AI can list repositories, review open issues, and read text files when you ask. It cannot make changes.":"GitHub is connected. You can browse repositories granted to the GitHub App. Chat actions are not available yet."
       :"Connect GitHub to browse repositories authorized for this app. GitHub actions in chat are not available yet.");
     $("githubStatusDot").className="github-status-dot "+(githubConnection?"is-connected":"");
-    $("githubConnect").textContent=githubConnection?"Connect another account":"Connect GitHub";
+    $("githubConnect").textContent=githubConnectConfigured===false?pluginText("Connection unavailable"):githubConnection?"Connect another account":"Connect GitHub";
     $("githubDisconnect").hidden=!githubConnection;
     $("openGithubRepos").hidden=!githubConnection;
     $("openGithubRepos").disabled=!githubConnection;
   }catch(error){
-    if(request!==githubConnectionRequest)return;
+    if(request!==githubConnectionRequest||currentUser?.id!==owner)return;
+    githubConnection=null;$("githubDisconnect").hidden=true;
     $("githubConnectionStatus").textContent="Connection status unavailable";
     $("githubConnectionMessage").textContent=error.message||"Could not check the GitHub connection.";
     $("githubStatusDot").className="github-status-dot has-error";
     $("openGithubRepos").hidden=true;
-  }finally{if(request===githubConnectionRequest){githubConnectionLoading=false;$("githubConnect").disabled=false}}
+  }finally{if(request===githubConnectionRequest){githubConnectionLoading=false;$("githubConnect").disabled=githubConnectConfigured!==true}}
 }
 function connectGitHub(){
   if(state!==AppState.AUTH||!currentUser){toast("Masuk dengan Google terlebih dahulu.");return}
+  if(githubConnectConfigured!==true||githubConnectionLoading)return;
   window.location.assign("/api/github/connect");
 }
 async function disconnectGitHub(){
@@ -1562,7 +1566,7 @@ async function disconnectGitHub(){
 }
 
 let githubRepositories=[];
-let githubRepositoriesLoading=false;
+let githubRepositoriesLoading=false,githubRepositoriesSeq=0;
 let githubSelectedRepository=null;
 function renderGitHubRepositories(){
   const list=$("githubReposList"),detail=$("githubRepoDetail");
@@ -1582,13 +1586,19 @@ function renderGitHubRepositories(){
     const button=document.createElement("button");button.type="button";button.className="github-repo-item"+(githubSelectedRepository?.id===repo.id?" is-active":"");
     const name=document.createElement("strong");name.textContent=repo.fullName;
     const meta=document.createElement("small");meta.textContent=(repo.private?"Private":"Public")+" · "+(repo.defaultBranch||"branch tidak diketahui");
-    button.append(name,meta);button.addEventListener("click",()=>selectGitHubRepository(repo));list.append(button);
+    button.setAttribute("aria-pressed",String(githubSelectedRepository?.id===repo.id));button.append(name,meta);button.addEventListener("click",()=>selectGitHubRepository(repo));list.append(button);
   }
   $("githubReposSummary").textContent=githubRepositories.length+" repository tersedia";
-  if(githubSelectedRepository&&!filtered.some(repo=>repo.id===githubSelectedRepository.id))detail.replaceChildren(Object.assign(document.createElement("p"),{textContent:"Repository terpilih tidak cocok dengan filter."}));
+  if(githubSelectedRepository&&!filtered.some(repo=>repo.id===githubSelectedRepository.id))clearGitHubRepositorySelection();
+}
+function clearGitHubRepositorySelection(){
+  githubSelectedRepository=null;$("githubReposDialog").classList.remove("repo-selected");$("githubRepoDetailBack").hidden=true;
+  $("githubRepoDetail").replaceChildren(Object.assign(document.createElement("p"),{textContent:pluginText("Select a repository to view its details.")}));
 }
 function selectGitHubRepository(repo){
-  githubSelectedRepository=repo;renderGitHubRepositories();
+  if(state!==AppState.AUTH||!currentUser||!githubConnection||!$("githubReposDialog").open||!githubRepositories.includes(repo))return;
+  githubSelectedRepository=repo;renderGitHubRepositories();$("githubReposDialog").classList.add("repo-selected");$("githubRepoDetailBack").hidden=false;
+
   const detail=$("githubRepoDetail");detail.replaceChildren();
   const heading=document.createElement("h3");heading.textContent=repo.fullName;
   const description=document.createElement("p");description.className="github-repo-description";description.textContent=repo.description||"Tidak ada deskripsi.";
@@ -1600,19 +1610,21 @@ function selectGitHubRepository(repo){
   addFact("Izin isi",repo.permissions?.contents||"Tidak tersedia");
   addFact("Izin pull request",repo.permissions?.pullRequests||"Tidak tersedia");
   const link=document.createElement("a");link.className="github-repo-open";link.href="https://github.com/"+repo.fullName;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Buka di GitHub ↗";
-  detail.append(heading,description,facts,link);
+  detail.append(heading,description,facts,link);heading.tabIndex=-1;if(window.matchMedia("(max-width:680px)").matches)heading.focus();
 }
 async function loadGitHubRepositories(){
   if(state!==AppState.AUTH||!currentUser||!githubConnection){toast("Connect the GitHub plugin first.");return}
   if(githubRepositoriesLoading)return;
-  githubRepositoriesLoading=true;
+  githubRepositoriesLoading=true;const owner=currentUser.id,seq=++githubRepositoriesSeq;
+  const active=()=>state===AppState.AUTH&&currentUser?.id===owner&&seq===githubRepositoriesSeq&&$("githubReposDialog").open&&githubConnection===true;
+  githubRepositories=[];clearGitHubRepositorySelection();$("githubReposList").replaceChildren();
   $("githubReposStatus").textContent="Memuat daftar repository…";
   $("githubReposRefresh").disabled=true;
   try{
     const installationData=await api("/api/github/installations");
-    const installations=Array.isArray(installationData.installations)?installationData.installations:[];
+    if(!active())return;const installations=Array.isArray(installationData.installations)?installationData.installations:[];
     const results=await Promise.all(installations.map(item=>api("/api/github/repositories?installation_id="+encodeURIComponent(item.id))));
-    const byId=new Map();
+    if(!active())return;const byId=new Map();
     for(const result of results)for(const repo of Array.isArray(result.repositories)?result.repositories:[])byId.set(repo.id,{...repo,owner:{login:repo.fullName.split("/")[0]}});
     githubRepositories=[...byId.values()];
     githubSelectedRepository=null;
@@ -1620,10 +1632,10 @@ async function loadGitHubRepositories(){
     $("githubRepoDetail").replaceChildren(Object.assign(document.createElement("p"),{textContent:"Pilih repository untuk melihat detailnya."}));
     renderGitHubRepositories();
   }catch(error){
-    $("githubReposStatus").textContent=error.message||"Daftar repository gagal dimuat.";
+    if(!active())return;$("githubReposStatus").textContent=error.message||"Daftar repository gagal dimuat.";
     $("githubReposList").replaceChildren();
     $("githubRepoDetail").replaceChildren(Object.assign(document.createElement("p"),{textContent:"Coba muat ulang. Jika masih gagal, periksa izin instalasi GitHub App."}));
-  }finally{githubRepositoriesLoading=false;$("githubReposRefresh").disabled=false}
+  }finally{if(seq===githubRepositoriesSeq){githubRepositoriesLoading=false;$("githubReposRefresh").disabled=false}}
 }
 function openGitHubRepositories(){
   if(state!==AppState.AUTH||!currentUser){toast("Masuk dengan akun Google terlebih dahulu.");return}
@@ -3423,6 +3435,8 @@ $("githubConnect").addEventListener("click",connectGitHub);
 $("githubDisconnect").addEventListener("click",disconnectGitHub);
 $("openGithubRepos")?.addEventListener("click",openGitHubRepositories);
 $("githubReposClose").addEventListener("click",()=>$("githubReposDialog").close());
+$("githubRepoDetailBack").addEventListener("click",()=>{clearGitHubRepositorySelection();renderGitHubRepositories();$("githubRepoSearch").focus();});
+$("githubReposDialog").addEventListener("close",()=>{if($("githubReposDialog").open)return;githubRepositoriesSeq++;githubRepositoriesLoading=false;githubRepositories=[];clearGitHubRepositorySelection();$("githubReposList").replaceChildren();$("githubRepoSearch").value="";$("githubRepoVisibility").value="all";$("githubReposStatus").textContent="";$("githubReposRefresh").disabled=false;});
 $("githubReposRefresh").addEventListener("click",loadGitHubRepositories);
 $("githubRepoSearch").addEventListener("input",renderGitHubRepositories);
 $("githubRepoVisibility").addEventListener("change",renderGitHubRepositories);
@@ -3435,18 +3449,21 @@ function restoreAccountAfterChildDialog(){
   }
 }
 const pluginsDialog=$("pluginsDialog");
-let githubChatToolsEnabled=false;
+let githubChatToolsEnabled=false,pluginCapabilitiesSeq=0,integrationCategory="explore";
 function pluginText(value){return window.BORLocale?.translate?.(value)||value}
 async function refreshPluginCapabilities(){
+  const seq=++pluginCapabilitiesSeq,owner=currentUser?.id,sessionState=state;
+  const active=()=>seq===pluginCapabilitiesSeq&&pluginsDialog.open&&state===sessionState&&currentUser?.id===owner;
   const searchStatus=$("pluginSearchStatus"),searchMeta=$("pluginSearchMeta");
   const readerStatus=$("pluginReaderStatus"),readerMeta=$("pluginReaderMeta");
   const imageStatus=$("pluginImagesStatus"),imageButton=$("pluginImagesUse"),imageGalleryButton=$("pluginImagesGallery");
   searchStatus.textContent=pluginText("Checking availability…");
   readerStatus.textContent=pluginText("Memeriksa status…");
   imageStatus.textContent=pluginText("Checking availability…");
-  imageButton.disabled=true;
+  imageButton.disabled=true;imageGalleryButton.hidden=true;githubConnectConfigured=null;$("githubConnect").disabled=true;$("integrationRefresh").disabled=true;
   try{
-    const data=await api("/api/plugins/capabilities");
+    const data=await api("/api/plugins/capabilities");if(!active())return;
+    githubConnectConfigured=data?.version===1&&data?.tools?.github?.available===true;
     githubChatToolsEnabled=Boolean(data?.tools?.github?.inChatActions);
     connectorReadinessEnabled=Boolean(data?.tools?.github?.connectorReadiness);
     const searchConfigured=Boolean(data?.tools?.webSearch?.available);
@@ -3463,7 +3480,7 @@ async function refreshPluginCapabilities(){
     imageButton.textContent=pluginText(imagesAvailable?"Create image":"Image generation unavailable");
     imageGalleryButton.hidden=!imagesAvailable||state!==AppState.AUTH;
   }catch{
-    githubChatToolsEnabled=false;
+    if(!active())return;githubConnectConfigured=null;githubChatToolsEnabled=false;
     connectorReadinessEnabled=false;
     resetConnectorReadiness();
     searchStatus.textContent=pluginText("Status unavailable");
@@ -3474,32 +3491,47 @@ async function refreshPluginCapabilities(){
     imageButton.disabled=true;
     imageButton.textContent=pluginText("Image generation unavailable");
     imageGalleryButton.hidden=true;
-  }
+  }finally{if(active()){$("integrationRefresh").disabled=false;renderIntegrationCategory();}}
+  if(!active())return;
+  if(state===AppState.AUTH){await refreshGitHubConnection();if(active())await refreshConnectorReadiness();}
+  else {resetGitHubConnection();resetConnectorReadiness();}
 }
-$("openPlugins").addEventListener("click",()=>{
+function renderIntegrationCategory(){
+  const query=$("pluginSearch").value.trim().toLowerCase(),hasCatalog=integrationCategory==="explore"||integrationCategory==="connectors";
+  let count=0;
+  for(const button of $("integrationCategories").querySelectorAll("[data-integration-category]"))button.setAttribute("aria-pressed",String(button.dataset.integrationCategory===integrationCategory));
+  for(const section of pluginsDialog.querySelectorAll("[data-integration-section]")){
+    const allowed=hasCatalog&&(integrationCategory==="explore"||section.dataset.integrationSection==="connector");
+    const cards=Array.from(section.querySelectorAll("[data-plugin-card]"));
+    for(const card of cards){card.hidden=!allowed||!card.textContent.toLowerCase().includes(query);if(!card.hidden)count++;}
+    section.hidden=!allowed||cards.every(card=>card.hidden);
+  }
+  $("integrationMcp").hidden=integrationCategory!=="mcp";$("integrationExtensions").hidden=integrationCategory!=="plugins";
+  $("integrationExploreNote").hidden=integrationCategory!=="explore";
+  $("pluginSearch").hidden=!hasCatalog;
+  $("integrationEmpty").hidden=!hasCatalog||count>0;
+  $("integrationEmpty").textContent=pluginText("No matching integrations.");
+}
+function setIntegrationCategory(category){
+  if(!["explore","connectors","mcp","plugins"].includes(category))return;
+  integrationCategory=category;$("pluginSearch").value="";renderIntegrationCategory();
+}
+function openIntegrations(category="explore"){
   if(drawerOpen)closeDrawerDom(false);
-  if(!pluginsDialog.open)pluginsDialog.showModal();
-  refreshPluginCapabilities().then(()=>{
-    if(state===AppState.AUTH){refreshGitHubConnection();refreshConnectorReadiness();}
-    else {resetGitHubConnection();resetConnectorReadiness();}
-  });
-  $("pluginsClose").focus();
-});
+  setIntegrationCategory(category);if(!pluginsDialog.open)pluginsDialog.showModal();
+  void refreshPluginCapabilities();$("pluginsClose").focus();
+}
+$("openPlugins").addEventListener("click",()=>openIntegrations());
+for(const button of $("integrationCategories").querySelectorAll("[data-integration-category]"))button.addEventListener("click",()=>setIntegrationCategory(button.dataset.integrationCategory));
+$("integrationRefresh").addEventListener("click",()=>void refreshPluginCapabilities());
 $("pluginsClose").addEventListener("click",()=>pluginsDialog.close());
 pluginsDialog.addEventListener("click",event=>{if(event.target!==pluginsDialog)return;const rect=pluginsDialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)pluginsDialog.close()});
-$("pluginSearch").addEventListener("input",()=>{
-  const query=$("pluginSearch").value.trim().toLowerCase();
-  pluginsDialog.querySelectorAll(".plugin-section").forEach(section=>{
-    const cards=Array.from(section.querySelectorAll("[data-plugin-card]"));
-    cards.forEach(card=>{card.hidden=!card.textContent.toLowerCase().includes(query)});
-    section.hidden=cards.every(card=>card.hidden);
-  });
-});
+$("pluginSearch").addEventListener("input",renderIntegrationCategory);
 $("pluginFilesUse").addEventListener("click",()=>{pluginsDialog.close();$("pdfFile").click()});
 $("pluginImagesUse").addEventListener("click",()=>{pluginsDialog.close();selectImageCreation();});
 $("pluginImagesGallery").addEventListener("click",()=>{pluginsDialog.close();openImageGallery()});
 $("pluginEmailUse").addEventListener("click",()=>{pluginsDialog.close();$("emailDraftPanel").hidden=false;$("emailPurpose").focus()});
-pluginsDialog.addEventListener("close",()=>{resetConnectorReadiness();$("pluginSearch").value="";pluginsDialog.querySelectorAll(".plugin-section, [data-plugin-card]").forEach(el=>el.hidden=false)});
+pluginsDialog.addEventListener("close",()=>{if(pluginsDialog.open)return;pluginCapabilitiesSeq++;resetConnectorReadiness();$("integrationRefresh").disabled=false;setIntegrationCategory("explore");});
 const aboutDialog=$("aboutDialog");
 $("about").addEventListener("click",()=>{
   if(!aboutDialog.open)aboutDialog.showModal();

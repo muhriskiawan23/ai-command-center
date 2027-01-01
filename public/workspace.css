@@ -648,7 +648,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .settings-launcher{display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:44px;width:100%;border:0;border-radius:8px;background:transparent;color:var(--text);text-align:start;font-weight:600;font-size:13px}
 .settings-launcher:hover{background:var(--hover)}
 .settings-launcher .ui-icon{color:var(--muted)}
-:is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog,#coreTasksDialog,#automationHubDialog,#aiJobsDialog,#reminderDialog,#libraryAttachmentDialog){
+:is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog,#coreTasksDialog,#automationHubDialog,#aiJobsDialog,#reminderDialog,#libraryAttachmentDialog,#pluginsDialog,#githubReposDialog){
  --bg:#F8F7F4;--surface:#FFFFFF;--panel:#F8F7F4;--panel2:#E8E6E1;--line:#E8E6E1;--border:#E8E6E1;
  --text:#20252D;--muted:#626A74;--accent:#2468DB;--accentText:#FFFFFF;--soft-accent:#E8EFFC;--hover:#EEEEE9;
 }
@@ -656,7 +656,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  width:min(860px,calc(100% - 40px));max-width:860px;height:min(740px,88dvh);max-height:88dvh;border-radius:16px;
  font-family:Inter,system-ui,sans-serif;box-shadow:0 12px 40px #14243a24;
 }
-:root[data-theme="dark"] :is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog,#coreTasksDialog,#automationHubDialog,#aiJobsDialog,#reminderDialog,#libraryAttachmentDialog){
+:root[data-theme="dark"] :is(#accountDialog,#workspace,#sidebar,#workspaceModulesDialog,#coreTasksDialog,#automationHubDialog,#aiJobsDialog,#reminderDialog,#libraryAttachmentDialog,#pluginsDialog,#githubReposDialog){
  --bg:#14171D;--surface:#1D222A;--panel:#14171D;--panel2:#303640;--line:#303640;--border:#303640;
  --text:#F0F2F4;--muted:#A8B0BD;--accent:#73A8FF;--accentText:#14243A;--soft-accent:#24344E;--hover:#252B34;
 }
@@ -996,3 +996,85 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
  #libraryAttachmentDialog>div{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
 }
 @media(prefers-reduced-motion:reduce){#libraryAttachmentDialog,#libraryAttachmentDialog *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+
+/* Quiet Focus integrations — one catalog, truthful categories, compact rows. */
+#pluginsDialog[open],#githubReposDialog[open]{width:min(940px,calc(100% - 40px));max-width:940px;max-height:88dvh;margin:auto;padding:0;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:0 12px 40px #14243a24;overflow:auto;font-family:Inter,system-ui,sans-serif}
+#pluginsDialog[open]{height:min(760px,88dvh)}
+#githubReposDialog[open]{width:min(1000px,calc(100% - 40px));max-width:1000px}
+:is(#pluginsDialog,#githubReposDialog)::backdrop{background:rgba(20,36,58,.36);backdrop-filter:none}
+#pluginsDialog .plugins-inner,#githubReposDialog .github-repos-inner{padding:20px clamp(16px,4vw,36px)}
+#pluginsDialog .plugins-header,#githubReposDialog .github-repos-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+#pluginsDialog .plugins-header h2,#githubReposDialog .github-repos-header h2{margin:0;font:600 20px Geist,Inter,system-ui,sans-serif;letter-spacing:0}
+#pluginsDialog :is(button,input),#githubReposDialog :is(button,input,select,a.github-repo-open){min-height:44px;border-radius:8px;font-family:inherit}
+#pluginsDialog .plugins-close,#githubReposDialog .github-repos-close{width:44px;min-width:44px;border:1px solid var(--line);background:transparent;color:var(--text)}
+:is(#pluginsDialog,#githubReposDialog) :is(button,input,select,a):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+:is(#pluginsDialog,#githubReposDialog) [hidden]{display:none!important}
+#pluginsDialog .integration-categories{display:flex;flex-wrap:wrap;gap:4px;margin:14px 0 12px;border-bottom:1px solid var(--line);padding-bottom:8px}
+#pluginsDialog .integration-categories button{flex:0 0 auto;padding:8px 14px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:14px;cursor:pointer}
+#pluginsDialog .integration-categories button[aria-pressed="true"]{background:var(--soft-accent);color:var(--text);font-weight:600}
+#pluginsDialog .integration-categories button:hover{background:var(--hover)}
+#pluginsDialog .integration-toolbar{display:flex;align-items:center;gap:8px}
+#pluginsDialog #pluginSearch{flex:1;min-width:0;width:auto;background:var(--surface);border:1px solid var(--line);color:var(--text);padding:8px 12px;font-size:16px}
+#pluginsDialog #integrationRefresh{margin-inline-start:auto;padding:8px 12px;background:var(--surface);border:1px solid var(--line);color:var(--text);cursor:pointer}
+#pluginsDialog #integrationRefresh:disabled{opacity:.64;cursor:wait}
+#pluginsDialog .plugin-section{margin-top:20px}
+#pluginsDialog .plugin-section h3,#pluginsDialog .integration-unavailable h3{font:600 16px Geist,Inter,system-ui,sans-serif;margin:0 0 8px}
+#pluginsDialog .plugin-grid{display:block}
+#pluginsDialog .plugin-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 14px;border:0;border-bottom:1px solid var(--line);background:transparent;border-radius:0;padding:14px 0;box-shadow:none;min-width:0;transition:none}
+#pluginsDialog .plugin-card:hover,#pluginsDialog .plugin-card:focus-within{box-shadow:none;border-color:var(--line)}
+#pluginsDialog .plugin-card-heading{grid-column:1/-1;display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:start;gap:8px 12px}
+#pluginsDialog .plugin-card-heading>div{min-width:0}
+#pluginsDialog .plugin-card-heading>.plugin-state{grid-column:3;justify-self:end;max-width:160px;text-align:end;background:none;border:0;padding:3px 0;font-size:12px;color:var(--muted);font-weight:500}
+#pluginsDialog .plugin-card .plugin-icon,#pluginsDialog .plugin-card .github-mark{width:32px;height:32px;flex-basis:32px;border-radius:8px;background:var(--hover);color:var(--muted)}
+#pluginsDialog .plugin-card .plugin-icon .ui-icon,#pluginsDialog .plugin-card .github-mark .ui-icon{width:20px;height:20px}
+#pluginsDialog .plugin-card-heading>.github-status-dot{grid-column:3;margin:8px 4px 0}
+#pluginsDialog .plugin-card h4{font-size:14px;font-weight:600;letter-spacing:0;margin:1px 0 3px}
+#pluginsDialog .plugin-card p{font-size:13px;line-height:1.55;color:var(--muted)}
+#pluginsDialog .plugin-card .plugin-card-meta,#pluginsDialog .plugin-card-status{grid-column:1/-1;border:0;padding:2px 0 2px 44px;margin:0;font-size:12px}
+#pluginsDialog .plugin-card-status .plugin-card-meta{padding:0}
+#pluginsDialog .plugin-actions,#pluginsDialog .plugin-card>.plugin-action{grid-column:1/-1;justify-self:start;margin:4px 0 0 44px;min-width:0}
+#pluginsDialog .plugin-action{min-height:44px;padding:8px 12px;border-radius:8px;font-size:13px}
+#pluginsDialog .plugin-action.secondary{background:var(--surface);border-color:var(--line);color:var(--text)}
+#pluginsDialog #githubDisconnect{color:var(--text)}
+#pluginsDialog .plugins-note,#pluginsDialog .integration-unavailable p,#pluginsDialog #integrationEmpty{font-size:13px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+#pluginsDialog .integration-unavailable,#pluginsDialog #integrationEmpty{padding:28px 0}
+#pluginsDialog .integration-unavailable p{margin:0}
+#githubReposDialog .github-repos-toolbar{gap:8px;margin:14px 0}
+#githubReposDialog .github-repos-toolbar :is(input,select,button){background:var(--surface);border:1px solid var(--line);color:var(--text);font-size:14px}
+#githubReposDialog .github-repos-toolbar input{min-width:0}
+#githubReposDialog .github-repos-layout{gap:16px;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);max-height:52dvh}
+#githubReposDialog .github-repos-list{border:0;border-inline-end:1px solid var(--line);border-radius:0;padding:0 8px 0 0}
+#githubReposDialog .github-repo-item{display:grid;gap:4px;text-align:start;min-height:52px;min-width:0;width:100%;padding:10px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--text)}
+#githubReposDialog .github-repo-item:hover{background:var(--hover)}
+#githubReposDialog .github-repo-item.is-active{background:var(--soft-accent);border-radius:8px}
+#githubReposDialog .github-repo-item strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+#githubReposDialog .github-repo-item small{font-size:12px;color:var(--muted)}
+#githubReposDialog .github-repo-detail{background:var(--surface);border:0;border-radius:0;padding:8px 0 8px 8px}
+#githubReposDialog .github-repo-detail h3{font:600 17px Geist,Inter,system-ui,sans-serif;color:var(--text)}
+#githubReposDialog :is(.github-repo-detail>p,.github-repos-note,.github-repos-status,.github-repos-empty,.github-repo-facts dt){font-size:13px;color:var(--muted);line-height:1.55}
+#githubReposDialog .github-repo-facts{display:grid;grid-template-columns:1fr;gap:0}
+#githubReposDialog .github-repo-facts div{display:flex;justify-content:space-between;align-items:start;gap:12px;border:0;border-bottom:1px solid var(--line);padding:10px 0;border-radius:0}
+#githubReposDialog .github-repo-facts dd{font-size:13px;color:var(--text);margin:0;text-align:end;overflow-wrap:anywhere}
+#githubReposDialog .github-repo-open,#githubReposDialog #githubRepoDetailBack{display:inline-flex;align-items:center;padding:8px 12px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px}
+#githubReposDialog #githubRepoDetailBack{display:none}
+@media(max-width:680px){
+ :is(#pluginsDialog,#githubReposDialog)[open]{width:100%;max-width:none;height:100dvh;max-height:100%;margin:0;border:0;border-radius:0;inset:0}
+ #pluginsDialog .plugins-inner,#githubReposDialog .github-repos-inner{padding:12px 14px calc(20px + env(safe-area-inset-bottom,0px))}
+ #pluginsDialog .integration-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px}
+ #pluginsDialog .integration-categories button{font-size:13px;padding-inline:4px}
+ #pluginsDialog .plugin-card-heading{grid-template-columns:32px minmax(0,1fr);gap:5px 10px}
+ #pluginsDialog .plugin-card-heading>.plugin-state{grid-column:2;justify-self:start;text-align:start;max-width:none}
+ #pluginsDialog .plugin-card-heading>.github-status-dot{display:none}
+ #pluginsDialog .plugin-card .plugin-card-meta,#pluginsDialog .plugin-card-status{padding-inline-start:42px}
+ #pluginsDialog .plugin-card-status .plugin-card-meta{padding:0}
+ #pluginsDialog .plugin-actions,#pluginsDialog .plugin-card>.plugin-action{margin-inline-start:42px}
+ #githubReposDialog .github-repos-toolbar input{flex-basis:100%;font-size:16px}
+ #githubReposDialog .github-repos-layout{display:block;max-height:none;min-height:0}
+ #githubReposDialog .github-repos-list{max-height:none;min-height:0;border:0;padding:0}
+ #githubReposDialog .github-repo-detail{display:none;padding:12px 0;min-height:0}
+ #githubReposDialog.repo-selected .github-repos-list{display:none}
+ #githubReposDialog.repo-selected .github-repo-detail{display:block}
+ #githubReposDialog.repo-selected #githubRepoDetailBack:not([hidden]){display:inline-flex}
+}
+@media(prefers-reduced-motion:reduce){:is(#pluginsDialog,#githubReposDialog),:is(#pluginsDialog,#githubReposDialog) *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

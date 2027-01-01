@@ -232,12 +232,28 @@
 <dialog class="plugins-dialog" id="pluginsDialog" aria-labelledby="pluginsTitle">
  <div class="plugins-inner">
   <header class="plugins-header">
-   <div><h2 id="pluginsTitle">Plugins</h2><p>Browse BOR AI tools and popular service integrations. Availability is shown for each plugin.</p></div>
-   <button class="plugins-close" id="pluginsClose" type="button" aria-label="Close plugins">✕</button>
+   <div><h2 id="pluginsTitle">Integrations</h2></div>
+   <button class="plugins-close" id="pluginsClose" type="button" aria-label="Close integrations">✕</button>
   </header>
-  <label class="sr-only" for="pluginSearch">Search plugins</label>
-  <input class="plugin-search" id="pluginSearch" type="search" placeholder="Search plugins" autocomplete="off">
-  <section class="plugin-section" aria-labelledby="builtInPluginsTitle">
+  <nav class="integration-categories" id="integrationCategories" aria-label="Integration categories">
+   <button type="button" data-integration-category="explore" aria-pressed="true">Explore</button>
+   <button type="button" data-integration-category="connectors" aria-pressed="false">Connectors</button>
+   <button type="button" data-integration-category="mcp" aria-pressed="false">MCP</button>
+   <button type="button" data-integration-category="plugins" aria-pressed="false">Plugins</button>
+  </nav>
+  <div class="integration-toolbar">
+   <label class="sr-only" for="pluginSearch">Search integrations</label>
+   <input class="plugin-search" id="pluginSearch" type="search" placeholder="Search integrations" autocomplete="off">
+   <button type="button" id="integrationRefresh">Refresh</button>
+  </div>
+  <p id="integrationEmpty" role="status" hidden></p>
+  <section id="integrationMcp" class="integration-unavailable" aria-labelledby="integrationMcpTitle" hidden>
+   <h3 id="integrationMcpTitle">MCP servers</h3><p>Custom MCP server connections are not available yet.</p>
+  </section>
+  <section id="integrationExtensions" class="integration-unavailable" aria-labelledby="integrationExtensionsTitle" hidden>
+   <h3 id="integrationExtensionsTitle">Plugins</h3><p>Third-party plugin installation is not available yet.</p>
+  </section>
+  <section class="plugin-section" data-integration-section="native" aria-labelledby="builtInPluginsTitle">
    <h3 id="builtInPluginsTitle">Built-in tools</h3>
    <div class="plugin-grid" id="pluginCatalog">
     <article class="plugin-card" data-plugin-card data-plugin-kind="search">
@@ -267,19 +283,19 @@
     </article>
    </div>
   </section>
-  <section class="plugin-section" aria-labelledby="connectedPluginsTitle">
-   <h3 id="connectedPluginsTitle">Connected services</h3>
+  <section class="plugin-section" data-integration-section="connector" aria-labelledby="connectedPluginsTitle">
+   <h3 id="connectedPluginsTitle">Connections</h3>
    <article class="plugin-card github-plugin-card" data-plugin-card data-plugin-kind="github">
     <div class="plugin-card-heading"><span class="github-mark" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#git-branch"></use></svg></span><div><h4>GitHub</h4><p id="githubConnectionMessage">Connect GitHub to browse repositories authorized for this app. GitHub actions in chat are not available yet.</p></div><span class="github-status-dot" id="githubStatusDot" aria-hidden="true"></span></div>
     <div class="plugin-card-status">
      <p class="plugin-card-meta" id="githubConnectionStatus" role="status">Checking connection</p>
      <p class="plugin-card-meta" id="githubConnectorReadiness" role="status" hidden></p>
     </div>
-    <div class="plugin-actions"><button class="plugin-action" id="githubConnect" type="button">Connect GitHub</button><button class="plugin-action secondary" id="githubDisconnect" type="button" hidden>Disconnect GitHub</button><button class="plugin-action secondary" id="openGithubRepos" type="button" hidden>Open repositories</button></div>
+    <div class="plugin-actions"><button class="plugin-action" id="githubConnect" type="button" disabled>Connect GitHub</button><button class="plugin-action secondary" id="githubDisconnect" type="button" hidden>Disconnect GitHub</button><button class="plugin-action secondary" id="openGithubRepos" type="button" hidden>Open repositories</button></div>
    </article>
   </section>
-  <section class="plugin-section" aria-labelledby="popularPluginsTitle">
-   <h3 id="popularPluginsTitle">Popular integrations</h3>
+  <section class="plugin-section" data-integration-section="connector" aria-labelledby="popularPluginsTitle">
+   <h3 id="popularPluginsTitle">Planned connectors</h3>
    <div class="plugin-grid">
     <article class="plugin-card" data-plugin-card data-plugin-kind="drive"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#cloud"></use></svg></span><div><h4>Google Drive</h4><p>Search and summarize files you choose to share with BOR AI.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
     <article class="plugin-card" data-plugin-card data-plugin-kind="gmail"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#mail"></use></svg></span><div><h4>Gmail</h4><p>Find and summarize selected email. Sending will require your confirmation.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Google connection and your permission.</p></article>
@@ -288,7 +304,7 @@
     <article class="plugin-card" data-plugin-card data-plugin-kind="notion"><div class="plugin-card-heading"><span class="plugin-icon" aria-hidden="true"><svg class="ui-icon" width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg#notebook"></use></svg></span><div><h4>Notion</h4><p>Find and summarize pages in workspaces you authorize.</p></div><span class="plugin-state">Coming soon</span></div><p class="plugin-card-meta">Requires a secure Notion connection and your permission.</p></article>
    </div>
   </section>
-  <p class="plugins-note">Popular integrations marked “Coming soon” are not available yet. Any future plugin change will require review and your confirmation.</p>
+  <p id="integrationExploreNote" class="plugins-note">Explore includes built-in tools and the current service catalog. External marketplace installation is not available yet.</p>
  </div>
 </dialog>
 <dialog class="github-repos-dialog" id="githubReposDialog" aria-labelledby="githubReposTitle">
@@ -302,12 +318,13 @@
       <input id="githubRepoSearch" type="search" placeholder="Cari nama repository..." autocomplete="off">
       <label class="sr-only" for="githubRepoVisibility">Filter visibilitas</label>
       <select id="githubRepoVisibility"><option value="all">Semua</option><option value="public">Public</option><option value="private">Private</option></select>
-      <button id="githubReposRefresh" type="button">↻</button>
+      <button id="githubReposRefresh" type="button">Refresh</button>
     </div>
     <p class="github-repos-status" id="githubReposStatus" role="status">Memuat repository…</p>
+    <button type="button" id="githubRepoDetailBack" hidden>Back to repositories</button>
     <div class="github-repos-layout">
       <nav class="github-repos-list" id="githubReposList" aria-label="Daftar repository"></nav>
-      <section class="github-repo-detail" id="githubRepoDetail" aria-live="polite"><p>Pilih repository untuk melihat detailnya.</p></section>
+      <section class="github-repo-detail" id="githubRepoDetail" aria-label="Repository details" aria-live="polite"><p>Pilih repository untuk melihat detailnya.</p></section>
     </div>
     <p class="github-repos-note">BOR AI hanya menampilkan repository yang dapat diakses melalui GitHub App. Membuka repository tidak mengubah kode.</p>
   </div>
