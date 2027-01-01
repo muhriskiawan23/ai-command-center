@@ -1,0 +1,58 @@
+name: BOR Quiet Focus audit
+# Browser checks on the stacked design candidate only. Local Worker, synthetic
+# accounts and AI stubs. No production secrets, remote model calls or deployment.
+on:
+  pull_request:
+    branches: [design/quiet-focus-pricing]
+    paths:
+      - 'public/**'
+      - 'tests/**'
+      - '.github/workflows/bor-quiet-focus-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bor-quiet-focus-audit-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  browser-audit:
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.56.1-jammy
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:pdfjs
+      - run: npm run check
+      - run: npm test
+      - name: Focused Quiet Focus browser acceptance
+        run: >-
+          npm run test:e2e --
+          tests/e2e/quiet-focus-acceptance.spec.js
+          tests/e2e/navigation-quiet-focus.spec.js
+          tests/e2e/account-experience.spec.js
+          tests/e2e/composer.spec.js
+          tests/e2e/workspace-redesign.spec.js
+          tests/e2e/project-chats.spec.js
+          tests/e2e/library-autosave.spec.js
+          tests/e2e/chat-core.spec.js
+          --grep 'Quiet Focus|desktop collapse|mobile always uses|plugin search covers|projects expand inline|Projects, Workspace, Tasks and Forge|Library compact list|live draft renders|interrupted NDJSON|stream cadence|a reset immediately'
+          --workers=2
+          --project=phone-390x844
+          --project=desktop-1280x800
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: quiet-focus-browser-evidence
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: warn
+          retention-days: 3
