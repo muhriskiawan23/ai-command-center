@@ -10,7 +10,7 @@ const workspaceCss = readFileSync(new URL("../public/workspace.css", import.meta
 const html = page + "\n" + appJs + "\n" + appCss;
 
 test("dashboard JavaScript parses without syntax errors", () => {
-  assert.match(page, /<script src="\/app\.js"/);
+  assert.match(page, /<script src="\/app\.js(?:\?v=\d+)?"/);
   assert.doesNotThrow(() => new Function(appJs));
 });
 

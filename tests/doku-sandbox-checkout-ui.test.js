@@ -4,15 +4,17 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../public/doku-sandbox-checkout.js',import.meta.url),'utf8');
 const tick=()=>new Promise(r=>setTimeout(r,10));
-function page(routes,prior=null,blocked=false){
+function page(routes,prior=null,blocked=false,locale=null,motion="standard"){
  const element=(attrs={})=>({hidden:true,textContent:'',handlers:{},addEventListener(e,f){this.handlers[e]=f;},getAttribute:n=>attrs[n]});
  const buy=element({'data-doku-sku':'basic'}),ids={};buy.disabled=true;
  for(const id of ['dokuSandbox','dokuPayLink','dokuCheck','dokuStatus','dokuPlan','dokuResume','dokuServiceNotice','dokuLogin','dokuSandboxTitle','dokuModeNotice','dokuPackageCaption'])ids[id]=element();
  ids.dokuSandbox.querySelectorAll=()=>[buy];
- const navigations=[],calls=[];let stored=prior;
+ const navigations=[],calls=[],scrolls=[];let stored=prior;ids.dokuSandbox.scrollIntoView=opts=>scrolls.push(opts.behavior);
  const fetch=async(url,init)=>{calls.push([init.method??'GET',url]);const [status,body]=routes[(init.method??'GET')+' '+url]??[404,{}];return Response.json(body,{status});};
- vm.runInNewContext(source,{document:{getElementById:id=>ids[id],querySelectorAll:s=>s==='[data-doku-sku]'?[buy]:[]},fetch,URL,window:{location:{assign:url=>{if(blocked)throw Error('blocked');navigations.push(url);}}},localStorage:{getItem:()=>stored,setItem:(k,v)=>stored=v,removeItem:()=>stored=null}});
- return {ids,buy,navigations,calls,stored:()=>stored};
+ const context=vm.createContext({document:{readyState:"loading",addEventListener(){},documentElement:{dataset:{motion}},getElementById:id=>ids[id],querySelectorAll:s=>s==='[data-doku-sku]'?[buy]:[]},fetch,URL,navigator:{language:"id-ID",languages:["id-ID"]},window:{location:{assign:url=>{if(blocked)throw Error('blocked');navigations.push(url);}}},localStorage:{getItem:k=>k==="borai-language-preference"?locale:stored,setItem:(k,v)=>stored=v,removeItem:()=>stored=null}});
+ if(locale!==null)for(const name of ["i18n-extended.js","i18n-plugins.js","bor-ui-locales.js","i18n.js"])vm.runInContext(readFileSync(new URL("../public/"+name,import.meta.url),"utf8"),context);
+ vm.runInContext(source,context);
+ return {ids,buy,navigations,calls,scrolls,stored:()=>stored};
 }
 test('stays hidden when the server does not offer sandbox checkout',async()=>{
  const {ids}=page({});await tick();
@@ -85,4 +87,23 @@ test('production checkout uses live mode, rejects sandbox links and does not cro
   const p=page(routes,'borsbx1'+'a'.repeat(23));await tick();assert.equal(p.ids.dokuSandbox.hidden,false);assert.equal(p.ids.dokuCheck.hidden,true);assert.equal(p.ids.dokuModeNotice.hidden,true);assert.equal(p.ids.dokuSandboxTitle.textContent,'Pembayaran DOKU');assert.equal(p.buy.disabled,false);
   p.buy.handlers.click();await tick();assert.equal(p.navigations.length,expected?1:0);
  }
+});
+
+test("English checkout renders server-driven availability, plan and safe errors without changing requests",async()=>{
+ const routes={'GET /api/billing/doku/checkout':[200,{enabled:true,sandbox:true}],'GET /api/account/plan':[200,{plan:'basic',creditsRemaining:1000}],'POST /api/billing/doku/checkout':[502,{error:'checkout_unconfirmed',diagnosticCode:'transport',invoiceId:'invoice000000001'}],'POST /api/billing/doku/reconcile':[200,{status:'paid'}]};
+ const p=page(routes,null,false,'en','reduced');await tick();
+ assert.equal(p.ids.dokuModeNotice.textContent,'Test environment. Do not pay with real money.');
+ assert.equal(p.buy.textContent,'Test purchase Basic');
+ assert.equal(p.ids.dokuPlan.textContent,'Account plan: BASIC · Credits remaining: 1000');
+ p.buy.handlers.click();await tick();
+ assert.match(p.ids.dokuStatus.textContent,/DOKU invoice creation is not confirmed.*Code: TRANSPORT/);
+ assert.deepEqual(p.scrolls,['auto']);
+ p.ids.dokuCheck.handlers.click();await tick();assert.equal(p.ids.dokuStatus.textContent,'Payment verified.');
+ assert.equal(p.calls.filter(c=>c[0]==='POST'&&c[1]==='/api/billing/doku/checkout').length,1);
+});
+test("Indonesian checkout respects stored locale even before DOMContentLoaded; unavailable checkout stays disabled",async()=>{
+ const p=page({},null,false,'id');await tick();
+ assert.equal(p.ids.dokuServiceNotice.textContent,'Checkout belum tersedia untuk sesi ini. Masuk ke akun BOR AI untuk memeriksa akses pembayaran.');
+ assert.equal(p.buy.disabled,true);
+ const en=page({},null,false,'en');await tick();assert.match(en.ids.dokuServiceNotice.textContent,/Checkout is unavailable/);assert.equal(en.buy.disabled,true);
 });
