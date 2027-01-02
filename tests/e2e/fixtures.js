@@ -31,8 +31,6 @@ export const test = base.extend({
     page.on("pageerror", (error) => console.error("[E2E BROWSER PAGE ERROR]", error?.stack || error));
     page.on("console", (message) => { if (message.type() === "error") console.error("[E2E BROWSER CONSOLE]", message.text()); });
     page.on("requestfailed", (request) => console.error("[E2E BROWSER REQUEST FAILED]", request.method(), request.url(), request.failure()?.errorText || ""));
-    // Specs assert Indonesian copy, so pick it unless a spec chooses another language.
-    await page.addInitScript(() => { try { if (!localStorage.getItem("borai-language-preference")) localStorage.setItem("borai-language-preference", "id"); } catch {} });
     await page.addInitScript(FLASH_RECORDER);
     await use(page);
   }

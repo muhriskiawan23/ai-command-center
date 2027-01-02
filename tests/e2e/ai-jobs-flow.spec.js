@@ -5,6 +5,9 @@ import {resolveAiJobsPlan} from '../../src/automations/ai-job-plan.js';
 const owner={id:'123456789012345678901',email:'automation-owner@example.test',name:'Automation tester'};
 const extraEnv={BOR_AI_JOBS_API_ENABLED:'true',BOR_AI_JOBS_ENABLED:'true',BOR_AI_JOBS_ACCOUNT_RUNTIME_ENABLED:'true',BOR_AI_JOBS_RUNTIME_MODE:'owner_canary_v1',BOR_AI_JOBS_OWNER_ID:owner.id,BOR_FEEDBACK_REPORT_OWNER_ID:owner.id,BOR_AI_JOBS_PROPOSAL_SECRET:'synthetic-test-only-proposal-secret-value',BOR_TEXT_AI_DAILY_USD_LIMIT:'0.10',BOR_AI_JOBS_DAILY_USD_LIMIT:'0.10'};
 const schema=readFileSync(new URL('../../staging/automations/ai-jobs-release/0001_owner_ai_jobs.sql',import.meta.url),'utf8');
+test.beforeEach(async({page})=>{
+ await page.addInitScript(()=>{try{localStorage.setItem('borai-language-preference','id');}catch{}});
+});
 test.describe('owner-only AI Automation actual app',()=>{
  test.use({harnessOptions:{extraEnv}});
  test('chat consent, actual SQLite scheduler and result, pause, edit and resume',async({app,page,context})=>{
