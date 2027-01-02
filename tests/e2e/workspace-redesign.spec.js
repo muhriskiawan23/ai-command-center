@@ -2,6 +2,9 @@ import {test,expect,openSettings,drawerMode,loginAs,seedSession} from './fixture
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
+test.beforeEach(async({page})=>{
+ await page.addInitScript(()=>{try{localStorage.setItem('borai-language-preference','id');}catch{}});
+});
 async function enter(page,app){await page.goto(app.url);await page.locator('#continueGuest').click();await expect(page.locator('#prompt')).toBeVisible();}
 test('workspace uses the original logo, readable dark default surfaces and a bounded viewport',async({page,app})=>{
  await enter(page,app);

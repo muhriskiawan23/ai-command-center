@@ -22,7 +22,7 @@ test('generate, preview, download, reload gallery and edit previous image',async
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);expect(overflow).toBe(false);
 });
 test('guest generation shows honest sign-in notice without calling chat or paid API',async({page,app})=>{
- await page.goto(app.url);await page.locator('#continueGuest').click();await page.locator('#prompt').fill('Buat poster promosi');await page.locator('#send').click();await expect(page.locator('#toast')).toContainText('Masuk dengan akun Google');expect(app.aiCalls.length).toBe(0);await expect(page.locator('#imageDialog')).not.toBeVisible();
+ await page.goto(app.url);await page.locator('#continueGuest').click();await page.locator('#prompt').fill('Buat poster promosi');await page.locator('#send').click();await expect(page.locator('#toast')).toContainText(/Sign in with Google|Masuk dengan akun Google/);expect(app.aiCalls.length).toBe(0);await expect(page.locator('#imageDialog')).not.toBeVisible();
 });
 
 test('prompt-only request appears in chat and follow-up edits the prior image automatically',async({page,context,app})=>{
