@@ -62,7 +62,7 @@ test.describe('push settings wired to the actual authenticated BOR workspace',()
 });
 
 test.describe('automation management on a phone',()=>{
- test.use({viewport:{width:390,height:844},harnessOptions:{extraEnv:{BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'}}});
+ test.use({uiLanguage:'en',viewport:{width:390,height:844},harnessOptions:{extraEnv:{BOR_USER_REMINDERS_ENABLED:'true',BOR_USER_REMINDER_TICK_ENABLED:'true'}}});
  test('form preview, confirmed create, edit, cancel, reschedule and readable mobile layout',async({app,page,context})=>{
   app.db.sqlite.exec(schema);await loginAs(context,app,account);await page.goto(app.url);
   await expect(page.locator('#prompt')).toBeEditable();
