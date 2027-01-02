@@ -799,7 +799,7 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 }
 @media(max-height:500px){
  #workspace .composer-area{padding-block:4px}
- #workspace .unified-starters{display:none!important}
+ /* Keep welcome actions available on short landscape screens; compact grid below. */
  #workspace .footnote{display:none}
  #workspace .composer textarea{min-height:32px;max-height:min(156px,30dvh)}
  #workspace .composer-tools{display:flex}
