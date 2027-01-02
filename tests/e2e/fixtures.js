@@ -25,8 +25,13 @@ new MutationObserver(() => {
 
 export const test = base.extend({
   harnessOptions: [{}, { option: true }],
+  // Legacy user-flow assertions are explicitly Indonesian; first-visit tests opt out.
+  uiLanguage: ["id", { option: true }],
   app: async ({ harnessOptions }, use) => { const h = await startHarness(harnessOptions); await use(h); await h.close(); },
-  page: async ({ page }, use) => {
+  page: async ({ page, uiLanguage }, use) => {
+    if (uiLanguage) await page.addInitScript((language) => {
+      try { if (!localStorage.getItem("borai-language-preference")) localStorage.setItem("borai-language-preference", language); } catch {}
+    }, uiLanguage);
     await page.route("https://accounts.google.com/gsi/client", (r) => r.fulfill({ contentType: "text/javascript", body: GSI_STUB }));
     page.on("pageerror", (error) => console.error("[E2E BROWSER PAGE ERROR]", error?.stack || error));
     page.on("console", (message) => { if (message.type() === "error") console.error("[E2E BROWSER CONSOLE]", message.text()); });
