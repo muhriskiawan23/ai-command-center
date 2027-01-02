@@ -38,7 +38,7 @@ test('user creates, runs, revises and approves a task through actual chat, then 
   await page.locator('#sidebarTasks').click();
   await expect(page.locator('#userTasksList')).toContainText('menyusun promosi');
   await expect(page.locator('#userTasksList')).toContainText(/Selesai|Done/);
-  await page.locator('#userTasksList .task-view-result').click();
+  await page.locator('#userTasksList button').click();
   await expect(page.locator('#userTasksList')).toContainText('versi revisi');
   expect(await page.locator('#userTasksList button').allTextContents()).not.toContain('Kerjakan');
   // Measured provider budget path has been used, not a mock bypass.
@@ -76,34 +76,4 @@ test('cancellation persists and is shown for a pending task in the Tasks panel',
   if(page.viewportSize().width<=1024&&!(await page.locator('#sidebar').isVisible()))await page.locator('#menuBtn').click();
   await page.locator('#sidebarTasks').click();
   await expect(page.locator('#userTasksList')).toContainText(/Dibatalkan|Cancelled/);
-});
-
-test('Tasks panel creates, edits and deletes via the actual user task API without AI calls',async({page,context,app})=>{
-  await loginAs(context,app,owner);await page.goto(app.url);
-  await expect(page.locator('#sidebarTasks')).toBeEnabled();
-  if(page.viewportSize().width<=1024)await page.locator('#menuBtn').click();
-  await page.locator('#sidebarTasks').click();
-  await page.locator('#taskNew').click();
-  await page.locator('#taskTitle').fill('Review launch');
-  await page.locator('#taskDescription').fill('Check the public site');
-  await page.locator('#taskPriority').selectOption('high');
-  await page.locator('#taskDue').fill('2027-01-15');
-  await page.locator('#taskSave').click();
-  const row=page.locator('#userTasksList .task-row').filter({hasText:'Review launch'});
-  await expect(row).toBeVisible();
-  await expect(row).toContainText('2027-01-15');
-  await row.locator('.task-edit').click();
-  await expect(page.locator('#taskDescription')).toHaveValue('Check the public site');
-  await page.locator('#taskTitle').fill('Review launch updated');
-  await page.locator('#taskPriority').selectOption('low');
-  await page.locator('#taskDue').fill('');
-  await page.locator('#taskSave').click();
-  const updated=page.locator('#userTasksList .task-row').filter({hasText:'Review launch updated'});
-  await expect(updated).toBeVisible();
-  expect(app.db.sqlite.prepare('SELECT title,priority,due_date FROM user_tasks WHERE user_id=?').get(owner.id)).toEqual({title:'Review launch updated',priority:'low',due_date:null});
-  page.once('dialog',d=>d.dismiss());await updated.locator('.task-delete').click();await expect(updated).toBeVisible();
-  page.once('dialog',d=>d.accept());await updated.locator('.task-delete').click();
-  await expect(updated).toHaveCount(0);
-  expect(app.db.sqlite.prepare('SELECT count(*) n FROM user_tasks WHERE user_id=?').get(owner.id).n).toBe(0);
-  expect(app.aiCalls).toHaveLength(0);
 });

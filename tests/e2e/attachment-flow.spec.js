@@ -1,8 +1,5 @@
 import {test,expect,loginAs} from "./fixtures.js";
 
-// Attachment-only English requests are intentional; later Indonesian prompts remain explicit.
-test.use({uiLanguage:"en"});
-
 
 function createMinimalPdf(text) {
   const parts = ["%PDF-1.4\n"];

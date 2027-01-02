@@ -1,6 +1,5 @@
 (() => {
   "use strict";
-  const tr = value => window.BORLocale?.translate(value) ?? value;
   const CHECKOUT = "/api/billing/doku/checkout";
   let KEY = "borDokuSandboxInvoice", live = false;
   const $ = id => document.getElementById(id);
@@ -30,8 +29,8 @@
       if (!response.ok) { plan.textContent = ""; return; }
       const body = await response.json();
       const p = body.account || body;
-      plan.textContent = tr("Paket akun:") + " " + String(p.plan).toUpperCase() +
-        (Number.isSafeInteger(p.creditsRemaining) && p.plan !== "free" ? " · " + tr("Sisa kredit:") + " " + p.creditsRemaining : "");
+      plan.textContent = "Paket akun: " + String(p.plan).toUpperCase() +
+        (Number.isSafeInteger(p.creditsRemaining) && p.plan !== "free" ? " · Sisa kredit: " + p.creditsRemaining : "");
     } catch { plan.textContent = ""; }
   }
 
@@ -54,9 +53,8 @@
     const base = urlIssue && body.error === "checkout_unconfirmed"
       ? "Tagihan terdaftar, tetapi alamat halaman pembayaran belum bisa digunakan. Jangan buat tagihan lain."
       : errors[body.error] || fallback;
-    const localized = tr(base);
     const code = body.providerHttpStatus;
-    if (Number.isInteger(code) && code >= 300 && code <= 599) return localized + " (DOKU HTTP " + code + ").";
+    if (Number.isInteger(code) && code >= 300 && code <= 599) return base + " (DOKU HTTP " + code + ").";
     const diagnostic = body.diagnosticCode;
     const labels = {
       signing: "SIGNING", transport: "TRANSPORT", timeout: "TIMEOUT",
@@ -65,7 +63,7 @@
       checkout_url_origin: "CHECKOUT_URL_ORIGIN", checkout_url_path: "CHECKOUT_URL_PATH", session: "SESSION", invoice_read: "INVOICE_READ",
       settlement: "SETTLEMENT", subscription_read: "SUBSCRIPTION_READ"
     };
-    return Object.hasOwn(labels, diagnostic) ? localized + " (" + tr("Kode:") + " " + labels[diagnostic] + ")." : localized;
+    return Object.hasOwn(labels, diagnostic) ? base + " (Kode: " + labels[diagnostic] + ")." : base;
   }
 
   function showCheckoutLink(value) {
@@ -77,9 +75,9 @@
   }
   function openCheckout(value) {
     const url = showCheckoutLink(value);
-    status.textContent = tr('Mengarahkan ke halaman pembayaran DOKU…');
+    status.textContent = 'Mengarahkan ke halaman pembayaran DOKU…';
     try { window.location.assign(url); }
-    catch { status.textContent = tr('Jika tidak dialihkan, buka tautan pembayaran DOKU.'); }
+    catch { status.textContent = 'Jika tidak dialihkan, buka tautan pembayaran DOKU.'; }
   }
   function setResume(body) {
     resumeSku = body.resumeAvailable === true && ["basic", "pro"].includes(body.sku) ? body.sku : null;
@@ -87,12 +85,12 @@
   }
   async function buy(sku, retry = false) {
     if (!available || buying) return;
-    root.scrollIntoView?.({block:"nearest",behavior:document.documentElement?.dataset.motion==="reduced"?"auto":"smooth"});
+    root.scrollIntoView?.({block:"nearest",behavior:"smooth"});
     buying = true;
     buttons.forEach(b => { b.disabled = true; });
     if (resume) resume.disabled = true;
     if (!retry) link.hidden = true;
-    status.textContent = tr(retry ? (live ? "Membuka kembali tagihan…" : "Membuka kembali tagihan uji…") : (live ? "Membuat tagihan…" : "Membuat tagihan uji…"));
+    status.textContent = retry ? (live ? "Membuka kembali tagihan…" : "Membuka kembali tagihan uji…") : (live ? "Membuat tagihan…" : "Membuat tagihan uji…");
     try {
       const response = await post(CHECKOUT, retry ? { sku, resume: true, invoiceId: invoice } : { sku });
       const body = await response.json();
@@ -106,7 +104,7 @@
       if ((live ? body.sandbox !== false || body.production !== true : body.sandbox !== true || body.production === true) || !validInvoice(body.invoiceId)) throw Error("invalid checkout response");
       if (resume) resume.hidden = true;
       openCheckout(body.checkoutUrl);
-    } catch { status.textContent = tr("Tagihan belum dapat dibuat."); }
+    } catch { status.textContent = "Tagihan belum dapat dibuat."; }
     finally { buying = false; buttons.forEach(b => { b.disabled = false; }); if (resume) resume.disabled = false; }
   }
 
@@ -125,19 +123,19 @@
       const body = await response.json();
       if (!response.ok) { status.textContent = errorMessage(body, "Status belum dapat dimuat."); return; }
       status.textContent = Number.isSafeInteger(body.startsAtMs)
-        ? tr("Pembayaran terverifikasi. Paket berikutnya aktif mulai") + " " + new Date(body.startsAtMs).toLocaleString(window.BORLocale?.current || "id-ID") + "."
-        : tr(results[body.status] || "Status belum dapat dipastikan.");
+        ? "Pembayaran terverifikasi. Paket berikutnya aktif mulai " + new Date(body.startsAtMs).toLocaleString("id-ID") + "."
+        : results[body.status] || "Status belum dapat dipastikan.";
       if (body.status === "pending") {
         setResume(body);
-        if (body.checkoutUrl) { showCheckoutLink(body.checkoutUrl); if (resume) resume.hidden = true; status.textContent = tr("Tagihan belum dibayar. Buka halaman pembayaran DOKU."); if (redirect === true) openCheckout(body.checkoutUrl); }
-        else if (resumeSku) status.textContent = tr("Tagihan belum dibayar. Buka kembali tagihan untuk melanjutkan.");
-        else if (link.hidden) status.textContent = tr("Pembayaran belum diterima. Jika link lama tidak tersedia, tunggu sampai tagihan kedaluwarsa.");
+        if (body.checkoutUrl) { showCheckoutLink(body.checkoutUrl); if (resume) resume.hidden = true; status.textContent = "Tagihan belum dibayar. Buka halaman pembayaran DOKU."; if (redirect === true) openCheckout(body.checkoutUrl); }
+        else if (resumeSku) status.textContent = "Tagihan belum dibayar. Buka kembali tagihan untuk melanjutkan.";
+        else if (link.hidden) status.textContent = "Pembayaran belum diterima. Jika link lama tidak tersedia, tunggu sampai tagihan kedaluwarsa.";
       }
       if (["paid", "already_paid", "not_paid", "refunded"].includes(body.status)) {
         link.hidden = true; check.hidden = true; setResume({}); invoice = null; store.set(null);
         await refreshPlan();
       }
-    } catch { status.textContent = tr("Status belum dapat dimuat."); }
+    } catch { status.textContent = "Status belum dapat dimuat."; }
     finally { check.disabled = false; }
   }
 
@@ -151,19 +149,19 @@
       live = body.production === true;
       if (live) { KEY = "borDokuProductionInvoice"; invoice = store.get(); if (!validInvoice(invoice)) invoice = null; }
       const title = $("dokuSandboxTitle"), mode = $("dokuModeNotice");
-      if (title) title.textContent = tr(live ? "Pembayaran DOKU" : "Uji pembayaran DOKU Sandbox");
-      if (mode) { mode.hidden = live; mode.textContent = tr(live ? "" : "Lingkungan uji. Jangan bayar dengan uang asli."); }
-      for (const cell of availability) cell.textContent = tr(live ? "Checkout tersedia" : "Uji coba saja");
-      if (notice) notice.textContent = tr(live ? "Pembelian Basic dan Pro tersedia melalui pembayaran DOKU." : "Staging: pembelian uji Basic dan Pro tersedia melalui DOKU Sandbox. Pembayaran nyata belum aktif.");
+      if (title) title.textContent = live ? "Pembayaran DOKU" : "Uji pembayaran DOKU Sandbox";
+      if (mode) { mode.hidden = live; mode.textContent = live ? "" : "Lingkungan uji. Jangan bayar dengan uang asli."; }
+      for (const cell of availability) cell.textContent = live ? "Checkout tersedia" : "Uji coba saja";
+      if (notice) notice.textContent = live ? "Pembelian Basic dan Pro tersedia melalui pembayaran DOKU." : "Staging: pembelian uji Basic dan Pro tersedia melalui DOKU Sandbox. Pembayaran nyata belum aktif.";
       const caption = $("dokuPackageCaption");
-      if (caption) caption.textContent = tr(live ? "Free tersedia tanpa pembayaran. Pilih Basic atau Pro untuk pembayaran DOKU." : "Free tersedia tanpa pembayaran. Gunakan tombol uji pada kartu paket untuk Basic dan Pro; transaksi nyata belum aktif.")
-      for (const b of buttons) { b.disabled = false; b.textContent = tr((live ? "Pilih " : "Uji beli ") + String(b.getAttribute("data-doku-sku")).toUpperCase()); }
-      if (live) { if (link) link.textContent = tr("Lanjutkan pembayaran DOKU"); if (resume) resume.textContent = tr("Buka kembali tagihan"); }
+      if (caption) caption.textContent = live ? "Free tersedia tanpa pembayaran. Pilih Basic atau Pro untuk pembayaran DOKU." : "Free tersedia tanpa pembayaran. Gunakan tombol uji pada kartu paket untuk Basic dan Pro; transaksi nyata belum aktif."
+      for (const b of buttons) { b.disabled = false; b.textContent = (live ? "Pilih " : "Uji beli ") + String(b.getAttribute("data-doku-sku")).toUpperCase(); }
+      if (live) { if (link) link.textContent = "Lanjutkan pembayaran DOKU"; if (resume) resume.textContent = "Buka kembali tagihan"; }
     } catch {
       available = false;
-      if (notice) notice.textContent = tr("Checkout belum tersedia untuk sesi ini. Masuk ke akun BOR AI untuk memeriksa akses pembayaran.");
+      if (notice) notice.textContent = "Checkout belum tersedia untuk sesi ini. Masuk ke akun BOR AI untuk memeriksa akses pembayaran.";
       if (login) login.hidden = false;
-      for (const cell of availability) cell.textContent = tr("Belum tersedia untuk sesi ini");
+      for (const cell of availability) cell.textContent = "Belum tersedia untuk sesi ini";
       for (const b of buttons) b.disabled = true;
       return;
     }

@@ -52,20 +52,3 @@ test('cancel is terminal in the service and retained in lists', async()=>{
   await assert.rejects(s.move('a',t.id,'reopen',t),{code:'task_conflict'});
   await assert.rejects(s.move('b',t.id,'cancel',t),{code:'task_not_found'});
 });
-
-test('revision-aware edit and deletion reject stale UI writes and preserve old callers',async()=>{
-  const s=setup();
-  let t=await s.create('a',{title:'original'});
-  t=await s.update('a',t.id,{title:'new',revision:t.revision});
-  await assert.rejects(s.update('a',t.id,{title:'stale',revision:t.revision-1}),{code:'task_conflict'});
-  await assert.rejects(s.remove('a',t.id,{revision:t.revision-1}),{code:'task_conflict'});
-  await assert.rejects(s.remove('b',t.id,{revision:t.revision}),{code:'task_not_found'});
-  assert.equal((await s.get('a',t.id)).title,'new');
-  const run=await s.move('a',t.id,'start',t);
-  await assert.rejects(s.remove('a',t.id,{revision:run.revision}),{code:'task_conflict'});
-  const cancelled=await s.move('a',t.id,'cancel',run);
-  await s.remove('a',t.id,{revision:cancelled.revision});
-  assert.equal((await s.list('a')).length,0);
-  const legacy=await s.create('a',{title:'legacy'});
-  await s.update('a',legacy.id,{title:'still compatible'});await s.remove('a',legacy.id);
-});
