@@ -399,3 +399,17 @@ test.describe('backend-connected workspace navigation',()=>{
   expect(app.aiCalls).toHaveLength(0);
  });
 });
+
+// Verify the actual first-visit default independently of the legacy Indonesian flows.
+test.describe("English first-visit language",()=>{
+ test.use({uiLanguage:null});
+ test("fresh visitor sees English and can navigate Settings without a preset locale",async({page,app})=>{
+  await enter(page,app);
+  await expect(page.locator("html")).toHaveAttribute("lang","en");
+  await expect(page.locator("#welcome h1")).toContainText("What can I help you with?");
+  await openSettings(page);
+  await expect(page.locator("#accountGeneral")).toBeVisible();
+  await expect(page.locator("#languagePreference")).toHaveValue("en");
+  expect(app.aiCalls).toHaveLength(0);
+ });
+});
