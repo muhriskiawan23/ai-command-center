@@ -5,20 +5,45 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="same-origin">
-<meta name="theme-color" content="#F8F7F4">
+<meta name="theme-color" content="#07090f">
 <title>Library | BOR AI</title>
 <script src="/workspace-theme.js?v=2"></script>
-<link rel="stylesheet" href="/library.css">
-<link rel="stylesheet" href="/obsidian-quantum.css?v=3">
+<link rel="stylesheet" href="/obsidian-quantum.css?v=4">
 <link rel="stylesheet" href="/bor-buttons.css?v=4">
-<script defer src="/library.js"></script>
+<link rel="stylesheet" href="/library.css?v=2">
+<script defer src="/i18n-extended.js"></script>
+<script defer src="/bor-ui-locales.js?v=18"></script>
+<script defer src="/i18n.js?v=18"></script>
+<script defer src="/library.js?v=2"></script>
 </head>
 <body>
-<header class="library-header"><div class="library-header-inner"><a class="library-brand" href="/"><img src="/logo-mark.svg" width="28" height="28" alt="">BOR AI</a><a class="library-back" id="libraryBack" href="/">Back to chat</a></div></header>
+<header class="library-header">
+  <div class="library-header-inner">
+    <a class="library-brand" href="/"><img src="/logo-mark.svg" width="28" height="28" alt="">BOR AI</a>
+    <a class="library-back" href="/"><svg width="18" height="18" aria-hidden="true"><use href="/workspace-icons.svg?v=2#back"></use></svg>Kembali ke chat</a>
+  </div>
+</header>
 <main class="library-main">
-<h1>Library</h1>
-<div id="libraryRoot"></div>
-<noscript>Enable JavaScript to use Library.</noscript>
+  <h1>Library</h1>
+  <section id="libraryStorage" class="library-storage" hidden aria-labelledby="libraryStorageTitle">
+    <h2 id="libraryStorageTitle">Penyimpanan</h2>
+    <p id="libraryUsage"></p>
+    <progress id="libraryMeter" aria-labelledby="libraryStorageTitle"></progress>
+    <p id="libraryAvailable"></p>
+  </section>
+  <div id="libraryControls" class="library-controls" hidden>
+    <form id="librarySearchForm" role="search">
+      <input id="librarySearch" type="search" placeholder="Cari file" aria-label="Cari file" maxlength="255">
+      <button id="libraryFind" type="submit" aria-label="Cari" title="Cari"><svg width="20" height="20" aria-hidden="true"><use href="/workspace-icons.svg?v=2#search"></use></svg></button>
+    </form>
+    <button id="libraryUploadButton" type="button"><svg width="18" height="18" aria-hidden="true"><use href="/workspace-icons.svg?v=2#plus"></use></svg>Unggah file</button>
+    <input id="libraryUpload" type="file" hidden>
+  </div>
+  <p id="libraryStatus" role="status">Memuat Library…</p>
+  <button id="libraryRetry" type="button" hidden>Coba lagi</button>
+  <ul id="libraryFiles" aria-label="File tersimpan"></ul>
+  <button id="libraryMore" type="button" hidden>Muat lebih banyak</button>
+  <noscript>Enable JavaScript to use Library.</noscript>
 </main>
 </body>
 </html>

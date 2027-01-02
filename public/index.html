@@ -12,10 +12,10 @@
 <title>BOR AI</title>
 <script src="/workspace-theme.js?v=2"></script>
 <link rel="stylesheet" href="/app.css">
-<link rel="stylesheet" href="/workspace.css?v=15">
+<link rel="stylesheet" href="/workspace.css?v=16">
 <link rel="stylesheet" href="/reminder-ui.css">
 <link rel="stylesheet" href="/push-settings.css">
-<link rel="stylesheet" href="/obsidian-quantum.css?v=3">
+<link rel="stylesheet" href="/obsidian-quantum.css?v=4">
 <link rel="stylesheet" href="/bor-buttons.css?v=4">
 </head>
 <body data-state="initializing">
@@ -404,6 +404,7 @@
 <dialog class="plugins-dialog core-tasks-dialog" id="workspaceModulesDialog" closedby="none" aria-labelledby="workspaceModulesTitle">
   <header class="core-tasks-head"><button id="projectsBack" type="button" aria-label="Kembali ke daftar proyek" hidden>←</button><h2 id="workspaceModulesTitle">Workspace</h2><button id="projectsNew" type="button" aria-label="New project" hidden>+ New project</button><button id="workspaceModulesClose" type="button" aria-label="Tutup">✕</button></header>
   <div class="core-tasks-body">
+    <p id="workspaceModulesIntro" hidden>Buka kembali chat dan proyek di Workspace untuk melanjutkan pekerjaanmu.</p>
     <p id="workspaceModulesStatus" role="status" aria-live="polite"></p>
     <form id="projectCreateForm" hidden>
       <label for="projectTitle">Nama proyek</label>
@@ -413,6 +414,7 @@
     <input id="projectSearch" type="search" placeholder="Cari proyek" aria-label="Cari proyek" autocomplete="off" hidden>
     <p id="projectSearchEmpty" role="status" hidden>No matching projects.</p>
     <ul id="workspaceModulesList"></ul>
+    <p id="workspaceModulesTruncated" hidden>Sebagian data belum ditampilkan.</p>
     <div id="projectComposerMount"><form id="projectComposer" hidden><small id="projectFilesNote" role="status"></small><button id="projectClearFiles" type="button" hidden aria-label="Remove attachments">Clear</button><button id="projectAttach" type="button" aria-label="Lampirkan file">+</button><input id="projectFiles" type="file" multiple hidden><input id="projectMessage" maxlength="4000" placeholder="Obrolan baru" aria-label="Obrolan baru di proyek ini" autocomplete="off"><button id="projectSend" type="submit" aria-label="Kirim"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button></form></div>
     <form id="forgeReviewForm" hidden aria-labelledby="forgeReviewTitle">
       <header class="forge-form-heading"><h3 id="forgeReviewTitle">Prepare review draft</h3><p id="forgeReviewHint">Use a stored code artifact and its matching content. The draft awaits approval; no pull request is created.</p></header>
@@ -501,7 +503,8 @@
 <section class="memory-panel" id="memoryPanel" role="dialog" aria-modal="true" aria-labelledby="memoryTitle" hidden>
   <div class="memory-card">
     <header class="memory-head"><h2 id="memoryTitle">Memori</h2><button class="memory-close" id="memoryClose" type="button" aria-label="Tutup">✕</button></header>
-    <p class="memory-copy">Memori menyimpan hal yang <strong>kamu sendiri</strong> minta untuk diingat, supaya jawaban lebih sesuai. Nonaktif secara default. BOR AI tidak menebak atau menyimpan apa pun tanpa kamu minta. <strong>Jangan simpan data sensitif</strong> (sandi, kesehatan, agama, politik, keuangan, nomor identitas). Kamu bisa menghapus satu per satu atau semuanya kapan saja.</p>
+    <p class="memory-copy">Memori menyimpan hal yang kamu sendiri minta untuk diingat, supaya jawaban lebih sesuai. Nonaktif secara default. BOR AI tidak menebak atau menyimpan apa pun tanpa kamu minta.</p>
+    <p class="memory-copy">Jangan simpan data sensitif seperti sandi, informasi kesehatan, agama, politik, keuangan, atau nomor identitas. Kamu bisa menghapus memori satu per satu atau semuanya kapan saja.</p>
     <label class="memory-switch"><input type="checkbox" id="memoryToggle"> <span>Aktifkan memori</span></label>
     <div class="memory-add"><input id="memoryInput" type="text" maxlength="200" placeholder="mis. Panggil aku Budi dan jawab singkat" aria-label="Hal yang ingin diingat"><button id="memoryAdd" type="button">Simpan</button></div>
     <p class="memory-error" id="memoryError" role="alert" hidden></p>
@@ -533,7 +536,7 @@
 <script src="/email-draft.js" defer></script>
 <script src="/i18n-extended.js" defer></script>
 <script src="/i18n-plugins.js" defer></script>
-<script src="/bor-ui-locales.js?v=17" defer></script><script src="/i18n.js?v=17" defer></script>
+<script src="/bor-ui-locales.js?v=18" defer></script><script src="/i18n.js?v=18" defer></script>
 <script src="/markdown-renderer.js?v=2" defer></script>
 <script src="/google-forms.js" defer></script>
 <script src="/automation-schedule-view.js" defer></script>
@@ -541,8 +544,8 @@
 <script src="/reminder-ui.js" defer></script>
 <script src="/ai-jobs-ui.js" defer></script>
 <script src="/user-tasks-ui.js?v=15" defer></script>
-<script src="/app.js?v=17" defer></script>
-<script src="/billing-account-status.js" defer></script>
+<script src="/app.js?v=18" defer></script>
+<script src="/billing-account-status.js?v=2" defer></script>
 <script src="/workspace.js" defer></script>
 <script src="/library-navigation.js" defer></script>
 <script src="/quiet-focus-controls.js?v=4" defer></script>

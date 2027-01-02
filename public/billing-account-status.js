@@ -5,6 +5,10 @@
   const summary=document.getElementById("billingStatusSummary");
   const refresh=document.getElementById("refreshBillingStatus");
   if(!button||!panel||!summary||!refresh)return;
+  const t=message=>window.BORLocale?.translate(message) || message;
+  const format=(message,fields)=>window.BORLocale?.format(message,fields) ?? message.replace(/\{(\w+)\}/g, (_,key)=>fields[key]);
+  const number=value=>Number(value).toLocaleString(document.documentElement?.lang || "id");
+  const date=value=>new Date(value).toLocaleString(document.documentElement?.lang || "id");
   const labels={
     not_enrolled:"Akun ini belum terdaftar untuk layanan billing.",
     under_review:"Status akun sedang ditinjau.",
@@ -29,25 +33,26 @@
         for(const item of catalog.plans){
           if(!item||!["free","basic","pro"].includes(item.sku))continue;
           const li=document.createElement("li");
-          li.textContent=item.sku.toUpperCase()+" · Rp"+Number(item.amountIdr).toLocaleString("id-ID")+
-            (item.credits===null?"":" · "+Number(item.credits).toLocaleString("id-ID")+" kredit / 30 hari")+
+          li.textContent=item.sku.toUpperCase()+" · Rp"+number(item.amountIdr)+
+            (item.credits===null?"":" · "+format("{count} kredit / 30 hari",{count:number(item.credits)}))+
             " · Library "+(item.quotaBytes>=1000000000?item.quotaBytes/1000000000+" GB":item.quotaBytes/1000000+" MB");
           list.append(li);
         }
         section.append(list);
       }
       const storage=p.quotaBytes>=1000000000?p.quotaBytes/1000000000+" GB":p.quotaBytes/1000000+" MB";
-      note.textContent="Paket aktif: "+p.plan.toUpperCase()+" · Kapasitas Library: "+storage;
+      note.textContent=format("Paket aktif: {plan} · Kapasitas Library: {storage}",{plan:p.plan.toUpperCase(),storage});
       if(p.plan!=="free"){
         if(!Number.isSafeInteger(p.expiresAtMs))throw Error("invalid expiry");
         const expiry=document.createElement("p");
-        expiry.textContent="Berakhir: "+new Date(p.expiresAtMs).toLocaleString("id-ID");section.append(expiry);
+        expiry.textContent=format("Berakhir: {date}",{date:date(p.expiresAtMs)});section.append(expiry);
         const values=[p.creditsTotal,p.creditsUsed,p.creditsReserved,p.creditsRemaining];
         const total=p.plan==="basic"?1000:2500;
         if(!values.every(v=>Number.isSafeInteger(v)&&v>=0)||values[0]!==total||values[0]!==values[1]+values[2]+values[3])throw Error("invalid credits");
         const balance=document.createElement("p");
-        balance.textContent="Kredit: "+values[3].toLocaleString("id-ID")+" tersedia dari "+total.toLocaleString("id-ID")+
-          " · Terpakai "+values[1].toLocaleString("id-ID")+" · Dicadangkan "+values[2].toLocaleString("id-ID");
+        balance.textContent=format("Kredit: {remaining} tersedia dari {total} · Terpakai {used} · Dicadangkan {reserved}",{
+          remaining:number(values[3]),total:number(total),used:number(values[1]),reserved:number(values[2])
+        });
         section.append(balance);
         const meter=document.createElement("progress");meter.max=total;meter.value=values[1]+values[2];
         meter.setAttribute("aria-label","Kredit terpakai dan dicadangkan");section.append(meter);
@@ -55,8 +60,8 @@
       if(p.scheduledPlan){
         const scheduled=document.createElement("p");
         scheduled.textContent=p.scheduledKind==="cancel"
-          ?"Pembatalan dijadwalkan pada "+new Date(p.scheduledAtMs).toLocaleString("id-ID")+". Paket tetap aktif sampai tanggal tersebut."
-          :"Paket berikutnya: "+p.scheduledPlan.toUpperCase()+" mulai "+new Date(p.scheduledAtMs).toLocaleString("id-ID")+".";
+          ?format("Pembatalan dijadwalkan pada {date}. Paket tetap aktif sampai tanggal tersebut.",{date:date(p.scheduledAtMs)})
+          :format("Paket berikutnya: {plan} mulai {date}.",{plan:p.scheduledPlan.toUpperCase(),date:date(p.scheduledAtMs)});
         section.append(scheduled);
       }
       let capability=null;
@@ -82,8 +87,8 @@
           for(const sku of choices){
             const buy=document.createElement("button");buy.type="button";buy.className="doku-paid-action";
             const price=sku==="basic"?91771:220508;
-            const action=p.plan==="basic"&&sku==="pro"?"Upgrade ke Pro":p.plan==="pro"&&sku==="basic"?"Jadwalkan downgrade ke Basic":sku===p.plan?"Perpanjang "+sku.toUpperCase():"Pilih "+sku.toUpperCase();
-            buy.textContent=action+" · Rp"+price.toLocaleString("id-ID");
+            const action=p.plan==="basic"&&sku==="pro"?t("Upgrade ke Pro"):p.plan==="pro"&&sku==="basic"?t("Jadwalkan downgrade ke Basic"):format(sku===p.plan?"Perpanjang {plan}":"Pilih {plan}",{plan:sku.toUpperCase()});
+            buy.textContent=action+" · Rp"+number(price);
             buy.addEventListener("click",()=>startCheckout(sku,buy,checkoutFeedback,onRefresh));section.append(buy);
           }
         }
@@ -105,7 +110,7 @@
   function showPayment(feedback,invoiceId,sku,checkoutUrl,onRefresh,{redirect=false}={}){
     feedback.replaceChildren();
     const message=document.createElement("p"),link=document.createElement("a"),verify=document.createElement("button");
-    message.textContent=sku?"Tagihan "+(sku==="pro"?"Pro":"Basic")+" menunggu pembayaran.":"Periksa status tagihan terakhir.";
+    message.textContent=sku?format("Tagihan {plan} menunggu pembayaran.",{plan:sku==="pro"?"Pro":"Basic"}):"Periksa status tagihan terakhir.";
     link.target="_self";link.rel="noopener noreferrer";link.textContent=live?"Lanjutkan pembayaran DOKU":"Lanjutkan pembayaran DOKU Sandbox";link.hidden=true;
     function setLink(value){if(value)try{link.href=validatedCheckoutUrl(value);link.hidden=false;}catch{link.hidden=true;message.textContent="Tautan pembayaran belum dapat digunakan. Periksa status tagihan.";} }
     function openLink(){
@@ -186,7 +191,7 @@
         const body=await response.json();
         if(!Array.isArray(body.items)||body.items.length>20||!body.items.every(p=>p&&/^[A-Za-z0-9]{16,30}$/.test(p.invoiceId)&&["basic","pro"].includes(p.sku)&&Number.isSafeInteger(p.amountIdr)&&p.amountIdr>0&&p.currency==="IDR"&&["payment_verified","refunded"].includes(p.status)&&Number.isSafeInteger(p.verifiedAtMs)&&p.verifiedAtMs>=0&&p.verifiedAtMs<=8640000000000000))throw Error("invalid history");
         if(body.next!==null&&(!body.next||!Number.isSafeInteger(body.next.beforeMs)||body.next.beforeMs<0||!/^[A-Za-z0-9]{16,30}$/.test(body.next.beforeInvoice)||!body.items.length||body.next.beforeMs!==body.items.at(-1).verifiedAtMs||body.next.beforeInvoice!==body.items.at(-1).invoiceId))throw Error("invalid cursor");
-        for(const p of body.items){const li=document.createElement("li");li.textContent=p.invoiceId+" · "+p.sku.toUpperCase()+" · Rp"+p.amountIdr.toLocaleString("id-ID")+" · "+new Date(p.verifiedAtMs).toLocaleString("id-ID")+(p.status==="refunded"?" · Dana dikembalikan":" · Pembayaran terverifikasi");list.append(li);}
+        for(const p of body.items){const li=document.createElement("li");li.textContent=p.invoiceId+" · "+p.sku.toUpperCase()+" · Rp"+number(p.amountIdr)+" · "+date(p.verifiedAtMs)+" · "+t(p.status==="refunded"?"Dana dikembalikan":"Pembayaran terverifikasi");list.append(li);}
         cursor=body.next;more.hidden=!cursor;status.textContent=list.children.length?"Riwayat pembelian terverifikasi.":"Belum ada pembelian terverifikasi.";
       }catch{status.textContent="Riwayat pembayaran belum dapat dimuat.";more.hidden=true;}
       finally{busy=false;more.disabled=false;}

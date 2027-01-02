@@ -43,12 +43,13 @@ function markdown(input) {
     checklist:'<path d="m3 6 2 2 4-4m3 2h9M3 12l2 2 4-4m3 2h9m-18 6 2 2 4-4m3 2h9"/>',
     regenerate:'<path d="M20 7a8 8 0 0 0-14-2L3 8m0-5v5h5m-4 9a8 8 0 0 0 14 2l3-3m0 5v-5h-5"/>',
     edit:'<path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/>',
+    evidence:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
     helpful:'<path d="M7 10v11H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3zm0 0 4-7c2 0 3 1 3 3v4h5a2 2 0 0 1 2 2l-2 7a2 2 0 0 1-2 2H7"/>',
     unhelpful:'<path d="M7 14V3H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3zm0 0 4 7c2 0 3-1 3-3v-4h5a2 2 0 0 0 2-2l-2-7a2 2 0 0 0-2-2H7"/>'
   };
   function setResponseActionIcon(button,name,label){
     button.classList.add("response-icon-action");
-    button.setAttribute("aria-label",label);button.title=label;
+    button.setAttribute("aria-label",uiLabel(label));button.title=uiLabel(label);
     button.innerHTML='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+responseActionIcons[name]+'</svg>';
   }
   function appendMessage(role,content,scroll=true,controls={}) {
@@ -75,7 +76,7 @@ function markdown(input) {
     if(controls.regenerate){const regenBtn=document.createElement("button");regenBtn.type="button";regenBtn.className="message-action regenerate-message";setResponseActionIcon(regenBtn,"regenerate","Buat ulang");regenBtn.addEventListener("click",()=>replaceLastTurn("regenerate",content));actions.append(regenBtn)}
     if(role==="assistant"&&state===AppState.AUTH&&controls.researchEvidenceAvailable===true&&controls.responseId&&controls.conversationId){
       const studio=document.createElement("button");
-      studio.type="button";studio.className="message-action";studio.textContent="Bukti di Studio";
+      studio.type="button";studio.className="message-action";setResponseActionIcon(studio,"evidence","Bukti di Studio");
       studio.addEventListener("click",()=>openStudioEvidence(controls.conversationId,controls.responseId));
       actions.append(studio);
     }
@@ -658,6 +659,7 @@ async function loadWorkspaceModules(){
   const owner=currentUser.id,epoch=coreTasksEpoch,seq=++workspaceModuleSeq,mode=workspaceModuleMode;
   const active=()=>moduleActive(owner,epoch,seq),status=$("workspaceModulesStatus"),list=$("workspaceModulesList");
   parkProjectComposer();projectRows.clear();list.replaceChildren();resetProjectsView();$("workspaceModulesStatus").hidden=false;$("forgeReviewForm").hidden=true;workspaceArtifacts=[];$("projectCreateForm").hidden=true;
+  $("workspaceModulesTruncated").hidden=true;
   $("workspaceModulesRefresh").disabled=true;status.textContent="Memuat data…";
   try{
     const response=await fetch(API+"/api/core/workspaces",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(10000)});
@@ -667,32 +669,13 @@ async function loadWorkspaceModules(){
     const entries=mode==="projects"?data.projects:mode==="workspace"?data.workspaces:data.reviews;
     if(entries.length>100)throw Error("limit");
     if(mode==="projects")renderProjects(entries,owner,active);
+    else if(mode==="workspace")renderWorkspaceRows(entries,owner,active);
     else for(const entry of entries){
+      if(!Object.hasOwn(coreJournalLabels,entry.status)||typeof entry.taskId!=="string")throw Error("review");
       const li=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
-      if(mode==="forge"){
-        if(!Object.hasOwn(coreJournalLabels,entry.status)||typeof entry.taskId!=="string")throw Error("review");
-        li.className="forge-review-row";heading.textContent="BOR Forge — "+coreJournalLabels[entry.status];detail.textContent=entry.workspaceId+" · "+entry.taskId;detail.className="forge-review-meta";
-        li.append(heading,detail);
-        addCoreJournalDetail(li,{id:entry.taskId,workspaceId:entry.workspaceId,status:entry.status,revision:entry.revision,capabilities:[...new Set(entry.steps.map(step=>step.capability))],kind:"journal"},active);
-      }else{
-        if(typeof entry.title!=="string")throw Error("title");
-        heading.textContent=entry.title;li.append(heading);
-        if(mode==="workspace"){detail.textContent=entry.taskCount+" pekerjaan · "+entry.id;li.append(detail);}
-        const cid=entry.conversationId;
-        if(typeof cid==="string"&&/^[A-Za-z0-9-]{8,80}$/.test(cid)){
-          const button=document.createElement("button");button.type="button";button.textContent="Buka chat";
-          button.addEventListener("click",async()=>{if(!active())return;closeWorkspaceModules();const e=coreTasksEpoch;if(await openRemoteChat(cid)&&e===coreTasksEpoch&&currentUser?.id===owner){const route={name:"chat",id:cid};history.pushState({borai:1,route},"",routeHash(route));syncMenuButton();}});if(cid.startsWith("project-")){
-            // A project has no main chat: open its page instead.
-            const open=button.cloneNode();open.textContent="Buka proyek";
-            open.addEventListener("click",()=>{
-              if(!active())return;closeWorkspaceModules();
-              history.replaceState(modulesState("projects"),"",location.href);
-              history.pushState(modulesState("projects",cid),"",location.href);
-              openWorkspaceModules("projects",{fromHistory:true,project:cid});
-            });li.append(open);
-          }else li.append(button);
-        }
-      }
+      li.className="forge-review-row";heading.textContent="BOR Forge — "+coreJournalLabels[entry.status];detail.textContent=entry.workspaceId+" · "+entry.taskId;detail.className="forge-review-meta";
+      li.append(heading,detail);
+      addCoreJournalDetail(li,{id:entry.taskId,workspaceId:entry.workspaceId,status:entry.status,revision:entry.revision,capabilities:[...new Set(entry.steps.map(step=>step.capability))],kind:"journal"},active);
       list.append(li);
     }
     $("projectCreateForm").hidden=mode!=="projects"||!$("projectCreateForm").dataset.open;
@@ -711,13 +694,60 @@ async function loadWorkspaceModules(){
       }
       $("forgeReviewForm").hidden=data.reviewIntake!==true||workspaceArtifacts.length===0;
       status.textContent=(entries.length?entries.length+" draft/pekerjaan Forge tercatat. ":"Belum ada pekerjaan Forge. ")+(data.reviewIntake===true?(workspaceArtifacts.length?"Pilih artefak untuk draft review.":"Belum ada artefak kode yang dapat direview."):"Penyimpanan draft review belum aktif.")+" Publikasi GitHub memerlukan otorisasi terpisah.";
-    }else status.textContent=entries.length?"Menampilkan "+entries.length+" "+(mode==="projects"?"proyek.":"workspace."):(mode==="projects"?"Belum ada proyek.":"Belum ada workspace.");
-    if(data.truncated)status.textContent+=" Sebagian data belum ditampilkan.";
+    }else if(mode==="workspace")status.textContent=entries.length?"":"Belum ada pekerjaan di Workspace. Mulai dengan chat atau proyek.";
+    else status.textContent=entries.length?"Menampilkan "+entries.length+" proyek.":"Belum ada proyek.";
+    $("workspaceModulesTruncated").hidden=!data.truncated;
     const wanted=mode==="projects"&&entries.find(entry=>entry.conversationId===modulesProjectId);
     if(wanted){$("projectSearch").value="";filterProjectRows();openProjectPage(wanted,owner,active,{recordHistory:false});}
     else if(mode==="projects"){modulesProjectId=null;projectDrafts.forEach((_,id)=>{if(!projectRows.has(id))projectDrafts.delete(id);});}
   }catch{if(active()){parkProjectComposer();projectRows.clear();list.replaceChildren();status.textContent="Data tidak dapat dimuat. Coba lagi.";}}
   finally{if(active())$("workspaceModulesRefresh").disabled=false;}
+}
+function renderWorkspaceRows(entries,owner,active){
+  const groups={chats:[],projects:[],other:[]};
+  for(const entry of entries){
+    if(typeof entry.title!=="string"||!Number.isSafeInteger(entry.taskCount)||entry.taskCount<0)throw Error("workspace");
+    const cid=entry.conversationId;
+    const linked=typeof cid==="string"&&/^[A-Za-z0-9-]{8,80}$/.test(cid);
+    const project=linked&&cid.startsWith("project-");
+    // Older chat titles may contain a partial attachment marker due to the title length limit.
+    const title=project?entry.title:entry.title.replace(/\s*\[BORAI_FILES?:.*$/s,"").trim();
+    const row=document.createElement("li"),name=document.createElement("strong"),meta=document.createElement("span");
+    row.className="workspace-entry";
+    name.textContent=title||uiLabel("Percakapan tanpa judul");name.dataset.noTranslate="";
+    const count=new Intl.NumberFormat(document.documentElement.lang).format(entry.taskCount);
+    meta.textContent=uiFormat(entry.taskCount===1?"Total {count} pekerjaan tercatat":"{count} pekerjaan tercatat",{count});
+    row.append(sidebarIcon(project?"folder":linked?"chat":"file",20),name,meta);
+    if(linked){
+      const open=document.createElement("button");
+      open.type="button";open.className="workspace-entry-open";open.textContent=project?"Buka proyek":"Buka chat";
+      open.addEventListener("click",async()=>{
+        if(!active())return;
+        closeWorkspaceModules();
+        if(project){
+          history.replaceState(modulesState("projects"),"",location.href);
+          history.pushState(modulesState("projects",cid),"",location.href);
+          openWorkspaceModules("projects",{fromHistory:true,project:cid});
+          return;
+        }
+        const epoch=coreTasksEpoch;
+        if(await openRemoteChat(cid)&&epoch===coreTasksEpoch&&currentUser?.id===owner){
+          const route={name:"chat",id:cid};
+          history.pushState({borai:1,route},"",routeHash(route));syncMenuButton();
+        }
+      });
+      row.append(open);
+    }
+    groups[project?"projects":linked?"chats":"other"].push(row);
+  }
+  const fragment=document.createDocumentFragment();
+  for(const [key,label] of [["chats","Chat tersimpan"],["projects","Projects"],["other","Pekerjaan lainnya"]]){
+    if(!groups[key].length)continue;
+    const group=document.createElement("li"),heading=document.createElement("h3"),rows=document.createElement("ul");
+    group.className="workspace-entry-group";heading.textContent=label;
+    rows.append(...groups[key]);group.append(heading,rows);fragment.append(group);
+  }
+  $("workspaceModulesList").append(fragment);
 }
 async function openProjectChat(cid,owner,active,firstMessage="",files=[]){
   if(!active())return;closeWorkspaceModules();const epoch=coreTasksEpoch;
@@ -734,6 +764,7 @@ async function openProjectChat(cid,owner,active,firstMessage="",files=[]){
 }
 // Projects: a compact searchable list with one inline expansion.
 function uiLabel(value){return window.BORLocale?.translate(value)||value;}
+function uiFormat(value,fields){return window.BORLocale.format(value,fields);}
 function projectRow(icon,title,note,onClick){
   const li=document.createElement("li"),button=document.createElement("button"),text=document.createElement("span"),name=document.createElement("strong");
   button.type="button";button.className="project-row";name.textContent=title;text.append(name);
@@ -955,6 +986,8 @@ function openWorkspaceModules(mode,{fromHistory=false,project=null}={}){
   if(project&&!fromHistory)history.pushState(modulesState(mode,project),"",location.href);
   modulesProjectId=project;
   workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesDialog").classList.toggle("forge-screen",mode==="forge");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
+  $("workspaceModulesDialog").classList.toggle("workspace-screen",mode==="workspace");
+  $("workspaceModulesIntro").hidden=mode!=="workspace";
   $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
 }
 async function submitWorkspaceModule(event,mode){
@@ -2044,7 +2077,7 @@ $("workspaceMemoryFile").addEventListener("change",async e=>{
     const d=JSON.parse(await file.text());
     if(!workspaceMemoryCurrent(snap.target,snap.seq)||workspaceMemorySnapshot!==snap)return;
     if(d?.version!==1||d.kind!=="bor-workspace-memory"||Object.keys(d).length!==3||!Array.isArray(d.items)||d.items.length<1||d.items.length>30||!d.items.every(m=>m&&Object.keys(m).length===1&&typeof m.content==="string"&&m.content.length>=3&&m.content.length<=200))throw Error("Format salinan tidak valid.");
-    if(!confirm("Tambahkan "+d.items.length+" memori dari salinan ke percakapan aktif ini? Pastikan isi dan tujuan workspace benar."))return;
+    if(!confirm(uiFormat("Tambahkan {count} memori dari salinan ke percakapan aktif ini? Pastikan isi dan tujuan workspace benar.",{count:d.items.length})))return;
     if(workspaceMemoryCurrent(snap.target,snap.seq)&&workspaceMemorySnapshot===snap)await mutateWorkspaceMemory({action:"restore",items:d.items});
   }catch(error){if(workspaceMemoryCurrent(snap.target,snap.seq))$("workspaceMemoryStatus").textContent=error.message||"Salinan tidak dapat dipulihkan.";}
 });
@@ -2101,24 +2134,24 @@ async function loadUsage(){
     const d=await api("/api/usage");
     const percent=d.limit>0?Math.min(100,Math.round(d.used/d.limit*100)):0;
     const isolated=d.scope==="user"&&d.independentFeatureQuotas===true;
-    summary.textContent=(d.scope==="user"?"Akun Google":"Guest")+" · "+d.used+" / "+d.limit+(isolated?" pesan standar":" unit");
+    summary.textContent=uiLabel(d.scope==="user"?"Akun Google":"Guest")+" · "+uiFormat(isolated?"{used} / {limit} pesan standar":"{used} / {limit} unit",d);
     fill.style.width=percent+"%";
-    $("usageRemaining").textContent=d.remaining+(isolated?" pesan standar tersisa hari ini (bukan jaminan kapasitas AI).":" unit tersisa dalam kuota akun hari ini (bukan jaminan kapasitas AI).");
+    $("usageRemaining").textContent=uiFormat(isolated?"{count} pesan standar tersisa hari ini (bukan jaminan kapasitas AI).":"{count} unit tersisa dalam kuota akun hari ini (bukan jaminan kapasitas AI).",{count:d.remaining});
     if(d.capacity==="shared_limit"){error.textContent="Kapasitas AI bersama tidak mencukupi saat ini. Kuota akun yang tersisa belum tentu dapat digunakan sebelum kapasitas tersedia.";error.hidden=false;}
     else if(d.capacity==="unknown"||!d.capacity){error.textContent="Kapasitas AI bersama belum dapat dipastikan.";error.hidden=false;}
     else if(d.capacity==="account_limit"){error.textContent=isolated?"Kuota chat standar harian tercapai; fitur terpisah mengikuti kuota dan kapasitas masing-masing.":"Kuota akun harian sudah mencapai batas.";error.hidden=false;}
     if(d.scope==="user"&&d.features?.multiAgent){
       const feature=d.features.multiAgent;
-      $("usageRemaining").textContent+=(isolated?" Reasoning / Multi-agent: ":" Multi-agent: ")+feature.used+" / "+feature.limit+" giliran; mode standar tetap mengikuti kuota akun dan kapasitas layanan.";
+      $("usageRemaining").textContent+=" "+uiFormat("{label}: {used} / {limit} giliran; mode standar tetap mengikuti kuota akun dan kapasitas layanan.",{label:isolated?"Reasoning / Multi-agent":"Multi-agent",...feature});
     }
     if(d.scope==="user"){
       for(const [key,label] of [["files","Analisis file"],["vision","Analisis foto"],["webSearch","Web Search"]]){
         const feature=d.features?.[key];
-        if(feature)$( "usageRemaining").textContent+=" "+label+": "+feature.used+" / "+feature.limit+" giliran.";
+        if(feature)$( "usageRemaining").textContent+=" "+uiFormat("{label}: {used} / {limit} giliran.",{...feature,label:uiLabel(label)});
       }
     }
     if(d.scope==="guest"){summary.textContent="Akses tanpa login";fill.style.width="0%";$("usageRemaining").textContent="Masuk untuk melihat kuota akun dan menyimpan riwayat.";} 
-    reset.textContent="Reset "+new Date(d.resetsAt).toLocaleString("id-ID",{timeZone:"Asia/Jakarta",hour:"2-digit",minute:"2-digit",day:"numeric",month:"short"})+" WIB";
+    reset.textContent="Reset "+new Date(d.resetsAt).toLocaleString(document.documentElement.lang,{timeZone:"Asia/Jakarta",hour:"2-digit",minute:"2-digit",day:"numeric",month:"short"})+" WIB";
   }catch(e){
     summary.textContent="Penggunaan belum dapat ditampilkan.";
     error.textContent=e.code==="usage_unavailable"?"Data penggunaan belum tersedia di server.":e.message;
@@ -2845,7 +2878,7 @@ async function saveChatAttachmentsToLibrary(files,owner,sequence){
   else if(saved)toast(saved+" file tersimpan di Library.");
  }
 }
-async function uploadAnyFile(files,{fromLibrary=false}={}){
+async function uploadAnyFile(files){
   if(busy||loadingChat||attachmentPending)return;
   const selected=Array.from(files||[]);
   if(!selected.length)return;
@@ -2904,7 +2937,7 @@ async function uploadAnyFile(files,{fromLibrary=false}={}){
         if(!parsed)parsed={kind:"file",size:file.size,...(await readPlainText(file)||{content:"",truncated:false})};
         if(request!==attachmentSequence)throw Error("Pemrosesan lampiran dibatalkan.");
         staged[index]={...parsed,name,kind:parsed.kind==="file"||parsed.kind==="zip"?parsed.kind:pdf?"pdf":parsed.kind,previewUrl};
-        if(!fromLibrary&&$("sidebarLibrary")?.dataset.libraryMode!=="doku")attachmentOriginals.set(staged[index],file);
+        if($("sidebarLibrary")?.dataset.libraryMode!=="doku")attachmentOriginals.set(staged[index],file);
         statuses[index]="Selesai";completed++;updateProgress();
       }catch(error){firstError=error;statuses[index]="Gagal";updateProgress();return;}
     }
@@ -2924,7 +2957,7 @@ async function uploadAnyFile(files,{fromLibrary=false}={}){
     const zipUnread=staged.reduce((sum,item)=>sum+(item.unread||0),0);
     const unread=staged.filter(item=>item.kind==="file"&&!item.content).length;
     toast(zipUnread?zipUnread+" file di dalam ZIP tidak dibaca. AI tahu namanya.":unread?unread+" file tidak terbaca isinya. AI hanya tahu nama dan ukurannya.":selected.length===1?"Lampiran siap dikirim.":selected.length+" lampiran siap dikirim.");
-    if(!fromLibrary&&$("sidebarLibrary")?.dataset.libraryMode==="doku"&&libraryOwner&&$("sidebarLibrary")?.hidden===false)await saveChatAttachmentsToLibrary(selected,libraryOwner,request);
+    if($("sidebarLibrary")?.dataset.libraryMode==="doku"&&libraryOwner&&$("sidebarLibrary")?.hidden===false)await saveChatAttachmentsToLibrary(selected,libraryOwner,request);
   }catch(error){
     for(const url of createdUrls)URL.revokeObjectURL(url);
     if(request===attachmentSequence){attachmentPending=null;toast(error.message||"Lampiran gagal diproses.");}
@@ -3272,59 +3305,6 @@ $("attachPdf").addEventListener("keydown",event=>{
   event.preventDefault();
   if(!busy&&!loadingChat&&!attachmentPending)$("pdfFile").click();
 });
-// Library picker reuses the existing validated attachment pipeline.
-async function openLibraryAttachmentPicker(){
- if(busy||loadingChat||attachmentPending||$("userProfile").hidden||$("libraryAttachmentDialog"))return;
- const owner=currentUser?.id,epoch=coreTasksEpoch,chat=activeId;
- if(state!==AppState.AUTH||!owner)return;
- const id=window.BORLocale?.current==="id",t=(a,b)=>id?a:b;
- const dialog=document.createElement("dialog"),head=document.createElement("header"),title=document.createElement("h2"),status=document.createElement("p"),list=document.createElement("ul"),close=document.createElement("button"),search=document.createElement("input"),body=document.createElement("div");
- dialog.id="libraryAttachmentDialog";dialog.setAttribute("aria-labelledby","libraryAttachmentTitle");title.id="libraryAttachmentTitle";
- title.textContent=t("Ambil dari Library","Choose from Library");status.textContent=t("Memuat file…","Loading files…");status.setAttribute("role","status");
- close.type="button";close.textContent="×";close.setAttribute("aria-label",t("Tutup","Close"));
- search.type="search";search.placeholder=t("Cari file yang dimuat","Search loaded files");search.setAttribute("aria-label",search.placeholder);search.hidden=true;
- head.append(title,close);body.append(search,status,list);dialog.append(head,body);document.body.append(dialog);
- const controller=new AbortController(),active=()=>state===AppState.AUTH&&currentUser?.id===owner&&epoch===coreTasksEpoch&&activeId===chat&&dialog.open&&!controller.signal.aborted&&!$("userProfile").hidden;
- const observer=new MutationObserver(()=>{if(!active()&&dialog.open)dialog.close();});
- close.addEventListener("click",()=>dialog.close());
- dialog.addEventListener("close",()=>{controller.abort();observer.disconnect();dialog.remove()},{once:true});
- dialog.showModal();observer.observe($("userProfile"),{attributes:true,attributeFilter:["hidden"]});
- let selecting=false;const rows=[];
- try{
-  const response=await fetch("/api/account/library?limit=100",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
-  if(!active())return;if(!response.ok)throw Error(t("Library belum tersedia.","Library unavailable."));
-  const data=await response.json();if(!active())return;
-  if(!Array.isArray(data.files)||data.files.length>100)throw Error(t("Respons Library tidak valid.","Invalid Library response."));
-  for(const f of data.files){
-   if(!f||!/^[a-f0-9]{32}$/.test(f.fileId)||typeof f.displayName!=="string"||!Number.isSafeInteger(f.sizeBytes)||f.sizeBytes<1||! /\.(pdf|jpe?g|png|webp|csv|xlsx|pptx|docx)$/i.test(f.displayName)||f.sizeBytes>(/\.pdf$/i.test(f.displayName)?8:5)*1024*1024)continue;
-   const li=document.createElement("li"),button=document.createElement("button"),name=document.createElement("strong"),detail=document.createElement("small"),label=document.createElement("span");
-   name.textContent=f.displayName;detail.textContent=f.sizeBytes.toLocaleString()+" bytes";label.append(name,detail);button.type="button";button.append(sidebarIcon("file",20),label);
-   button.addEventListener("click",async()=>{
-    if(!active()||selecting||busy||loadingChat||attachmentPending)return;
-    selecting=true;search.disabled=true;for(const b of list.querySelectorAll("button"))b.disabled=true;
-    status.textContent=t("Memuat file…","Loading file…");
-    try{
-     const res=await fetch("/api/account/library/files/"+f.fileId,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
-     if(!res.ok)throw Error(t("File tidak tersedia.","File unavailable."));
-     const blob=await res.blob();
-     if(blob.size!==f.sizeBytes||!active()||busy||loadingChat||attachmentPending)throw Error(t("File atau sesi berubah.","File or session changed."));
-     dialog.close();await uploadAnyFile([new File([blob],f.displayName)],{fromLibrary:true});
-    }catch(error){if(active()){status.textContent=error.message;for(const b of list.querySelectorAll("button"))b.disabled=false;search.disabled=false;selecting=false;}}
-   });li.append(button);list.append(li);rows.push({li,name:f.displayName});
-  }
-  const filter=()=>{let shown=0;for(const row of rows){row.li.hidden=!row.name.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase());if(!row.li.hidden)shown++;}
-    status.textContent=shown?t("Pilih file yang akan dilampirkan.","Choose a file to attach.")+(data.nextOffset!=null?t(" Sebagian file belum dimuat."," More files exist in Library."):""):rows.length?t("Tidak ada file yang cocok.","No matching files."):t("Tidak ada file kompatibel yang dimuat.","No compatible files loaded.");};
-  search.hidden=!rows.length;search.addEventListener("input",filter);filter();
- }catch(error){if(active())status.textContent=error.message;}
-}
-const libraryPickerButton=document.createElement("button");
-libraryPickerButton.type="button";libraryPickerButton.textContent=window.BORLocale?.current==="id"?"Ambil dari Library":"From Library";libraryPickerButton.hidden=true;
-$("attachmentMenu").append(libraryPickerButton);
-libraryPickerButton.addEventListener("click",openLibraryAttachmentPicker);
-const syncLibraryPicker=()=>{libraryPickerButton.hidden=$("sidebarLibrary")?.hidden!==false||$("userProfile").hidden;};
-if($("sidebarLibrary"))new MutationObserver(syncLibraryPicker).observe($("sidebarLibrary"),{attributes:true,attributeFilter:["hidden"]});
-new MutationObserver(syncLibraryPicker).observe($("userProfile"),{attributes:true,attributeFilter:["hidden"]});
-syncLibraryPicker();
 $("pdfFile").addEventListener("change",event=>{const files=Array.from(event.target.files||[]);event.target.value="";uploadAnyFile(files)});
 $("attachmentChips").addEventListener("click",event=>{const button=event.target.closest("[data-remove-attachment]");if(!button)return;const index=Number(button.dataset.removeAttachment),file=activeAttachments[index];if(!file)return;if(file.previewUrl){URL.revokeObjectURL(file.previewUrl);sentImageUrls=sentImageUrls.filter(url=>url!==file.previewUrl);}activeAttachments.splice(index,1);activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;attachmentThumbnailUrl=activeAttachments.find(item=>item.previewUrl)?.previewUrl||null;renderAttachmentPreview();lockComposer();});
 $("stopGeneration").addEventListener("click",()=>{if(busy)activeChatController?.abort()});

@@ -26,7 +26,7 @@ test('known user label equal to translation key remains unchanged on initial and
  assert.equal(q.label.value,'Light');assert.equal(q.name.value,'Terang');
 });
 test('shared localization versions and user-authored names preserved in render paths',()=>{
- for(const name of ['index.html','paket.html']){assert.match(read(name),/bor-ui-locales\.js\?v=17/);assert.match(read(name),/i18n\.js\?v=17/)}
+ for(const name of ['index.html','paket.html','library.html']){assert.match(read(name),/bor-ui-locales\.js\?v=18/);assert.match(read(name),/i18n\.js\?v=18/)}
  assert.match(read('app.js'),/panel\.dataset\.noTranslateAttributes="";panel\.setAttribute\("aria-label",project\.title\)/);
  assert.match(read('app.js'),/uiLabel\("Hapus memori workspace:"\)\+" "\+m\.content/);
 });
