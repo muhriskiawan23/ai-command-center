@@ -185,6 +185,7 @@
   Object.assign(idToEnglish,settingsLabels);
   Object.assign(locales.en.messages,settingsLabels);
   for(const [id,en] of Object.entries(settingsLabels))locales.id.messages[en]=id;
+  delete locales.id.messages.Download; // tombol unduh gambar/file tetap "Download"
   const titleKeywords=new Set(["ringkas","rangkum","summarize","resume","résumer","resumir","analisis","analysis","buat cv"]);
   const supported = Object.keys(locales);
   const preference = () => { try { return localStorage.getItem(STORAGE_KEY) || "en"; } catch { return "en"; } };
