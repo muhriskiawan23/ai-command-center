@@ -180,14 +180,9 @@
     for(let i=2;i<keys.length;i++)locales[keys[i]].messages[english]=row[i];
     locales.id.messages[english]=source;
   }
-  const settingsLabels={"Menyimpan perubahan…":"Saving change…","Perubahan tersimpan":"Change saved","Perubahan belum dikonfirmasi":"Change not confirmed","Ciutkan sidebar":"Collapse sidebar","Perluas sidebar":"Expand sidebar","Riwayat percakapan":"Conversation history","Hasil navigasi":"Navigation results","Integrasi":"Integrations","Mencari percakapan…":"Searching conversations…","Pencarian selesai":"Search complete","Pencarian gagal":"Search failed","Menyiapkan jawaban…":"Preparing response…","Jawaban mulai ditampilkan":"Response started","Pratinjau jawaban":"Response preview","Jawaban siap":"Response ready","Jawaban dihentikan":"Response stopped","Jawaban dihentikan · tidak tersimpan":"Response stopped · not saved","Jawaban gagal":"Response failed","Pengaturan cepat":"Quick settings","Kategori pengaturan":"Settings categories","Tutup pengaturan":"Close settings","Kembali ke pengaturan":"Back to settings","Umum":"General","Akun":"Account","Penggunaan & tagihan":"Usage & billing","Privasi & memori":"Privacy & memory","Izin & akses":"Permissions & access","Tentang":"About","Tampilan dan bahasa":"Appearance & language","Personalisasi":"Personalization","Kelola koneksi dan akses layanan yang tersedia.":"Manage connections and access to available services."};
-  Object.assign(settingsLabels,window.BOR_UI_OBSIDIAN||{});
-  Object.assign(idToEnglish,settingsLabels);
-  Object.assign(locales.en.messages,settingsLabels);
-  for(const [id,en] of Object.entries(settingsLabels))locales.id.messages[en]=id;
   const titleKeywords=new Set(["ringkas","rangkum","summarize","resume","résumer","resumir","analisis","analysis","buat cv"]);
   const supported = Object.keys(locales);
-  const preference = () => { try { return localStorage.getItem(STORAGE_KEY) || "en"; } catch { return "en"; } };
+  const preference = () => { try { return localStorage.getItem(STORAGE_KEY) || "auto"; } catch { return "auto"; } };
   const detect = () => {
     const candidates = navigator.languages?.length ? navigator.languages : [navigator.language || "en"];
     for (const candidate of candidates) {
@@ -199,23 +194,15 @@
     }
     return "en";
   };
-  const initialChoice=preference();
-  let active=initialChoice==="auto"?detect():(supported.includes(initialChoice)?initialChoice:"en");
+  let active="en";
   const translate = (value) => {
-    const normalized=String(value).trim().replace(/\s+/g," ");
-    const key=aliases[value] || aliases[normalized] || normalized;
-    let canonical=idToEnglish[key] || (key!==normalized ? key : value);
-    if(active!=="id"){
-      const project=/^Menampilkan (\d+) (proyek|workspace)\.$/.exec(canonical);
-      if(project)canonical="Showing "+project[1]+" "+(project[2]==="proyek"?"project":"workspace")+(project[1]==="1"?"":"s")+".";
-      const sources=/^Sumber \((\d+\/\d+)\)$/.exec(canonical);
-      if(sources)canonical="Sources ("+sources[1]+")";
-    }
+    const key=aliases[value] || value;
+    const canonical=idToEnglish[key] || key;
     return extraTranslations[active]?.[value] || locales[active]?.messages[canonical] || (active==="id" ? value : canonical);
   };
   const shouldSkip = (node) => {
     const parent=node.parentElement;
-    return !parent || parent.closest("script,style,code,pre,.message-text,.history-item>span,.project-row strong,.project-row small,.memory-item>span,.library-file-text,[data-no-translate]");
+    return !parent || parent.closest("script,style,code,pre,.message-text,[data-no-translate]");
   };
   const translateTree = (root=document.body) => {
     if (!root) return;
@@ -229,12 +216,11 @@
       const translated=translate(trimmed);
       if(translated!==trimmed) node.nodeValue=raw.replace(trimmed,translated);
     }
-    const attributeSelector="input[placeholder],textarea[placeholder],[title],[aria-label]";
+    const attributeSelector="input[placeholder],textarea[placeholder],button[title],[aria-label]";
     const elements=[];
     if(root.matches?.(attributeSelector)) elements.push(root);
     elements.push(...(root.querySelectorAll?.(attributeSelector)||[]));
     elements.forEach(el=>{
-      if(el.closest?.("[data-no-translate],.message-text,.library-file-text")||el.hasAttribute?.("data-no-translate-attributes"))return;
       for(const attr of ["placeholder","title","aria-label"]) {
         const value=el.getAttribute(attr);
         if(value) { const t=translate(value); if(t!==value) el.setAttribute(attr,t); }
@@ -249,7 +235,6 @@
     document.documentElement.dataset.language=active;
     document.documentElement.dataset.direction=locale.dir;
     translateTree();
-    if(document.documentElement.dataset.oqSurface==="pricing"){document.title=translate("Paket dan Harga | BOR AI");const meta=document.querySelector('meta[name="description"]');if(meta)meta.content=translate("Informasi layanan digital BOR AI, paket Free, Basic dan Pro dengan harga resmi USD dan rupiah, serta informasi ketersediaan pembelian.");}
     const heading=document.querySelector("#welcome h1");
     if(heading) heading.textContent=translate("Apa yang ingin kamu kerjakan?");
     const picker=document.querySelector("#languagePreference");
@@ -267,7 +252,7 @@
       wrap.append(select);topbar.prepend(wrap);
     }
     apply();
-    const observer=new MutationObserver(records=>{for(const record of records){if(record.type==="childList"){record.addedNodes.forEach(n=>{if(n.nodeType===Node.TEXT_NODE){if(!shouldSkip(n)){const t=n.nodeValue.trim(),v=translate(t);if(t&&t!==v)n.nodeValue=n.nodeValue.replace(t,v)}}else if(n.nodeType===Node.ELEMENT_NODE)translateTree(n)})}else if(record.type==="characterData"&&!shouldSkip(record.target)){const t=record.target.nodeValue.trim(),v=translate(t);if(t&&t!==v)record.target.nodeValue=record.target.nodeValue.replace(t,v)}else if(record.type==="attributes"){const el=record.target,attr=record.attributeName,value=el.getAttribute(attr);if(value&&!el.closest?.("[data-no-translate],.message-text,.library-file-text")&&!el.hasAttribute?.("data-no-translate-attributes")){const translated=translate(value);if(translated!==value)el.setAttribute(attr,translated)}}}});
+    const observer=new MutationObserver(records=>{for(const record of records){if(record.type==="childList"){record.addedNodes.forEach(n=>{if(n.nodeType===Node.TEXT_NODE){if(!shouldSkip(n)){const t=n.nodeValue.trim(),v=translate(t);if(t&&t!==v)n.nodeValue=n.nodeValue.replace(t,v)}}else if(n.nodeType===Node.ELEMENT_NODE)translateTree(n)})}else if(record.type==="characterData"&&!shouldSkip(record.target)){const t=record.target.nodeValue.trim(),v=translate(t);if(t&&t!==v)record.target.nodeValue=record.target.nodeValue.replace(t,v)}else if(record.type==="attributes"){const el=record.target,attr=record.attributeName,value=el.getAttribute(attr);if(value){const translated=translate(value);if(translated!==value)el.setAttribute(attr,translated)}}}});
     observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["title","aria-label","placeholder"]});
   };
   const translateTitle=(value)=>{
