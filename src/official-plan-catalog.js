@@ -1,4 +1,7 @@
-// Approved public list prices, not authorization to accept a payment or grant credits.
+// Historical DANA catalog: preserve exact invoice validation and reconciliation.
+// Never use these historical prices for new DOKU offers or customer-facing UI.
+// The sole current catalog is DOKU (no authorization for production checkout).
+export { DOKU_CATALOG_VERSION as BOR_CURRENT_CATALOG_VERSION, DOKU_PLAN_CATALOG as BOR_CURRENT_PLAN_PRICES, dokuPlan as currentPlan } from './doku-plan-catalog.js';
 export const BOR_OFFICIAL_CATALOG_VERSION='official-20261209-v1';
 export const BOR_OFFICIAL_EFFECTIVE_AT_MS=Date.parse('2026-12-09T11:54:17.245Z');
 export const BOR_OFFICIAL_LIST_FX='18391';

@@ -51,3 +51,17 @@ test('official price cards and comparison show consistent IDR and flexible credi
   assert.match(pricing, /id="dokuModeNotice" hidden/);
   assert.doesNotMatch(pricing, /checkout belum aktif|belum tersedia untuk pembelian|belum dapat dibeli|setelah diluncurkan/i);
 });
+
+test('both comparison rows and English locale match the current catalog',()=>{
+ const locale=readFileSync(new URL('../public/bor-ui-locales.js',import.meta.url),'utf8');
+ const section=pricing.slice(pricing.indexOf('<tbody>'),pricing.indexOf('</tbody>'));
+ for(const p of Object.values(DOKU_PLAN_CATALOG)){
+  const usd=p.priceUsd.replace('.',','),idr=p.amountIdr.toLocaleString('id-ID'),credits=p.credits.toLocaleString('id-ID');
+  assert.ok(section.includes('<td>US$'+usd+'</td>'));
+  assert.ok(section.includes('<td>Rp'+idr+'</td>'));
+  assert.ok(section.includes('<td>'+credits+' kredit</td>'));
+  assert.ok(locale.includes('"US$'+usd+'":"US$'+p.priceUsd+'"'));
+  assert.ok(locale.includes('"'+credits+' kredit":"'+p.credits.toLocaleString('en-US')+' credits"'));
+ }
+ assert.doesNotMatch(section,/US\$3,99|US\$9,99|<td>500 kredit<\/td>|<td>2\.000 kredit<\/td>/);
+});

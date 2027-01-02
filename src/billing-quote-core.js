@@ -1,5 +1,5 @@
 import {DOKU_CATALOG_VERSION,DOKU_PLAN_CATALOG,dokuPlan} from './doku-plan-catalog.js';
-// Pure, OFFLINE BOR AI billing quote preview. Never accepts payments or grants real credits.
+// Historical and current DOKU OFFLINE BOR AI billing quote previews. Never accepts payments or grants real credits.
 import { parseUsdMicro } from './credit-metering.js';
 import {BOR_OFFICIAL_CATALOG_VERSION,BOR_OFFICIAL_PLAN_PRICES,BOR_TOPUP_PRICE_CANDIDATE,officialPlan} from './official-plan-catalog.js';
 export const BOR_BILLING_STATUS = 'proposal_only_no_live_checkout_or_grants';
@@ -36,7 +36,7 @@ export function previewCandidateSubscriptionQuote(inputs){
   const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:'candidate-20261209-v1',providerBudgetUsd:budget},BOR_CANDIDATE_PLAN_PRICES);
   return Object.freeze({...q,periodDays:30,candidateOnly:true,baseProviderBudgetUsd:plan.providerBudgetUsd,creditPolicy:'flexible_term_pool'});
 }
-// New-order offline preview uses approved fixed IDR list revenue, not fluctuating FX revenue.
+// Historical DANA offline preview uses its original fixed IDR list revenue.
 // Cost FX remains a separately supplied server assumption; legacy synthetic fixtures stay historical.
 export function previewOfficialSubscriptionQuote(inputs){
   const plan=officialPlan(inputs?.sku);
@@ -109,7 +109,7 @@ function previewWithCatalog({
   });
 }
 
-// New offers use this explicit DOKU quote; historical ledger contracts remain unchanged.
+// Current offers use this explicit DOKU quote; historical ledger contracts remain unchanged.
 export function previewDokuSubscriptionQuote(inputs){
  const plan=dokuPlan(inputs?.sku);
  if(inputs.topupPriceUsd!==undefined)throw new TypeError('DOKU price cannot be overridden');
@@ -118,3 +118,6 @@ export function previewDokuSubscriptionQuote(inputs){
  const q=previewWithCatalog({...inputs,proposedCredits:plan.credits,proposedTariffVersion:DOKU_CATALOG_VERSION,providerBudgetUsd:budget},DOKU_PLAN_CATALOG,BigInt(plan.amountIdr));
  return Object.freeze({...q,catalogVersion:DOKU_CATALOG_VERSION,listPriceIdr:String(plan.amountIdr),periodDays:plan.periodDays,baseProviderBudgetUsd:plan.providerBudgetUsd,commercialActivation:false});
 }
+
+// Unambiguous entry point for new offline subscription quotes.
+export const previewCurrentSubscriptionQuote = previewDokuSubscriptionQuote;
