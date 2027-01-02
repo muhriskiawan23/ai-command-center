@@ -4,9 +4,8 @@ const summary=document.getElementById("libraryRoot");
 if(!summary)return;
   function appendLibrary(){
     const section=document.createElement("section");
-    const title=document.createElement("h3");title.textContent="Library";
     const status=document.createElement("p");status.setAttribute("role","status");
-    section.append(title,status);summary.append(section);
+    section.append(status);summary.append(section);
     const controls=document.createElement("div");controls.hidden=true;
     const search=document.createElement("input");search.type="search";search.placeholder="Cari file";search.maxLength=255;search.setAttribute("aria-label","Cari file Library");
     const find=document.createElement("button");find.type="button";find.textContent="Cari";
@@ -14,9 +13,13 @@ if(!summary)return;
     const meter=document.createElement("progress");meter.setAttribute("aria-label","Penggunaan storage");
     const usage=document.createElement("p"),list=document.createElement("ul");
     const more=document.createElement("button");more.type="button";more.textContent="Muat lebih banyak";more.hidden=true;
-    controls.append(usage,meter,search,find,upload,list,more);section.append(controls);
+    usage.className="lib-usage";
+    const card=document.createElement("div"),bar=document.createElement("div"),pick=document.createElement("label"),pickText=document.createElement("span"),hint=document.createElement("small");
+    card.className="lib-card";bar.className="lib-search";pick.className="lib-upload";pickText.textContent="Unggah file";hint.textContent="Maksimal 20 MB per file";
+    pick.append(pickText,upload);card.append(usage,meter,pick,hint);bar.append(search,find);controls.append(card,bar,list,more);section.append(controls);
     let busy=false,offset=0,query="",dokuMode=false;
-    const fmt=n=>n.toLocaleString("id-ID")+" byte";
+    const fmt=n=>{const u=n>=1e9?[1e9,"GB"]:n>=1e6?[1e6,"MB"]:[1e3,"KB"];return (n/u[0]).toLocaleString(window.BORLocale?.current||"id",{maximumFractionDigits:1})+" "+u[1];};
+    const t=v=>window.BORLocale?.translate(v)||v;
     async function request(url,options={}){
       const response=await fetch(url,{credentials:"same-origin",cache:"no-store",...options});
       if(!response.ok){const data=await response.json().catch(()=>({}));const messages={login_required:"Masuk dengan akun Google di halaman chat dulu.",quota:"Kuota tidak cukup.",busy:"File masih diproses. Coba lagi.",file_too_large:"Ukuran file maksimal 20 MB.",rate_limited:"Terlalu banyak permintaan. Tunggu sebentar.",invalid:"File atau nama file tidak valid.",blocked:"File APK dan EXE tidak bisa diunggah."};throw Error(messages[data.error]||"Library belum tersedia atau sesi perlu diperbarui.");}
@@ -32,14 +35,15 @@ if(!summary)return;
         if(!dokuMode)data.availableBytes=Math.max(0,data.quotaBytes-data.usedBytes);
         if(![100000000,2000000000,5000000000].includes(data.quotaBytes)||![data.usedBytes,data.availableBytes].every(n=>Number.isSafeInteger(n)&&n>=0)||data.availableBytes!==Math.max(0,data.quotaBytes-data.usedBytes)||!Array.isArray(data.files)||data.files.length>30||!data.files.every(f=>f&&/^[a-f0-9]{32}$/.test(f.fileId)&&typeof f.displayName==="string"&&Number.isSafeInteger(f.sizeBytes)&&f.sizeBytes>0))throw Error("invalid library");
         if(data.nextOffset!==null&&data.nextOffset!==offset+30)throw Error("invalid pagination");
-        usage.textContent=fmt(data.usedBytes)+" / "+fmt(data.quotaBytes)+" · Tersedia: "+fmt(data.availableBytes);
+        usage.textContent=fmt(data.usedBytes)+" / "+fmt(data.quotaBytes)+" · "+t("Tersedia")+": "+fmt(data.availableBytes);
         meter.max=data.quotaBytes;meter.value=Math.min(data.usedBytes,data.quotaBytes);
         for(const f of data.files){
           const li=document.createElement("li"),label=document.createElement("span");
-          label.textContent=f.displayName+" · "+fmt(f.sizeBytes)+" ";
+          label.className="lib-file";
+          const name=document.createElement("strong"),size=document.createElement("small");name.className="lib-name";name.textContent=f.displayName;size.textContent=fmt(f.sizeBytes);label.append(name,size);
           const link=document.createElement("a");link.href="/api/account/library/files/"+f.fileId;link.textContent="Unduh";link.download=f.displayName;
           const del=document.createElement("button");del.type="button";del.textContent="Hapus";
-          del.addEventListener("click",async()=>{if(busy||!window.confirm("Hapus file ini?"))return;busy=true;del.disabled=true;try{await request(link.href,{method:"DELETE"});busy=false;await load();}catch{status.textContent="Penghapusan belum terkonfirmasi.";}finally{busy=false;del.disabled=false;}});
+          del.addEventListener("click",async()=>{if(busy||!window.confirm(t("Hapus file ini?")))return;busy=true;del.disabled=true;try{await request(link.href,{method:"DELETE"});busy=false;await load();}catch{status.textContent="Penghapusan belum terkonfirmasi.";}finally{busy=false;del.disabled=false;}});
           li.append(label,link);
           if(/\.(png|jpe?g|webp|gif)$/i.test(f.displayName)&&f.sizeBytes<=20000000){
             const preview=document.createElement("button");preview.type="button";preview.textContent="Preview";

@@ -34,6 +34,22 @@ function markdown(input) {
       pre.after(button);
     }
   }
+  const actionIcons={
+    copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    markdown:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6 15V9l3 3 3-3v6m5-6v6m-2-2 2 2 2-2"/>',
+    text:'<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 13h8m-8 4h8"/>',
+    print:'<path d="M7 8V3h10v5M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="7" y="14" width="10" height="7" rx="1"/>',
+    checklist:'<path d="m3 6 2 2 4-4m3 2h9M3 12l2 2 4-4m3 2h9m-18 6 2 2 4-4m3 2h9"/>',
+    regenerate:'<path d="M20 7a8 8 0 0 0-14-2L3 8m0-5v5h5m-4 9a8 8 0 0 0 14 2l3-3m0 5v-5h-5"/>',
+    edit:'<path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/>',
+    evidence:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>'
+  };
+  // Icon only; the old text stays as accessible name and tooltip.
+  function iconAction(button,name){
+    const label=button.textContent,shown=window.BORLocale?.translate(label)||label;
+    button.classList.add("icon-action");button.setAttribute("aria-label",shown);button.title=shown;
+    button.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+actionIcons[name]+'</svg>';
+  }
   function appendMessage(role,content,scroll=true,controls={}) {
     const row=document.createElement("article");row.className="message "+role;
     const avatar=document.createElement("div");avatar.className="avatar";avatar.textContent=role==="assistant"?"✳":"";
@@ -47,18 +63,18 @@ function markdown(input) {
     const actions=document.createElement("div");actions.className="message-actions";
     const copyBtn=document.createElement("button");copyBtn.type="button";copyBtn.className="message-action";copyBtn.textContent="Salin";copyBtn.addEventListener("click",()=>copyText(visibleContent));
     const markdownBtn=document.createElement("button");markdownBtn.type="button";markdownBtn.className="message-action";markdownBtn.textContent="Markdown";markdownBtn.addEventListener("click",()=>downloadMarkdown(visibleContent,role));
-    const plainBtn=document.createElement("button");plainBtn.type="button";plainBtn.className="message-action";plainBtn.textContent="Teks";plainBtn.addEventListener("click",()=>downloadText(visibleContent,role));const printBtn=document.createElement("button");printBtn.type="button";printBtn.className="message-action print-message";printBtn.textContent="PDF / Cetak";printBtn.addEventListener("click",()=>printMessage(visibleContent,role));actions.append(copyBtn,markdownBtn,plainBtn,printBtn);
+    const plainBtn=document.createElement("button");plainBtn.type="button";plainBtn.className="message-action";plainBtn.textContent="Teks";plainBtn.addEventListener("click",()=>downloadText(visibleContent,role));const printBtn=document.createElement("button");printBtn.type="button";printBtn.className="message-action print-message";printBtn.textContent="PDF / Cetak";printBtn.addEventListener("click",()=>printMessage(visibleContent,role));iconAction(copyBtn,"copy");iconAction(markdownBtn,"markdown");iconAction(plainBtn,"text");iconAction(printBtn,"print");actions.append(copyBtn,markdownBtn,plainBtn,printBtn);
     if(role==="assistant"){
       const readBtn=document.createElement("button");readBtn.type="button";readBtn.className="message-action creative-voice-read";readBtn.setAttribute("aria-label","Bacakan");readBtn.title="Bacakan";readBtn.innerHTML='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9H3M16 9a4 4 0 0 1 0 6M19 5a9 9 0 0 1 0 14"/></svg>';
       readBtn.addEventListener("click",()=>window.BORCreativeVoice?.read(rendered.innerText,readBtn));actions.append(readBtn);
       const checklistBtn=document.createElement("button");checklistBtn.type="button";checklistBtn.className="message-action checklist-action";checklistBtn.textContent="Checklist";
-      checklistBtn.addEventListener("click",()=>showChecklistExport(content,actions));actions.append(checklistBtn);
+      checklistBtn.addEventListener("click",()=>showChecklistExport(content,actions));iconAction(checklistBtn,"checklist");actions.append(checklistBtn);
     }
-    if(controls.edit&&!fileMessage.attachments.length){const editBtn=document.createElement("button");editBtn.type="button";editBtn.className="message-action edit-message";editBtn.textContent="Edit & kirim";editBtn.addEventListener("click",()=>replaceLastTurn("edit",visibleContent));actions.append(editBtn)}
-    if(controls.regenerate){const regenBtn=document.createElement("button");regenBtn.type="button";regenBtn.className="message-action regenerate-message";regenBtn.textContent="Buat ulang";regenBtn.addEventListener("click",()=>replaceLastTurn("regenerate",content));actions.append(regenBtn)}
+    if(controls.edit&&!fileMessage.attachments.length){const editBtn=document.createElement("button");editBtn.type="button";editBtn.className="message-action edit-message";editBtn.textContent="Edit & kirim";editBtn.addEventListener("click",()=>replaceLastTurn("edit",visibleContent));iconAction(editBtn,"edit");actions.append(editBtn)}
+    if(controls.regenerate){const regenBtn=document.createElement("button");regenBtn.type="button";regenBtn.className="message-action regenerate-message";regenBtn.textContent="Buat ulang";regenBtn.addEventListener("click",()=>replaceLastTurn("regenerate",content));iconAction(regenBtn,"regenerate");actions.append(regenBtn)}
     if(role==="assistant"&&state===AppState.AUTH&&controls.researchEvidenceAvailable===true&&controls.responseId&&controls.conversationId){
       const studio=document.createElement("button");
-      studio.type="button";studio.className="message-action";studio.textContent="Bukti di Studio";
+      studio.type="button";studio.className="message-action";studio.textContent="Bukti di Studio";iconAction(studio,"evidence");
       studio.addEventListener("click",()=>openStudioEvidence(controls.conversationId,controls.responseId));
       actions.append(studio);
     }
@@ -709,8 +725,15 @@ async function loadWorkspaceModules(){
     if(data.version!==1||!Array.isArray(data.projects)||!Array.isArray(data.workspaces)||!Array.isArray(data.reviews)||!Array.isArray(data.artifacts))throw Error("invalid");
     const entries=mode==="projects"?data.projects:mode==="workspace"?data.workspaces:data.reviews;
     if(entries.length>100)throw Error("limit");
+    const projectChats=new Set(data.projects.map(p=>p.conversationId).filter(Boolean));
+    const isProjectEntry=e=>projectChats.has(e.conversationId)?1:0;let lastGroup="";
+    $("workspaceIntro").hidden=mode!=="workspace";
     if(mode==="projects")renderProjects(entries,owner,active);
-    else for(const entry of entries){
+    else for(const entry of mode==="workspace"?[...entries].sort((a,b)=>isProjectEntry(b)-isProjectEntry(a)):entries){
+      if(mode==="workspace"){
+        const group=isProjectEntry(entry)?"Proyek kamu":"Chat dengan tugas";
+        if(group!==lastGroup){lastGroup=group;const head=document.createElement("li");head.className="workspace-group";head.textContent=group;list.append(head);}
+      }
       const li=document.createElement("li"),heading=document.createElement("strong"),detail=document.createElement("span");
       if(mode==="forge"){
         if(!Object.hasOwn(coreJournalLabels,entry.status)||typeof entry.taskId!=="string")throw Error("review");
@@ -720,7 +743,7 @@ async function loadWorkspaceModules(){
       }else{
         if(typeof entry.title!=="string")throw Error("title");
         heading.textContent=entry.title;li.append(heading);
-        if(mode==="workspace"){detail.textContent=entry.taskCount+" pekerjaan · "+entry.id;li.append(detail);}
+        if(mode==="workspace"){detail.textContent=entry.taskCount+" pekerjaan";li.append(detail);}
         const cid=entry.conversationId;
         if(typeof cid==="string"&&/^[A-Za-z0-9-]{8,80}$/.test(cid)){
           const button=document.createElement("button");button.type="button";button.textContent="Buka chat";
@@ -746,7 +769,7 @@ async function loadWorkspaceModules(){
       }
       $("forgeReviewForm").hidden=data.reviewIntake!==true||workspaceArtifacts.length===0;
       status.textContent=(entries.length?entries.length+" draft/pekerjaan Forge tercatat. ":"Belum ada pekerjaan Forge. ")+(data.reviewIntake===true?(workspaceArtifacts.length?"Pilih artefak untuk draft review.":"Belum ada artefak kode yang dapat direview."):"Penyimpanan draft review belum aktif.")+" Publikasi GitHub memerlukan otorisasi terpisah.";
-    }else status.textContent=entries.length?"Menampilkan "+entries.length+" "+(mode==="projects"?"proyek.":"workspace."):(mode==="projects"?"Belum ada proyek.":"Belum ada workspace.");
+    }else status.textContent=entries.length?"Menampilkan "+entries.length+" "+(mode==="projects"?"proyek.":"workspace."):(mode==="projects"?"Belum ada proyek.":"Belum ada apa-apa di sini. Minta BOR AI mengerjakan tugas di chat, lalu hasilnya muncul di halaman ini.");
     if(data.truncated)status.textContent+=" Sebagian data belum ditampilkan.";
     const wanted=mode==="projects"&&entries.find(entry=>entry.conversationId===modulesProjectId);
     if(wanted)openProjectPage(wanted,owner,active);
@@ -950,6 +973,7 @@ function openWorkspaceModules(mode,{fromHistory=false,project=null}={}){
   }else if(!fromHistory)history.pushState(modulesState(mode),"",location.href);
   modulesProjectId=project;
   workspaceModuleMode=mode;$("workspaceModulesDialog").classList.toggle("projects-screen",mode==="projects");$("workspaceModulesTitle").textContent=mode==="projects"?"Projects":mode==="workspace"?"Workspace":"BOR Forge";
+  $("workspaceIntro").hidden=mode!=="workspace";
   $("workspaceModulesDialog").showModal();void loadWorkspaceModules();
 }
 async function submitWorkspaceModule(event,mode){
@@ -2922,7 +2946,7 @@ function addEditActionToLastUser(){
   const actions=row.querySelector(".message-actions");if(!actions||actions.querySelector(".edit-message"))return;
   if(row.querySelector(".sent-file-card"))return; // raw attachment bytes are never saved; cannot blindly re-edit
   const content=row.querySelector(".message-text")?.textContent||"";
-  const btn=document.createElement("button");btn.type="button";btn.className="message-action edit-message";btn.textContent="Edit & kirim";
+  const btn=document.createElement("button");btn.type="button";btn.className="message-action edit-message";btn.textContent="Edit & kirim";iconAction(btn,"edit");
   btn.addEventListener("click",()=>replaceLastTurn("edit",content));actions.append(btn);
 }
 function replaceLastTurn(action,content){
@@ -3075,47 +3099,6 @@ $("attachPdf").addEventListener("keydown",event=>{
   event.preventDefault();
   if(!busy&&!loadingChat&&!attachmentPending)$("pdfFile").click();
 });
-// Library picker reuses the existing validated attachment pipeline.
-async function openLibraryAttachmentPicker(){
- if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
- const dialog=document.createElement("dialog"),title=document.createElement("h2"),status=document.createElement("p"),list=document.createElement("ul"),close=document.createElement("button");
- title.textContent="Ambil dari Library";status.textContent="Memuat file…";close.type="button";close.textContent="Tutup";
- dialog.append(title,status,list,close);document.body.append(dialog);
- const controller=new AbortController();
- close.addEventListener("click",()=>dialog.close());
- dialog.addEventListener("close",()=>{controller.abort();dialog.remove()},{once:true});
- dialog.showModal();
- try{
-  const response=await fetch("/api/account/library?limit=100",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
-  if(!response.ok)throw Error("Library belum tersedia.");
-  const data=await response.json();
-  if(!Array.isArray(data.files)||data.files.length>100)throw Error("Respons Library tidak valid.");
-  for(const f of data.files){
-   if(!f||!/^[a-f0-9]{32}$/.test(f.fileId)||typeof f.displayName!=="string"||!Number.isSafeInteger(f.sizeBytes)||f.sizeBytes<1||! /\.(pdf|jpe?g|png|webp|csv|xlsx|pptx|docx)$/i.test(f.displayName)||f.sizeBytes>(/\.pdf$/i.test(f.displayName)?8:5)*1024*1024)continue;
-   const li=document.createElement("li"),button=document.createElement("button");button.type="button";button.textContent=f.displayName;
-   button.addEventListener("click",async()=>{
-    if(busy||loadingChat||attachmentPending||$("userProfile").hidden)return;
-    for(const b of list.querySelectorAll("button"))b.disabled=true;
-    try{
-     const res=await fetch("/api/account/library/files/"+f.fileId,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
-     if(!res.ok)throw Error("File tidak tersedia.");
-     const blob=await res.blob();
-     if(blob.size!==f.sizeBytes||controller.signal.aborted||$("userProfile").hidden)throw Error("File atau sesi berubah.");
-     dialog.close();await uploadAnyFile([new File([blob],f.displayName)],{fromLibrary:true});
-    }catch(error){status.textContent=error.message;for(const b of list.querySelectorAll("button"))b.disabled=false;}
-   });li.append(button);list.append(li);
-  }
-  status.textContent=list.children.length?"Pilih file yang akan dilampirkan.":"Tidak ada file yang kompatibel.";
- }catch(error){status.textContent=error.message;}
-}
-const libraryPickerButton=document.createElement("button");
-libraryPickerButton.type="button";libraryPickerButton.textContent="Ambil dari Library";libraryPickerButton.hidden=true;
-$("attachmentMenu").append(libraryPickerButton);
-libraryPickerButton.addEventListener("click",openLibraryAttachmentPicker);
-const syncLibraryPicker=()=>{libraryPickerButton.hidden=$("sidebarLibrary")?.hidden!==false||$("userProfile").hidden;};
-if($("sidebarLibrary"))new MutationObserver(syncLibraryPicker).observe($("sidebarLibrary"),{attributes:true,attributeFilter:["hidden"]});
-new MutationObserver(syncLibraryPicker).observe($("userProfile"),{attributes:true,attributeFilter:["hidden"]});
-syncLibraryPicker();
 $("pdfFile").addEventListener("change",event=>{const files=Array.from(event.target.files||[]);event.target.value="";uploadAnyFile(files)});
 $("attachmentChips").addEventListener("click",event=>{const button=event.target.closest("[data-remove-attachment]");if(!button)return;const index=Number(button.dataset.removeAttachment),file=activeAttachments[index];if(!file)return;if(file.previewUrl){URL.revokeObjectURL(file.previewUrl);sentImageUrls=sentImageUrls.filter(url=>url!==file.previewUrl);}activeAttachments.splice(index,1);activePdf=activeAttachments.find(item=>item.kind==="pdf")||null;activeCsv=activeAttachments.find(item=>item.kind!=="pdf")||null;attachmentThumbnailUrl=activeAttachments.find(item=>item.previewUrl)?.previewUrl||null;renderAttachmentPreview();lockComposer();});
 $("stopGeneration").addEventListener("click",()=>{if(busy)activeChatController?.abort()});
