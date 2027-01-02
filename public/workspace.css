@@ -17,7 +17,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
  border-color:var(--line);
  box-shadow:none;
 }
-:root[data-theme="dark"] .sidebar{
+:root:is([data-theme="dark"],[data-theme="graphite"]) .sidebar{
  --sidebar-glow:#202b45;
  --plugin-ink:#cbb4ff;
  --plugin-tint:#35294d;
@@ -642,3 +642,707 @@ html[dir="rtl"] .account-launcher .ui-icon{transform:rotate(90deg)}
 .projects-screen #projectComposer:not([hidden]){flex-wrap:wrap}
 .projects-screen #projectFilesNote{flex-basis:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .projects-screen #projectFilesNote:empty{display:none}
+
+/* Quiet Focus, Settings phase. Scoped tokens preserve all other workspace
+   surfaces and their current feature contracts. No runtime font/network dependency. */
+.settings-launcher{display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:44px;width:100%;border:0;border-radius:8px;background:transparent;color:var(--text);text-align:start;font-weight:600;font-size:13px}
+.settings-launcher:hover{background:var(--hover)}
+.settings-launcher .ui-icon{color:var(--muted)}
+/* Theme tokens inherited from the shared Obsidian palette. */
+#accountDialog{
+ width:min(860px,calc(100% - 40px));max-width:860px;height:min(740px,88dvh);max-height:88dvh;border-radius:16px;
+ font-family:Inter,system-ui,sans-serif;box-shadow:0 12px 40px #14243a24;
+}
+/* Theme tokens inherited from the shared Obsidian palette. */
+#accountDialog::backdrop{background:rgba(20,36,58,.36);backdrop-filter:none}
+#accountDialog .account-shell{height:100%;max-height:100%;min-height:0}
+#accountDialog .account-header{flex:0 0 64px;padding:8px 16px;background:var(--bg)}
+#accountDialog :is(.account-close,.account-back){width:44px;height:44px;border-radius:8px;font-weight:400}
+#accountDialog .account-header-brand{font-family:Geist,Inter,system-ui,sans-serif;font-size:16px}
+#accountDialog .settings-layout{display:grid;grid-template-columns:198px minmax(0,1fr);flex:1;min-height:0}
+#accountDialog .settings-nav{display:flex;flex-direction:column;gap:4px;padding:16px 10px;border-inline-end:1px solid var(--line);overflow:auto;min-width:0}
+#accountDialog .settings-nav>button{display:flex;align-items:center;gap:10px;text-align:start;min-height:44px;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+#accountDialog .settings-nav>button:hover{background:var(--hover);color:var(--text)}
+#accountDialog .settings-nav>button[aria-current="page"]{background:var(--soft-accent);color:var(--accent);font-weight:650}
+#accountDialog [hidden]{display:none!important}
+#accountDialog .account-scroll{padding:24px 28px 32px;min-width:0;background:var(--bg)}
+#accountDialog .account-view{max-width:690px;margin-inline:auto}
+#accountDialog .account-view>h2,#accountDialog .account-hero h2{font-family:Geist,Inter,system-ui,sans-serif;font-size:26px;line-height:1.2;letter-spacing:-.5px;overflow-wrap:anywhere}
+#accountDialog .account-view>h2{margin:0 0 20px}
+#accountDialog .account-section-title{font-size:14px;margin:24px 0 10px;font-weight:650}
+#accountDialog .account-links{border-radius:12px;margin-top:12px}
+#accountDialog .account-link{min-height:56px;grid-template-columns:24px minmax(0,1fr) 18px;padding:12px 14px;font-size:14px}
+#accountDialog .account-link .account-link-symbol{width:24px;height:24px;background:transparent;color:var(--muted)}
+#accountDialog .account-link small{font-size:12px;line-height:1.5}
+#accountDialog .account-hero{display:grid;grid-template-columns:64px minmax(0,1fr);gap:4px 14px;align-items:center;text-align:start;padding:0 0 20px}
+#accountDialog .account-hero :is(.profile-photo-button,.account-hero-icon){grid-column:1;grid-row:1/span 2;width:64px;height:64px;margin:0;border-radius:50%}
+#accountDialog .account-hero h2{grid-column:2;align-self:end}
+#accountDialog .account-hero p{grid-column:2;margin:0;font-size:13px;align-self:start}
+#accountDialog .profile-editor{margin:16px 0;padding:0;background:transparent;border:0;border-radius:0}
+#accountDialog .profile-editor input,#accountDialog .customize-form :is(input,select){min-height:44px;border-radius:8px;background:var(--surface)}
+#accountDialog .profile-storage-note{font-size:12px}
+#accountDialog :is(.profile-save,.customize-form button){min-height:44px;border-radius:8px;background:var(--text);color:var(--bg)}
+#accountDialog .profile-remove-photo{min-height:44px;border-radius:8px}
+#accountDialog .account-identity{border-radius:12px;background:var(--surface)}
+#accountDialog .settings-preferences-mount .workspace-preferences{display:grid;gap:0;margin:0}
+#accountDialog .settings-preferences-mount{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:0 14px}
+#accountDialog .settings-preferences-mount :is(.theme-picker,.language-picker){display:flex;align-items:center;justify-content:space-between;min-height:58px;gap:12px;padding:8px 0;color:var(--text);font-size:14px}
+#accountDialog .settings-preferences-mount .language-picker{border-bottom:1px solid var(--line)}
+#accountDialog .settings-preferences-mount .language-picker::before{font-size:14px;color:var(--text)}
+#accountDialog .settings-preferences-mount select{width:auto;min-width:110px;max-width:60%;min-height:44px;font-size:14px;border-radius:8px;background:var(--surface)}
+#accountDialog .settings-destructive,#accountDialog .settings-destructive .account-link-symbol{color:var(--danger)}
+#accountDialog .settings-brand{display:flex;gap:12px;align-items:center;margin:0 0 22px}
+#accountDialog .settings-brand strong{font-size:18px}#accountDialog .settings-brand p{margin:3px 0 0;color:var(--muted);font-size:13px}
+#accountDialog .privacy-cards{gap:0;border-block-start:1px solid var(--line)}
+#accountDialog .privacy-cards article{background:transparent;padding:16px 0;border:0;border-block-end:1px solid var(--line);border-radius:0}
+#accountDialog .privacy-cards p{font-size:13px;line-height:1.65}
+#accountDialog .account-usage{background:var(--surface)}
+#accountDialog .account-signout{border-radius:8px}
+@media(max-width:760px){
+ #accountDialog{position:fixed;inset:0;margin:0;width:100%;height:100dvh;max-width:100%;max-height:100dvh;border:0;border-radius:0}
+ #accountDialog .account-header{padding:8px 12px;flex-basis:60px}
+ #accountDialog .settings-layout{display:flex;flex-direction:column}
+ #accountDialog .settings-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:8px 12px;border-inline-end:0;border-block-end:1px solid var(--line);overflow:visible;flex:0 0 auto}
+ #accountDialog .settings-nav>button{min-height:44px;justify-content:center;padding:7px 5px;font-size:12px;gap:4px;text-align:center}
+ #accountDialog .settings-nav>button .ui-icon{display:none}
+ #accountDialog .account-scroll{padding:18px 16px max(24px,env(safe-area-inset-bottom));flex:1;min-height:0}
+ #accountDialog .account-view>h2,#accountDialog .account-hero h2{font-size:24px}
+ #accountDialog .account-link small{font-size:12px}
+}
+@media(max-width:360px){
+ #accountDialog .settings-nav{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #accountDialog .account-scroll{padding-inline:12px}
+}
+@media(prefers-reduced-motion:reduce){#accountDialog *,#accountDialog *::before,#accountDialog *::after{animation:none!important;transition:none!important}}
+
+/* Quiet Focus: Chat Experience & Composer. Reuse the Settings semantic palette
+   scoped to the conversation workspace; the sidebar and other modules retain
+   their existing styles. Plain text previews never interpret incomplete markup. */
+#workspace{
+ --user:var(--soft-accent);
+ --chat-reading-width:800px;--chat-structured-width:1040px;
+ font-family:Inter,system-ui,sans-serif;
+}
+#app{height:100vh;height:var(--chat-viewport-height,100dvh)}
+#workspace .topbar{flex-shrink:0}
+#workspace .welcome h1{font-family:Geist,Inter,system-ui,sans-serif;font-weight:600;letter-spacing:-.035em}
+#workspace .messages{width:100%;max-width:var(--chat-structured-width);padding:32px 24px 40px;gap:32px}
+#workspace .message{width:100%;max-width:var(--chat-reading-width);margin-inline:auto;gap:12px}
+#workspace .message.assistant:has(.message-text :is(pre,.md-table-wide)){max-width:var(--chat-structured-width)}
+#workspace .message.assistant .avatar{width:28px;height:28px;flex:0 0 28px;background-color:var(--surface);border-radius:8px}
+#workspace .message-body{font-size:16px;line-height:1.75;min-width:0}
+#workspace .message.user .message-body{font-size:15px;padding:12px 16px;border-radius:16px 16px 6px 16px}
+#workspace .message-text :is(p,ul,ol,blockquote,pre){margin-block-end:16px}
+#workspace .message-text>:last-child{margin-block-end:0}
+#workspace .message-text :is(h1,h2,h3,h4,h5,h6){font-family:Geist,Inter,system-ui,sans-serif;font-weight:600}
+#workspace .message-text :is(pre,code){font-family:"Geist Mono",ui-monospace,SFMono-Regular,Consolas,monospace}
+#workspace .message-text pre{border-radius:8px}
+#workspace .message-text .md-table-scroll{margin-block:16px;max-width:100%}
+#workspace .message-actions{gap:2px;margin-top:12px}
+#workspace .message-action{font-size:12px;min-height:36px;padding:6px 8px;margin:0;border-radius:8px}
+#workspace .composer-area{padding-inline:24px;background:var(--bg)}
+#workspace .composer{max-width:var(--chat-reading-width);padding:12px 14px 8px;border-radius:16px;background:var(--surface);box-shadow:0 3px 12px #14243A0A}
+#workspace .composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 10%,transparent)}
+#workspace .composer textarea{font-size:16px;min-height:44px;line-height:1.55}
+#workspace .composer-bottom{align-items:center;gap:6px}
+#workspace .composer-tools{gap:4px}
+#workspace .composer-menu>summary{min-height:44px;min-width:44px;border-radius:8px}
+#workspace #attachmentMenu>summary{border:0}
+#workspace .model-picker{min-width:0;max-width:100%}
+#workspace .model-picker>summary{padding-inline:10px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:13px;white-space:normal;text-align:start}
+#workspace .model-picker>summary:hover,#workspace .model-picker[open]>summary{background:var(--hover);border-color:var(--line)}
+#workspace .model-picker-panel{inset-inline-start:0;inset-inline-end:auto;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px #14243A16;max-height:min(320px,45dvh);overflow:auto}
+#workspace .model-option{min-height:44px;color:var(--text);border-radius:8px;text-align:start}
+#workspace .model-option:is(.is-current,:not(:disabled):hover){background:var(--soft-accent)}
+#workspace .model-option:disabled{opacity:1;color:var(--muted)}
+#workspace .model-option :is(small,.model-option-state),#workspace .model-picker-note{color:var(--muted)}
+#workspace .model-option.is-current .model-option-state{color:var(--accent)}
+#workspace .model-picker-divider{background:var(--line)}
+#workspace .send{width:44px;height:44px;flex:0 0 44px;background:var(--accent);color:var(--accentText);border-radius:12px;box-shadow:none}
+#workspace .send::after{display:none}
+#workspace .send:hover:not(:disabled){filter:brightness(.94)}
+#workspace .stop-generation{background:var(--text);color:var(--bg)}
+#workspace .jump-to-latest{width:44px;height:44px;top:-52px;border-radius:12px}
+#workspace .creative-voice-mic{min-width:44px;min-height:44px}
+#workspace .unified-starters{max-width:var(--chat-reading-width);gap:8px}
+#workspace .unified-starters .suggestion{min-height:44px;border-radius:8px;background:transparent}
+#workspace .unified-starters .suggestion:hover{background:var(--hover)}
+#workspace .footnote{font-size:11px}
+#workspace .typing{align-items:center;gap:8px;min-height:30px;padding:0;color:var(--muted);font-size:13px}
+#workspace .typing[hidden]{display:none!important}
+#workspace .typing>span:first-child{width:7px;height:7px;flex:0 0 7px;background:var(--accent);animation:none}
+#workspace .typing>.typing-label{display:inline;width:auto;height:auto;border-radius:0;background:transparent;animation:none}
+#workspace .live-tool-row[data-status="running"] .ui-icon{animation:none}
+#workspace .chat-status{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#workspace .live-answer-draft{white-space:pre-wrap;overflow-wrap:anywhere}
+#workspace .attachment-preview{max-height:min(140px,24dvh);overflow:auto}
+@media(max-width:1024px){
+ #workspace .composer-area{padding-inline:12px}
+ #workspace .messages{padding:24px 16px 32px;gap:24px}
+ #workspace .composer-tools .model-picker-panel{inset-inline-start:0;inset-inline-end:auto}
+}
+@media(max-width:760px){
+ #workspace .message.assistant .avatar{width:24px;height:24px;flex-basis:24px}
+ #workspace .message{gap:8px}
+ #workspace .message-action,#workspace .feedback-vote,#workspace .retry-btn{min-height:44px}
+ #workspace .message-body{font-size:16px;line-height:1.7}
+ #workspace .composer{padding:8px 10px}
+ #workspace .composer-tools{gap:4px}
+ #workspace .composer textarea{max-height:min(220px,40dvh)}
+ #workspace .model-picker>summary{gap:4px;padding-inline:8px}
+}
+@media(max-width:360px){
+ #workspace .messages{padding-inline:12px}
+ #workspace .composer-area{padding-inline:8px}
+ #workspace .model-picker>summary{font-size:12px;padding-inline:6px}
+ #workspace .composer-menu#attachmentMenu>summary{padding:4px}
+}
+@media(max-height:500px){
+ #workspace .composer-area{padding-block:4px}
+ /* Keep welcome actions available on short landscape screens; compact grid below. */
+ #workspace .footnote{display:none}
+ #workspace .composer textarea{min-height:32px;max-height:min(156px,30dvh)}
+ #workspace .composer-tools{display:flex}
+ #workspace .composer-tools :is(.composer-menu-panel,.model-picker-panel){max-height:min(240px,45dvh)}
+}
+@media(prefers-reduced-motion:reduce){
+ #workspace :is(.composer,.send,.suggestion,.typing,.live-tool-row,.message-action){animation:none!important;transition:none!important}
+}
+
+
+/* Quiet Focus navigation. Keep one real sidebar and one set of route controls;
+   only the desktop presentation changes, never the mobile drawer contract. */
+#app{--sidebar-width:248px}
+#sidebar{background:var(--bg);border-color:var(--line);font-family:Inter,system-ui,sans-serif;padding:16px 12px 12px;gap:8px;min-height:0;min-width:0}
+#sidebar .brand{gap:8px;min-height:44px;padding:0 4px;font-family:Geist,Inter,system-ui,sans-serif;font-size:18px;font-weight:600}
+#sidebar .brand-logo{width:28px;height:28px;flex:0 0 28px}
+#sidebar .sidebar-collapse,#sidebar .rail-action{display:none;align-items:center;justify-content:center;width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:8px;color:var(--muted);background:transparent;cursor:pointer}
+#sidebar .sidebar-collapse{margin-inline-start:auto}
+#sidebar .sidebar-collapse:hover,#sidebar .rail-action:hover{background:var(--hover);color:var(--text)}
+#sidebar .drawer-close{width:44px;height:44px;flex:0 0 44px;border:0;border-radius:8px;background:transparent}
+#sidebar :is(.new-chat,.plugins-nav,.unified-nav-item,.settings-launcher){min-height:44px;padding:8px 10px;border-radius:8px;font-size:14px;font-weight:500;gap:10px}
+#sidebar .new-chat{background:var(--surface);border:1px solid var(--line)}
+#sidebar .new-chat:hover{background:var(--hover)}
+#sidebar .new-chat-icon{color:var(--accent)}
+#sidebar .unified-nav-item:disabled{opacity:1;color:var(--muted)}
+#sidebar .unified-nav-item:disabled .ui-icon{color:var(--muted)}
+#sidebar .history-search input{background:var(--surface);border:1px solid var(--line);border-radius:8px;font-size:14px;min-height:44px}
+#sidebar .history-search input:focus{border-color:var(--accent)}
+#sidebar .navigation-matches{border-block-end:1px solid var(--line);padding:2px 0 8px;max-height:28dvh;overflow:auto;flex-shrink:0}
+#sidebar .navigation-matches h2{margin:4px 10px;color:var(--muted);font-size:12px;font-weight:500}
+#sidebar .navigation-match{display:block;width:100%;min-height:44px;padding:8px 10px;border:0;border-radius:8px;text-align:start;background:transparent;color:var(--text);cursor:pointer}
+#sidebar .navigation-match:hover{background:var(--hover)}
+#sidebar .history-heading{margin:0;border-block-start:1px solid var(--line);padding:12px 8px 2px;font-size:12px;font-weight:500;letter-spacing:normal;text-transform:none}
+#sidebar #historyCount{display:none}
+#sidebar .history{margin:0;min-height:80px;padding:0;scrollbar-width:thin}
+#sidebar .history-row{border-radius:8px;margin:0;grid-template-columns:minmax(0,1fr) 44px}
+#sidebar .history-row:has(.history-item.active){background:var(--soft-accent)}
+#sidebar .history-item{min-height:44px;font-size:14px;padding:8px 10px;border-radius:8px}
+#sidebar .history-item>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sidebar .history-menu>summary{border-radius:8px}
+#sidebar .history-actions{border-radius:8px;box-shadow:0 6px 20px #14243A14}
+#sidebar .history-actions button{min-height:44px;font-size:13px}
+#sidebar .history-empty{font-size:13px;padding:8px 6px}
+#sidebar .side-bottom{padding-block-start:8px;gap:4px}
+#sidebar .workspace-settings>summary{font-size:13px;min-height:44px;border-radius:8px}
+#sidebar .workspace-settings>summary>.ui-icon:first-child{background:transparent;width:20px;height:20px;padding:0}
+#sidebar .account-launcher{min-height:44px;border-radius:8px;border-color:var(--line);background:var(--surface)}
+#sidebar .account-initials{background:var(--soft-accent);color:var(--accent)}
+#sidebar .account-launcher .auth-user-info strong{color:var(--text);font-size:13px}
+#sidebar :is(button,summary,a,input):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#sidebar [hidden]{display:none!important}
+@media(min-width:1025px){
+ #sidebar .sidebar-collapse{display:flex}
+ #app[data-sidebar-collapsed="true"]{--sidebar-width:68px}
+ #app[data-sidebar-collapsed="true"] #sidebar{align-items:center;padding:12px 8px;gap:8px;overflow-x:hidden;overflow-y:auto}
+ #app[data-sidebar-collapsed="true"] #sidebar .brand{flex-direction:column;width:100%;gap:8px;padding:0;min-height:0;flex-shrink:0}
+ #app[data-sidebar-collapsed="true"] #sidebar .brand>span,
+ #app[data-sidebar-collapsed="true"] #sidebar :is(.new-chat,.unified-nav-item,.plugins-nav,.settings-launcher)>span:not(.new-chat-icon,.plugins-nav-icon),
+ #app[data-sidebar-collapsed="true"] #sidebar .account-launcher .auth-user-info{
+  position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0
+ }
+ #app[data-sidebar-collapsed="true"] #sidebar .sidebar-collapse{margin:0}
+ #app[data-sidebar-collapsed="true"] #sidebar .sidebar-collapse .ui-icon{transform:scaleX(-1)}
+ #app[data-sidebar-collapsed="true"] #sidebar .rail-action:not([hidden]){display:flex;flex-shrink:0}
+ #app[data-sidebar-collapsed="true"] #sidebar :is(.history-search,.history-heading,.history,.navigation-matches,.workspace-settings,#googleButton,#googleSideStatus,.auth-title,.auth-copy,.unified-nav-item small,.account-launcher .auth-user>.ui-icon){display:none}
+ #app[data-sidebar-collapsed="true"] #sidebar .unified-nav{width:100%;justify-items:center;gap:4px}
+ #app[data-sidebar-collapsed="true"] #sidebar :is(.new-chat,.plugins-nav,.unified-nav-item,.settings-launcher,.account-launcher){display:flex;justify-content:center;align-items:center;width:44px;min-width:44px;min-height:44px;padding:0;gap:0;flex-shrink:0}
+ #app[data-sidebar-collapsed="true"] #sidebar .side-bottom{width:100%;margin-block-start:auto;align-items:center}
+ #app[data-sidebar-collapsed="true"] #sidebar .auth-panel{margin:0;padding:0;width:44px}
+ #app[data-sidebar-collapsed="true"] #sidebar .auth-user{justify-content:center;padding:0}
+ #app[data-sidebar-collapsed="true"] #sidebar .account-launcher{margin:0}
+}
+@media(max-width:1024px){
+ #sidebar{width:min(320px,88vw);padding: max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom));gap:8px;box-shadow:none;transition:transform 240ms ease,visibility 0s 240ms}
+ #sidebar.open{transition:transform 240ms ease,visibility 0s}
+ #sidebar .unified-nav{gap:2px}
+ #sidebar :is(.new-chat,.plugins-nav,.unified-nav-item,.settings-launcher,.history-item){min-height:48px}
+ #sidebar .history-menu>summary{min-height:48px}
+ #sidebar .side-bottom{margin-block-start:auto}
+ #sidebar .history{min-height:96px}
+ #backdrop{background:rgba(20,36,58,.36)}
+}
+@media(prefers-reduced-motion:reduce){#sidebar,#sidebar *{animation:none!important;transition:none!important}}
+
+
+/* Quiet Focus: shared Workspace / Projects list, inline project expansion. */
+#workspaceModulesDialog[open]{display:flex;flex-direction:column;width:min(880px,calc(100% - 40px));max-width:880px;height:min(760px,88dvh);max-height:88dvh;margin:auto;padding:0;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 40px #14243a24;font-family:Inter,system-ui,sans-serif;overflow:hidden}
+#workspaceModulesDialog::backdrop{background:rgba(20,36,58,.36);backdrop-filter:none}
+#workspaceModulesDialog .core-tasks-head{flex:none;padding:12px 20px;background:var(--bg);gap:8px}
+#workspaceModulesDialog .core-tasks-head h2{flex:1;text-align:start;font-family:Geist,Inter,system-ui,sans-serif;font-size:19px;font-weight:600}
+#workspaceModulesDialog .core-tasks-head button{min-width:44px;min-height:44px;border-radius:8px}
+#workspaceModulesDialog #projectsNew,#workspaceModulesDialog #projectCreate,#workspaceModulesDialog #projectSend{background:var(--accent);color:var(--accentText);border-color:var(--accent);font-weight:600}
+#workspaceModulesDialog .core-tasks-body{display:flex;flex:1;flex-direction:column;gap:12px;min-height:0;max-height:none;overflow:auto;padding:20px clamp(16px,4vw,40px)}
+#workspaceModulesDialog [hidden]{display:none!important}
+#workspaceModulesDialog #workspaceModulesStatus{margin:0;font-size:13px;line-height:1.5}
+#workspaceModulesDialog #workspaceModulesList{flex:none;overflow:visible;list-style:none;margin:0;padding:0}
+#workspaceModulesDialog #workspaceModulesList>li{padding:8px 0;border-bottom:1px solid var(--line);min-width:0}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:center}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li>strong{grid-column:1;font-size:15px;font-weight:600}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li>span{grid-column:1;color:var(--muted);font-size:12px}
+#workspaceModulesDialog:not(.projects-screen) #workspaceModulesList>li>button{grid-column:2;grid-row:1/span 2}
+#workspaceModulesDialog button{min-height:44px;cursor:pointer;border-radius:8px}
+#workspaceModulesDialog button:disabled{cursor:wait;opacity:.64}
+#workspaceModulesDialog :is(button,summary,input,textarea,select):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#workspaceModulesDialog :is(input:not([type=checkbox]),textarea,select){border-color:var(--line);background:var(--surface);color:var(--text)}
+#workspaceModulesDialog #projectSearch{min-height:44px;border-radius:8px}
+#workspaceModulesDialog #workspaceModulesList>.project-list-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 4px;padding:4px 0}
+#workspaceModulesDialog .project-row{gap:12px;min-height:56px;padding:8px 10px;border-radius:8px}
+#workspaceModulesDialog .project-row:hover,#workspaceModulesDialog .project-menu summary:hover{background:var(--hover)}
+#workspaceModulesDialog .project-row[aria-expanded="true"]{background:var(--soft-accent)}
+#workspaceModulesDialog .project-row>span:not(.project-chevron){flex:1;gap:3px}
+#workspaceModulesDialog .project-row strong{font-size:14px;font-weight:600}
+#workspaceModulesDialog .project-row small{font-size:12px;opacity:1;color:var(--muted)}
+#workspaceModulesDialog .project-chevron{flex:none;width:8px;height:8px;border-inline-end:1.6px solid currentColor;border-block-end:1.6px solid currentColor;transform:rotate(45deg);margin-inline:8px}
+#workspaceModulesDialog .project-row[aria-expanded="true"] .project-chevron{transform:rotate(225deg)}
+#workspaceModulesDialog .project-inline{grid-column:1/-1;min-width:0;margin:6px 0 10px 20px;padding:4px 0 4px 16px;border-inline-start:1px solid var(--line)}
+#workspaceModulesDialog .project-inline ul{list-style:none;margin:0;padding:0}
+#workspaceModulesDialog .project-tools{display:grid;gap:0}
+#workspaceModulesDialog .project-tools>li{display:block}
+#workspaceModulesDialog .project-instructions{border:0;border-bottom:1px solid var(--line);border-radius:0;padding:0 0 4px;margin:0}
+#workspaceModulesDialog .project-instructions summary{min-height:44px;padding:12px 6px;font-size:14px}
+#workspaceModulesDialog .project-instructions textarea{min-height:104px;resize:vertical}
+#workspaceModulesDialog .project-chats>li{border-bottom:1px solid var(--line)}
+#workspaceModulesDialog .project-chats .project-row{min-height:48px}
+#workspaceModulesDialog .project-menu summary{border-radius:8px}
+#workspaceModulesDialog .project-menu div{box-shadow:0 6px 20px #14243a1a}
+#workspaceModulesDialog #projectComposer:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0 0;padding:8px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+#workspaceModulesDialog #projectComposer #projectMessage{flex:1;min-width:0;width:auto;border:0;border-radius:6px;padding:10px 4px}
+#workspaceModulesDialog #projectComposer button{min-width:44px;border-radius:8px}
+#workspaceModulesDialog #projectFilesNote{flex:1 1 100%;white-space:normal;overflow-wrap:anywhere;font-size:12px;color:var(--muted)}
+#workspaceModulesDialog #workspaceModulesRefresh{align-self:flex-start;margin-top:8px}
+#projectComposerMount:empty{display:none}
+@media(max-width:680px){
+ #workspaceModulesDialog[open]{width:100%;max-width:none;height:100%;max-height:100%;height:100dvh;margin:0;border:0;border-radius:0}
+ #workspaceModulesDialog .core-tasks-head{padding:8px 12px}
+ #workspaceModulesDialog .core-tasks-body{padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px))}
+ #workspaceModulesDialog .project-inline{margin-inline-start:8px;padding-inline-start:9px}
+ #workspaceModulesDialog #projectsNew{font-size:12px;padding-inline:8px}
+}
+@media(prefers-reduced-motion:reduce){#workspaceModulesDialog,#workspaceModulesDialog *{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+
+/* Quiet Focus technical review workspace and validated Library attachment picker. */
+#workspaceModulesDialog.forge-screen[open]{width:min(1000px,calc(100% - 40px));max-width:1000px}
+#workspaceModulesDialog.forge-screen #workspaceModulesList>li.forge-review-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 12px}
+#workspaceModulesDialog.forge-screen .forge-review-meta{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;overflow-wrap:anywhere}
+#workspaceModulesDialog.forge-screen .forge-review-row>button{grid-column:2;grid-row:1/span 2}
+#workspaceModulesDialog.forge-screen .forge-review-row>.task-journal-steps{grid-column:1/-1;min-width:0;padding-inline-start:12px;border-inline-start:1px solid var(--line)}
+#workspaceModulesDialog.forge-screen .task-journal-steps:empty{display:none}
+#workspaceModulesDialog #forgeReviewForm:not([hidden]){display:grid;gap:16px;margin:12px 0;padding:16px 0 0;border-top:1px solid var(--line);min-width:0}
+#forgeReviewForm .forge-form-heading{display:grid;gap:5px}
+#forgeReviewForm .forge-form-heading h3{font:600 17px Geist,Inter,system-ui,sans-serif;margin:0}
+#forgeReviewForm .forge-form-heading p{margin:0;font-size:13px;line-height:1.5}
+#forgeReviewForm .forge-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#forgeReviewForm .forge-field{display:grid;gap:6px;min-width:0;font-size:13px;font-weight:550}
+#forgeReviewForm :is(input:not([type=checkbox]),select,textarea){min-height:44px}
+#forgeReviewForm :is(#forgeBaseSha,#forgePatch){font-family:"Geist Mono",ui-monospace,SFMono-Regular,Consolas,monospace;font-size:14px;line-height:1.6;resize:vertical;overflow:auto}
+#forgeReviewForm #forgePatch{min-height:180px}
+#forgeReviewForm .forge-confirm{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px}
+#forgeReviewForm .forge-confirm input{width:20px;height:20px;accent-color:var(--accent)}
+#forgeReviewForm #forgeReviewCreate{justify-self:start;background:var(--text);color:var(--surface);border-color:var(--text);font-weight:600}
+#libraryAttachmentDialog[open]{display:flex;flex-direction:column;width:min(640px,calc(100% - 32px));max-width:640px;max-height:80dvh;margin:auto;padding:0;overflow:hidden;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:0 12px 40px #14243a24;font-family:Inter,system-ui,sans-serif}
+#libraryAttachmentDialog::backdrop{background:rgba(20,36,58,.36)}
+#libraryAttachmentDialog header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--bg)}
+#libraryAttachmentDialog h2{font-family:Geist,Inter,system-ui,sans-serif;font-size:18px;font-weight:600;margin:0}
+#libraryAttachmentDialog>div{overflow:auto;min-height:0;padding:16px}
+#libraryAttachmentDialog button,#libraryAttachmentDialog input{min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;padding:8px 12px}
+#libraryAttachmentDialog header button{min-width:44px;cursor:pointer}
+#libraryAttachmentDialog input{width:100%;font-size:16px}
+#libraryAttachmentDialog p{font-size:13px;color:var(--muted);line-height:1.5}
+#libraryAttachmentDialog ul{list-style:none;padding:0;margin:0}
+#libraryAttachmentDialog li{border-bottom:1px solid var(--line)}
+#libraryAttachmentDialog li button{width:100%;display:flex;text-align:start;align-items:center;gap:12px;border:0;padding:8px;min-height:52px;cursor:pointer}
+#libraryAttachmentDialog li button:hover{background:var(--hover)}
+#libraryAttachmentDialog li button:disabled{opacity:.64;cursor:wait}
+#libraryAttachmentDialog li button svg{flex:none;color:var(--muted)}
+#libraryAttachmentDialog li button span{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+#libraryAttachmentDialog li button strong{font-size:14px;font-weight:600}
+#libraryAttachmentDialog li button small{font-size:12px;color:var(--muted)}
+#libraryAttachmentDialog :is(button,input):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#libraryAttachmentDialog [hidden]{display:none!important}
+@media(max-width:680px){
+ #workspaceModulesDialog.forge-screen[open]{width:100%;max-width:none}
+ #forgeReviewForm .forge-fields{grid-template-columns:minmax(0,1fr)}
+ #forgeReviewForm :is(#forgeBaseSha,#forgePatch){font-size:16px}
+ #workspaceModulesDialog.forge-screen #workspaceModulesList>li.forge-review-row{grid-template-columns:minmax(0,1fr)}
+ #workspaceModulesDialog.forge-screen .forge-review-row>button{grid-column:1;grid-row:auto;justify-self:start}
+ #libraryAttachmentDialog[open]{width:100%;max-width:none;max-height:90dvh;margin:auto 0 0;border-radius:16px 16px 0 0}
+ #libraryAttachmentDialog>div{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+}
+@media(prefers-reduced-motion:reduce){#libraryAttachmentDialog,#libraryAttachmentDialog *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+
+/* Quiet Focus integrations — one catalog, truthful categories, compact rows. */
+#pluginsDialog[open],#githubReposDialog[open]{width:min(940px,calc(100% - 40px));max-width:940px;max-height:88dvh;margin:auto;padding:0;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:0 12px 40px #14243a24;overflow:auto;font-family:Inter,system-ui,sans-serif}
+#pluginsDialog[open]{height:min(760px,88dvh)}
+#githubReposDialog[open]{width:min(1000px,calc(100% - 40px));max-width:1000px}
+:is(#pluginsDialog,#githubReposDialog)::backdrop{background:rgba(20,36,58,.36);backdrop-filter:none}
+#pluginsDialog .plugins-inner,#githubReposDialog .github-repos-inner{padding:20px clamp(16px,4vw,36px)}
+#pluginsDialog .plugins-header,#githubReposDialog .github-repos-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+#pluginsDialog .plugins-header h2,#githubReposDialog .github-repos-header h2{margin:0;font:600 20px Geist,Inter,system-ui,sans-serif;letter-spacing:0}
+#pluginsDialog :is(button,input),#githubReposDialog :is(button,input,select,a.github-repo-open){min-height:44px;border-radius:8px;font-family:inherit}
+#pluginsDialog .plugins-close,#githubReposDialog .github-repos-close{width:44px;min-width:44px;border:1px solid var(--line);background:transparent;color:var(--text)}
+:is(#pluginsDialog,#githubReposDialog) :is(button,input,select,a):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+:is(#pluginsDialog,#githubReposDialog) [hidden]{display:none!important}
+#pluginsDialog .integration-categories{display:flex;flex-wrap:wrap;gap:4px;margin:14px 0 12px;border-bottom:1px solid var(--line);padding-bottom:8px}
+#pluginsDialog .integration-categories button{flex:0 0 auto;padding:8px 14px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:14px;cursor:pointer}
+#pluginsDialog .integration-categories button[aria-pressed="true"]{background:var(--soft-accent);color:var(--text);font-weight:600}
+#pluginsDialog .integration-categories button:hover{background:var(--hover)}
+#pluginsDialog .integration-toolbar{display:flex;align-items:center;gap:8px}
+#pluginsDialog #pluginSearch{flex:1;min-width:0;width:auto;background:var(--surface);border:1px solid var(--line);color:var(--text);padding:8px 12px;font-size:16px}
+#pluginsDialog #integrationRefresh{margin-inline-start:auto;padding:8px 12px;background:var(--surface);border:1px solid var(--line);color:var(--text);cursor:pointer}
+#pluginsDialog #integrationRefresh:disabled{opacity:.64;cursor:wait}
+#pluginsDialog .plugin-section{margin-top:20px}
+#pluginsDialog .plugin-section h3,#pluginsDialog .integration-unavailable h3{font:600 16px Geist,Inter,system-ui,sans-serif;margin:0 0 8px}
+#pluginsDialog .plugin-grid{display:block}
+#pluginsDialog .plugin-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 14px;border:0;border-bottom:1px solid var(--line);background:transparent;border-radius:0;padding:14px 0;box-shadow:none;min-width:0;transition:none}
+#pluginsDialog .plugin-card:hover,#pluginsDialog .plugin-card:focus-within{box-shadow:none;border-color:var(--line)}
+#pluginsDialog .plugin-card-heading{grid-column:1/-1;display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:start;gap:8px 12px}
+#pluginsDialog .plugin-card-heading>div{min-width:0}
+#pluginsDialog .plugin-card-heading>.plugin-state{grid-column:3;justify-self:end;max-width:160px;text-align:end;background:none;border:0;padding:3px 0;font-size:12px;color:var(--muted);font-weight:500}
+#pluginsDialog .plugin-card .plugin-icon,#pluginsDialog .plugin-card .github-mark{width:32px;height:32px;flex-basis:32px;border-radius:8px;background:var(--hover);color:var(--muted)}
+#pluginsDialog .plugin-card .plugin-icon .ui-icon,#pluginsDialog .plugin-card .github-mark .ui-icon{width:20px;height:20px}
+#pluginsDialog .plugin-card-heading>.github-status-dot{grid-column:3;margin:8px 4px 0}
+#pluginsDialog .plugin-card h4{font-size:14px;font-weight:600;letter-spacing:0;margin:1px 0 3px}
+#pluginsDialog .plugin-card p{font-size:13px;line-height:1.55;color:var(--muted)}
+#pluginsDialog .plugin-card .plugin-card-meta,#pluginsDialog .plugin-card-status{grid-column:1/-1;border:0;padding:2px 0 2px 44px;margin:0;font-size:12px}
+#pluginsDialog .plugin-card-status .plugin-card-meta{padding:0}
+#pluginsDialog .plugin-actions,#pluginsDialog .plugin-card>.plugin-action{grid-column:1/-1;justify-self:start;margin:4px 0 0 44px;min-width:0}
+#pluginsDialog .plugin-action{min-height:44px;padding:8px 12px;border-radius:8px;font-size:13px}
+#pluginsDialog .plugin-action.secondary{background:var(--surface);border-color:var(--line);color:var(--text)}
+#pluginsDialog #githubDisconnect{color:var(--text)}
+#pluginsDialog .plugins-note,#pluginsDialog .integration-unavailable p,#pluginsDialog #integrationEmpty{font-size:13px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+#pluginsDialog .integration-unavailable,#pluginsDialog #integrationEmpty{padding:28px 0}
+#pluginsDialog .integration-unavailable p{margin:0}
+#githubReposDialog .github-repos-toolbar{gap:8px;margin:14px 0}
+#githubReposDialog .github-repos-toolbar :is(input,select,button){background:var(--surface);border:1px solid var(--line);color:var(--text);font-size:14px}
+#githubReposDialog .github-repos-toolbar input{min-width:0}
+#githubReposDialog .github-repos-layout{gap:16px;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);max-height:52dvh}
+#githubReposDialog .github-repos-list{border:0;border-inline-end:1px solid var(--line);border-radius:0;padding:0 8px 0 0}
+#githubReposDialog .github-repo-item{display:grid;gap:4px;text-align:start;min-height:52px;min-width:0;width:100%;padding:10px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--text)}
+#githubReposDialog .github-repo-item:hover{background:var(--hover)}
+#githubReposDialog .github-repo-item.is-active{background:var(--soft-accent);border-radius:8px}
+#githubReposDialog .github-repo-item strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+#githubReposDialog .github-repo-item small{font-size:12px;color:var(--muted)}
+#githubReposDialog .github-repo-detail{background:var(--surface);border:0;border-radius:0;padding:8px 0 8px 8px}
+#githubReposDialog .github-repo-detail h3{font:600 17px Geist,Inter,system-ui,sans-serif;color:var(--text)}
+#githubReposDialog :is(.github-repo-detail>p,.github-repos-note,.github-repos-status,.github-repos-empty,.github-repo-facts dt){font-size:13px;color:var(--muted);line-height:1.55}
+#githubReposDialog .github-repo-facts{display:grid;grid-template-columns:1fr;gap:0}
+#githubReposDialog .github-repo-facts div{display:flex;justify-content:space-between;align-items:start;gap:12px;border:0;border-bottom:1px solid var(--line);padding:10px 0;border-radius:0}
+#githubReposDialog .github-repo-facts dd{font-size:13px;color:var(--text);margin:0;text-align:end;overflow-wrap:anywhere}
+#githubReposDialog .github-repo-open,#githubReposDialog #githubRepoDetailBack{display:inline-flex;align-items:center;padding:8px 12px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px}
+#githubReposDialog #githubRepoDetailBack{display:none}
+@media(max-width:680px){
+ :is(#pluginsDialog,#githubReposDialog)[open]{width:100%;max-width:none;height:100dvh;max-height:100%;margin:0;border:0;border-radius:0;inset:0}
+ #pluginsDialog .plugins-inner,#githubReposDialog .github-repos-inner{padding:12px 14px calc(20px + env(safe-area-inset-bottom,0px))}
+ #pluginsDialog .integration-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px}
+ #pluginsDialog .integration-categories button{font-size:13px;padding-inline:4px}
+ #pluginsDialog .plugin-card-heading{grid-template-columns:32px minmax(0,1fr);gap:5px 10px}
+ #pluginsDialog .plugin-card-heading>.plugin-state{grid-column:2;justify-self:start;text-align:start;max-width:none}
+ #pluginsDialog .plugin-card-heading>.github-status-dot{display:none}
+ #pluginsDialog .plugin-card .plugin-card-meta,#pluginsDialog .plugin-card-status{padding-inline-start:42px}
+ #pluginsDialog .plugin-card-status .plugin-card-meta{padding:0}
+ #pluginsDialog .plugin-actions,#pluginsDialog .plugin-card>.plugin-action{margin-inline-start:42px}
+ #githubReposDialog .github-repos-toolbar input{flex-basis:100%;font-size:16px}
+ #githubReposDialog .github-repos-layout{display:block;max-height:none;min-height:0}
+ #githubReposDialog .github-repos-list{max-height:none;min-height:0;border:0;padding:0}
+ #githubReposDialog .github-repo-detail{display:none;padding:12px 0;min-height:0}
+ #githubReposDialog.repo-selected .github-repos-list{display:none}
+ #githubReposDialog.repo-selected .github-repo-detail{display:block}
+ #githubReposDialog.repo-selected #githubRepoDetailBack:not([hidden]){display:inline-flex}
+}
+@media(prefers-reduced-motion:reduce){:is(#pluginsDialog,#githubReposDialog),:is(#pluginsDialog,#githubReposDialog) *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* Quiet Focus audit: optional display density and motion, independent of AI and billing. */
+.workspace-preferences .display-picker{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;font-size:12px;color:var(--muted)}
+.workspace-preferences .display-picker select{width:138px;max-width:60%;min-height:44px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}
+#accountDialog .settings-preferences-mount .display-picker{min-height:58px;padding:8px 0;border-block-start:1px solid var(--line);color:var(--text);font-size:14px}
+/* Adaptive preserves existing context-specific spacing. Compact never reduces text or target sizes. */
+:root[data-density="compact"] #workspace .messages{gap:24px;padding-block:24px 32px}
+:root[data-density="comfortable"] #workspace .messages{gap:40px;padding-block:40px 48px}
+:root[data-density="compact"] #accountDialog .account-scroll{padding-block:16px 24px}
+:root[data-density="comfortable"] #accountDialog .account-link{min-height:64px;padding-block:16px}
+:root[data-density="compact"] #accountDialog .account-link{min-height:48px;padding-block:8px}
+:root[data-density="comfortable"] #workspaceModulesDialog .project-row{min-height:64px;padding-block:12px}
+:root[data-density="compact"] #workspaceModulesDialog .project-row{min-height:48px;padding-block:6px}
+:root[data-density="comfortable"] #workspaceModulesDialog #workspaceModulesList>li{padding-block:14px}
+:root[data-density="compact"] #workspaceModulesDialog #workspaceModulesList>li{padding-block:4px}
+:root[data-density="comfortable"] #pluginsDialog .plugin-card{padding-block:20px}
+:root[data-density="compact"] #pluginsDialog .plugin-card{padding-block:8px}
+:root[data-density="comfortable"] #coreTasksDialog :is(#userTasksList,#coreTasksList,#coreAutomationScheduleList)>li{padding-block:18px}
+:root[data-density="compact"] #coreTasksDialog :is(#userTasksList,#coreTasksList,#coreAutomationScheduleList)>li{padding-block:8px}
+:root[data-density="comfortable"] #aiJobsDialog .ai-job-row{padding-block-end:20px}
+:root[data-density="compact"] #aiJobsDialog .ai-job-row{padding-block-end:8px}
+@media(min-width:1025px){
+ :root[data-density="comfortable"] #app:not([data-sidebar-collapsed="true"]) #sidebar :is(.new-chat,.plugins-nav,.unified-nav-item,.settings-launcher,.history-item){min-height:48px}
+ :root[data-density="compact"] #app:not([data-sidebar-collapsed="true"]) #sidebar .unified-nav{gap:0}
+}
+@media(max-width:680px){
+ :root[data-density="comfortable"] #workspace .messages{gap:32px;padding-block:24px 32px}
+ :root[data-density="compact"] #workspace .messages{gap:20px;padding-block:16px 24px}
+}
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after{
+ animation:none!important;transition:none!important;scroll-behavior:auto!important
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* Quiet Focus v2 — editorial welcome, unified profile navigation and compact task management. */
+#workspace .welcome{width:min(100%,var(--chat-reading-width));max-width:var(--chat-reading-width);padding:clamp(24px,5vw,56px) 24px 28px;text-align:start;margin:auto}
+#workspace .welcome h1{font-family:Geist,Inter,system-ui,sans-serif;font-weight:620;font-size:clamp(32px,4vw,54px);line-height:1.12;letter-spacing:-.047em;max-width:17ch;margin:0 0 26px;text-wrap:balance}
+#workspace .welcome .unified-starters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px;justify-content:start;max-width:440px;margin:0;text-align:start}
+#workspace .welcome .unified-starters .suggestion{justify-content:flex-start;align-items:center;gap:10px;padding:10px 2px;min-height:46px;border:none;border-bottom:1px solid var(--line);border-radius:0;color:var(--text);background:transparent;text-align:start;box-shadow:none}
+#workspace .welcome .unified-starters .suggestion strong{font-size:14px;font-weight:500}
+#workspace .welcome .unified-starters .suggestion .ui-icon{width:19px;height:19px;color:var(--muted);flex:none}
+#workspace .welcome .unified-starters .suggestion:hover{background:var(--hover);color:var(--accent)}
+#workspace .composer{border-radius:20px;padding:12px 12px 8px;box-shadow:0 2px 8px #14243a08}
+#workspace .composer-bottom{gap:4px}
+#workspace .composer-menu>summary{height:44px;min-height:44px}
+#workspace .model-picker>summary{border:0;background:var(--hover);border-radius:8px;font-size:13px}
+#workspace .send{position:relative;isolation:isolate;display:grid;place-items:center;width:44px;height:44px;flex:0 0 44px;min-width:44px;padding:0;border-radius:10px;background:transparent;color:var(--accentText);border:0;box-shadow:none}
+#workspace .send::before{content:"";position:absolute;inset:6px;background:var(--accent);border-radius:10px;z-index:-1}
+#workspace .send .ui-icon{width:18px;height:18px}
+#workspace .send:disabled::before{opacity:.5}
+#workspace .send:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+#workspace .composer:focus-within{box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 35%,transparent)}
+#workspace .topbar{background:var(--surface);border-bottom-color:var(--line)}
+#sidebar{gap:5px;background:var(--surface)}
+#sidebar .brand{padding-bottom:8px}
+#sidebar .new-chat{background:var(--text);color:var(--bg);border:0;border-radius:10px;min-height:44px}
+#sidebar .new-chat .new-chat-icon{background:transparent;color:inherit}
+#sidebar .history-search{margin-block:4px 6px}
+#sidebar .unified-nav{gap:1px}
+#sidebar :is(.unified-nav-item,.plugins-nav,.history-item){min-height:44px;border-radius:8px}
+#sidebar .unified-nav-item .ui-icon,#sidebar .plugins-nav-icon .ui-icon{width:19px;height:19px;color:var(--muted)}
+#sidebar .history{min-height:56px;flex:1 1 auto}
+#sidebar .history-heading{padding-block:10px 4px}
+#sidebar .side-bottom{padding-block-start:8px;background:var(--surface)}
+#sidebar .account-launcher{border:0;border-radius:10px;background:var(--hover);padding:8px;min-height:52px}
+#sidebar .auth-user-info{display:flex;flex-direction:column;gap:2px;text-align:start}
+#sidebar .auth-user-info small{font-size:12px;font-weight:400;color:var(--muted)}
+#sidebar .account-initials{width:34px;height:34px;flex-basis:34px}
+#sidebar [hidden]{display:none!important}
+#accountDialog .settings-mobile-nav{display:none}
+#accountDialog .account-scroll{background:var(--surface);padding:28px clamp(18px,4vw,44px)}
+#accountDialog .account-view>h2{font-size:30px;font-weight:600;letter-spacing:-.035em;margin-bottom:26px}
+#accountDialog .settings-preferences-mount{padding:0;border:0;background:transparent;border-block-start:1px solid var(--line);border-radius:0}
+#accountDialog .settings-preferences-mount :is(.theme-picker,.language-picker,.display-picker){min-height:58px;border-bottom:1px solid var(--line);padding:8px 0}
+#accountDialog .settings-preferences-mount select{border:0;background:var(--hover);min-width:120px;border-radius:8px}
+#accountDialog .account-links{border:0;border-top:1px solid var(--line);border-radius:0;background:transparent}
+#accountDialog .account-link{padding-inline:0;border-bottom:1px solid var(--line);border-radius:0}
+#accountDialog .account-section-title{color:var(--muted);font-weight:550}
+#coreTasksDialog[open]{width:min(780px,calc(100% - 40px));max-width:780px;height:min(720px,88dvh);max-height:88dvh;margin:auto;padding:0;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);display:flex;flex-direction:column;overflow:hidden}
+#coreTasksDialog .core-tasks-head{background:var(--surface);padding:12px 24px;flex:none}
+#coreTasksDialog .core-tasks-head h2{font-size:23px;letter-spacing:-.035em;font-weight:600}
+#coreTasksDialog .core-tasks-head button{width:44px;height:44px;border:0;background:var(--hover)}
+#coreTasksDialog .core-tasks-body{padding:24px;overflow:auto;max-height:none;min-height:0}
+#coreTasksDialog #userTasksPanel{margin:0;padding:0;border:0;background:transparent}
+#coreTasksDialog .task-list-header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}
+#coreTasksDialog .task-list-header h3{margin:0;font:600 20px Geist,Inter,system-ui,sans-serif}
+#coreTasksDialog .task-primary{background:var(--text);color:var(--bg);border:0;font-weight:600;min-height:44px;white-space:nowrap}
+#coreTasksDialog #userTasksHint{font-size:14px;margin:8px 0 20px;line-height:1.5}
+#coreTasksDialog #userTasksList{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+#coreTasksDialog .task-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px;padding:14px 0;border:0;border-bottom:1px solid var(--line);background:transparent;border-radius:0;margin:0}
+#coreTasksDialog .task-row-main{display:flex;flex-direction:column;gap:6px;min-width:0}
+#coreTasksDialog .task-row-main strong{font-weight:600;font-size:15px;overflow-wrap:anywhere}
+#coreTasksDialog .task-row-main span{color:var(--muted);font-size:13px}
+#coreTasksDialog .task-row[data-task-status="review"] .task-row-main span{color:var(--accent)}
+#coreTasksDialog .task-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;flex-wrap:wrap}
+#coreTasksDialog .task-row-actions button{min-height:44px;background:transparent;border:0;font-size:13px;padding:8px 10px}
+#coreTasksDialog .task-row-actions .task-delete{color:var(--danger)}
+#coreTasksDialog .task-row-actions button:hover{background:var(--hover)}
+#coreTasksDialog .task-row .task-result{grid-column:1/-1}
+#coreTasksDialog #taskEditForm{display:flex;flex-direction:column;gap:12px;padding:16px;margin:12px 0 20px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+#coreTasksDialog #taskEditForm h4{margin:0;font-size:18px}
+#coreTasksDialog #taskEditForm label{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:500;min-width:0}
+#coreTasksDialog #taskEditForm label span{font-weight:400;color:var(--muted)}
+#coreTasksDialog #taskEditForm :is(input,textarea,select){width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--surface);color:var(--text);font:inherit;font-size:16px;min-width:0}
+#coreTasksDialog .task-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#coreTasksDialog .task-form-actions{display:flex;justify-content:flex-end;gap:8px}
+#coreTasksDialog #taskFormError{color:var(--danger);margin:0;font-size:13px}
+#coreTasksDialog #taskFormError:empty{display:none}
+#coreTasksDialog .task-history-panel{border-top:1px solid var(--line);margin-top:28px;padding-top:4px}
+#coreTasksDialog .task-history-panel summary{padding:12px 0;min-height:44px;cursor:pointer;color:var(--text);font-weight:600}
+#coreTasksDialog .task-history-panel p{font-size:14px;line-height:1.6}
+#coreTasksDialog .task-history-panel #coreTasksHistoryTitle{display:none!important}
+#coreTasksDialog :is(button,input,textarea,select,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#coreTasksDialog [hidden]{display:none!important}
+@media(max-width:760px){
+ #workspace .welcome{padding:24px 24px 16px;max-width:500px}
+ #workspace .welcome h1{font-size:clamp(32px,8.5vw,42px);max-width:14ch;margin-bottom:24px}
+ #workspace .welcome .unified-starters{gap:0 12px}
+ #workspace .welcome .unified-starters .suggestion{min-height:44px}
+ #workspace .composer-area{padding-inline:12px}
+ #workspace .composer{border-radius:18px}
+ #sidebar{width:min(320px,85vw);padding-inline:12px}
+ #sidebar :is(.unified-nav-item,.plugins-nav,.history-item){min-height:44px}
+ #sidebar .history{min-height:56px}
+ #accountDialog .settings-layout{display:flex;flex-direction:column}
+ #accountDialog .settings-nav{display:none}
+ #accountDialog .settings-mobile-nav{display:flex;align-items:center;gap:12px;justify-content:space-between;flex:none;padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+ #accountDialog .settings-mobile-nav label{font-size:13px;color:var(--muted)}
+ #accountDialog #settingsCategory{min-height:44px;min-width:0;max-width:68%;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px}
+ #accountDialog .account-scroll{padding:24px 18px max(24px,env(safe-area-inset-bottom))}
+ #accountDialog .account-header{background:var(--surface);padding-inline:18px}
+ #accountDialog .account-view>h2{font-size:28px}
+ #coreTasksDialog[open]{position:fixed;inset:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}
+ #coreTasksDialog .core-tasks-head{padding:10px 16px}
+ #coreTasksDialog .core-tasks-body{padding:18px 16px max(24px,env(safe-area-inset-bottom))}
+ #coreTasksDialog .task-row{grid-template-columns:1fr}
+ #coreTasksDialog .task-row-actions{justify-content:flex-start}
+ #coreTasksDialog .task-row-actions button{padding-inline:8px}
+}
+@media(max-height:500px){#workspace .welcome{padding-block:10px}#workspace .welcome h1{font-size:26px;margin-bottom:12px}#workspace .welcome .unified-starters{grid-template-columns:repeat(4,minmax(0,1fr));max-width:none;gap:4px}#workspace .welcome .unified-starters .suggestion{justify-content:center;padding:4px;gap:4px}#workspace .welcome .unified-starters .suggestion .ui-icon{display:none}}
+@media(max-width:360px){#coreTasksDialog .task-form-grid{grid-template-columns:1fr}#workspace .welcome{padding-inline:18px}}
+
+/* UI/UX Pro Max: AI-native interaction, Swiss hierarchy, BOR-owned palette. */
+#accountDialog .settings-layout{grid-template-columns:244px minmax(0,1fr)}
+#accountDialog .settings-nav{background:var(--bg);padding:20px 14px}
+#accountDialog .settings-nav>button{font-size:14px;min-height:48px}
+#accountDialog .settings-overview-title,#accountDialog .settings-profile-overview{display:none}
+#accountDialog .account-scroll{padding:32px clamp(20px,4vw,52px)}
+#accountDialog .account-view>h2{font-size:clamp(28px,4vw,36px);letter-spacing:-.042em;font-weight:620;margin:0 0 28px}
+#accountDialog .account-view>h2:focus{outline:none}
+#accountDialog #settingsPreferencesMount{border:0}
+#accountDialog .qf-preference{display:grid;gap:12px;min-width:0;padding:18px 0;border-bottom:1px solid var(--line)}
+#accountDialog .qf-preference h4{font:550 14px/1.45 Inter,system-ui,sans-serif;margin:0;color:var(--text)}
+#accountDialog .qf-theme-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+#accountDialog .qf-theme-choices .qf-choice{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:6px;text-align:start;color:var(--text);display:grid;gap:9px;min-width:0;cursor:pointer;font:500 13px/1.4 Inter,system-ui,sans-serif}
+#accountDialog .qf-theme-choices .qf-choice>span:last-child{padding:2px 6px 7px}
+#accountDialog .qf-theme-choices .qf-choice[aria-pressed="true"]{border:2px solid var(--accent);padding:5px;box-shadow:0 0 0 2px var(--soft-accent)}
+#accountDialog .qf-theme-mini{display:block;position:relative;overflow:hidden;height:clamp(60px,9vw,94px);background:#F8F7F4;border:1px solid #E8E6E1;border-radius:6px;color:#CAD3DE}
+#accountDialog .qf-mini-side{position:absolute;left:0;top:0;bottom:0;width:24%;background:#E8E6E1}
+#accountDialog .qf-mini-line{position:absolute;left:31%;top:18%;width:46%;height:7%;border-radius:4px;background:currentColor}
+#accountDialog .qf-mini-bubble{position:absolute;right:8%;top:36%;width:45%;height:15%;border-radius:5px;background:#C8DDFD}
+#accountDialog .qf-mini-composer{position:absolute;left:31%;right:8%;bottom:10%;height:23%;border-radius:5px;border:1px solid #D7DAE1;background:#fff}
+#accountDialog .qf-mini-dark{background:#14171d;border-color:#303640;color:#57616e}
+#accountDialog .qf-mini-dark .qf-mini-side{background:#232832}
+#accountDialog .qf-mini-dark .qf-mini-bubble{background:#344e78}
+#accountDialog .qf-mini-dark .qf-mini-composer{background:#1D222A;border-color:#4B5563}
+#accountDialog .qf-mini-auto{background:linear-gradient(90deg,#F8F7F4 50%,#14171D 50%)}
+#accountDialog .qf-mini-auto .qf-mini-composer{background:#A8B0BD;border-color:#A8B0BD}
+#accountDialog .qf-choice-group{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;padding:5px;background:var(--bg);border-radius:12px}
+#accountDialog .qf-choice-group .qf-choice{min-height:44px;min-width:0;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--muted);font:500 13px/1.35 Inter,system-ui,sans-serif;padding:6px 3px;overflow-wrap:anywhere;cursor:pointer}
+#accountDialog .qf-choice-group .qf-choice[aria-pressed="true"]{background:var(--surface);border-color:var(--line);color:var(--text);box-shadow:0 1px 3px #14243a0d;font-weight:650}
+#accountDialog .qf-language-list{border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+#accountDialog .qf-language-list summary{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:10px 14px;cursor:pointer;list-style:none;color:var(--text);font-size:14px}
+#accountDialog .qf-language-list summary::-webkit-details-marker{display:none}
+#accountDialog .qf-language-list[open] summary svg{transform:rotate(180deg)}
+#accountDialog .qf-language-list .qf-choice-group{grid-template-columns:repeat(2,minmax(0,1fr));border-radius:0 0 12px 12px}
+#accountDialog .qf-language-list .qf-choice{text-align:start;padding:8px 10px}
+#accountDialog :is(.qf-choice,.qf-language-list summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#accountDialog .qf-choice{transition:background-color 120ms ease,border-color 120ms ease}
+#accountDialog #accountBack[hidden]{display:none!important}
+#accountDialog .account-header-brand{font-weight:600}
+#workspace .welcome h1{font-weight:570;letter-spacing:-.05em}
+#workspace .welcome .unified-starters{grid-template-columns:repeat(2,minmax(0,1fr));max-width:440px;gap:8px}
+#workspace .welcome .unified-starters .suggestion{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:10px 12px}
+#workspace .welcome .unified-starters .suggestion:hover{border-color:var(--accent);background:var(--soft-accent)}
+#workspace .composer{box-shadow:0 5px 24px #14243a0b}
+@media(max-width:760px){
+ #accountDialog .account-header{justify-content:flex-end;gap:8px;flex-basis:56px;background:var(--bg);border:0;padding:6px 14px}
+ #accountDialog .account-header-brand{margin-inline-end:auto;font-size:14px}
+ #accountDialog .account-header-brand img{width:22px;height:22px}
+ #accountDialog[data-settings-screen="overview"] .account-header-brand{visibility:hidden}
+ #accountDialog .settings-layout{display:flex;flex:1;min-height:0}
+ #accountDialog[data-settings-screen="overview"] .account-scroll{display:none}
+ #accountDialog[data-settings-screen="overview"] .settings-nav{display:flex;flex-direction:column;gap:6px;overflow:auto;padding:6px 20px max(24px,env(safe-area-inset-bottom));border:0;background:var(--bg);flex:1}
+ #accountDialog:not([data-settings-screen="overview"]) .settings-nav{display:none}
+ #accountDialog .settings-overview-title{display:block;padding:0 0 16px}
+ #accountDialog .settings-overview-title h2{font:620 36px/1.1 Geist,Inter,system-ui,sans-serif;letter-spacing:-.04em;color:var(--text);margin:0}
+ #accountDialog .settings-nav .settings-profile-overview{display:flex;justify-content:flex-start;gap:12px;min-height:76px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:18px;color:var(--text);text-align:start}
+ #accountDialog .settings-profile-overview>span:nth-child(2){display:flex;flex-direction:column;gap:5px;flex:1;min-width:0;text-align:start}
+ #accountDialog .settings-profile-overview strong{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+ #accountDialog .settings-profile-overview small{font-size:12px;color:var(--muted)}
+ #accountDialog .settings-profile-avatar{display:grid;place-items:center;width:44px;height:44px;flex:0 0 44px;border-radius:50%;background:var(--soft-accent);color:var(--accent);font-weight:700}
+ #accountDialog .settings-nav .settings-account-desktop{display:none}
+ #accountDialog .settings-nav>button:not(.settings-profile-overview){min-height:56px;display:grid;grid-template-columns:35px minmax(0,1fr) 14px;gap:12px;padding:9px 8px;text-align:start;background:transparent;color:var(--text);border-radius:10px}
+ #accountDialog .settings-nav>button:not(.settings-profile-overview)>.ui-icon{display:block;width:35px;height:35px;padding:8px;background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--muted)}
+ #accountDialog .settings-nav>button:not(.settings-profile-overview)::after{content:"";width:7px;height:7px;border-top:1.5px solid var(--muted);border-right:1.5px solid var(--muted);transform:rotate(45deg);justify-self:center}
+ #accountDialog .settings-nav .settings-profile-overview>.ui-icon{display:block;transform:rotate(-90deg)}
+ #accountDialog .settings-nav>button[aria-current="page"]{background:transparent}
+ #accountDialog .account-scroll{padding:12px 20px max(26px,env(safe-area-inset-bottom));background:var(--bg)}
+ #accountDialog .account-view>h2{font-size:32px;margin-bottom:8px}
+ #accountDialog .account-section-title{font-size:13px;margin:14px 0 4px}
+ #accountDialog .qf-preference{padding:16px 0}
+ #accountDialog .qf-theme-choices{gap:8px}
+ #accountDialog .qf-theme-mini{height:76px}
+ #accountDialog .qf-choice-group .qf-choice{min-height:44px;font-size:12px}
+ #workspace .welcome{max-width:470px;padding-inline:24px}
+ #workspace .welcome h1{font-size:clamp(33px,9vw,43px);max-width:16ch}
+ #workspace .welcome .unified-starters{max-width:360px}
+ #workspace .welcome .unified-starters .suggestion{padding:8px 10px;min-height:44px}
+}
+@media(max-width:360px){#accountDialog .qf-theme-mini{height:58px}#accountDialog .account-scroll{padding-inline:14px}#accountDialog[data-settings-screen="overview"] .settings-nav{padding-inline:16px}}
+@media(prefers-reduced-motion:reduce){#accountDialog .qf-choice{transition:none}}
+@media(max-width:760px){#accountDialog .settings-nav>button.settings-account-desktop{display:none!important}}
+@media(min-width:761px){#accountDialog .settings-nav>button.settings-profile-overview{display:none!important}}
+
+/* Structured chat: fit simple comparisons; preserve a local scroller for dense tables.
+   Text and code wrap inside cells without changing the Markdown content or semantics. */
+#workspace .message-text .md-table-scroll{
+  min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:thin;
+  scrollbar-color:var(--control,var(--line-strong)) transparent;
+  overscroll-behavior-inline:contain;border-radius:9px;
+}
+#workspace .message-text .md-table-pair{
+  width:100%;min-width:100%;max-width:100%;table-layout:fixed;
+}
+#workspace .message-text .md-table :is(th,td){
+  white-space:normal;overflow-wrap:anywhere;word-break:normal;line-height:1.55;
+}
+#workspace .message-text .md-table :is(a,code){white-space:normal;overflow-wrap:anywhere}
+#workspace .message-text .md-table-wide{width:max-content;min-width:100%}
+@media(max-width:760px){
+  #workspace .message-text .md-table{font-size:.94em}
+  #workspace .message-text .md-table :is(th,td){padding:.65em .55em}
+  #workspace .message-text .md-table-pair th:first-child{width:38%}
+  #workspace .message-text .md-table-wide :is(th,td){min-width:7.5rem;max-width:16rem}
+  #workspace .message-text pre{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+}
+
+
+/* Settings entry: one account button, mobile overview, desktop category list. */
+#accountDialog .settings-account-summary{display:none}
+#sidebar .auth-user-info small{display:block;font-size:12px;color:var(--muted);font-weight:400}
+@media(max-width:760px){
+ #accountDialog .settings-account-entry{order:-1;grid-template-columns:44px minmax(0,1fr) 14px!important;min-height:72px!important;padding:12px!important;border:1px solid var(--line)!important;background:var(--surface)!important;margin-bottom:12px}
+ #accountDialog .settings-overview-title{order:-2}
+ #accountDialog .settings-account-entry .settings-account-label{display:none}
+ #accountDialog .settings-account-entry .settings-account-summary{display:flex;min-width:0;flex-direction:column;gap:4px}
+ #accountDialog .settings-account-summary strong{overflow-wrap:anywhere;font-size:15px;color:var(--text)}
+ #accountDialog .settings-account-summary small{font-size:12px;color:var(--muted)}
+ #accountDialog .settings-nav:focus-visible,#settingsOverviewHeading:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+}
+
+@media(min-width:1025px){#app[data-sidebar-collapsed="true"] #sidebar #toggleArchived{display:none}}
+
+#coreTasksDialog .task-list-header{flex-wrap:wrap}
+#coreTasksDialog #userTasksStatus:empty{display:none}
+#coreTasksDialog .task-row-main .task-meta{overflow-wrap:anywhere;line-height:1.45}
+#coreTasksDialog .task-row-actions button{min-width:44px}
+#coreTasksDialog .task-result{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
+#coreTasksDialog #taskEditForm textarea{resize:vertical}
+#coreTasksDialog #taskEditForm label{overflow-wrap:anywhere}
+#coreTasksDialog #taskEditForm input[type="date"]{min-inline-size:0}
+#coreTasksDialog #taskEditForm :is(input,textarea,select){font-size:16px}
+#coreTasksDialog .task-form-actions{flex-wrap:wrap}

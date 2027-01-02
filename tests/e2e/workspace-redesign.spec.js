@@ -1,4 +1,4 @@
-import {test,expect,openSettings,drawerMode,loginAs,seedSession} from './fixtures.js';
+import {test,expect,openSettings,drawerMode,loginAs,seedSession,choosePreference} from './fixtures.js';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {loadCoreResearchStagingMigration} from '../../scripts/prepare-core-research-staging.mjs';
@@ -46,10 +46,10 @@ test('the plus menu gives access to attachments and image creation without dispa
  expect(app.aiCalls).toHaveLength(0);
 });
 test('appearance preference survives reload without persisting guest messages',async({page,app})=>{
- await enter(page,app);await openSettings(page);await page.locator('#themePreference').selectOption('dark');
+ await enter(page,app);await openSettings(page);await choosePreference(page,"themePreference","dark");
  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
  await page.reload();await expect(page.locator('html')).toHaveAttribute('data-theme','dark');await expect(page.locator('#messages')).toBeHidden();
- await openSettings(page);await page.locator('#themePreference').selectOption('light');
+ await openSettings(page);await choosePreference(page,"themePreference","light");
  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
  const saved=await page.evaluate(()=>Object.entries(localStorage));
  expect(saved.every(([key])=>['borai-theme-preference','borai-language-preference'].includes(key))).toBe(true);
@@ -371,7 +371,12 @@ test.describe('backend-connected workspace navigation',()=>{
   await page.locator('#workspaceModulesClose').click();
   await open('sidebarWorkspace');await expect(page.locator('#workspaceModulesList')).toContainText('Persistent project');
   await page.locator('#workspaceModulesList').getByRole('button',{name:'Buka proyek'}).click();
-  await expect(page.locator('#workspaceModulesTitle')).toHaveText('Persistent project');
+  // Workspace routes to the inline project, not a separate detail page.
+  await expect(page.locator('#workspaceModulesTitle')).toHaveText('Projects');
+  const expanded=page.locator('.project-row[aria-expanded="true"]');
+  await expect(expanded).toContainText('Persistent project');
+  await expect(page.locator('.project-inline:not([hidden])')).toHaveCount(1);
+  await expect(page.locator('.project-inline:not([hidden]) #projectComposer')).toBeVisible();
   await page.locator('#workspaceModulesClose').click();
   await expect(page.locator('#workspaceModulesDialog')).toBeHidden();await expect(page.locator('#prompt')).toBeVisible();
   await open('sidebarTasks');await expect(page.locator('#coreTasksDialog')).toBeVisible();await page.locator('#coreTasksClose').click();await expect(page.locator('#coreTasksDialog')).toBeHidden();
@@ -396,6 +401,20 @@ test.describe('backend-connected workspace navigation',()=>{
   expect(db.prepare('SELECT count(*) n FROM core_forge_reviewed_patches').get().n).toBe(1);
   expect(db.prepare('SELECT count(*) n FROM core_forge_draft_admissions').get().n).toBe(0);
   await page.locator('#workspaceModulesClose').click();
+  expect(app.aiCalls).toHaveLength(0);
+ });
+});
+
+// Verify the actual first-visit default independently of the legacy Indonesian flows.
+test.describe("English first-visit language",()=>{
+ test.use({uiLanguage:null});
+ test("fresh visitor sees English and can navigate Settings without a preset locale",async({page,app})=>{
+  await enter(page,app);
+  await expect(page.locator("html")).toHaveAttribute("lang","en");
+  await expect(page.locator("#welcome h1")).toContainText("What can I help you with?");
+  await openSettings(page);
+  await expect(page.locator("#accountGeneral")).toBeVisible();
+  await expect(page.locator("#languagePreference")).toHaveValue("en");
   expect(app.aiCalls).toHaveLength(0);
  });
 });

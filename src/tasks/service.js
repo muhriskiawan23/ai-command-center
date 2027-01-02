@@ -61,6 +61,11 @@ export function createTaskService({ db, now = () => Date.now(), newId = () => cr
       const old = await find(owner, id);
       if (old.status === 'running' || old.status === 'cancelled') throw new TaskError('task_conflict', 409);
       const x = fields(input, old);
+      // Optional revision from interactive editors; older chat clients remain compatible.
+      if (Object.hasOwn(input, 'revision')) {
+        if (!Number.isSafeInteger(input.revision) || input.revision < 0) bad();
+        if (input.revision !== old.revision) throw new TaskError('task_conflict', 409);
+      }
       changed(await db.prepare('UPDATE user_tasks SET project_id=?,title=?,description=?,priority=?,due_date=?,revision=revision+1,updated_at=? ' +
         'WHERE id=? AND user_id=? AND revision=?').bind(x.projectId, x.title, x.description, x.priority, x.dueDate, now(), id, owner, old.revision).run());
       return find(owner, id);
@@ -84,7 +89,16 @@ export function createTaskService({ db, now = () => Date.now(), newId = () => cr
       } else changed(await update.run());
       return find(owner, id);
     },
-    async remove(owner, id) {
+    async remove(owner, id, { revision } = {}) {
+      // Versioned deletion cannot remove work that changed since confirmation.
+      if (revision !== undefined) {
+        if (!Number.isSafeInteger(revision) || revision < 0) bad();
+        const old = await find(owner, id);
+        if (old.revision !== revision || old.status === 'running') throw new TaskError('task_conflict', 409);
+        changed(await db.prepare('DELETE FROM user_tasks WHERE id=? AND user_id=? AND revision=? AND status<>?')
+          .bind(id, owner, revision, 'running').run());
+        return;
+      }
       const r = await db.prepare('DELETE FROM user_tasks WHERE id=? AND user_id=?').bind(id, owner).run();
       if (r.meta.changes !== 1) throw new TaskError('task_not_found', 404);
     },

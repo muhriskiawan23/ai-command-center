@@ -110,7 +110,7 @@
           rows.push("<tr>" + cells.map((cell, index) => tableCell("td", cell, align[index])).join("") + "</tr>");
           i++;
         }
-        out.push('<div class="md-table-scroll" tabindex="0" role="region" aria-label="Table"><table class="md-table"><thead><tr>' +
+        out.push('<div class="md-table-scroll" tabindex="0" role="region" aria-label="Table"><table class="md-table' + (header.length === 2 ? ' md-table-pair' : ' md-table-wide') + '"><thead><tr>' +
           header.map((cell, index) => tableCell("th", cell, align[index])).join("") +
           "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>");
         continue;
