@@ -13,6 +13,11 @@ on:
         type: string
         required: false
         default: ""
+      promote_attested_version_id:
+        description: "Promote an already-uploaded candidate version ID (UUID) after binding parity and active-version attestation; skips re-upload"
+        type: string
+        required: false
+        default: ""
       text_budget_action:
         description: "Text provider daily cap (both providers); explicit owner-approved increase or rollback"
         type: choice
@@ -132,6 +137,7 @@ jobs:
     env:
       BOR_INACTIVE_CANDIDATE_ONLY: ${{ inputs.inactive_candidate_only && 'true' || 'false' }}
       BOR_PROMOTE_ATTESTED_V762: ${{ inputs.promote_attested_v762 }}
+      BOR_PROMOTE_ATTESTED_VERSION_ID: ${{ inputs.promote_attested_version_id }}
       TEXT_BUDGET_ACTION: ${{ inputs.text_budget_action }}
       LUNA_OWNER_STREAM_ACTION: ${{ inputs.luna_owner_stream }}
       EXA_OWNER_SMOKE_ACTION: ${{ inputs.exa_owner_smoke }}
@@ -738,6 +744,30 @@ jobs:
             version_id="c9cd2279-74b3-477d-ad3b-a9f0c310f5a4"
             candidate_url="none"
             echo "Reusing exact attested v762; no additional Worker upload."
+          elif [[ -n "${BOR_PROMOTE_ATTESTED_VERSION_ID:-}" ]]; then
+            if [[ "$BOR_INACTIVE_CANDIDATE_ONLY" != "false" ||
+                  "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" ||
+                  "${BOR_CANDIDATE_PREVIEWS_ENABLED:-true}" != "false" ||
+                  "$BOR_DEPLOY_CONFIG" != "wrangler.active-preserve.generated.jsonc" ||
+                  "$TEXT_BUDGET_ACTION" != "unchanged" ]]; then
+              echo "::error::Attested candidate promotion prerequisites not met."
+              exit 1
+            fi
+            node --input-type=module <<'NODE'
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN;
+          const id=process.env.BOR_PROMOTE_ATTESTED_VERSION_ID;
+          if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id||""))throw Error("Invalid candidate version UUID");
+          const url="https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/ai-command-center/versions/"+id;
+          const r=await fetch(url,{headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(20000)});
+          if(!r.ok)throw Error("Cannot verify attested candidate version HTTP "+r.status);
+          const j=await r.json(),v=j.result;
+          if(j.success!==true||v?.id!==id||v?.metadata?.source!=="wrangler"||!/^github-sha:[0-9a-f]{40}$/i.test(v?.annotations?.["workers/message"]||""))
+            throw Error("Candidate identity or provenance mismatch");
+          console.log("Verified attested candidate:",v.id,"number:",v.number,"message:",v.annotations["workers/message"]);
+          NODE
+            version_id="$BOR_PROMOTE_ATTESTED_VERSION_ID"
+            candidate_url="none"
+            echo "Reusing verified attested candidate $version_id; no additional Worker upload."
           else
           upload_args=()
           if [[ "${BOR_ACTIVE_SNAPSHOT_PRESERVE:-false}" != "true" ]] && [[ "$BOR_TEXT_LUNA_PRIMARY" == "true" || "${BOR_UPLOAD_GUEST_SECRET:-false}" == "true" ]]; then
