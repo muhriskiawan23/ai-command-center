@@ -24,10 +24,20 @@
       const body=await response.json(),p=body.account||body,catalog=body.planCatalog||body.catalog;
       const quotas={free:100000000,basic:2000000000,pro:5000000000};
       if(p.authenticated!==true||!Object.hasOwn(quotas,p.plan)||p.quotaBytes!==quotas[p.plan])throw Error("invalid plan");
+      // The verified account endpoint is the sole source of current offer prices and credits.
+      const offers=new Map();
       if(catalog?.checkoutEnabled===false&&Array.isArray(catalog.plans)){
-        const list=document.createElement("ul");
         for(const item of catalog.plans){
-          if(!item||!["free","basic","pro"].includes(item.sku))continue;
+          if(!item||!["free","basic","pro"].includes(item.sku)||offers.has(item.sku)||
+             item.quotaBytes!==quotas[item.sku]||!Number.isSafeInteger(item.amountIdr)||
+             (item.sku==="free"?(item.amountIdr!==0||item.credits!==null):(item.amountIdr<=0||!Number.isSafeInteger(item.credits)||item.credits<=0||item.periodDays!==30)))throw Error("invalid catalog");
+          offers.set(item.sku,item);
+        }
+      }
+      if(offers.size!==3)throw Error("catalog unavailable");
+      {
+        const list=document.createElement("ul");
+        for(const item of offers.values()){
           const li=document.createElement("li");
           li.textContent=item.sku.toUpperCase()+" · Rp"+Number(item.amountIdr).toLocaleString("id-ID")+
             (item.credits===null?"":" · "+Number(item.credits).toLocaleString("id-ID")+" kredit / 30 hari")+
@@ -43,7 +53,7 @@
         const expiry=document.createElement("p");
         expiry.textContent="Berakhir: "+new Date(p.expiresAtMs).toLocaleString("id-ID");section.append(expiry);
         const values=[p.creditsTotal,p.creditsUsed,p.creditsReserved,p.creditsRemaining];
-        const total=p.plan==="basic"?1000:2500;
+        const total=offers.get(p.plan).credits;
         if(!values.every(v=>Number.isSafeInteger(v)&&v>=0)||values[0]!==total||values[0]!==values[1]+values[2]+values[3])throw Error("invalid credits");
         const balance=document.createElement("p");
         balance.textContent="Kredit: "+values[3].toLocaleString("id-ID")+" tersedia dari "+total.toLocaleString("id-ID")+
@@ -81,7 +91,7 @@
           const choices=p.plan==="free"?["basic","pro"]:p.plan==="basic"?["pro","basic"]:["basic","pro"];
           for(const sku of choices){
             const buy=document.createElement("button");buy.type="button";buy.className="doku-paid-action";
-            const price=sku==="basic"?91771:220508;
+            const price=offers.get(sku).amountIdr;
             const action=p.plan==="basic"&&sku==="pro"?"Upgrade ke Pro":p.plan==="pro"&&sku==="basic"?"Jadwalkan downgrade ke Basic":sku===p.plan?"Perpanjang "+sku.toUpperCase():"Pilih "+sku.toUpperCase();
             buy.textContent=action+" · Rp"+price.toLocaleString("id-ID");
             buy.addEventListener("click",()=>startCheckout(sku,buy,checkoutFeedback,onRefresh));section.append(buy);
@@ -94,7 +104,7 @@
         const unavailable=document.createElement("p");unavailable.textContent="Pengelolaan pembayaran belum tersedia pada environment ini.";section.append(unavailable);
       }
       return !!capability;
-    }catch{note.textContent="Data paket aktif belum dapat diverifikasi.";return false;}
+    }catch{section.replaceChildren(title,note);note.textContent="Data paket aktif belum dapat diverifikasi.";return false;}
   }
   function validatedCheckoutUrl(value){
     const url=new URL(value);

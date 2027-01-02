@@ -50,3 +50,7 @@ test('scheduled downgrade and cancellation are visible without changing the curr
  const cancel=accountPlanView({accountId:'a',subscription:{...base,scheduledPlan:'free',scheduledAtMs:100,scheduledKind:'cancel'},nowMs:10});
  assert.equal(cancel.plan,'pro');assert.equal(cancel.cancellationScheduled,true);
 });
+
+test('customer catalog projects only allowed public fields',()=>{
+ for(const plan of publicPlanCatalog().plans)assert.deepEqual(Object.keys(plan).sort(),['amountIdr','credits','periodDays','priceUsd','quotaBytes','sku']);
+});

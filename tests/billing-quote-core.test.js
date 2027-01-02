@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BOR_BILLING_STATUS,BOR_PLAN_PRICES,previewBillingQuote} from '../src/billing-quote-core.js';
+import {BOR_BILLING_STATUS,BOR_PLAN_PRICES,previewBillingQuote,previewCurrentSubscriptionQuote} from '../src/billing-quote-core.js';
 const base=Object.freeze({
   sku:'basic',proposedCredits:3000,proposedTariffVersion:'DRAFT-2026-11-19',
   fxIdrPerUsd:'18000.25',fxSource:'illustrative-not-a-live-rate',
@@ -50,4 +50,12 @@ test('offline quote contains no payment URL, signed token or balance grant',()=>
   assert.equal(Object.hasOwn(q,'paymentUrl'),false);
   assert.equal(Object.hasOwn(q,'walletId'),false);
   assert.equal(q.realCreditsGranted,false);
+});
+
+test('new offline quotes use the DOKU catalog and cannot activate checkout',()=>{
+ for(const [sku,usd,idr,credits] of [['basic','4.99','91771','1000'],['pro','11.99','220508','2500']]){
+  const q=previewCurrentSubscriptionQuote({...base,sku});
+  assert.equal(q.priceUsd,usd);assert.equal(q.lockedIdrPreview,idr);assert.equal(q.proposedCredits,credits);assert.equal(q.periodDays,30);
+  assert.equal(q.checkoutEnabled,false);assert.equal(q.realCreditsGranted,false);assert.equal(q.commercialActivation,false);
+ }
 });
